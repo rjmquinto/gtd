@@ -224,6 +224,14 @@ test list before any implementation.** Once approved, the rest of the milestone
 (build, write tests, architect test review, fixes, DOX closeout) runs without
 further check-ins. Report the result when the milestone is done.
 
+### Commits
+- **Every commit must be GPG-signed.** Use the passphrase-less key `git-signing`,
+  key id `10074B42FD683312` (`git commit -S` / `commit.gpgsign true` with
+  `user.signingkey 10074B42FD683312`). SSH commit signing was tried and does not
+  verify in this project's Gitea — do not use it.
+- **One commit per logical unit of work** — not one giant commit per milestone,
+  and not per-file noise. Each commit is a coherent, self-contained change.
+
 ## Project
 
 `gtd` is a self-hosted, offline-first Getting Things Done (GTD) task manager — a
@@ -248,35 +256,75 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0 (skeleton) complete: module, `gtdd` entrypoint, SQLite + goose migrations,
-`/healthz`, embedded-PWA serving, Docker image, compose. No GTD features yet —
-M1 (domain + CRUD) is next. The per-milestone build loop runs through the
-`gtd-architect` / `gtd-implementer` subagents (see `.claude/agents/DOX.md`).
+M0 (skeleton) and M1 (domain + CRUD) complete. The server has the full GTD data
+model — items, projects, contexts, item/context links — behind a REST API and a
+real auth perimeter (argon2id, per-device revocable tokens, per-user and per-IP
+login rate limiting). Every synced row already carries `id`, `updated_at`,
+`deleted_at`, and a globally ordered `server_seq`, and deletes are tombstones,
+so M2 has the substrate it needs. `web/dist/index.html` is a throwaway dev
+console, not the real client. M2 (sync engine: HLC, `/api/sync`, Dexie mirror,
+outbox) is next and is the hard milestone. The per-milestone build loop runs
+through the `gtd-architect` / `gtd-implementer` subagents (see
+`.claude/agents/DOX.md`).
 
 ### Build & run
 - `make test` — full Go test suite (the milestone gate).
-- `make run` — local server on `127.0.0.1:8080` with a gitignored dev DB.
+- `make run` — local server on `127.0.0.1:8080` with a gitignored dev DB. On a
+  **fresh database this now needs `GTD_INITIAL_USER` and
+  `GTD_INITIAL_PASSWORD`** or it exits 1:
+  `GTD_INITIAL_USER=me GTD_INITIAL_PASSWORD=... make run`.
 - `make docker` / `docker compose up` — containerised; attach to the cloudflared
   network and point a tunnel ingress rule at `http://gtdd:8080`.
-- Config: `GTD_ADDR` (default `:8080`), `GTD_DB` (default `/data/gtd.db`).
+- Config: `GTD_ADDR` (default `:8080`), `GTD_DB` (default `/data/gtd.db`),
+  `GTD_INITIAL_USER` / `GTD_INITIAL_PASSWORD` (no default — see
+  `docs/operations.md`).
+- There is **no default account**. The app refuses to start rather than ship a
+  known password onto the public internet. Both `GTD_INITIAL_*` vars are ignored
+  once an account exists.
 
 ## Feature Map
 
 - **Server bootstrap** — single binary serves the JSON API and the embedded PWA
-  from one SQLite file: env config, migrations on open, graceful shutdown, build-
-  revision in `/healthz`. Start: `cmd/gtdd/main.go`. Files: `internal/api/`,
-  `internal/store/`, `web/web.go`. Detail in ./cmd/gtdd, ./internal/api,
-  ./internal/store.
+  from one SQLite file: env config, migrations on open, first-run account
+  bootstrap, graceful shutdown, build-revision in `/healthz`. Start:
+  `cmd/gtdd/main.go`. Files: `internal/api/`, `internal/store/`, `web/web.go`.
+  Detail in ./cmd/gtdd, ./internal/api, ./internal/store.
+- **GTD domain model** — the item/project/context entities and the status state
+  machine (`inbox -> next_action | waiting_for | someday | reference | done |
+  trash`) that every write path is checked against. Start:
+  `internal/domain/transitions.go`. Files: `internal/domain/`. Detail in
+  ./internal/domain.
+- **Auth perimeter** — the app's own auth is the only gate in front of the
+  tunnel: argon2id passwords, per-device revocable tokens, per-user and per-IP
+  login rate limiting, no default account. Start: `internal/auth/password.go`.
+  Files: `internal/auth/`, `internal/api/auth.go`. Detail in ./internal/auth,
+  ./internal/api.
+- **Persistence and change ordering** — SQLite storage for every entity, plus
+  the global transactional `server_seq` counter and tombstone rules that the
+  sync cursor is built on. Start: `internal/store/seq.go`. Files:
+  `internal/store/`. Detail in ./internal/store.
+- **Capture, Clarify & Organize (REST)** — create an inbox item, move it through
+  the GTD states, attach it to a project, tag it with contexts, and list by
+  status. Server-side only so far; the offline client arrives in M2/M3. Start:
+  `internal/api/items.go`. Files: `internal/api/projects.go`,
+  `internal/api/contexts.go`. Detail in ./internal/api.
 
-_Primary GTD features are not built yet. Planned (see the plan's milestones):_
-_Capture (inbox), Clarify & Organize (next actions, projects, contexts), Engage_
-_(filtered action lists) — M1/M4. Offline-first sync (HLC + outbox) — M2._
-_Dates & recurrence — M5. Weekly review — v2._
+_Not built yet (see the plan's milestones): offline-first sync — HLC, outbox,_
+_`/api/sync`, Dexie mirror — M2. Instant capture (share target, shortcuts) —_
+_M3. The real client UI — M3/M4. Dates & recurrence — M5. Weekly review — v2._
 
 ## Child DOX Index
 
-- cmd/gtdd/ — the `gtdd` executable: process wiring, config, HTTP lifecycle.
-- internal/api/ — HTTP surface: JSON endpoints and embedded-PWA serving.
-- internal/store/ — SQLite: connection setup, pragmas, goose migrations.
-- web/ — sub-root: the React + Dexie PWA and its Go embed bridge.
+- cmd/gtdd/ — the `gtdd` executable: process wiring, config, startup order,
+  HTTP lifecycle.
+- internal/domain/ — GTD entities, the status state machine, IDs, the ordering
+  clock, and validation. No DB or HTTP imports.
+- internal/store/ — SQLite: pragmas, goose migrations, the per-entity query
+  layer, the `server_seq` counter, and the tombstone/cascade rules.
+- internal/auth/ — the security perimeter: argon2id, per-device tokens, login
+  rate limiting, first-run account bootstrap.
+- internal/api/ — HTTP surface: the REST endpoints, auth middleware, error
+  shape, and embedded-PWA serving.
+- web/ — sub-root: the React + Dexie PWA, its Go embed bridge, and the throwaway
+  M1 dev console.
 - .claude/agents/ — project subagent definitions (architect / implementer).

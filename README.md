@@ -6,8 +6,10 @@ SQLite file; the PWA works fully offline and syncs in the background.
 
 ## Status
 
-M0 — skeleton. Server, database, migrations, health check, and container build
-are in place. No GTD features yet.
+M1 — domain + CRUD. The GTD data model (items, projects, contexts), the item
+state machine, a REST API, and password auth with per-device tokens are in
+place. Offline-first sync is M2. The web UI at `/` is a throwaway dev console
+until the PWA lands in M2.
 
 ## Develop
 
@@ -17,8 +19,18 @@ make run         # local server on 127.0.0.1:8080 (dev DB in ./dist-local)
 make docker      # build the container image
 ```
 
-Config is environment only: `GTD_ADDR` (default `:8080`), `GTD_DB` (default
-`/data/gtd.db`).
+Config is environment only:
+
+| Var | Default | Notes |
+| --- | --- | --- |
+| `GTD_ADDR` | `:8080` | listen address |
+| `GTD_DB` | `/data/gtd.db` | SQLite file path |
+| `GTD_INITIAL_USER` | — | first-run only: username to seed the single account |
+| `GTD_INITIAL_PASSWORD` | — | first-run only: its password |
+
+On a fresh database the server **refuses to start** unless `GTD_INITIAL_USER`
+and `GTD_INITIAL_PASSWORD` are both set; they are ignored once the account
+exists. See [`docs/operations.md`](docs/operations.md) for the operator runbook.
 
 ## Deploy
 
