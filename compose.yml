@@ -1,0 +1,28 @@
+services:
+  gtdd:
+    build: .
+    image: gtdd:local
+    restart: unless-stopped
+    environment:
+      # GTD_DB defaults to /data/gtd.db (see Dockerfile).
+      GTD_ADDR: ":8080"
+    volumes:
+      - gtd-data:/data
+    networks:
+      - default
+      # Attach to the existing cloudflared network so the tunnel can reach
+      # gtdd:8080. Create the tunnel ingress rule:  gtd.<domain> -> http://gtdd:8080
+      # - tunnel
+    # No `ports:` — gtdd is never exposed to the host or the internet directly;
+    # only the tunnel fronts it. For local testing, uncomment:
+    # ports:
+    #   - "127.0.0.1:8080:8080"
+
+volumes:
+  gtd-data:
+
+networks:
+  default:
+  # tunnel:
+  #   external: true
+  #   name: <name of your cloudflared compose network>
