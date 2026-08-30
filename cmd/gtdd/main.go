@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"gitea.internal.joshquinto.com/josh/gtd/internal/api"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/auth"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/store"
 	"gitea.internal.joshquinto.com/josh/gtd/web"
 )
@@ -36,12 +37,20 @@ func run(log *slog.Logger) error {
 	defer db.Close()
 	log.Info("database ready", "path", cfg.dbPath)
 
+	authStore := auth.NewStore(db.DB)
+	if err := auth.EnsureAccount(context.Background(), db.DB, cfg.initialUser, cfg.initialPassword); err != nil {
+		return err
+	}
+	limiter := auth.NewLimiter()
+
 	srv := &http.Server{
 		Addr: cfg.addr,
 		Handler: api.Handler(api.Config{
-			DB:     db,
-			WebFS:  web.FS(),
-			Commit: commit(),
+			DB:      db,
+			Auth:    authStore,
+			Limiter: limiter,
+			WebFS:   web.FS(),
+			Commit:  commit(),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -70,14 +79,18 @@ func run(log *slog.Logger) error {
 }
 
 type config struct {
-	addr   string
-	dbPath string
+	addr            string
+	dbPath          string
+	initialUser     string
+	initialPassword string
 }
 
 func loadConfig() config {
 	return config{
-		addr:   env("GTD_ADDR", ":8080"),
-		dbPath: env("GTD_DB", "/data/gtd.db"),
+		addr:            env("GTD_ADDR", ":8080"),
+		dbPath:          env("GTD_DB", "/data/gtd.db"),
+		initialUser:     os.Getenv("GTD_INITIAL_USER"),
+		initialPassword: os.Getenv("GTD_INITIAL_PASSWORD"),
 	}
 }
 
