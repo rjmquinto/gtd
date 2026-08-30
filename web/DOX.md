@@ -19,9 +19,12 @@ Owns everything under `web/`. Two parts:
   the backend build, not the frontend.
 
 ## Local Contracts
-- Build output goes to `web/dist/`. `dist/` is committed with a placeholder
-  `index.html` so `web.go` compiles before the frontend exists; the Vite build
-  overwrites it.
+- Build output goes to `web/dist/`. `dist/index.html` currently holds the **M1
+  dev console** — a single hand-written page of vanilla JS with no framework and
+  no build step, which logs in and exercises the REST API so the data model can
+  be driven by hand before the real client exists. It is throwaway: the M2 Vite
+  build overwrites it, and nothing in it should be carried forward. Do not add
+  a build step, dependencies, or state management to it.
 - The service worker (`sw.js`) and `manifest.webmanifest` must be served with
   `Cache-Control: no-cache` — never edge-cached. Other assets are Workbox-
   fingerprinted and cache-forever.
@@ -45,8 +48,11 @@ component library.
 ## Feature Map
 - **Frontend embed bridge** — exposes the built `dist/` tree to the Go server.
   Start: `web.go`. Files: `web.go`, `dist/`.
+- **M1 dev console** — throwaway vanilla-JS page for driving the REST API by
+  hand: login, inbox capture, status changes, projects, contexts. Start:
+  `dist/index.html`. Deleted by the M2 Vite build.
 
-_App features (Capture, Clarify & Engage, sync) are added from M2 on._
+_Real app features (Capture, Clarify & Engage, sync) are added from M2 on._
 
 ## Child DOX Index
 - (none)
