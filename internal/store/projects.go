@@ -39,7 +39,7 @@ func (s *ProjectStore) Create(ctx context.Context, in domain.Project) (domain.Pr
 	if in.Status == "" {
 		in.Status = domain.ProjectActive
 	}
-	now := domain.Now()
+	now := s.db.clock.Now().String()
 	in.CreatedAt, in.UpdatedAt = now, now
 	in.DeletedAt = nil
 	if in.Status == domain.ProjectDone {
@@ -126,7 +126,7 @@ func (s *ProjectStore) Update(ctx context.Context, id string, patch ProjectPatch
 		if patch.Status != nil {
 			cur.Status = *patch.Status
 		}
-		now := domain.Now()
+		now := s.db.clock.Now().String()
 		switch {
 		case cur.Status == domain.ProjectDone && cur.CompletedAt == nil:
 			cur.CompletedAt = &now
@@ -158,7 +158,7 @@ func (s *ProjectStore) Update(ctx context.Context, id string, patch ProjectPatch
 // child items, each child getting its own fresh server_seq.
 func (s *ProjectStore) SoftDelete(ctx context.Context, id string) error {
 	return s.db.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		now := domain.Now()
+		now := s.db.clock.Now().String()
 		seq, err := nextSeq(ctx, tx)
 		if err != nil {
 			return err
@@ -193,7 +193,7 @@ func (s *ProjectStore) SoftDelete(ctx context.Context, id string) error {
 		rows.Close()
 
 		for _, cid := range childIDs {
-			cnow := domain.Now()
+			cnow := s.db.clock.Now().String()
 			cseq, err := nextSeq(ctx, tx)
 			if err != nil {
 				return err

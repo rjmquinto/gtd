@@ -45,7 +45,7 @@ func (s *ItemStore) Create(ctx context.Context, in domain.Item) (domain.Item, er
 	if in.Status == "" {
 		in.Status = domain.StatusInbox
 	}
-	now := domain.Now()
+	now := s.db.clock.Now().String()
 	in.CreatedAt, in.UpdatedAt = now, now
 	in.DeletedAt = nil
 	if in.Status == domain.StatusDone {
@@ -128,7 +128,7 @@ func (s *ItemStore) Update(ctx context.Context, id string, patch ItemPatch) (dom
 		if patch.Status != nil {
 			cur.Status = *patch.Status
 		}
-		now := domain.Now()
+		now := s.db.clock.Now().String()
 		switch {
 		case cur.Status == domain.StatusDone && cur.CompletedAt == nil:
 			cur.CompletedAt = &now
@@ -161,7 +161,7 @@ func (s *ItemStore) Update(ctx context.Context, id string, patch ItemPatch) (dom
 // references it, each link getting its own fresh server_seq.
 func (s *ItemStore) SoftDelete(ctx context.Context, id string) error {
 	return s.db.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		now := domain.Now()
+		now := s.db.clock.Now().String()
 		seq, err := nextSeq(ctx, tx)
 		if err != nil {
 			return err
@@ -175,13 +175,13 @@ func (s *ItemStore) SoftDelete(ctx context.Context, id string) error {
 		if n, _ := res.RowsAffected(); n == 0 {
 			return fmt.Errorf("%w: item %s", domain.ErrNotFound, id)
 		}
-		return tombstoneItemLinks(ctx, tx, id)
+		return tombstoneItemLinks(ctx, tx, s.db.clock, id)
 	})
 }
 
 // tombstoneItemLinks soft-deletes each active item_contexts row for itemID,
 // bumping server_seq per row.
-func tombstoneItemLinks(ctx context.Context, tx *sql.Tx, itemID string) error {
+func tombstoneItemLinks(ctx context.Context, tx *sql.Tx, clock *domain.Clock, itemID string) error {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id FROM item_contexts WHERE item_id = ? AND deleted_at IS NULL`, itemID)
 	if err != nil {
@@ -202,7 +202,7 @@ func tombstoneItemLinks(ctx context.Context, tx *sql.Tx, itemID string) error {
 	rows.Close()
 
 	for _, lid := range ids {
-		now := domain.Now()
+		now := clock.Now().String()
 		seq, err := nextSeq(ctx, tx)
 		if err != nil {
 			return err

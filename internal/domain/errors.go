@@ -3,7 +3,10 @@
 // database or net/http imports — it is the part worth unit-testing hard.
 package domain
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 var (
 	// ErrValidation wraps every input-validation failure.
@@ -13,4 +16,11 @@ var (
 	ErrInvalidTransition = errors.New("invalid status transition")
 	// ErrNotFound reports a missing or tombstoned entity.
 	ErrNotFound = errors.New("not found")
+	// ErrMalformedHLC reports an HLC string that does not parse. It wraps
+	// ErrValidation so a leak through the API maps to 422.
+	ErrMalformedHLC = fmt.Errorf("%w: malformed HLC", ErrValidation)
+	// ErrClockDrift reports a remote HLC too far ahead of the local wall clock.
+	// It is standalone — a protocol condition, not user input — so it never
+	// becomes a 422 for a whole request.
+	ErrClockDrift = errors.New("clock drift exceeds limit")
 )

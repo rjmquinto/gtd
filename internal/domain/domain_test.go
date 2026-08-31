@@ -3,7 +3,6 @@ package domain
 import (
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -134,23 +133,6 @@ func TestNewID(t *testing.T) {
 			t.Fatalf("NewID not lexically non-decreasing: %q after %q", id, prev)
 		}
 		prev = id
-	}
-}
-
-func TestClockNow(t *testing.T) {
-	var prev time.Time
-	for i := 0; i < 1000; i++ {
-		now := Now()
-		parsed, err := time.Parse(time.RFC3339Nano, now)
-		if err != nil {
-			t.Fatalf("Now() = %q does not parse as RFC3339Nano: %v", now, err)
-		}
-		// RFC3339Nano trims trailing-zero fractional digits, so the strings
-		// are not lexically ordered — compare the parsed instants.
-		if !prev.IsZero() && parsed.Before(prev) {
-			t.Fatalf("Now() went backwards: %q is before %q", now, prev.Format(time.RFC3339Nano))
-		}
-		prev = parsed
 	}
 }
 

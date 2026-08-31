@@ -1,17 +1,23 @@
 # internal/store
 
 ## Purpose
-Owns the SQLite database: connection setup, pragmas, schema migrations, and the
-hand-written query layer for every entity. This is the only package that issues
-SQL.
+Owns the SQLite database: connection setup, pragmas, schema migrations, the
+hand-written query layer for every entity, and the sync engine (the change feed
+and the merge-apply). This is the only package that issues SQL.
 
 ## Ownership
-- `store.go` — `Open(path)`: opens the DB, applies pragmas, runs migrations,
-  returns `*DB` (an embedded `*sql.DB`).
+- `store.go` — `Open(path, ...Option)`: opens the DB, applies pragmas, runs
+  migrations, builds (or accepts via `WithClock`) the process HLC `Clock`, and
+  returns `*DB` (an embedded `*sql.DB` plus an unexported `clock`). Also
+  `ensureNodeID` and `bootstrapClock`.
 - `migrations/*.sql` — goose migration files, embedded via `//go:embed`. Applied
   in order on every `Open`; must be idempotent to re-run.
 - `seq.go` — `(*DB).withTx` and `nextSeq`: the transaction helper and the global
   change counter every write funnels through.
+- `sync.go` — `Kind`, the `Change` tagged union, `(*DB).Changes` (the paged
+  change feed), `MaxHLC`, `Clock()`, and the k-way merge over the four tables.
+- `sync_apply.go` — `(*DB).Apply`: the merge-apply that folds a client's pushed
+  rows into the store under last-writer-wins, plus the collision resolvers.
 - `items.go`, `projects.go`, `contexts.go`, `item_contexts.go` — one store type
   per entity (`ItemStore`, `ProjectStore`, `ContextStore`, `ItemContextStore`),
   each with `NewXStore(db)` and `Create` / `Get` / `List` / `Update` /
@@ -33,12 +39,36 @@ SQL.
   statements in `StatementBegin/End`.
 - Fixed pragmas on open: `journal_mode=WAL`, `foreign_keys=ON`,
   `busy_timeout=5000`, `synchronous=NORMAL`. DSN sets `_txlock=immediate` so a
-  write transaction takes its lock at `BEGIN`.
+  write transaction takes its lock at `BEGIN`. `Apply` additionally sets
+  `defer_foreign_keys=ON` inside its own transaction.
 - `SetMaxOpenConns(1)` — one writer; do not raise without a concurrency plan.
 - New tables use `STRICT`.
 - SQL is hand-written and lives beside its store type. No ORM, and no code
   generator: the query surface is small enough that generated code would cost
   more than it saves.
+- `Open` takes functional `Option`s. `WithClock(c)` injects a pre-built
+  `domain.Clock` — tests use it to pin the wall-clock source; production never
+  passes it. With no option, `Open` calls `bootstrapClock`.
+
+### The process clock
+- Every synced-row write stamps `updated_at` (and `completed_at`) from
+  `db.clock.Now().String()`. `domain.Now()` no longer exists.
+- `bootstrapClock`: (1) read-or-create `meta['node_id']` — 16 hex chars from
+  `crypto/rand`, written with `INSERT ... ON CONFLICT DO NOTHING` because a
+  migration cannot portably generate randomness; (2) `MaxHLC(ctx)` =
+  `MAX(updated_at)` across the four synced tables; (3)
+  `domain.NewClock(nodeID, WithSeed(maxHLC))`. Step 2 is the restart guard: a
+  server whose wall clock steps backwards (NTP, container restart, VM restore)
+  must not re-issue HLCs below rows it already wrote.
+- `MaxHLC` returns the **zero HLC** when there are no synced rows *or* a stored
+  `updated_at` fails to parse as an HLC. The second case only arises for an
+  **M1-era database**, which cannot be carried into M2: RFC3339 strings begin
+  with `2` and lexically outrank every HLC (`0…`/`1…`), so those rows would win
+  LWW permanently and be unreachable through sync. An M1 database must be
+  discarded, not migrated. M1 was dev-only, so there is no migration for this.
+- `Clock().Now()` is also used for the `server_hlc` field the API returns on
+  every sync request (including reads); a read advances only in-memory clock
+  state, which is not persisted and is reseeded from `MaxHLC` on restart.
 
 ### Sync columns
 Every **synced** row (`items`, `projects`, `contexts`, `item_contexts`) carries
@@ -46,14 +76,13 @@ Every **synced** row (`items`, `projects`, `contexts`, `item_contexts`) carries
 `server_seq` (INTEGER). The `account` and `tokens` tables are server-local and
 deliberately carry none of these.
 
-- `updated_at` holds `domain.Now()` today and an HLC string from M2.
-  **Never `ORDER BY` it, never string-compare it, and never use it as a sync
-  cursor** — `server_seq` is the cursor. Today's RFC3339Nano value is not
-  lexically sortable (a whole-second timestamp has no fractional part, so
-  `...:00Z` sorts after `...:00.5Z`). The M2 HLC must be fixed-width and
-  zero-padded so that changes; until it is, this rule is load-bearing.
-- `List` queries order by `created_at, id`. That is display order only and
-  carries the same string-ordering caveat; nothing downstream may depend on it.
+- `updated_at` holds an HLC string (fixed-width, lexically sortable — see
+  `../domain/DOX.md`). It **may** be string-compared for last-writer-wins and
+  for clock seeding. It is still **not a cursor and must never be `ORDER BY`-ed**
+  — `server_seq` is the cursor and the only total order over writes.
+- `List` queries order by `created_at, id`. Display order only; `created_at` is
+  an HLC too, so this is now genuinely sorted, but nothing downstream may depend
+  on it.
 
 ### The change counter
 - `server_seq` comes from a single global counter row in `counters`
@@ -68,6 +97,69 @@ deliberately carry none of these.
 - **Every row a write touches gets its own fresh `server_seq`**, including
   cascaded rows. A cascade that reuses one seq for several rows, or leaves a
   touched row's seq alone, silently hides those rows from the next pull.
+
+### Sync engine
+
+**`Changes(ctx, since, limit)`** — the pull feed. Four `WHERE server_seq > ?
+ORDER BY server_seq LIMIT ?` queries, one per table, **k-way merged in Go** by
+`server_seq`. There is deliberately **no `change_log` table**: the live tables
+already are the log (`server_seq` is globally unique and monotone, each id
+appears once at its current state, `idx_*_server_seq` exist), and a log would
+add a second write per mutation, a pruning policy, and a second copy of the
+truth that can drift.
+- Tombstones are **always** included — no `deleted_at IS NULL` filter. That is
+  the only way a delete propagates.
+- `Cursor` is the highest `server_seq` **actually emitted**, never the counter
+  value — returning the counter on a truncated page would skip rows.
+- `limit` defaults to 500, clamps to 1000. The four selects run in one read
+  transaction for a single snapshot.
+- `MaxSeq` on the result is the current counter value; the API layer uses
+  `since > MaxSeq` to tell a client its cursor is ahead of the server (restore
+  from backup) and it should reset to 0.
+
+**`Apply(ctx, []Change)`** — the push merge. One SQLite transaction for the
+whole batch; rejections are **not** errors and don't roll back (only I/O or a
+real constraint failure does).
+- Per-id last-writer-wins by HLC string compare: absent → insert; incoming
+  `updated_at` **>** stored → update every column; **==** → `duplicate`, zero
+  writes; **<** → `stale`, zero writes. `duplicate`/`stale` doing nothing is
+  what makes a re-pushed batch idempotent (counter included).
+- The stored-row lookup (`getForSync`) **includes tombstones**. Using the
+  tombstone-filtering `Get` would treat a re-sent row for a deleted id as a
+  fresh insert (PK violation) and silently drop the tombstone.
+- A tombstone is **not special** — `deleted_at` is just another column under
+  LWW. Newer edit resurrects; newer delete tombstones; both directions.
+- **`Apply` never cascades.** A pushed item-tombstone does not touch the item's
+  links — the client already tombstoned them locally and pushes them in the
+  same batch. A server cascade would broadcast rows nobody asked for.
+- Incoming `server_seq` is ignored; every applied row gets a fresh one.
+  `created_at` comes from the winning row (the client minted it offline).
+- `Apply` does not enforce status transitions (it cannot see the client's prior
+  state) — only that the status *value* is recognised. `validateChange`
+  rejects an over-length field, an unknown status, an unparseable HLC, or an
+  unknown `kind` as `invalid` on **that row only**; a CHECK constraint must
+  never be what catches these.
+- **Referential integrity**: rows are dependency-sorted
+  (`contexts → projects → items → item_contexts`) *and* `checkParents`
+  pre-validates each FK against the batch-plus-DB (a tombstoned parent
+  satisfies it). A dangling reference is rejected `missing_parent` for that row
+  only; the rest of the batch still applies. Deferred FKs alone would fail the
+  COMMIT and block the device forever.
+- **Deterministic uniqueness collisions** (two offline devices), lower `id`
+  wins (UUIDv7 → earliest-created survives, every node computes the same
+  answer):
+  - **Context name** — the higher-id context is stored tombstoned; then any
+    live `item_contexts` row pointing at a **tombstoned** context whose name is
+    held by a **live** context is redirected to that live context
+    (`repointContextLinks` at resolution time for links already present,
+    `liveNameWinnerFor` on apply for links arriving later or in the same
+    batch). The rule is broader than "collision loser": it also fixes the
+    ordinary delete-`@home`-then-recreate-`@home` case, keeping the item tagged.
+    Without it a name race silently un-tags items — this is the one place the
+    engine does more than pure row LWW, and it earns it.
+  - **`item_contexts` pair** — the higher-id link row is stored **tombstoned**,
+    the lower stays live. Both rows exist and appear in the feed, so every
+    device converges. The partial unique index must never fire.
 
 ### Soft delete and cascades
 - **Never `DELETE`.** Deletion sets `deleted_at` and bumps `server_seq`; the row
@@ -90,9 +182,10 @@ deliberately carry none of these.
   survive as separate changes. `Link` is idempotent while a live link exists.
 
 ### Derived columns
-- `completed_at` is maintained by the store, not by callers: set to
-  `domain.Now()` when an item or project enters `done`, cleared when it leaves.
-  Re-saving an already-`done` row does not move it.
+- `completed_at` is maintained by the store, not by callers: stamped from the
+  process clock (`db.clock.Now().String()`, an HLC) when an item or project
+  enters `done`, cleared when it leaves. Re-saving an already-`done` row does
+  not move it.
 - `contexts.name` is unique case-insensitively among **live** rows only
   (`CREATE UNIQUE INDEX ... ON contexts (lower(name)) WHERE deleted_at IS NULL`),
   enforced in code as `ErrDuplicateContext`, which wraps `domain.ErrValidation`
@@ -104,18 +197,33 @@ deliberately carry none of these.
 - `go test ./internal/store/` against a real temp-file SQLite database — covers
   migration application, pragma state, idempotent re-open, CRUD, filters, the
   global `server_seq` interleave across all four synced tables, and the
-  soft-delete cascades.
+  soft-delete cascades. The store opens with an injected fake-wall clock
+  (`WithClock`) so HLCs are deterministic.
 - Tombstone durability is asserted with raw SQL (row still present,
   `deleted_at` non-NULL, `server_seq` bumped) for items, projects, and
   contexts. Swapping any `SoftDelete` for a hard `DELETE` must fail the suite —
   that is the check keeping M2's pull cursor honest.
+- `sync_test.go` covers the feed (all four kinds, tombstones, cursor advance,
+  paging, k-way merge across kinds, the 500 default / 1000 clamp), and `Apply`
+  (fresh seq per row, newer-HLC-wins, stale/duplicate no-ops, idempotent
+  re-push with the counter unchanged, resurrect, insert-shaped row for a
+  tombstoned id, dependency ordering, `missing_parent` isolation, both
+  collision resolvers, single-transaction rollback, clock-drift rejection, and
+  `MaxHLC` seeding across a simulated restart including the empty-DB zero case).
 
 ## Feature Map
-- **Database lifecycle** — open, configure, and migrate the SQLite file. Start:
-  `store.go`. Files: `migrations/`.
+- **Database lifecycle** — open, configure, migrate the SQLite file, and build
+  the process HLC clock (node id + max-HLC seed). Start: `store.go`. Files:
+  `migrations/`.
 - **Change counter** — the global, transactional `server_seq` that orders every
-  write and drives the M2 sync cursor. Start: `seq.go`. Files:
+  write and drives the sync cursor. Start: `seq.go`. Files:
   `migrations/00002_domain.sql`.
+- **Sync change feed** — the paged, k-way-merged pull feed over all four synced
+  tables, tombstones included. Start: `sync.go`.
+- **Sync merge-apply** — folds a client's pushed rows in under HLC
+  last-writer-wins: tombstone-inclusive lookup, FK pre-validation, deterministic
+  collision resolution, one transaction. Start: `sync_apply.go`. Files:
+  `sync.go`.
 - **Item persistence** — item CRUD, status/project filters, and the soft-delete
   cascade onto context links. Start: `items.go`.
 - **Project persistence** — project CRUD plus the child-item listing and the

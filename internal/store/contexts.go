@@ -35,7 +35,7 @@ func (s *ContextStore) Create(ctx context.Context, in domain.Context) (domain.Co
 	if in.Id == "" {
 		in.Id = domain.NewID()
 	}
-	now := domain.Now()
+	now := s.db.clock.Now().String()
 	in.CreatedAt, in.UpdatedAt = now, now
 	in.DeletedAt = nil
 
@@ -99,7 +99,7 @@ func (s *ContextStore) Update(ctx context.Context, id string, patch ContextPatch
 			}
 			cur.Name = *patch.Name
 		}
-		now := domain.Now()
+		now := s.db.clock.Now().String()
 		seq, err := nextSeq(ctx, tx)
 		if err != nil {
 			return err
@@ -126,7 +126,7 @@ func (s *ContextStore) Update(ctx context.Context, id string, patch ContextPatch
 // active links.
 func (s *ContextStore) SoftDelete(ctx context.Context, id string) error {
 	return s.db.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		now := domain.Now()
+		now := s.db.clock.Now().String()
 		seq, err := nextSeq(ctx, tx)
 		if err != nil {
 			return err
@@ -161,7 +161,7 @@ func (s *ContextStore) SoftDelete(ctx context.Context, id string) error {
 		rows.Close()
 
 		for _, lid := range linkIDs {
-			lnow := domain.Now()
+			lnow := s.db.clock.Now().String()
 			lseq, err := nextSeq(ctx, tx)
 			if err != nil {
 				return err

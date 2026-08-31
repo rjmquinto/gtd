@@ -40,7 +40,7 @@ func (s *ItemContextStore) Link(ctx context.Context, itemID, contextID string) e
 			return err
 		}
 
-		now := domain.Now()
+		now := s.db.clock.Now().String()
 		seq, err := nextSeq(ctx, tx)
 		if err != nil {
 			return err
@@ -67,7 +67,7 @@ func (s *ItemContextStore) Unlink(ctx context.Context, itemID, contextID string)
 		if err != nil {
 			return err
 		}
-		now := domain.Now()
+		now := s.db.clock.Now().String()
 		seq, err := nextSeq(ctx, tx)
 		if err != nil {
 			return err

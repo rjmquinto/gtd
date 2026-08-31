@@ -254,15 +254,14 @@ func TestUpdateBumpsUpdatedAtAndSeq(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	before, err := time.Parse(time.RFC3339Nano, it.UpdatedAt)
-	if err != nil {
-		t.Fatalf("parse created updated_at: %v", err)
+	// updated_at is now an HLC string: fixed-width and lexically sortable.
+	if _, err := domain.ParseHLC(it.UpdatedAt); err != nil {
+		t.Fatalf("created updated_at is not an HLC: %v", err)
 	}
-	after, err := time.Parse(time.RFC3339Nano, updated.UpdatedAt)
-	if err != nil {
-		t.Fatalf("parse updated updated_at: %v", err)
+	if _, err := domain.ParseHLC(updated.UpdatedAt); err != nil {
+		t.Fatalf("updated updated_at is not an HLC: %v", err)
 	}
-	if !after.After(before) {
+	if updated.UpdatedAt <= it.UpdatedAt {
 		t.Errorf("updated_at not advanced: %q -> %q", it.UpdatedAt, updated.UpdatedAt)
 	}
 	if updated.CreatedAt != it.CreatedAt {
