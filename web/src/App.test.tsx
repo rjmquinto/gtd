@@ -3,10 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App } from './App'
+import appSource from './App.tsx?raw'
 import { db } from './db/schema'
 import { setMeta } from './db/meta'
 import { __resetShareTargetForTests } from './ui/ShareTarget'
 import type { BootState } from './boot'
+import type { Route } from './routes'
 
 const emptyBoot: BootState = { value: '', submitted: false, hadFocus: false }
 
@@ -169,5 +171,87 @@ describe('App.test.tsx / cold start and ordering', () => {
     const input = await screen.findByLabelText('Capture')
     await waitFor(() => expect(input).toHaveValue(''))
     await settleApp(true)
+  })
+})
+
+describe('App.test.tsx / M4 boot budget — first commit and lazy screens', () => {
+  interface M4Commit {
+    capture: boolean
+    tabBar: boolean
+    syncStatus: boolean
+    engage: boolean
+  }
+
+  function m4Profiler(node: ReactNode, sink: M4Commit[]): ReactNode {
+    const onRender = () => {
+      sink.push({
+        capture: !!document.querySelector('input[aria-label="Capture"]'),
+        tabBar: !!document.querySelector('nav[aria-label="Primary"]'),
+        syncStatus: !!document.querySelector('header'),
+        engage: !!screen.queryByRole('heading', { name: 'Engage', level: 1 }),
+      })
+    }
+    return (
+      <Profiler id="app" onRender={onRender}>
+        {node}
+      </Profiler>
+    )
+  }
+
+  const engageRoute: Route = {
+    kind: 'engage',
+    filters: { list: 'next', contextIds: [] },
+  }
+
+  it('firstCommitIsCaptureAloneAtRoot', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+    const commits: M4Commit[] = []
+    render(m4Profiler(<App route={{ kind: 'app' }} boot={emptyBoot} />, commits))
+
+    expect(commits[0].capture).toBe(true)
+    expect(commits[0].tabBar).toBe(false)
+    expect(commits[0].syncStatus).toBe(false)
+    expect(commits[0].engage).toBe(false)
+
+    await settleApp(false)
+  })
+
+  it('tabBarNotInFirstCommit', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+    const commits: M4Commit[] = []
+    render(m4Profiler(<App route={{ kind: 'app' }} boot={emptyBoot} />, commits))
+
+    expect(commits[0].tabBar).toBe(false)
+    await screen.findByRole('navigation', { name: 'Primary' })
+    expect(commits.some((c) => c.tabBar)).toBe(true)
+
+    await settleApp(false)
+  })
+
+  it('firstCommitIsEmptyForDeepLink', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+    await setMeta('token', 'test-token')
+    await setMeta('auth_state', 'active')
+    const commits: M4Commit[] = []
+    render(m4Profiler(<App route={engageRoute} boot={emptyBoot} />, commits))
+
+    expect(commits[0]).toEqual({
+      capture: false,
+      tabBar: false,
+      syncStatus: false,
+      engage: false,
+    })
+
+    // the screen arrives on the `full` tick
+    await screen.findByRole('heading', { name: 'Engage', level: 1 })
+    await screen.findByRole('button', { name: 'Sync now' })
+  })
+
+  it('screensAreLazyLoaded', () => {
+    // App.tsx must not statically import any screen module.
+    expect(appSource).not.toMatch(
+      /^\s*import\s[^\n]*from\s+['"]\.\/ui\/(clarify|engage|project|inbox|more)\//m,
+    )
+    expect(appSource).toMatch(/lazy\(\(\)\s*=>\s*import\(/)
   })
 })

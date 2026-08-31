@@ -2,11 +2,19 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type ItemRow } from '../db/schema'
 import { completeItem, deleteItem } from '../db/mutate'
 
-// ItemList shows live items only — the mirror keeps tombstones, the UI filters
-// them. Each row carries a pending/synced badge derived from the outbox.
+// ItemList is the Capture tab's "recently captured" confirmation strip — the 10
+// newest live inbox items, newest first. It is NOT the Inbox screen. The mirror
+// keeps tombstones; the UI filters them. Each row carries a pending/synced badge
+// derived from the outbox.
 export function ItemList() {
   const items = useLiveQuery<ItemRow[], ItemRow[]>(
-    () => db.items.where('live').equals(1).reverse().sortBy('created_at'),
+    async () => {
+      const rows = await db.items
+        .where('[live+status]')
+        .equals([1, 'inbox'])
+        .sortBy('created_at')
+      return rows.reverse().slice(0, 10)
+    },
     [],
     [],
   )
