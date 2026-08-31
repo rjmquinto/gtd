@@ -37,6 +37,18 @@ and the merge-apply). This is the only package that issues SQL.
   `sqlite3`, embedded FS. Never shell out to the goose CLI.
 - Every migration has matching `-- +goose Up` / `-- +goose Down` and wraps
   statements in `StatementBegin/End`.
+- **Never rebuild a synced table in a migration.** SQLite's rebuild recipe needs
+  `DROP TABLE`, and with the fixed `foreign_keys=ON` pragma dropping `items`
+  cascade-**deletes** every `item_contexts` row — hard deletes, no tombstones,
+  invisible to every other device forever. `00003_clarify.sql` is four
+  `ALTER TABLE ... ADD COLUMN`s with constant defaults for exactly this reason,
+  which also leaves `server_seq` and `updated_at` untouched on every existing
+  row (a migration must never look like a change event, or every device
+  re-pulls its whole mirror).
+- **`00003` Down order is load-bearing**: `DROP INDEX idx_items_project_next`
+  must come **before** the `DROP COLUMN`s, because the index references
+  `sort_key`. Reversed, SQLite fails with
+  `error in index idx_items_project_next after drop column`.
 - Fixed pragmas on open: `journal_mode=WAL`, `foreign_keys=ON`,
   `busy_timeout=5000`, `synchronous=NORMAL`. DSN sets `_txlock=immediate` so a
   write transaction takes its lock at `BEGIN`. `Apply` additionally sets
@@ -76,6 +88,24 @@ Every **synced** row (`items`, `projects`, `contexts`, `item_contexts`) carries
 `server_seq` (INTEGER). The `account` and `tokens` tables are server-local and
 deliberately carry none of these.
 
+`items` additionally carries `delegated_to TEXT NOT NULL DEFAULT ''`,
+`sort_key REAL NOT NULL DEFAULT 0.0` and `source_item_id TEXT`; `projects`
+carries `source_item_id TEXT` (migration `00003_clarify.sql`). There is **no
+`energy` and no `time_minutes` column** — those were considered for M4 and
+**cut, not deferred**; do not add them back speculatively.
+
+- **`source_item_id` has no `REFERENCES` clause and is deliberately excluded
+  from `checkParents`.** It is a soft provenance breadcrumb recording which
+  inbox item a clarify decomposition spawned the row from. A real FK would force
+  `checkParents` to validate a *self-referential* parent inside the same push
+  batch, and a `missing_parent` rejection would wedge an entire decomposition
+  over a cosmetic field. It may dangle; nothing cascades on it.
+- **The new columns carry no CHECK constraints.** `domain.ValidateItemDetail`
+  (via `validateChange` on the sync path, and via `../api` on the REST path) is
+  the enforcement — consistent with the rule below that a CHECK must never be
+  what catches a bad row. It also keeps migration Down to four plain
+  `DROP COLUMN`s instead of a version-dependent table rebuild.
+
 - `updated_at` holds an HLC string (fixed-width, lexically sortable — see
   `../domain/DOX.md`). It **may** be string-compared for last-writer-wins and
   for clock seeding. It is still **not a cursor and must never be `ORDER BY`-ed**
@@ -83,6 +113,12 @@ deliberately carry none of these.
 - `List` queries order by `created_at, id`. Display order only; `created_at` is
   an HLC too, so this is now genuinely sorted, but nothing downstream may depend
   on it.
+- **`ProjectStore.ListItems` is the exception**: it orders by
+  `sort_key, created_at, id` — byte-for-byte the same total order as
+  `domain.ActionLess` and `web/src/domain/actions.ts`. A project's action order
+  is real product state, and the first row under this order is that project's
+  derived next action. Changing this ORDER BY without changing all three
+  implementations makes two screens disagree about the next action.
 
 ### The change counter
 - `server_seq` comes from a single global counter row in `counters`
@@ -138,7 +174,15 @@ real constraint failure does).
   state) — only that the status *value* is recognised. `validateChange`
   rejects an over-length field, an unknown status, an unparseable HLC, or an
   unknown `kind` as `invalid` on **that row only**; a CHECK constraint must
-  never be what catches these.
+  never be what catches these. For `KindItem` it also calls
+  `domain.ValidateItemDetail(DelegatedTo, SortKey)`, so an over-long
+  `delegated_to` or a non-finite `sort_key` is a per-row `invalid` here rather
+  than a stored value that would make the derived next action nondeterministic.
+- **`applyItem` and `applyProject` hand-write their `UPDATE` column lists.**
+  Adding a synced column means editing those statements as well as the `*Cols`
+  constants — the `INSERT`s pick the column up from the constant automatically,
+  the `UPDATE`s do not, and a missed one silently drops that field on every
+  merge.
 - **Referential integrity**: rows are dependency-sorted
   (`contexts → projects → items → item_contexts`) *and* `checkParents`
   pre-validates each FK against the batch-plus-DB (a tombstoned parent
@@ -190,6 +234,10 @@ real constraint failure does).
   (`CREATE UNIQUE INDEX ... ON contexts (lower(name)) WHERE deleted_at IS NULL`),
   enforced in code as `ErrDuplicateContext`, which wraps `domain.ErrValidation`
   so `../api` maps it to 422. Soft-deleting a context frees its name for reuse.
+- `idx_items_project_next` — a partial index on `items (project_id, sort_key)`
+  `WHERE deleted_at IS NULL AND status = 'next_action'`: the covering index for
+  "this project's live next actions in leader order", which is the query behind
+  the derived next action and the stalled-project flag.
 - Status transitions are **not** enforced here. `../api` checks
   `domain.CanTransitionTo` before calling `Update`.
 
@@ -199,6 +247,18 @@ real constraint failure does).
   global `server_seq` interleave across all four synced tables, and the
   soft-delete cascades. The store opens with an injected fake-wall clock
   (`WithClock`) so HLCs are deterministic.
+- `clarify_test.go` covers migration 00003 in both directions and must keep
+  asserting: Up adds exactly the four columns and the index and **no** `energy`
+  or `time_minutes`; Down succeeds and leaves the `items` **and**
+  `item_contexts` row counts unchanged (the guard against a rebuild-and-cascade);
+  Up leaves every pre-existing row's `created_at`, `updated_at`, `deleted_at`
+  and `server_seq` byte-identical and `counters.server_seq` unmoved. It also
+  covers the new columns round-tripping through `Create`/`Get`/`Update`,
+  `ListItems` ordering agreeing with `domain.ActionLess`, `source_item_id`
+  accepting a dangling id and surviving its source's tombstone untouched, and
+  `Apply` updating all three new columns, rejecting an over-long
+  `delegated_to` / non-finite `sort_key` per row, and **not** treating
+  `source_item_id` as a parent.
 - Tombstone durability is asserted with raw SQL (row still present,
   `deleted_at` non-NULL, `server_seq` bumped) for items, projects, and
   contexts. Swapping any `SoftDelete` for a hard `DELETE` must fail the suite —
@@ -224,10 +284,12 @@ real constraint failure does).
   last-writer-wins: tombstone-inclusive lookup, FK pre-validation, deterministic
   collision resolution, one transaction. Start: `sync_apply.go`. Files:
   `sync.go`.
-- **Item persistence** — item CRUD, status/project filters, and the soft-delete
+- **Item persistence** — item CRUD, status/project filters, the M4 detail
+  columns (`delegated_to`, `sort_key`, `source_item_id`), and the soft-delete
   cascade onto context links. Start: `items.go`.
-- **Project persistence** — project CRUD plus the child-item listing and the
-  delete-nulls-children cascade. Start: `projects.go`.
+- **Project persistence** — project CRUD plus the child-item listing in
+  next-action order (`sort_key, created_at, id`) and the delete-nulls-children
+  cascade. Start: `projects.go`.
 - **Context persistence** — context CRUD with case-insensitive unique live
   names. Start: `contexts.go`.
 - **Item/context links** — idempotent link, tombstoning unlink, and the live

@@ -37,10 +37,13 @@ func (s *server) listItems(w http.ResponseWriter, r *http.Request) {
 }
 
 type itemCreateReq struct {
-	Title     *string `json:"title"`
-	Note      *string `json:"note"`
-	ProjectID *string `json:"project_id"`
-	Status    *string `json:"status"`
+	Title        *string  `json:"title"`
+	Note         *string  `json:"note"`
+	ProjectID    *string  `json:"project_id"`
+	Status       *string  `json:"status"`
+	DelegatedTo  *string  `json:"delegated_to"`
+	SortKey      *float64 `json:"sort_key"`
+	SourceItemID *string  `json:"source_item_id"`
 }
 
 func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
@@ -69,6 +72,18 @@ func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
+	delegatedTo := ""
+	if req.DelegatedTo != nil {
+		delegatedTo = strings.TrimSpace(*req.DelegatedTo)
+	}
+	var sortKey float64
+	if req.SortKey != nil {
+		sortKey = *req.SortKey
+	}
+	if err := domain.ValidateItemDetail(delegatedTo, sortKey); err != nil {
+		writeDomainError(w, err)
+		return
+	}
 	if req.ProjectID != nil {
 		if _, err := s.projects.Get(r.Context(), *req.ProjectID); err != nil {
 			if errors.Is(err, domain.ErrNotFound) {
@@ -81,10 +96,13 @@ func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	created, err := s.items.Create(r.Context(), domain.Item{
-		Title:     title,
-		Note:      note,
-		Status:    status,
-		ProjectID: req.ProjectID,
+		Title:        title,
+		Note:         note,
+		Status:       status,
+		ProjectID:    req.ProjectID,
+		DelegatedTo:  delegatedTo,
+		SortKey:      sortKey,
+		SourceItemID: req.SourceItemID,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -190,6 +208,50 @@ func (s *server) patchItem(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			patch.ProjectID = &v
+		}
+	}
+
+	if rm, ok := raw["delegated_to"]; ok {
+		var v string
+		if err := json.Unmarshal(rm, &v); err != nil {
+			writeError(w, http.StatusBadRequest, "delegated_to must be a string")
+			return
+		}
+		v = strings.TrimSpace(v)
+		patch.DelegatedTo = &v
+	}
+	if rm, ok := raw["sort_key"]; ok {
+		var v float64
+		if err := json.Unmarshal(rm, &v); err != nil {
+			writeError(w, http.StatusBadRequest, "sort_key must be a number")
+			return
+		}
+		patch.SortKey = &v
+	}
+	if rm, ok := raw["source_item_id"]; ok {
+		if string(rm) == "null" {
+			patch.ClearSourceItemID = true
+		} else {
+			var v string
+			if err := json.Unmarshal(rm, &v); err != nil {
+				writeError(w, http.StatusBadRequest, "source_item_id must be a string or null")
+				return
+			}
+			patch.SourceItemID = &v
+		}
+	}
+	if patch.DelegatedTo != nil || patch.SortKey != nil {
+		dt := cur.DelegatedTo
+		if patch.DelegatedTo != nil {
+			dt = *patch.DelegatedTo
+		}
+		sk := cur.SortKey
+		if patch.SortKey != nil {
+			sk = *patch.SortKey
+		}
+		if err := domain.ValidateItemDetail(dt, sk); err != nil {
+			writeDomainError(w, err)
+			return
 		}
 	}
 

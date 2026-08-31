@@ -90,6 +90,24 @@ func (c *fakeClient) create(kind string, row map[string]any) {
 	row["updated_at"] = ts
 	row["deleted_at"] = nil
 	row["server_seq"] = float64(0)
+	// The mirror stores the whole wire object, so a client always carries every
+	// column the server knows — the M4 detail fields included.
+	switch kind {
+	case "item":
+		if _, ok := row["delegated_to"]; !ok {
+			row["delegated_to"] = ""
+		}
+		if _, ok := row["sort_key"]; !ok {
+			row["sort_key"] = float64(0)
+		}
+		if _, ok := row["source_item_id"]; !ok {
+			row["source_item_id"] = nil
+		}
+	case "project":
+		if _, ok := row["source_item_id"]; !ok {
+			row["source_item_id"] = nil
+		}
+	}
 	k := kind + "|" + row["id"].(string)
 	c.mirror[k] = row
 	c.outbox[k] = ts

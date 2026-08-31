@@ -75,6 +75,16 @@ every row they touch comes from `../store`.
   there is a test (`TestGetSyncItemRowIsNotTheRESTDTO`) guarding exactly that.
   GET and POST use the identical row shape, so a row from a GET response POSTs
   back cleanly as `duplicate`.
+- Both DTO sets carry the M4 fields: item rows add `delegated_to` (string),
+  `sort_key` (number) and `source_item_id`; project rows add `source_item_id`.
+  **`source_item_id` is always an explicit key, `null` when unset** — never
+  omitted — so the client never has to distinguish absent from null. There is
+  no `energy` or `time_minutes` field on either set and none is wanted.
+- **M4 added no route, no status code and no error shape.** The clarify, engage
+  and project screens are entirely client-side Dexie reads over the mirror; the
+  offline client reaches this data through `/api/sync` only. `GET /api/items`
+  gained no query parameter — an unknown one (`?energy=`) is ignored, as ever,
+  not an error.
 
 ### Auth
 - Everything under `/api` except `POST /api/auth/login` is wrapped in
@@ -128,6 +138,22 @@ every row they touch comes from `../store`.
   interleaved with the batch; re-downloading your own writes once is cheap.
 - Unknown `kind` → 200 with that entry `invalid` (forward-compat for M5), not a
   400 for the whole request.
+- **A row whose JSON cannot be decoded is a 400 for the WHOLE batch**, not a
+  per-row `invalid` — including a non-finite `sort_key`. JSON has no `NaN` or
+  `Infinity` literal, and Go's decoder rejects an out-of-range float literal
+  (`1e400`) outright, so `json.Unmarshal` fails before any per-row path runs.
+  This matters because 400 is **not** one of the statuses the client's sync loop
+  handles: it falls into the catch-all retry branch, so the outbox is never
+  cleared and **the entire outbox wedges behind that one row**, not just the bad
+  row. That is tolerable only because the web client is the sole producer and
+  guards finiteness before pushing — `finiteKey()` and `renumberProject()` in
+  `../../web/src/db/mutate.ts`. **That guard is load-bearing; do not simplify it
+  away.** (A JS client cannot normally reach this: `JSON.stringify` emits `null`
+  for `NaN`/`Infinity`, which decodes to `0.0`. Reaching the 400 takes a
+  hand-crafted body.) Per-row rejection of a non-finite `sort_key` that *does*
+  decode is covered in `../store` by `validateChange`.
+- Unknown keys on a row are ignored by the decoder — a stale client sending
+  `energy`/`time_minutes` is applied normally, and nothing is stored.
 - Handlers stay thin: parse the envelope, hand `[]store.Change` to
   `store.Changes` / `store.Apply`, map the result back. All conflict logic is in
   `../store`.
@@ -181,6 +207,21 @@ table, and without it Lighthouse flags the manifest.
 - Auth coverage must keep asserting: missing/garbage token 401, revoked token
   401, revoke-all invalidates every device, and per-user and per-IP lockout each
   returning 429 to a request carrying the **correct** password.
+- `clarify_test.go` guards the M4 wire surface: the sync item row carries the
+  three new fields and **no** `energy`/`time_minutes`; `source_item_id` is a
+  present `null` on both the sync row and the REST DTO; a GET row POSTs back as
+  `duplicate`; an over-long `delegated_to` is 422 on both create and patch;
+  `PATCH {"source_item_id": null}` clears while omitting the key does not;
+  `GET /api/items` ignores unknown query parameters; and a row carrying stray
+  `energy`/`time_minutes` keys applies cleanly with nothing stored.
+- `clarify_convergence_test.go` runs the M4 multi-client cases on the same
+  `fakeClient` rig as `sync_convergence_test.go`. The three that must never be
+  weakened: two devices promoting **different** next actions offline converge
+  with all parties computing the same leader **and no repair write** (asserted
+  by snapshotting every `server_seq` across a quiescent round); a concurrent
+  context delete and re-tag losing **no** link tombstone; and two devices
+  decomposing the same inbox item keeping **all** spawned entities (client-minted
+  UUIDv7s cannot collide — there is deliberately no server-side dedupe).
 - Static coverage must keep asserting: `no-cache` on `/`, `/sw.js` and
   `/manifest.webmanifest` (with `application/manifest+json`); `immutable` on
   `/assets/*` and **not** on `/icons/*`; `/capture` and `/share` byte-identical
@@ -206,10 +247,11 @@ table, and without it Lighthouse flags the manifest.
   feed and batched last-writer-wins push, with the tombstone-carrying sync DTOs.
   Start: `sync.go`. Files: `../store/sync.go`, `../store/sync_apply.go`. Detail
   in ../store.
-- **Item REST API** — capture, list/filter, status transitions, soft delete, and
+- **Item REST API** — capture, list/filter, status transitions, the M4 detail
+  fields (`delegated_to`, `sort_key`, `source_item_id`), soft delete, and
   context linking. Start: `items.go`. Files: `render.go`.
-- **Project REST API** — project CRUD plus the child-items listing. Start:
-  `projects.go`. Files: `render.go`.
+- **Project REST API** — project CRUD plus the child-items listing and
+  `source_item_id` provenance. Start: `projects.go`. Files: `render.go`.
 - **Context REST API** — context CRUD. Start: `contexts.go`. Files: `render.go`.
 - **Static PWA serving** — serves the embedded `web/dist` tree at `/`: two cache
   rules, per-build ETags with 304 revalidation, the SPA fallback for

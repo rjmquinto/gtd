@@ -88,6 +88,9 @@ func (ap *applier) one(ctx context.Context, c Change) error {
 		return err
 	}
 
+	// checkParents deliberately does NOT validate source_item_id: it is a soft
+	// provenance breadcrumb, not a foreign key, and a missing breadcrumb must
+	// never reject an otherwise-valid decomposition row with missing_parent.
 	if detail, err := ap.checkParents(ctx, c); err != nil {
 		return err
 	} else if detail != "" {
@@ -153,13 +156,15 @@ func (ap *applier) applyItem(ctx context.Context, in domain.Item, update bool) e
 	in.ServerSeq = seq
 	if update {
 		_, err = ap.tx.ExecContext(ctx,
-			`UPDATE items SET title=?, note=?, status=?, project_id=?, completed_at=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
-			in.Title, in.Note, string(in.Status), in.ProjectID, in.CompletedAt,
+			`UPDATE items SET title=?, note=?, status=?, project_id=?, delegated_to=?, sort_key=?, source_item_id=?, completed_at=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
+			in.Title, in.Note, string(in.Status), in.ProjectID,
+			in.DelegatedTo, in.SortKey, in.SourceItemID, in.CompletedAt,
 			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq, in.Id)
 	} else {
 		_, err = ap.tx.ExecContext(ctx,
-			`INSERT INTO items (`+itemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-			in.Id, in.Title, in.Note, string(in.Status), in.ProjectID, in.CompletedAt,
+			`INSERT INTO items (`+itemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			in.Id, in.Title, in.Note, string(in.Status), in.ProjectID,
+			in.DelegatedTo, in.SortKey, in.SourceItemID, in.CompletedAt,
 			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
 	}
 	if err != nil {
@@ -180,13 +185,13 @@ func (ap *applier) applyProject(ctx context.Context, in domain.Project, update b
 	in.ServerSeq = seq
 	if update {
 		_, err = ap.tx.ExecContext(ctx,
-			`UPDATE projects SET title=?, outcome=?, status=?, completed_at=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
-			in.Title, in.Outcome, string(in.Status), in.CompletedAt,
+			`UPDATE projects SET title=?, outcome=?, status=?, source_item_id=?, completed_at=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
+			in.Title, in.Outcome, string(in.Status), in.SourceItemID, in.CompletedAt,
 			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq, in.Id)
 	} else {
 		_, err = ap.tx.ExecContext(ctx,
-			`INSERT INTO projects (`+projectCols+`) VALUES (?,?,?,?,?,?,?,?,?)`,
-			in.Id, in.Title, in.Outcome, string(in.Status), in.CompletedAt,
+			`INSERT INTO projects (`+projectCols+`) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+			in.Id, in.Title, in.Outcome, string(in.Status), in.SourceItemID, in.CompletedAt,
 			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
 	}
 	if err != nil {
@@ -567,6 +572,9 @@ func validateChange(c Change) string {
 			return "missing item row"
 		}
 		if err := domain.ValidateItem(c.Item.Title, c.Item.Note); err != nil {
+			return err.Error()
+		}
+		if err := domain.ValidateItemDetail(c.Item.DelegatedTo, c.Item.SortKey); err != nil {
 			return err.Error()
 		}
 		if !c.Item.Status.Valid() {

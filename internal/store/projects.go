@@ -23,13 +23,16 @@ type ProjectFilter struct {
 }
 
 // ProjectPatch is a partial update; a nil pointer leaves the column untouched.
+// ClearSourceItemID sets source_item_id to NULL (it wins over SourceItemID).
 type ProjectPatch struct {
-	Title   *string
-	Outcome *string
-	Status  *domain.ProjectStatus
+	Title             *string
+	Outcome           *string
+	Status            *domain.ProjectStatus
+	SourceItemID      *string
+	ClearSourceItemID bool
 }
 
-const projectCols = `id, title, outcome, status, completed_at, created_at, updated_at, deleted_at, server_seq`
+const projectCols = `id, title, outcome, status, source_item_id, completed_at, created_at, updated_at, deleted_at, server_seq`
 
 // Create inserts a new project.
 func (s *ProjectStore) Create(ctx context.Context, in domain.Project) (domain.Project, error) {
@@ -55,8 +58,8 @@ func (s *ProjectStore) Create(ctx context.Context, in domain.Project) (domain.Pr
 		}
 		in.ServerSeq = seq
 		_, err = tx.ExecContext(ctx,
-			`INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			in.Id, in.Title, in.Outcome, string(in.Status), in.CompletedAt,
+			`INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			in.Id, in.Title, in.Outcome, string(in.Status), in.SourceItemID, in.CompletedAt,
 			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
 		return err
 	})
@@ -100,7 +103,7 @@ func (s *ProjectStore) List(ctx context.Context, filter ProjectFilter) ([]domain
 // ListItems returns the non-tombstoned items belonging to projectID.
 func (s *ProjectStore) ListItems(ctx context.Context, projectID string) ([]domain.Item, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+itemCols+` FROM items WHERE project_id = ? AND deleted_at IS NULL ORDER BY created_at, id`,
+		`SELECT `+itemCols+` FROM items WHERE project_id = ? AND deleted_at IS NULL ORDER BY sort_key, created_at, id`,
 		projectID)
 	if err != nil {
 		return nil, err
@@ -126,6 +129,13 @@ func (s *ProjectStore) Update(ctx context.Context, id string, patch ProjectPatch
 		if patch.Status != nil {
 			cur.Status = *patch.Status
 		}
+		switch {
+		case patch.ClearSourceItemID:
+			cur.SourceItemID = nil
+		case patch.SourceItemID != nil:
+			v := *patch.SourceItemID
+			cur.SourceItemID = &v
+		}
 		now := s.db.clock.Now().String()
 		switch {
 		case cur.Status == domain.ProjectDone && cur.CompletedAt == nil:
@@ -140,8 +150,8 @@ func (s *ProjectStore) Update(ctx context.Context, id string, patch ProjectPatch
 		cur.ServerSeq = seq
 		cur.UpdatedAt = now
 		_, err = tx.ExecContext(ctx,
-			`UPDATE projects SET title = ?, outcome = ?, status = ?, completed_at = ?, updated_at = ?, server_seq = ? WHERE id = ?`,
-			cur.Title, cur.Outcome, string(cur.Status), cur.CompletedAt, cur.UpdatedAt, cur.ServerSeq, id)
+			`UPDATE projects SET title = ?, outcome = ?, status = ?, source_item_id = ?, completed_at = ?, updated_at = ?, server_seq = ? WHERE id = ?`,
+			cur.Title, cur.Outcome, string(cur.Status), cur.SourceItemID, cur.CompletedAt, cur.UpdatedAt, cur.ServerSeq, id)
 		if err != nil {
 			return err
 		}
@@ -210,12 +220,13 @@ func (s *ProjectStore) SoftDelete(ctx context.Context, id string) error {
 
 func scanProject(r rowScanner) (domain.Project, error) {
 	var (
-		p           domain.Project
-		status      string
-		completedAt sql.NullString
-		deletedAt   sql.NullString
+		p            domain.Project
+		status       string
+		sourceItemID sql.NullString
+		completedAt  sql.NullString
+		deletedAt    sql.NullString
 	)
-	err := r.Scan(&p.Id, &p.Title, &p.Outcome, &status, &completedAt,
+	err := r.Scan(&p.Id, &p.Title, &p.Outcome, &status, &sourceItemID, &completedAt,
 		&p.CreatedAt, &p.UpdatedAt, &deletedAt, &p.ServerSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Project{}, fmt.Errorf("%w: project", domain.ErrNotFound)
@@ -224,6 +235,9 @@ func scanProject(r rowScanner) (domain.Project, error) {
 		return domain.Project{}, err
 	}
 	p.Status = domain.ProjectStatus(status)
+	if sourceItemID.Valid {
+		p.SourceItemID = &sourceItemID.String
+	}
 	if completedAt.Valid {
 		p.CompletedAt = &completedAt.String
 	}

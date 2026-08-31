@@ -32,9 +32,10 @@ func (s *server) listProjects(w http.ResponseWriter, r *http.Request) {
 }
 
 type projectCreateReq struct {
-	Title   *string `json:"title"`
-	Outcome *string `json:"outcome"`
-	Status  *string `json:"status"`
+	Title        *string `json:"title"`
+	Outcome      *string `json:"outcome"`
+	Status       *string `json:"status"`
+	SourceItemID *string `json:"source_item_id"`
 }
 
 func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
@@ -64,9 +65,10 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	created, err := s.projects.Create(r.Context(), domain.Project{
-		Title:   title,
-		Outcome: outcome,
-		Status:  status,
+		Title:        title,
+		Outcome:      outcome,
+		Status:       status,
+		SourceItemID: req.SourceItemID,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -136,6 +138,18 @@ func (s *server) patchProject(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		patch.Status = &st
+	}
+	if rm, ok := raw["source_item_id"]; ok {
+		if string(rm) == "null" {
+			patch.ClearSourceItemID = true
+		} else {
+			var v string
+			if err := json.Unmarshal(rm, &v); err != nil {
+				writeError(w, http.StatusBadRequest, "source_item_id must be a string or null")
+				return
+			}
+			patch.SourceItemID = &v
+		}
 	}
 
 	updated, err := s.projects.Update(r.Context(), cur.Id, patch)

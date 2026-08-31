@@ -25,16 +25,21 @@ type ItemFilter struct {
 }
 
 // ItemPatch is a partial update. A nil pointer leaves the column untouched;
-// ClearProjectID sets project_id to NULL (it wins over ProjectID if both set).
+// ClearProjectID sets project_id to NULL (it wins over ProjectID if both set),
+// and ClearSourceItemID does the same for source_item_id.
 type ItemPatch struct {
-	Title          *string
-	Note           *string
-	Status         *domain.Status
-	ProjectID      *string
-	ClearProjectID bool
+	Title             *string
+	Note              *string
+	Status            *domain.Status
+	ProjectID         *string
+	ClearProjectID    bool
+	DelegatedTo       *string
+	SortKey           *float64
+	SourceItemID      *string
+	ClearSourceItemID bool
 }
 
-const itemCols = `id, title, note, status, project_id, completed_at, created_at, updated_at, deleted_at, server_seq`
+const itemCols = `id, title, note, status, project_id, delegated_to, sort_key, source_item_id, completed_at, created_at, updated_at, deleted_at, server_seq`
 
 // Create inserts a new item. If in.Id is empty a fresh UUIDv7 is generated.
 // created_at/updated_at are stamped and a new server_seq is assigned.
@@ -61,8 +66,9 @@ func (s *ItemStore) Create(ctx context.Context, in domain.Item) (domain.Item, er
 		}
 		in.ServerSeq = seq
 		_, err = tx.ExecContext(ctx,
-			`INSERT INTO items (`+itemCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			in.Id, in.Title, in.Note, string(in.Status), in.ProjectID, in.CompletedAt,
+			`INSERT INTO items (`+itemCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			in.Id, in.Title, in.Note, string(in.Status), in.ProjectID,
+			in.DelegatedTo, in.SortKey, in.SourceItemID, in.CompletedAt,
 			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
 		return err
 	})
@@ -128,6 +134,19 @@ func (s *ItemStore) Update(ctx context.Context, id string, patch ItemPatch) (dom
 		if patch.Status != nil {
 			cur.Status = *patch.Status
 		}
+		if patch.DelegatedTo != nil {
+			cur.DelegatedTo = *patch.DelegatedTo
+		}
+		if patch.SortKey != nil {
+			cur.SortKey = *patch.SortKey
+		}
+		switch {
+		case patch.ClearSourceItemID:
+			cur.SourceItemID = nil
+		case patch.SourceItemID != nil:
+			v := *patch.SourceItemID
+			cur.SourceItemID = &v
+		}
 		now := s.db.clock.Now().String()
 		switch {
 		case cur.Status == domain.StatusDone && cur.CompletedAt == nil:
@@ -142,8 +161,9 @@ func (s *ItemStore) Update(ctx context.Context, id string, patch ItemPatch) (dom
 		cur.ServerSeq = seq
 		cur.UpdatedAt = now
 		_, err = tx.ExecContext(ctx,
-			`UPDATE items SET title = ?, note = ?, status = ?, project_id = ?, completed_at = ?, updated_at = ?, server_seq = ? WHERE id = ?`,
-			cur.Title, cur.Note, string(cur.Status), cur.ProjectID, cur.CompletedAt,
+			`UPDATE items SET title = ?, note = ?, status = ?, project_id = ?, delegated_to = ?, sort_key = ?, source_item_id = ?, completed_at = ?, updated_at = ?, server_seq = ? WHERE id = ?`,
+			cur.Title, cur.Note, string(cur.Status), cur.ProjectID,
+			cur.DelegatedTo, cur.SortKey, cur.SourceItemID, cur.CompletedAt,
 			cur.UpdatedAt, cur.ServerSeq, id)
 		if err != nil {
 			return err
@@ -222,13 +242,15 @@ type rowScanner interface {
 
 func scanItem(r rowScanner) (domain.Item, error) {
 	var (
-		it          domain.Item
-		status      string
-		projectID   sql.NullString
-		completedAt sql.NullString
-		deletedAt   sql.NullString
+		it           domain.Item
+		status       string
+		projectID    sql.NullString
+		sourceItemID sql.NullString
+		completedAt  sql.NullString
+		deletedAt    sql.NullString
 	)
-	err := r.Scan(&it.Id, &it.Title, &it.Note, &status, &projectID, &completedAt,
+	err := r.Scan(&it.Id, &it.Title, &it.Note, &status, &projectID,
+		&it.DelegatedTo, &it.SortKey, &sourceItemID, &completedAt,
 		&it.CreatedAt, &it.UpdatedAt, &deletedAt, &it.ServerSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Item{}, fmt.Errorf("%w: item", domain.ErrNotFound)
@@ -239,6 +261,9 @@ func scanItem(r rowScanner) (domain.Item, error) {
 	it.Status = domain.Status(status)
 	if projectID.Valid {
 		it.ProjectID = &projectID.String
+	}
+	if sourceItemID.Valid {
+		it.SourceItemID = &sourceItemID.String
 	}
 	if completedAt.Valid {
 		it.CompletedAt = &completedAt.String

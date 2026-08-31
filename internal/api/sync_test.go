@@ -151,16 +151,49 @@ func TestGetSyncItemRowIsNotTheRESTDTO(t *testing.T) {
 	createItem(t, a, map[string]any{"title": "x"})
 
 	m := getSync(t, a, "?since=0")
+	foundSync := false
 	for _, row := range changeRows(m) {
 		if row["__kind"] != "item" {
 			continue
 		}
+		foundSync = true
 		if _, ok := row["contexts"]; ok {
 			t.Error("sync item row must not have a contexts key")
 		}
 		if _, ok := row["deleted_at"]; !ok {
 			t.Error("sync item row must have deleted_at")
 		}
+		// Both the sync row and the REST DTO carry the M4 detail fields.
+		for _, f := range []string{"delegated_to", "sort_key", "source_item_id"} {
+			if _, ok := row[f]; !ok {
+				t.Errorf("sync item row missing %q", f)
+			}
+		}
+	}
+	if !foundSync {
+		t.Fatal("sync item row not found — assertion did not run")
+	}
+
+	rec := a.auth(t, http.MethodGet, "/api/items", nil)
+	var items []map[string]any
+	mustDecode(t, rec, &items)
+	foundREST := false
+	for _, it := range items {
+		foundREST = true
+		if _, ok := it["deleted_at"]; ok {
+			t.Error("REST item DTO must not have deleted_at")
+		}
+		if _, ok := it["contexts"]; !ok {
+			t.Error("REST item DTO must have contexts")
+		}
+		for _, f := range []string{"delegated_to", "sort_key", "source_item_id"} {
+			if _, ok := it[f]; !ok {
+				t.Errorf("REST item DTO missing %q", f)
+			}
+		}
+	}
+	if !foundREST {
+		t.Fatal("REST item DTO not found — assertion did not run")
 	}
 }
 
