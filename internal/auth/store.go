@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,13 +33,24 @@ type Token struct {
 	RevokedAt  *string
 }
 
+// touchThrottle is how long TouchToken skips the write after recording a token
+// as recently seen. last_used_at is a coarse "when did I last see this device"
+// display value, so 5-minute granularity is ample and it keeps a 60s two-device
+// sync loop from constantly write-amplifying against the single writer.
+const touchThrottle = 5 * time.Minute
+
 // Store persists the server-local auth tables (account, tokens).
 type Store struct {
 	db *sql.DB
+
+	touchMu   sync.Mutex
+	lastTouch map[string]time.Time
 }
 
 // NewStore returns a Store over the given database handle.
-func NewStore(db *sql.DB) *Store { return &Store{db: db} }
+func NewStore(db *sql.DB) *Store {
+	return &Store{db: db, lastTouch: make(map[string]time.Time)}
+}
 
 func nowRFC3339() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
@@ -107,8 +119,18 @@ func (s *Store) LookupToken(ctx context.Context, hash string) (Token, error) {
 	return t, nil
 }
 
-// TouchToken updates last_used_at to now. Callers throttle how often they call.
+// TouchToken updates last_used_at to now, at most once per touchThrottle per
+// token. The throttle is an in-process map: a restart simply allows one extra
+// write per active token, which is harmless.
 func (s *Store) TouchToken(ctx context.Context, id string) error {
+	s.touchMu.Lock()
+	if last, ok := s.lastTouch[id]; ok && time.Since(last) < touchThrottle {
+		s.touchMu.Unlock()
+		return nil
+	}
+	s.lastTouch[id] = time.Now()
+	s.touchMu.Unlock()
+
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE tokens SET last_used_at = ? WHERE id = ?`, nowRFC3339(), id)
 	return err

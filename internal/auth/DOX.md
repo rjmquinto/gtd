@@ -15,9 +15,9 @@ rate limiting, and first-run account bootstrap.
 - `limiter.go` — `Limiter` with `Allowed(key) (bool, time.Duration)`,
   `RecordFailure(key)`, `RecordSuccess(key)`, `Cleanup()`.
 - `store.go` — `Store` over the `account` and `tokens` tables: `AccountExists`,
-  `CreateAccount`, `GetAccount`, `CreateToken`, `LookupToken`, `TouchToken`,
-  `RevokeToken`, `RevokeAllTokens`, `ListTokens`; `ErrNoAccount`,
-  `ErrTokenNotFound`.
+  `CreateAccount`, `GetAccount`, `CreateToken`, `LookupToken`, `TouchToken`
+  (5-minute per-token write throttle), `RevokeToken`, `RevokeAllTokens`,
+  `ListTokens`; `ErrNoAccount`, `ErrTokenNotFound`.
 - `bootstrap.go` — `EnsureAccount(ctx, *sql.DB, username, password) error` and
   `ErrNeedInitialCredentials`.
 - Not owned: the `account` / `tokens` **schema**, which lives with every other
@@ -44,6 +44,13 @@ rate limiting, and first-run account bootstrap.
   the only way a token dies. Do not add a TTL.
 - `LookupToken` treats a revoked token as absent (`ErrTokenNotFound`), so
   callers cannot accidentally accept one.
+- `TouchToken` self-throttles: it writes `last_used_at` at most once per 5 min
+  per token, tracked in an in-process `map[string]time.Time` behind a mutex
+  (initialised in `NewStore`). `requireAuth` calls it on every request and the
+  sync loop hits an authenticated endpoint on a timer; without the throttle that
+  is a write transaction per poll against the single-writer connection.
+  `last_used_at` is advisory ("roughly when did this device last sync"), so
+  coarse resolution is fine; the throttle map is not persisted.
 - The `Limiter` is in-memory and keyed by an opaque string; the caller supplies
   `"user:<name>"` and `"ip:<addr>"`. Lock after 5 consecutive failures, then
   exponential backoff from 1s, capped at 5 minutes. `RecordSuccess` clears a
