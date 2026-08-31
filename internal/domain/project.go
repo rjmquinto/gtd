@@ -24,13 +24,14 @@ func (s ProjectStatus) Valid() bool {
 // Project is a desired outcome that needs more than one action. Items belong to
 // a project via Item.ProjectID.
 type Project struct {
-	Id          string
-	Title       string
-	Outcome     string
-	Status      ProjectStatus
-	CompletedAt *string
-	CreatedAt   string
-	UpdatedAt   string
-	DeletedAt   *string
-	ServerSeq   int64
+	Id           string
+	Title        string
+	Outcome      string
+	Status       ProjectStatus
+	SourceItemID *string
+	CompletedAt  *string
+	CreatedAt    string
+	UpdatedAt    string
+	DeletedAt    *string
+	ServerSeq    int64
 }

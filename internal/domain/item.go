@@ -29,14 +29,17 @@ func (s Status) Valid() bool {
 // CreatedAt and UpdatedAt are HLC-shaped strings (RFC3339Nano in M1; a real
 // hybrid logical clock in M2). ServerSeq is the server-assigned change cursor.
 type Item struct {
-	Id          string
-	Title       string
-	Note        string
-	Status      Status
-	ProjectID   *string
-	CompletedAt *string
-	CreatedAt   string
-	UpdatedAt   string
-	DeletedAt   *string
-	ServerSeq   int64
+	Id           string
+	Title        string
+	Note         string
+	Status       Status
+	ProjectID    *string
+	DelegatedTo  string
+	SortKey      float64
+	SourceItemID *string
+	CompletedAt  *string
+	CreatedAt    string
+	UpdatedAt    string
+	DeletedAt    *string
+	ServerSeq    int64
 }

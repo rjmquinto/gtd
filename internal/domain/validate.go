@@ -2,14 +2,16 @@ package domain
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"unicode/utf8"
 )
 
 const (
-	maxTitleLen   = 500
-	maxTextLen    = 100_000
-	maxContextLen = 100
+	maxTitleLen     = 500
+	maxTextLen      = 100_000
+	maxContextLen   = 100
+	maxDelegatedLen = 200
 )
 
 // ValidateItem checks a new or patched item's title and note. Title must be
@@ -28,6 +30,21 @@ func ValidateProject(title, outcome string) error {
 		return err
 	}
 	return checkOptionalText("outcome", outcome)
+}
+
+// ValidateItemDetail checks the M4 detail fields written by the clarify/engage
+// paths. delegatedTo is trimmed and must be at most 200 runes (empty allowed);
+// sortKey must be finite — a NaN or ±Inf makes domain.ActionLess non-total and
+// the derived single next action nondeterministic across devices. Every failure
+// wraps ErrValidation.
+func ValidateItemDetail(delegatedTo string, sortKey float64) error {
+	if utf8.RuneCountInString(strings.TrimSpace(delegatedTo)) > maxDelegatedLen {
+		return fmt.Errorf("%w: delegated_to must be at most %d characters", ErrValidation, maxDelegatedLen)
+	}
+	if math.IsNaN(sortKey) || math.IsInf(sortKey, 0) {
+		return fmt.Errorf("%w: sort_key must be finite", ErrValidation)
+	}
+	return nil
 }
 
 // ValidateContext checks a new or patched context name.
