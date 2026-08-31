@@ -1,20 +1,44 @@
-import React from 'react'
-import ReactDOM from 'react-dom/client'
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
 import './index.css'
 import { App } from './App'
-import { initClock } from './db/meta'
+import { readBootState } from './boot'
+import { readRoute } from './routes'
+import { ensureClock } from './db/meta'
 import { requestPersistence } from './storage/persist'
+import { registerServiceWorker } from './pwa/register'
 import { startSync } from './sync/loop'
 
-async function bootstrap() {
-  await initClock()
-  ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
-    <React.StrictMode>
-      <App />
-    </React.StrictMode>,
-  )
+// The load order IS the milestone. Nothing on the path to first paint may open
+// IndexedDB, init the clock, request persistence, register the SW, or check
+// auth. We read the DOM and the URL synchronously, render, and only then — after
+// the first paint — start everything else.
+
+const boot = readBootState()
+const route = readRoute()
+
+createRoot(document.getElementById('root') as HTMLElement).render(
+  <StrictMode>
+    <App route={route} boot={boot} />
+  </StrictMode>,
+)
+
+afterFirstPaint(() => {
+  void startup()
+})
+
+async function startup(): Promise<void> {
+  await ensureClock()
   await requestPersistence()
+  void registerServiceWorker()
   startSync()
 }
 
-void bootstrap()
+function afterFirstPaint(fn: () => void): void {
+  const idle = () => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(fn)
+    else setTimeout(fn, 0)
+  }
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(idle)
+  else setTimeout(idle, 0)
+}

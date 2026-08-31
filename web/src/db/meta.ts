@@ -10,6 +10,8 @@
 //   sync_state         'ok' | 'clock_blocked'
 //   persist_requested  true once navigator.storage.persist() has been asked
 //   persist_granted    true | false | null (null = API absent / errored)
+//   last_share         { key, id, at } — the last shared payload ingested, for
+//                      the 60 s share-dedupe window (see mutate.captureShared)
 
 import { Clock, HLC, newNodeId, parseHLC } from '../sync/hlc'
 import { db } from './schema'
@@ -24,6 +26,7 @@ export type MetaKey =
   | 'sync_state'
   | 'persist_requested'
   | 'persist_granted'
+  | 'last_share'
 
 export async function getMeta<T = unknown>(key: MetaKey): Promise<T | undefined> {
   const row = await db.meta.get(key)
@@ -69,7 +72,25 @@ export function getClock(): Clock {
   return clock
 }
 
+// ensureClock memoises initClock(). The write path (mutate.ts) awaits it BEFORE
+// opening its Dexie transaction — the clock is deliberately not on the boot path
+// (main.tsx must not block first paint on an IndexedDB open), so the first local
+// write is where it gets initialised.
+let clockReady: Promise<Clock> | null = null
+
+export function ensureClock(wall?: () => number): Promise<Clock> {
+  if (clock) return Promise.resolve(clock)
+  if (!clockReady) clockReady = initClock(wall)
+  return clockReady
+}
+
 // setClock is test-only.
 export function setClock(c: Clock): void {
   clock = c
+}
+
+// __resetClockForTests clears both the singleton and the ensureClock memo.
+export function __resetClockForTests(): void {
+  clock = null
+  clockReady = null
 }

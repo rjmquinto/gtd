@@ -4,10 +4,63 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#111111" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <title>gtd</title>
+    <style>
+      /* Critical CSS for the pre-React boot shell only. Tailwind loads as a
+         <link> and must not gate first paint of the capture input. */
+      * { box-sizing: border-box; }
+      html, body { margin: 0; padding: 0; }
+      body {
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        background: #ffffff;
+        color: #111111;
+      }
+      #boot { display: flex; gap: 8px; max-width: 42rem; margin: 0 auto; padding: 16px; }
+      #gtd-boot-input {
+        flex: 1;
+        min-width: 0;
+        padding: 8px 12px;
+        font-size: 16px;
+        line-height: 1.5;
+        border: 1px solid #d1d5db;
+        border-radius: 6px;
+      }
+      #gtd-boot-form { display: contents; }
+      #boot button {
+        padding: 8px 16px;
+        font-size: 16px;
+        border: 0;
+        border-radius: 6px;
+        background: #111111;
+        color: #ffffff;
+      }
+    </style>
   </head>
   <body>
+    <div id="boot">
+      <form id="gtd-boot-form">
+        <input id="gtd-boot-input" type="text" aria-label="Capture"
+               placeholder="Capture a thought…" autofocus
+               inputmode="text" enterkeyhint="done"
+               autocapitalize="sentences" autocomplete="off" spellcheck="true" />
+        <button type="submit">Add</button>
+      </form>
+    </div>
     <div id="root"></div>
+    <script>
+      (function () {
+        var i = document.getElementById('gtd-boot-input');
+        if (i) i.focus();
+        var f = document.getElementById('gtd-boot-form');
+        if (f) f.addEventListener('submit', function (e) {
+          e.preventDefault();
+          window.__gtdBootSubmit = true;
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -1,0 +1,117 @@
+import { describe, expect, it } from 'vitest'
+import { readRoute, sharedItemFields, type SharePayload } from './routes'
+
+function loc(url: string): { pathname: string; search: string } {
+  const u = new URL(url, 'http://x')
+  return { pathname: u.pathname, search: u.search }
+}
+
+function payload(over: Partial<SharePayload> = {}): SharePayload {
+  return { title: '', text: '', url: '', ...over }
+}
+
+describe('readRoute', () => {
+  it('TestRouteAppForRoot', () => {
+    expect(readRoute(loc('/'))).toEqual({ kind: 'app' })
+  })
+
+  it('TestRouteCaptureForCapturePath', () => {
+    expect(readRoute(loc('/capture'))).toEqual({ kind: 'capture' })
+    expect(readRoute(loc('/capture?focus=1'))).toEqual({ kind: 'capture' })
+  })
+
+  it('TestRouteShareWithParams', () => {
+    expect(
+      readRoute(loc('/share?title=T&text=X&url=https%3A%2F%2Fe.com')),
+    ).toEqual({
+      kind: 'share',
+      payload: { title: 'T', text: 'X', url: 'https://e.com' },
+    })
+  })
+
+  it('TestRouteShareWithNoParamsFallsBackToCapture', () => {
+    expect(readRoute(loc('/share'))).toEqual({ kind: 'capture' })
+    expect(readRoute(loc('/share?title=&text=&url='))).toEqual({ kind: 'capture' })
+    expect(readRoute(loc('/share?text=%20%20'))).toEqual({ kind: 'capture' })
+  })
+
+  it('TestRouteUnknownPathIsApp', () => {
+    expect(readRoute(loc('/whatever/deep'))).toEqual({ kind: 'app' })
+  })
+})
+
+describe('sharedItemFields', () => {
+  it('TestShareChromeLinkTitleAndUrl', () => {
+    const f = sharedItemFields(
+      payload({ title: 'Example Domain', text: 'Example Domain', url: 'https://example.com/a' }),
+    )!
+    expect(f.title).toBe('Example Domain')
+    expect(f.note).toContain('https://example.com/a')
+  })
+
+  it('TestShareUrlInsideTextOnly', () => {
+    const f = sharedItemFields(payload({ text: 'Cool video\nhttps://youtu.be/abc' }))!
+    expect(f.title).toBe('Cool video')
+    expect(f.note).toContain('https://youtu.be/abc')
+    expect(f.title).not.toContain('http')
+  })
+
+  it('TestSharePlainTextNoUrl', () => {
+    const f = sharedItemFields(payload({ text: 'buy milk' }))!
+    expect(f.title).toBe('buy milk')
+    expect(f.note).toBe('')
+  })
+
+  it('TestShareUrlOnly', () => {
+    const f = sharedItemFields(payload({ url: 'https://example.com/x' }))!
+    expect(f.title).toBe('https://example.com/x')
+    expect(f.note).toContain('https://example.com/x')
+  })
+
+  it('TestShareTitleTruncatedTo500Runes', () => {
+    const text = 'a'.repeat(1200)
+    const f = sharedItemFields(payload({ text }))!
+    expect(Array.from(f.title).length).toBe(500)
+    expect(f.note).toContain(text)
+  })
+
+  it('TestShareTitleCountsRunesNotBytes', () => {
+    const text = '\u{1F600}'.repeat(600)
+    const f = sharedItemFields(payload({ text }))!
+    expect(Array.from(f.title).length).toBe(500)
+    const roundTripped = new TextDecoder().decode(new TextEncoder().encode(f.title))
+    expect(roundTripped).toBe(f.title) // no lone surrogate survived the cut
+    expect(f.title.endsWith('\u{1F600}')).toBe(true)
+  })
+
+  it('TestShareNoteTruncatedTo100kRunes', () => {
+    const text = 'b'.repeat(120_000)
+    const f = sharedItemFields(payload({ text }))!
+    expect(Array.from(f.note).length).toBeLessThanOrEqual(100_000)
+  })
+
+  it('TestShareCollapsesNewlinesInTitle', () => {
+    const f = sharedItemFields(payload({ text: 'line one\nline two' }))!
+    expect(f.title).toBe('line one line two')
+    expect(f.note).toContain('\n')
+  })
+
+  it('TestShareAllBlankReturnsNull', () => {
+    expect(sharedItemFields(payload())).toBeNull()
+    expect(sharedItemFields(payload({ title: '  ', text: '\n', url: ' ' }))).toBeNull()
+  })
+
+  it('TestShareNoteAlwaysCarriesTheUrl', () => {
+    const fixtures: SharePayload[] = [
+      payload({ title: 'Example Domain', text: 'Example Domain', url: 'https://example.com/a' }),
+      payload({ text: 'Cool video\nhttps://youtu.be/abc' }),
+      payload({ url: 'https://example.com/x' }),
+      payload({ title: 'T', text: 'read this https://news.example/story now', url: '' }),
+    ]
+    for (const fx of fixtures) {
+      const f = sharedItemFields(fx)!
+      const expected = fx.url.trim() || fx.text.match(/https?:\/\/\S+/)![0]
+      expect(f.note).toContain(expected)
+    }
+  })
+})

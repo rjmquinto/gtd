@@ -8,7 +8,9 @@
 // A pull never comes through here; see applyRemote.ts.
 
 import type { Kind } from '../sync/types'
-import { getClock } from './meta'
+import type { Clock } from '../sync/hlc'
+import type { SharedItemFields } from '../routes'
+import { ensureClock } from './meta'
 import {
   db,
   emptyRow,
@@ -54,31 +56,40 @@ const ALL_TABLES = () => [
   db.meta,
 ]
 
+// writeOp applies one op — mirror row + one outbox entry — and returns the HLC
+// it stamped. It assumes it is already inside the rw transaction. This is the
+// single per-op body; applyLocal and captureShared both call it so the
+// HLC/outbox/meta.hlc logic is never duplicated.
+async function writeOp(clock: Clock, op: LocalOp): Promise<string> {
+  const table = tableFor(op.kind)
+  const existing = (await table.get(op.id)) as MirrorRow | undefined
+  const hlc = clock.now().toString()
+  const base = existing ?? emptyRow(op.kind, op.id)
+  const row = {
+    ...base,
+    ...(op.set ?? {}),
+    id: op.id,
+    updated_at: hlc,
+  } as MirrorRow & { deleted_at: string | null; completed_at?: string | null }
+  if (!existing) row.created_at = hlc
+  if (op.tombstone) row.deleted_at = hlc
+  if (op.complete) row.completed_at = hlc
+  row.live = row.deleted_at ? 0 : 1
+  await table.put(row as MirrorRow)
+  await upsertOutboxEntry(op.kind, op.id, hlc)
+  return hlc
+}
+
 // applyLocal runs a group of ops as one transaction. Each op gets its own fresh
 // HLC (so a multi-row delete still yields strictly-increasing timestamps); the
-// last one is persisted to meta.hlc.
+// last one is persisted to meta.hlc. The clock is awaited BEFORE the transaction
+// opens — awaiting inside a Dexie transaction leaves the zone and aborts it.
 async function applyLocal(ops: LocalOp[]): Promise<void> {
-  const clock = getClock()
+  const clock = await ensureClock()
   await db.transaction('rw', ALL_TABLES(), async () => {
     let lastHlc = ''
     for (const op of ops) {
-      const table = tableFor(op.kind)
-      const existing = (await table.get(op.id)) as MirrorRow | undefined
-      const hlc = clock.now().toString()
-      lastHlc = hlc
-      const base = existing ?? emptyRow(op.kind, op.id)
-      const row = {
-        ...base,
-        ...(op.set ?? {}),
-        id: op.id,
-        updated_at: hlc,
-      } as MirrorRow & { deleted_at: string | null; completed_at?: string | null }
-      if (!existing) row.created_at = hlc
-      if (op.tombstone) row.deleted_at = hlc
-      if (op.complete) row.completed_at = hlc
-      row.live = row.deleted_at ? 0 : 1
-      await table.put(row as MirrorRow)
-      await upsertOutboxEntry(op.kind, op.id, hlc)
+      lastHlc = await writeOp(clock, op)
     }
     await db.meta.put({ key: 'hlc', value: lastHlc })
   })
@@ -103,6 +114,53 @@ export async function captureItem(title: string): Promise<string> {
   const id = uuidv7()
   await applyLocal([{ kind: 'item', id, set: { title: title.trim(), status: 'inbox' } }])
   return id
+}
+
+export interface ShareResult {
+  id: string
+  deduped: boolean
+}
+
+interface LastShare {
+  key: string
+  id: string
+  at: number
+}
+
+// captureShared writes an inbox item from a Web Share Target payload. In ONE
+// transaction it checks the meta.last_share dedupe window and, if this is a new
+// payload, runs the same per-op body applyLocal uses. It is a legitimate second
+// entry into the write path — not a second write path: the HLC/outbox/meta.hlc
+// logic is writeOp's, shared with applyLocal.
+export async function captureShared(f: SharedItemFields): Promise<ShareResult> {
+  const clock = await ensureClock()
+  let result: ShareResult = { id: '', deduped: false }
+  await db.transaction('rw', ALL_TABLES(), async () => {
+    const prev = (await db.meta.get('last_share'))?.value as LastShare | undefined
+    if (
+      prev &&
+      prev.key === f.sourceKey &&
+      Date.now() - prev.at < 60_000 &&
+      (await db.items.get(prev.id))
+    ) {
+      result = { id: prev.id, deduped: true }
+      return
+    }
+    const id = uuidv7()
+    const hlc = await writeOp(clock, {
+      kind: 'item',
+      id,
+      set: { title: f.title, note: f.note, status: 'inbox' },
+    })
+    await db.meta.put({ key: 'hlc', value: hlc })
+    await db.meta.put({
+      key: 'last_share',
+      value: { key: f.sourceKey, id, at: Date.now() } satisfies LastShare,
+    })
+    result = { id, deduped: false }
+  })
+  if (!result.deduped) scheduleSync()
+  return result
 }
 
 export async function completeItem(id: string): Promise<void> {
