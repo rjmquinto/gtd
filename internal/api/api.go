@@ -93,9 +93,21 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("PATCH /api/contexts/{id}", s.requireAuth(http.HandlerFunc(s.patchContext)))
 	mux.Handle("DELETE /api/contexts/{id}", s.requireAuth(http.HandlerFunc(s.deleteContext)))
 
-	// The PWA. A SPA fallback (serve index.html for unknown non-/api paths)
-	// arrives with the real frontend in M3.
-	mux.Handle("GET /", http.FileServerFS(cfg.WebFS))
+	// Unknown API paths must never fall through to the SPA shell. Registered
+	// per method (a bare "/api/" would conflict with "GET /" under the Go 1.22
+	// ServeMux precedence rules) and after the real API routes, so
+	// `GET /api/items` still wins over `GET /api/`. An unregistered method on a
+	// known /api path now returns this 404 JSON rather than a bare 405.
+	apiNotFound := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, http.StatusNotFound, "not found")
+	})
+	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		mux.Handle(m+" /api/", apiNotFound)
+	}
+
+	// The PWA, with a SPA fallback for /capture, /share and any deep link, and
+	// the two static cache rules. GET / also matches HEAD / per ServeMux.
+	mux.Handle("GET /", newStaticHandler(cfg.WebFS))
 
 	return mux
 }

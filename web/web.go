@@ -12,8 +12,8 @@ import (
 //go:embed all:dist
 var dist embed.FS
 
-// FS returns the built frontend rooted at dist/, ready to hand to
-// http.FileServerFS.
+// FS returns the built frontend rooted at dist/, for the api package's
+// static handler to serve.
 func FS() fs.FS {
 	sub, err := fs.Sub(dist, "dist")
 	if err != nil {

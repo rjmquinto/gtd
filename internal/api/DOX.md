@@ -8,8 +8,10 @@ every row they touch comes from `../store`.
 
 ## Ownership
 - `api.go` — `Handler(Config) http.Handler`: builds the router, owns `/healthz`
-  and the static file server, and holds the JSON/error writers
+  and the `/api/` catch-all, and holds the JSON/error writers
   (`writeJSON`, `writeError`, `writeDomainError`, `decodeJSON`).
+- `static.go` — `newStaticHandler(fs.FS) *staticHandler`: serves the embedded
+  PWA at `/` with the cache rules, per-build ETags and the SPA fallback below.
 - `Config` — the dependency struct (`*store.DB`, `*auth.Store`,
   `*auth.Limiter`, `fs.FS` for the PWA, build commit).
 - `auth.go` — `requireAuth` middleware, `clientIP`, and the login / logout /
@@ -46,6 +48,20 @@ every row they touch comes from `../store`.
   - 429 — login rate-limited, always with a `Retry-After` header in seconds.
   - 500 — anything else; the message is always the opaque `"internal error"`.
   - Successful deletes, unlinks, logout, and revokes return 204 with no body.
+- **Unknown `/api` paths never fall through to the SPA shell.** A `GET`/`POST`/
+  `PUT`/`PATCH`/`DELETE` catch-all on `/api/` returns
+  `404 {"error":"not found"}`. It is registered **per method**: a bare `/api/`
+  pattern panics at registration against `GET /` under the Go 1.22 ServeMux
+  precedence rules ("GET / matches fewer methods than /api/, but has a more
+  general path pattern"). The real routes still win by specificity, so
+  `GET /api/items` reaches its handler.
+  - Consequence: an **unregistered method on a known `/api` path** (e.g.
+    `PUT /api/items`) now returns that 404 JSON rather than ServeMux's bare 405.
+    Deliberate — one error shape for every `/api` response.
+  - Residual: a method outside those five (in practice only `OPTIONS`) still
+    gets ServeMux's plain-text 405 with an `Allow` header. Nothing in this
+    system sends one — the client is same-origin with no CORS preflight — so it
+    is left alone rather than papered over.
 - `writeDomainError` is the single mapper from a `domain` sentinel to a status
   code. New sentinels get a case there, not an ad-hoc `writeError` at a call
   site.
@@ -116,12 +132,48 @@ every row they touch comes from `../store`.
   `store.Changes` / `store.Apply`, map the result back. All conflict logic is in
   `../store`.
 
+### Static PWA serving (`static.go`)
+Everything that is not `/healthz` and not `/api` is served by `staticHandler`
+from the embedded `web/dist` tree. `mime.AddExtensionType(".webmanifest",
+"application/manifest+json")` runs in `init()` — it is not in Go's built-in
+table, and without it Lighthouse flags the manifest.
+
+- **Two cache rules only**, so there is no allowlist to go stale:
+  - `assets/*` (Vite fingerprints those filenames) →
+    `public, max-age=31536000, immutable`.
+  - **everything else** → `no-cache`. That is *revalidate*, not *do not store*,
+    and it covers `index.html`, `sw.js`, `manifest.webmanifest`,
+    `workbox-<hash>.js` and the icons in one rule. A stale `sw.js` pins itself
+    on every client and is painful to dislodge; this is the origin layer of the
+    three that prevent it (see `docs/operations.md` and `../../web/DOX.md`).
+- **Per-build ETags.** `newStaticHandler` walks the FS once at construction,
+  hashing every file (sha256, first 16 bytes, base64url, RFC-quoted), and caches
+  `index.html` plus its ETag. `http.ServeContent` then answers `If-None-Match`
+  with a 304, so a `no-cache` revalidation costs one conditional request.
+- **SPA fallback:** an unknown path with **no file extension** (`/capture`,
+  `/share`, any deep link) serves `index.html` with **200** and `no-cache`.
+- **A missing file *with* an extension is a hard 404.** Serving the shell for a
+  missing `.js` produces `Unexpected token '<'` and can get the shell precached
+  under an asset URL. This distinction is the whole point of the branch.
+- **No directory listings** — a directory is treated as not found (which then
+  falls to the shell). `http.FileServerFS`, which this replaced, listed
+  `/assets/`.
+- Path traversal: `path.Clean` then `fs.ValidPath`; anything else is a 404.
+- A **nil `WebFS`** yields a handler that 404s everything rather than panicking,
+  which keeps `Handler(Config) http.Handler` signature-stable and the M0 test
+  rig alive.
+- The service worker's own `navigateFallback` covers the same routes offline.
+  Both layers are required: the SW handles an installed offline client, this
+  handles a first visit, a desktop browser, and a client mid-SW-update.
+
 ### Follow-ups
 - The M0 `api_test.go` builds `Handler` with nil `Auth` and `Limiter`. That is
   fine while it only exercises `/healthz` and `/`, but any new test there that
   touches an authenticated route will nil-deref. Use the `newAPI(t)` rig in
-  `api_domain_test.go` (or the sync rigs) instead.
-- The SPA fallback for unknown non-`/api` paths attaches in `api.go` in M3.
+  `api_domain_test.go` (or the sync rigs) instead. `static_test.go` and
+  `embed_test.go` share that rig via `newTestServer(t)` and stay within its
+  limits — `TestKnownAPIRoutesStillWork` only asserts the unauthenticated 401,
+  which `requireAuth` returns before touching the nil store.
 
 ## Verification
 - `go test ./internal/api/` — spins the real handler with a temp-file store and
@@ -129,6 +181,20 @@ every row they touch comes from `../store`.
 - Auth coverage must keep asserting: missing/garbage token 401, revoked token
   401, revoke-all invalidates every device, and per-user and per-IP lockout each
   returning 429 to a request carrying the **correct** password.
+- Static coverage must keep asserting: `no-cache` on `/`, `/sw.js` and
+  `/manifest.webmanifest` (with `application/manifest+json`); `immutable` on
+  `/assets/*` and **not** on `/icons/*`; `/capture` and `/share` byte-identical
+  to `GET /`; an unknown `/api` path 404 **JSON** and not the shell;
+  `GET /api/items` still 401 rather than 404; a missing file with an extension
+  404 and not the shell; no directory listing; `If-None-Match` -> 304; HEAD;
+  traversal; and a nil `WebFS` returning 404 without panicking.
+- `embed_test.go` is the committed-`dist` drift guard, and it fails loudly when
+  `make build-web` was skipped: the embed contains `sw.js`,
+  `manifest.webmanifest`, `icon.svg` and the three icons; **every URL the
+  manifest names** (`start_url`, `scope`, `share_target.action`, every shortcut
+  and every icon) returns 200 through the real handler; `sw.js` precaches
+  `index.html` and caches no `/api/` route; and `index.html` references only
+  files that are in the embed.
 
 ## Feature Map
 - **Health endpoint** — liveness/readiness with DB ping and build revision.
@@ -145,8 +211,12 @@ every row they touch comes from `../store`.
 - **Project REST API** — project CRUD plus the child-items listing. Start:
   `projects.go`. Files: `render.go`.
 - **Context REST API** — context CRUD. Start: `contexts.go`. Files: `render.go`.
-- **Static PWA serving** — serves the embedded `web/dist` tree at `/`. Start:
-  `api.go`. Files: `../../web/web.go`.
+- **Static PWA serving** — serves the embedded `web/dist` tree at `/`: two cache
+  rules, per-build ETags with 304 revalidation, the SPA fallback for
+  extensionless paths (`/capture`, `/share`), hard 404s for missing files with
+  an extension, no directory listings, and the `/api/` JSON 404 that keeps the
+  fallback off the API. Start: `static.go`. Files: `api.go`, `../../web/web.go`.
+  Detail in ../../web.
 
 ## Child DOX Index
 - (none)
