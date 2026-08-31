@@ -10,10 +10,13 @@
 import type { Kind } from '../sync/types'
 import type { Clock } from '../sync/hlc'
 import type { SharedItemFields } from '../routes'
+import { canTransitionTo } from '../domain/transitions'
+import { actionLess } from '../domain/actions'
 import { ensureClock } from './meta'
 import {
   db,
   emptyRow,
+  type ItemRow,
   type MirrorRow,
   tableFor,
   upsertOutboxEntry,
@@ -167,10 +170,6 @@ export async function completeItem(id: string): Promise<void> {
   await applyLocal([{ kind: 'item', id, set: { status: 'done' }, complete: true }])
 }
 
-export async function setItemStatus(id: string, status: string): Promise<void> {
-  await applyLocal([{ kind: 'item', id, set: { status } }])
-}
-
 // deleteItem tombstones the item AND every live link on it, and enqueues them
 // all, in ONE transaction. The server never cascades — the client does, here.
 export async function deleteItem(id: string): Promise<void> {
@@ -183,4 +182,541 @@ export async function deleteItem(id: string): Promise<void> {
     { kind: 'item', id, tombstone: true },
     ...links.map((l) => ({ kind: 'item_context' as const, id: l.id, tombstone: true })),
   ])
+}
+
+// ===========================================================================
+// M4 entry points. Every one below builds a LocalOp[] and calls applyLocal —
+// none re-implements the HLC / outbox / meta.hlc logic (that is writeOp's, and
+// writeOp is only ever reached through applyLocal or captureShared).
+// ===========================================================================
+
+const MAX_DELEGATED_LEN = 200
+
+// statusOp is the shared status-change op. completed_at follows the status,
+// matching ItemStore.Update: set for 'done', CLEARED for every other status.
+// This fixes the M3 bug where reopening a done item kept its stale timestamp.
+function statusOp(
+  id: string,
+  status: string,
+  extra?: Record<string, unknown>,
+): LocalOp {
+  if (status === 'done') {
+    return { kind: 'item', id, set: { ...(extra ?? {}), status }, complete: true }
+  }
+  return {
+    kind: 'item',
+    id,
+    set: { ...(extra ?? {}), status, completed_at: null },
+  }
+}
+
+async function assertTransition(id: string, to: string): Promise<void> {
+  const cur = await db.items.get(id)
+  if (!cur) throw new Error(`setItemStatus: item ${id} not found`)
+  if (!canTransitionTo(cur.status, to)) {
+    throw new Error(`illegal status transition: ${cur.status} -> ${to}`)
+  }
+}
+
+function checkDelegatedTo(to: string): void {
+  if (Array.from(to.trim()).length > MAX_DELEGATED_LEN) {
+    throw new Error(`delegated_to exceeds ${MAX_DELEGATED_LEN} characters`)
+  }
+}
+
+// finiteKey is the last-resort guard: a non-finite sort_key on the wire 400s the
+// whole POST /api/sync batch and wedges the ENTIRE outbox into permanent
+// retry-backoff. renumberProject is the escape hatch — callers renumber and
+// recompute rather than ever emitting NaN/Inf.
+function finiteKey(n: number): number {
+  if (!Number.isFinite(n)) {
+    throw new Error(`non-finite sort_key ${n} — refusing to wedge the outbox`)
+  }
+  return n
+}
+
+async function liveProjectItems(projectId: string): Promise<ItemRow[]> {
+  return db.items.where('[live+project_id]').equals([1, projectId]).toArray()
+}
+
+// orderActions returns a project's live next_action items in actionLess order.
+function orderActions(items: ItemRow[]): ItemRow[] {
+  return items
+    .filter((a) => a.status === 'next_action')
+    .slice()
+    .sort((a, b) => (actionLess(a, b) ? -1 : actionLess(b, a) ? 1 : 0))
+}
+
+// maxProjectSortKey is the largest finite sort_key over a project's live items.
+async function maxProjectSortKey(projectId: string): Promise<number> {
+  let max = 0
+  for (const it of await liveProjectItems(projectId)) {
+    if (Number.isFinite(it.sort_key) && it.sort_key > max) max = it.sort_key
+  }
+  return max
+}
+
+// renumberProject rewrites the project's ordered live next_action list to
+// 1.0 … N in ONE transaction. The escape hatch when midpoint keys collapse.
+async function renumberProject(projectId: string): Promise<void> {
+  const ordered = orderActions(await liveProjectItems(projectId))
+  if (ordered.length === 0) return
+  await applyLocal(
+    ordered.map((a, i) => ({
+      kind: 'item' as const,
+      id: a.id,
+      set: { sort_key: i + 1 },
+    })),
+  )
+}
+
+// --- status writes -------------------------------------------------------
+
+export async function setItemStatus(id: string, status: string): Promise<void> {
+  await assertTransition(id, status)
+  await applyLocal([statusOp(id, status)])
+}
+
+export async function updateItemText(
+  id: string,
+  t: { title?: string; note?: string },
+): Promise<void> {
+  const set: Record<string, unknown> = {}
+  if (t.title !== undefined) set.title = t.title
+  if (t.note !== undefined) set.note = t.note
+  if (Object.keys(set).length === 0) return
+  await applyLocal([{ kind: 'item', id, set }])
+}
+
+// delegated_to is provenance and is NEVER cleared by a later status change.
+export async function setDelegatedTo(id: string, to: string): Promise<void> {
+  checkDelegatedTo(to)
+  await applyLocal([{ kind: 'item', id, set: { delegated_to: to } }])
+}
+
+// updateItemDetail — the M4 detail fields. Only delegated_to for now (time and
+// energy were cut).
+export async function updateItemDetail(
+  id: string,
+  detail: { delegatedTo?: string },
+): Promise<void> {
+  if (detail.delegatedTo === undefined) return
+  checkDelegatedTo(detail.delegatedTo)
+  await applyLocal([{ kind: 'item', id, set: { delegated_to: detail.delegatedTo } }])
+}
+
+// attachToProject sets project_id and appends the item at sort_key = maxKey + 1.
+// Pass null to detach (project_id cleared, sort_key untouched).
+export async function attachToProject(
+  itemId: string,
+  projectId: string | null,
+): Promise<void> {
+  if (projectId === null) {
+    await applyLocal([{ kind: 'item', id: itemId, set: { project_id: null } }])
+    return
+  }
+  const sortKey = finiteKey((await maxProjectSortKey(projectId)) + 1.0)
+  await applyLocal([
+    { kind: 'item', id: itemId, set: { project_id: projectId, sort_key: sortKey } },
+  ])
+}
+
+// --- clarify: single-entity branches (re-status the source in place) ------
+
+export const clarifyToSomeday = (id: string): Promise<void> =>
+  setItemStatus(id, 'someday')
+export const clarifyToReference = (id: string): Promise<void> =>
+  setItemStatus(id, 'reference')
+export const clarifyToTrash = (id: string): Promise<void> =>
+  setItemStatus(id, 'trash')
+export const clarifyDoNow = (id: string): Promise<void> =>
+  setItemStatus(id, 'done')
+
+export async function clarifyDelegate(id: string, to: string): Promise<void> {
+  checkDelegatedTo(to)
+  await assertTransition(id, 'waiting_for')
+  await applyLocal([statusOp(id, 'waiting_for', { delegated_to: to })])
+}
+
+export async function clarifyToNextAction(
+  id: string,
+  organize?: { contextIds?: string[]; projectId?: string },
+): Promise<void> {
+  await assertTransition(id, 'next_action')
+  const set: Record<string, unknown> = { status: 'next_action', completed_at: null }
+  if (organize?.projectId) {
+    set.project_id = organize.projectId
+    set.sort_key = finiteKey((await maxProjectSortKey(organize.projectId)) + 1.0)
+  }
+  const ops: LocalOp[] = [{ kind: 'item', id, set }]
+  for (const ctx of organize?.contextIds ?? []) {
+    const existing = await db.item_contexts
+      .where('[item_id+context_id]')
+      .equals([id, ctx])
+      .filter((l) => l.live === 1)
+      .first()
+    if (!existing) {
+      ops.push({
+        kind: 'item_context',
+        id: uuidv7(),
+        set: { item_id: id, context_id: ctx },
+      })
+    }
+  }
+  await applyLocal(ops)
+}
+
+// --- clarify: multi-entity branches (spawn, then trash the source) --------
+
+// clarifyToProject: ONE applyLocal of three ops — create project (source_item_id
+// = sourceId), create first next action (project_id, sort_key 1.0, source_item_id
+// = sourceId), source -> trash. All-or-nothing.
+export async function clarifyToProject(
+  sourceId: string,
+  p: { title: string; outcome: string; firstAction: string },
+): Promise<{ projectId: string; actionId: string }> {
+  const projectId = uuidv7()
+  const actionId = uuidv7()
+  await applyLocal([
+    {
+      kind: 'project',
+      id: projectId,
+      set: {
+        title: p.title,
+        outcome: p.outcome,
+        status: 'active',
+        source_item_id: sourceId,
+      },
+    },
+    {
+      kind: 'item',
+      id: actionId,
+      set: {
+        title: p.firstAction,
+        status: 'next_action',
+        project_id: projectId,
+        sort_key: 1.0,
+        source_item_id: sourceId,
+      },
+    },
+    statusOp(sourceId, 'trash'),
+  ])
+  return { projectId, actionId }
+}
+
+export interface DecomposeChild {
+  kind: 'item' | 'project'
+  title: string
+  status?: string // items only: next_action | waiting_for | someday | reference
+  firstAction?: string // projects only, optional
+  contextIds?: string[] // items only, optional
+}
+
+// clarifyDecompose: ONE applyLocal. Every spawned row carries source_item_id =
+// sourceId. A project child with no firstAction lands stalled (badged). The
+// source is trashed last.
+export async function clarifyDecompose(
+  sourceId: string,
+  children: DecomposeChild[],
+): Promise<string[]> {
+  const ops: LocalOp[] = []
+  const spawned: string[] = []
+  for (const child of children) {
+    if (child.kind === 'project') {
+      const projectId = uuidv7()
+      spawned.push(projectId)
+      ops.push({
+        kind: 'project',
+        id: projectId,
+        set: { title: child.title, status: 'active', source_item_id: sourceId },
+      })
+      if (child.firstAction && child.firstAction.trim() !== '') {
+        const firstActionId = uuidv7()
+        spawned.push(firstActionId)
+        ops.push({
+          kind: 'item',
+          id: firstActionId,
+          set: {
+            title: child.firstAction,
+            status: 'next_action',
+            project_id: projectId,
+            sort_key: 1.0,
+            source_item_id: sourceId,
+          },
+        })
+      }
+    } else {
+      const itemId = uuidv7()
+      spawned.push(itemId)
+      ops.push({
+        kind: 'item',
+        id: itemId,
+        set: {
+          title: child.title,
+          status: child.status ?? 'next_action',
+          source_item_id: sourceId,
+        },
+      })
+      for (const ctx of child.contextIds ?? []) {
+        ops.push({
+          kind: 'item_context',
+          id: uuidv7(),
+          set: { item_id: itemId, context_id: ctx },
+        })
+      }
+    }
+  }
+  ops.push(statusOp(sourceId, 'trash'))
+  await applyLocal(ops)
+  return spawned
+}
+
+export interface SpawnedRef {
+  kind: Kind
+  id: string
+}
+
+export interface UndoEntry {
+  sourceId: string
+  priorStatus: string
+  priorCompletedAt: string | null
+  spawnedIds: SpawnedRef[]
+}
+
+// undoClarify is a NEW forward transaction, never a rollback: tombstone every
+// spawned entity and restore the source to 'inbox'. If the source is currently
+// 'done', the restore is TWO ops in one tx (done -> next_action -> inbox), since
+// done -> inbox is not a legal transition. The intermediate never reaches the
+// wire — the outbox coalesces on [kind+id].
+export async function undoClarify(entry: UndoEntry): Promise<void> {
+  const ops: LocalOp[] = entry.spawnedIds.map((s) => ({
+    kind: s.kind,
+    id: s.id,
+    tombstone: true,
+  }))
+  const src = await db.items.get(entry.sourceId)
+  if (src && src.status === 'done') {
+    ops.push(statusOp(entry.sourceId, 'next_action'))
+  }
+  ops.push(statusOp(entry.sourceId, 'inbox'))
+  await applyLocal(ops)
+}
+
+// --- projects -----------------------------------------------------------
+
+export async function createProject(p: {
+  title: string
+  outcome?: string
+}): Promise<string> {
+  const id = uuidv7()
+  await applyLocal([
+    {
+      kind: 'project',
+      id,
+      set: { title: p.title, outcome: p.outcome ?? '', status: 'active' },
+    },
+  ])
+  return id
+}
+
+export async function updateProject(
+  id: string,
+  p: { title?: string; outcome?: string; status?: string },
+): Promise<void> {
+  const set: Record<string, unknown> = {}
+  if (p.title !== undefined) set.title = p.title
+  if (p.outcome !== undefined) set.outcome = p.outcome
+  if (p.status !== undefined) set.status = p.status
+  if (Object.keys(set).length === 0) return
+  await applyLocal([{ kind: 'project', id, set }])
+}
+
+// deleteProject cascades client-side: tombstone the project and set
+// project_id: null on every LIVE child (one op each, fresh HLC each).
+// Already-tombstoned children are left completely alone. Mirrors
+// ProjectStore.SoftDelete.
+export async function deleteProject(id: string): Promise<void> {
+  const kids = await liveProjectItems(id)
+  await applyLocal([
+    { kind: 'project', id, tombstone: true },
+    ...kids.map((k) => ({
+      kind: 'item' as const,
+      id: k.id,
+      set: { project_id: null },
+    })),
+  ])
+}
+
+export async function addProjectAction(
+  projectId: string,
+  title: string,
+): Promise<string> {
+  const id = uuidv7()
+  const sortKey = finiteKey((await maxProjectSortKey(projectId)) + 1.0)
+  await applyLocal([
+    {
+      kind: 'item',
+      id,
+      set: {
+        title,
+        status: 'next_action',
+        project_id: projectId,
+        sort_key: sortKey,
+      },
+    },
+  ])
+  return id
+}
+
+// promoteNextAction makes itemId the project's leading next action by writing a
+// sort_key below every peer's — ONE row, ONE outbox entry. The incumbent is NOT
+// written; it stops leading because the comparator says so.
+export async function promoteNextAction(itemId: string): Promise<void> {
+  const item = await db.items.get(itemId)
+  if (!item) throw new Error(`promoteNextAction: item ${itemId} not found`)
+  await assertTransition(itemId, 'next_action')
+
+  const computeKey = async (): Promise<number> => {
+    const peers = (
+      await liveProjectItems(item.project_id ?? '')
+    ).filter((p) => p.status === 'next_action' && p.id !== itemId)
+    if (peers.length === 0) {
+      return Number.isFinite(item.sort_key) ? item.sort_key : 1
+    }
+    return Math.min(...peers.map((p) => p.sort_key)) - 1.0
+  }
+
+  let newKey = await computeKey()
+  if (!Number.isFinite(newKey) && item.project_id) {
+    await renumberProject(item.project_id)
+    newKey = await computeKey()
+  }
+  finiteKey(newKey)
+
+  await applyLocal([
+    {
+      kind: 'item',
+      id: itemId,
+      set: { status: 'next_action', completed_at: null, sort_key: newKey },
+    },
+  ])
+}
+
+// moveAction nudges itemId one slot up or down among its project's next actions,
+// taking the midpoint between the two rows it moves between (neighbour ∓ 1.0 at
+// the ends). If the gap collapses below 1e-9 or the midpoint is non-finite,
+// renumberProject rewrites the list 1.0 … N in one transaction and the move
+// retries once.
+export async function moveAction(
+  itemId: string,
+  dir: 'up' | 'down',
+): Promise<void> {
+  const projectIdOf = async (): Promise<string> => {
+    const it = await db.items.get(itemId)
+    if (!it || !it.project_id) {
+      throw new Error(`moveAction: item ${itemId} is not in a project`)
+    }
+    return it.project_id
+  }
+
+  const attempt = async (projectId: string): Promise<boolean> => {
+    const ordered = orderActions(await liveProjectItems(projectId))
+    const idx = ordered.findIndex((a) => a.id === itemId)
+    if (idx === -1) return true // not an orderable action
+    const dest = dir === 'up' ? idx - 1 : idx + 1
+    if (dest < 0 || dest >= ordered.length) return true // already at the end
+
+    let lo: number | undefined
+    let hi: number | undefined
+    if (dir === 'up') {
+      lo = ordered[idx - 2]?.sort_key
+      hi = ordered[idx - 1].sort_key
+    } else {
+      lo = ordered[idx + 1].sort_key
+      hi = ordered[idx + 2]?.sort_key
+    }
+
+    let newKey: number
+    if (lo === undefined) newKey = (hi as number) - 1.0
+    else if (hi === undefined) newKey = lo + 1.0
+    else newKey = (lo + hi) / 2
+
+    const gap =
+      lo !== undefined && hi !== undefined ? Math.abs(hi - lo) : Infinity
+    if (!Number.isFinite(newKey) || gap < 1e-9) return false
+
+    await applyLocal([{ kind: 'item', id: itemId, set: { sort_key: newKey } }])
+    return true
+  }
+
+  const projectId = await projectIdOf()
+  if (await attempt(projectId)) return
+  await renumberProject(projectId)
+  if (await attempt(projectId)) return
+  throw new Error('moveAction: no finite sort_key available even after renumber')
+}
+
+// --- contexts ---------------------------------------------------------
+
+export async function createContext(name: string): Promise<string> {
+  const id = uuidv7()
+  await applyLocal([{ kind: 'context', id, set: { name: name.trim() } }])
+  return id
+}
+
+export async function renameContext(id: string, name: string): Promise<void> {
+  await applyLocal([{ kind: 'context', id, set: { name: name.trim() } }])
+}
+
+// deleteContext cascades client-side: tombstone the context AND every live
+// item_contexts row pointing at it, in ONE transaction. The server never
+// cascades on sync.
+export async function deleteContext(id: string): Promise<void> {
+  const links = await db.item_contexts
+    .where('[live+context_id]')
+    .equals([1, id])
+    .toArray()
+  await applyLocal([
+    { kind: 'context', id, tombstone: true },
+    ...links.map((l) => ({
+      kind: 'item_context' as const,
+      id: l.id,
+      tombstone: true,
+    })),
+  ])
+}
+
+// linkContext NEVER un-tombstones. If a live link exists it is a no-op;
+// otherwise it inserts a NEW row with a NEW UUIDv7, so a remove and a re-add
+// survive as separate changes (matching the store's rule).
+export async function linkContext(
+  itemId: string,
+  contextId: string,
+): Promise<void> {
+  const live = await db.item_contexts
+    .where('[item_id+context_id]')
+    .equals([itemId, contextId])
+    .filter((l) => l.live === 1)
+    .first()
+  if (live) return
+  await applyLocal([
+    {
+      kind: 'item_context',
+      id: uuidv7(),
+      set: { item_id: itemId, context_id: contextId },
+    },
+  ])
+}
+
+export async function unlinkContext(
+  itemId: string,
+  contextId: string,
+): Promise<void> {
+  const live = await db.item_contexts
+    .where('[item_id+context_id]')
+    .equals([itemId, contextId])
+    .filter((l) => l.live === 1)
+    .first()
+  if (!live) return
+  await applyLocal([{ kind: 'item_context', id: live.id, tombstone: true }])
 }

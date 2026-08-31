@@ -11,6 +11,9 @@ export interface WireItem {
   note: string
   status: string
   project_id: string | null
+  delegated_to: string
+  sort_key: number
+  source_item_id: string | null
   completed_at: string | null
   created_at: string
   updated_at: string
@@ -23,6 +26,7 @@ export interface WireProject {
   title: string
   outcome: string
   status: string
+  source_item_id: string | null
   completed_at: string | null
   created_at: string
   updated_at: string

@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest'
-import { readRoute, sharedItemFields, type SharePayload } from './routes'
+import { describe, expect, it, vi } from 'vitest'
+import {
+  engageSearch,
+  parseEngageFilters,
+  readRoute,
+  sharedItemFields,
+  type EngageFilters,
+  type SharePayload,
+} from './routes'
 
 function loc(url: string): { pathname: string; search: string } {
   const u = new URL(url, 'http://x')
@@ -37,6 +44,68 @@ describe('readRoute', () => {
 
   it('TestRouteUnknownPathIsApp', () => {
     expect(readRoute(loc('/whatever/deep'))).toEqual({ kind: 'app' })
+  })
+
+  it('readRouteTable', () => {
+    const nextFilters: EngageFilters = { list: 'next', contextIds: [] }
+    const cases: [string, unknown][] = [
+      ['/', { kind: 'app' }],
+      ['/capture', { kind: 'capture' }],
+      ['/share?title=T&text=X&url=https%3A%2F%2Fe.com', { kind: 'share', payload: { title: 'T', text: 'X', url: 'https://e.com' } }],
+      ['/share', { kind: 'capture' }],
+      ['/inbox', { kind: 'inbox' }],
+      ['/clarify', { kind: 'clarify' }],
+      ['/engage', { kind: 'engage', filters: nextFilters }],
+      ['/engage?list=waiting&ctx=a,b', { kind: 'engage', filters: { list: 'waiting', contextIds: ['a', 'b'] } }],
+      ['/projects', { kind: 'projects' }],
+      ['/projects/', { kind: 'projects' }],
+      ['/projects/0189-abc', { kind: 'project', id: '0189-abc' }],
+      ['/nonsense', { kind: 'app' }],
+    ]
+    for (const [url, want] of cases) {
+      expect(readRoute(loc(url)), url).toEqual(want)
+    }
+  })
+
+  it('readRouteIsPure', () => {
+    const push = vi.spyOn(window.history, 'pushState')
+    const replace = vi.spyOn(window.history, 'replaceState')
+    const r1 = readRoute(loc('/engage?list=someday&ctx=x,y'))
+    const r2 = readRoute(loc('/engage?list=someday&ctx=x,y'))
+    expect(r1).toEqual(r2)
+    expect(r1).toEqual({ kind: 'engage', filters: { list: 'someday', contextIds: ['x', 'y'] } })
+    expect(push).not.toHaveBeenCalled()
+    expect(replace).not.toHaveBeenCalled()
+    push.mockRestore()
+    replace.mockRestore()
+  })
+})
+
+describe('parseEngageFilters / engageSearch', () => {
+  it('parseEngageFiltersDefaults', () => {
+    const f = parseEngageFilters('')
+    expect(f).toEqual({ list: 'next', contextIds: [] })
+    expect(Object.keys(f).sort()).toEqual(['contextIds', 'list'])
+  })
+
+  it('parseEngageFiltersRejectsGarbage', () => {
+    expect(parseEngageFilters('?list=zzz&ctx=')).toEqual({ list: 'next', contextIds: [] })
+    // legacy time/energy params are silently ignored, never an error
+    expect(() => parseEngageFilters('?time=15&energy=low&est=1')).not.toThrow()
+    expect(parseEngageFilters('?time=15&energy=low&est=1')).toEqual({ list: 'next', contextIds: [] })
+  })
+
+  it('engageSearchRoundTrips', () => {
+    const fixtures: EngageFilters[] = [
+      { list: 'next', contextIds: [] },
+      { list: 'waiting', contextIds: ['a'] },
+      { list: 'someday', contextIds: ['a', 'b', 'c'] },
+      { list: 'next', contextIds: ['0189-abc', '0189-def'] },
+      { list: 'waiting', contextIds: [] },
+    ]
+    for (const f of fixtures) {
+      expect(parseEngageFilters(engageSearch(f))).toEqual(f)
+    }
   })
 })
 

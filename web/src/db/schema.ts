@@ -45,6 +45,8 @@ export class GtdDB extends Dexie {
 
   constructor(name = 'gtd') {
     super(name)
+    // Version 1 is NEVER edited in place — an install that opened it must still
+    // be able to migrate forward.
     this.version(1).stores({
       items: 'id, live, status, [live+status], project_id',
       projects: 'id, live, status, [live+status]',
@@ -53,6 +55,40 @@ export class GtdDB extends Dexie {
       outbox: '++seq, kind, id, [kind+id]',
       meta: 'key',
     })
+    // Version 2 (M4): three new compound indexes on items and two on
+    // item_contexts. No index is added for the cut time/energy filters. The
+    // upgrade only backfills the three new item columns and the one new project
+    // column with their defaults — it MUST NOT touch updated_at / created_at /
+    // deleted_at / live / server_seq, must NOT add/remove/modify any outbox
+    // entry, and must NOT stamp an HLC or call anything in mutate.ts. This is a
+    // schema fix, not a mutation.
+    this.version(2)
+      .stores({
+        items:
+          'id, live, status, [live+status], project_id, [live+project_id], [live+status+project_id]',
+        projects: 'id, live, status, [live+status]',
+        contexts: 'id, live, name',
+        item_contexts:
+          'id, live, item_id, context_id, [item_id+context_id], [live+item_id], [live+context_id]',
+        outbox: '++seq, kind, id, [kind+id]',
+        meta: 'key',
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table('items')
+          .toCollection()
+          .modify((r: Record<string, unknown>) => {
+            if (r.delegated_to === undefined) r.delegated_to = ''
+            if (r.sort_key === undefined) r.sort_key = 0
+            if (r.source_item_id === undefined) r.source_item_id = null
+          })
+        await tx
+          .table('projects')
+          .toCollection()
+          .modify((r: Record<string, unknown>) => {
+            if (r.source_item_id === undefined) r.source_item_id = null
+          })
+      })
   }
 }
 
@@ -101,9 +137,19 @@ export function emptyRow(kind: Kind, id: string): MirrorRow {
   }
   switch (kind) {
     case 'item':
-      return { ...common, title: '', note: '', status: 'inbox', project_id: null, completed_at: null }
+      return {
+        ...common,
+        title: '',
+        note: '',
+        status: 'inbox',
+        project_id: null,
+        delegated_to: '',
+        sort_key: 0,
+        source_item_id: null,
+        completed_at: null,
+      }
     case 'project':
-      return { ...common, title: '', outcome: '', status: 'active', completed_at: null }
+      return { ...common, title: '', outcome: '', status: 'active', source_item_id: null, completed_at: null }
     case 'context':
       return { ...common, name: '' }
     case 'item_context':

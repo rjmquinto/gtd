@@ -8,15 +8,66 @@ export interface SharePayload {
   url: string
 }
 
+export type EngageList = 'next' | 'waiting' | 'someday'
+
+export interface EngageFilters {
+  list: EngageList // default 'next'
+  contextIds: string[] // OR within; [] = all
+}
+
 export type Route =
   | { kind: 'app' }
   | { kind: 'capture' }
   | { kind: 'share'; payload: SharePayload }
+  | { kind: 'inbox' }
+  | { kind: 'clarify' }
+  | { kind: 'engage'; filters: EngageFilters }
+  | { kind: 'projects' }
+  | { kind: 'project'; id: string }
+  | { kind: 'more' }
+
+const ENGAGE_LISTS: readonly EngageList[] = ['next', 'waiting', 'someday']
+
+// parseEngageFilters reads /engage's ?list= and ?ctx= query params. It is pure
+// and never throws: an unknown list falls back to 'next', missing/garbage ctx to
+// []. Legacy params (?time=, ?energy=, ?est=) are simply ignored.
+export function parseEngageFilters(search: string): EngageFilters {
+  const q = new URLSearchParams(search)
+  const rawList = q.get('list') ?? ''
+  const list = (ENGAGE_LISTS as readonly string[]).includes(rawList)
+    ? (rawList as EngageList)
+    : 'next'
+  const contextIds = (q.get('ctx') ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+  return { list, contextIds }
+}
+
+// engageSearch is the inverse of parseEngageFilters — the search string
+// navigate() uses to reflect a filter change into the URL.
+export function engageSearch(f: EngageFilters): string {
+  const q = new URLSearchParams()
+  q.set('list', f.list)
+  if (f.contextIds.length > 0) q.set('ctx', f.contextIds.join(','))
+  return '?' + q.toString()
+}
 
 export function readRoute(
   loc: Pick<Location, 'pathname' | 'search'> = window.location,
 ): Route {
   if (loc.pathname === '/capture') return { kind: 'capture' }
+  if (loc.pathname === '/inbox') return { kind: 'inbox' }
+  if (loc.pathname === '/clarify') return { kind: 'clarify' }
+  if (loc.pathname === '/engage') {
+    return { kind: 'engage', filters: parseEngageFilters(loc.search) }
+  }
+  if (loc.pathname === '/projects') return { kind: 'projects' }
+  if (loc.pathname.startsWith('/projects/')) {
+    const id = loc.pathname.slice('/projects/'.length)
+    return id ? { kind: 'project', id } : { kind: 'projects' }
+  }
+  if (loc.pathname === '/more') return { kind: 'more' }
   if (loc.pathname === '/share') {
     const q = new URLSearchParams(loc.search)
     const payload: SharePayload = {

@@ -12,6 +12,10 @@
 //   persist_granted    true | false | null (null = API absent / errored)
 //   last_share         { key, id, at } — the last shared payload ingested, for
 //                      the 60 s share-dedupe window (see mutate.captureShared)
+//   clarify_draft      { source_id, children, at } — the in-progress decompose
+//                      split, debounced; cleared inside the commit transaction.
+//                      Writing it stamps no HLC and enqueues nothing — it is not
+//                      a mutation and must not be routed through writeOp.
 
 import { Clock, HLC, newNodeId, parseHLC } from '../sync/hlc'
 import { db } from './schema'
@@ -27,6 +31,7 @@ export type MetaKey =
   | 'persist_requested'
   | 'persist_granted'
   | 'last_share'
+  | 'clarify_draft'
 
 export async function getMeta<T = unknown>(key: MetaKey): Promise<T | undefined> {
   const row = await db.meta.get(key)
