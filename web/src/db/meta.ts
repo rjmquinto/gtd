@@ -1,0 +1,75 @@
+// Typed access to the Dexie `meta` table and the process-wide client clock.
+//
+// meta keys:
+//   node_id            16 hex chars, this device's causal identity (stable)
+//   hlc                last issued HLC string, persisted inside the mutation tx
+//   cursor             server_seq the client has pulled through
+//   token              bearer token for /api/sync
+//   last_sync          ms epoch of the last successful sync
+//   auth_state         'active' | 'signed_out'
+//   sync_state         'ok' | 'clock_blocked'
+//   persist_requested  true once navigator.storage.persist() has been asked
+//   persist_granted    true | false | null (null = API absent / errored)
+
+import { Clock, HLC, newNodeId, parseHLC } from '../sync/hlc'
+import { db } from './schema'
+
+export type MetaKey =
+  | 'node_id'
+  | 'hlc'
+  | 'cursor'
+  | 'token'
+  | 'last_sync'
+  | 'auth_state'
+  | 'sync_state'
+  | 'persist_requested'
+  | 'persist_granted'
+
+export async function getMeta<T = unknown>(key: MetaKey): Promise<T | undefined> {
+  const row = await db.meta.get(key)
+  return row === undefined ? undefined : (row.value as T)
+}
+
+// setMeta writes one meta key. When called inside a rw transaction that includes
+// db.meta it participates in that transaction (Dexie zone-scoped).
+export async function setMeta(key: MetaKey, value: unknown): Promise<void> {
+  await db.meta.put({ key, value })
+}
+
+// --- the client clock -----------------------------------------------------
+
+let clock: Clock | null = null
+
+// initClock reads (or mints) the device node id and seeds the clock from the
+// last persisted HLC, so a reload can never re-issue a lower HLC than one
+// already written.
+export async function initClock(wall?: () => number): Promise<Clock> {
+  let nodeId = await getMeta<string>('node_id')
+  if (!nodeId) {
+    nodeId = newNodeId()
+    await setMeta('node_id', nodeId)
+  }
+  let seed: HLC | undefined
+  const stored = await getMeta<string>('hlc')
+  if (stored) {
+    try {
+      seed = parseHLC(stored)
+    } catch {
+      seed = undefined
+    }
+  }
+  clock = new Clock(nodeId, { wall, seed })
+  return clock
+}
+
+export function getClock(): Clock {
+  if (!clock) {
+    throw new Error('clock not initialised — call initClock() first')
+  }
+  return clock
+}
+
+// setClock is test-only.
+export function setClock(c: Clock): void {
+  clock = c
+}

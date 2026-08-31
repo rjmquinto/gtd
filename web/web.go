@@ -1,7 +1,7 @@
 // Package web embeds the built PWA (web/dist) so the gtdd binary can serve the
-// frontend and API from a single process. The dist tree is produced by the
-// Vite build in this directory; see DOX.md. Until the frontend exists, dist
-// holds a placeholder page.
+// frontend and API from a single process. The dist tree is committed build
+// output produced by the Vite build in this directory (`make build-web`); see
+// DOX.md.
 package web
 
 import (
