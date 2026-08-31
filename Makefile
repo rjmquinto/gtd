@@ -3,6 +3,13 @@
 # Local dev database (gitignored).
 GTD_DB ?= dist-local/gtd.db
 
+# Go package set for our own code, derived so a new top-level package can't be
+# silently dropped from the gate. The filter keeps `./...` from walking into
+# web/node_modules, which after `npm install` holds a stray vendored Go package
+# (flatted) that is not ours. `go list` does not type-check, so this keeps
+# working even if that vendored file ever breaks.
+GO_PKGS := $(shell go list ./... | grep -v '/node_modules/')
+
 .PHONY: build
 build:
 	go build -trimpath -o dist-local/gtdd ./cmd/gtdd
@@ -12,19 +19,27 @@ run:
 	mkdir -p dist-local
 	GTD_ADDR=127.0.0.1:8080 GTD_DB=$(GTD_DB) go run ./cmd/gtdd
 
+# Full milestone gate: Go suite, then the frontend suite.
 .PHONY: test
-test:
-	go test ./...
+test: test-go
+	npm --prefix web ci
+	npm --prefix web run test
 
 # Go-only tests: the fast inner loop while working on the backend.
 .PHONY: test-go
 test-go:
-	go test ./...
+	go test $(GO_PKGS)
+
+# Build the PWA into web/dist (committed build output).
+.PHONY: build-web
+build-web:
+	npm --prefix web ci
+	npm --prefix web run build
 
 .PHONY: vet
 vet:
-	go vet ./...
-	gofmt -l -d .
+	go vet $(GO_PKGS)
+	gofmt -l -d cmd internal web
 
 .PHONY: tidy
 tidy:

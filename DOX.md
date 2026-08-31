@@ -256,23 +256,32 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0 (skeleton), M1 (domain + CRUD), and the **backend half of M2** complete. The
-server has the full GTD data model — items, projects, contexts, item/context
-links — behind a REST API and a real auth perimeter (argon2id, per-device
-revocable tokens, per-user and per-IP login rate limiting). The sync backend is
-in: a real hybrid logical clock stamps every synced row's `updated_at` (fixed-
-width, lexically sortable, node id embedded), and `GET`/`POST /api/sync` provide
-a paged change feed and a batched last-writer-wins merge with deterministic
-offline-collision resolution. The **M2 frontend is not built yet** — `web/` is
-still the M1 throwaway dev console; the Vite + React + Dexie client (mirror,
-outbox, sync loop) is the next pass. The per-milestone build loop runs through
-the `gtd-architect` / `gtd-implementer` subagents (see `.claude/agents/DOX.md`).
+M0 (skeleton), M1 (domain + CRUD) and M2 (sync engine) complete. The server has
+the full GTD data model — items, projects, contexts, item/context links — behind
+a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
+per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
+clock stamps every synced row's `updated_at` (fixed-width, lexically sortable,
+node id embedded); `GET`/`POST /api/sync` provide a paged change feed and a
+batched last-writer-wins merge with deterministic offline-collision resolution;
+and `web/` is now the real Vite + React + Dexie client with a mirror, an outbox,
+a background push/pull loop and `navigator.storage.persist()`. Its UI is
+deliberately one minimal screen — enough to prove convergence, not the real
+client. **M3 is next**: the PWA manifest, `share_target`, shortcuts, the service
+worker, and instant capture. The per-milestone build loop runs through the
+`gtd-architect` / `gtd-implementer` subagents (see `.claude/agents/DOX.md`).
 
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
 
 ### Build & run
-- `make test` — full Go test suite (the milestone gate).
+- `make test` — the milestone gate: the Go suite, then `npm ci` + the frontend
+  vitest suite in `web/`. **The gate now requires node**, because the frontend is
+  half the product; a Go-only gate would let the client's tests rot.
+- `make test-go` — Go tests only, the fast inner loop for backend work.
+- `make build-web` — `npm ci` + Vite build into `web/dist`. **`web/dist` is
+  committed build output**: run this and `git add web/dist` after any change
+  under `web/src`, or the served app references assets that are not in the
+  repository. See `web/DOX.md`.
 - `make run` — local server on `127.0.0.1:8080` with a gitignored dev DB. On a
   **fresh database this now needs `GTD_INITIAL_USER` and
   `GTD_INITIAL_PASSWORD`** or it exits 1:
@@ -307,23 +316,26 @@ strings outsort every HLC. Discard it; M1 was dev-only.
   the global transactional `server_seq` counter and tombstone rules that the
   sync cursor is built on. Start: `internal/store/seq.go`. Files:
   `internal/store/`. Detail in ./internal/store.
-- **Offline-first sync (server side)** — a hybrid logical clock on every synced
-  row and the `GET`/`POST /api/sync` pair: a paged change feed and a batched
-  last-writer-wins merge that resolves concurrent offline edits, tombstones, and
-  duplicate-name collisions deterministically. The client half (Dexie mirror,
-  outbox, sync loop) is not built yet. Start: `internal/store/sync_apply.go`.
-  Files: `internal/store/sync.go`, `internal/api/sync.go`, `internal/domain/hlc.go`.
-  Detail in ./internal/store, ./internal/domain.
+- **Offline-first sync** — the project-spanning feature: a hybrid logical clock
+  stamped on every synced row, the `GET`/`POST /api/sync` pair (a paged change
+  feed plus a batched last-writer-wins merge that resolves concurrent offline
+  edits, tombstones and duplicate-name collisions deterministically), and the
+  client mirror/outbox/loop that lets the UI read and write IndexedDB only. The
+  same HLC encoding is implemented twice — `internal/domain/hlc.go` and
+  `web/src/sync/hlc.ts` — and must stay byte-identical. Start:
+  `internal/store/sync_apply.go`. Files: `internal/store/sync.go`,
+  `internal/api/sync.go`, `internal/domain/hlc.go`, `web/src/sync/`,
+  `web/src/db/`. Detail in ./internal/store, ./internal/domain, ./web.
 - **Capture, Clarify & Organize (REST)** — create an inbox item, move it through
   the GTD states, attach it to a project, tag it with contexts, and list by
-  status. Server-side only so far; the offline client arrives in M2/M3. Start:
+  status. The server-side surface; the offline client reaches the same data
+  through `/api/sync`, not through these endpoints. Start:
   `internal/api/items.go`. Files: `internal/api/projects.go`,
   `internal/api/contexts.go`. Detail in ./internal/api.
 
-_Not built yet (see the plan's milestones): the offline client — Dexie mirror,_
-_outbox, background sync loop, one-screen UI — M2 frontend. Instant capture_
-_(share target, shortcuts) — M3. The real client UI — M3/M4. Dates & recurrence_
-_— M5. Weekly review — v2._
+_Not built yet (see the plan's milestones): instant capture — manifest, service_
+_worker, share target, shortcuts — M3. The real clarify/engage UI — M4. Dates &_
+_recurrence — M5. Weekly review — v2._
 
 ## Child DOX Index
 
@@ -338,6 +350,6 @@ _— M5. Weekly review — v2._
   rate limiting, first-run account bootstrap.
 - internal/api/ — HTTP surface: the REST endpoints, auth middleware, error
   shape, and embedded-PWA serving.
-- web/ — sub-root: the React + Dexie PWA, its Go embed bridge, and the throwaway
-  M1 dev console.
+- web/ — sub-root: the React + Dexie PWA — mirror, outbox, HLC port and sync
+  loop — plus its Go embed bridge and committed `dist/` build output.
 - .claude/agents/ — project subagent definitions (architect / implementer).
