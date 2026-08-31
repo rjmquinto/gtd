@@ -256,7 +256,8 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0 (skeleton), M1 (domain + CRUD) and M2 (sync engine) complete. The server has
+M0 (skeleton), M1 (domain + CRUD), M2 (sync engine) and M3 (instant capture)
+complete. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -264,11 +265,15 @@ clock stamps every synced row's `updated_at` (fixed-width, lexically sortable,
 node id embedded); `GET`/`POST /api/sync` provide a paged change feed and a
 batched last-writer-wins merge with deterministic offline-collision resolution;
 and `web/` is now the real Vite + React + Dexie client with a mirror, an outbox,
-a background push/pull loop and `navigator.storage.persist()`. Its UI is
-deliberately one minimal screen — enough to prove convergence, not the real
-client. **M3 is next**: the PWA manifest, `share_target`, shortcuts, the service
-worker, and instant capture. The per-milestone build loop runs through the
-`gtd-architect` / `gtd-implementer` subagents (see `.claude/agents/DOX.md`).
+a background push/pull loop and `navigator.storage.persist()`. It is also an
+installable Android PWA: a hand-written manifest with `display: standalone`, a
+GET `share_target`, a Quick-capture shortcut and `launch_handler`; a Workbox
+service worker that precaches the shell and caches **no** API response; and a
+capture path built so that nothing — IndexedDB, the clock, `persist()`, SW
+registration, the sync loop or the auth check — sits between the icon tap and a
+caret in the input. **M4 is next**: the real clarify/engage UI. The
+per-milestone build loop runs through the `gtd-architect` / `gtd-implementer`
+subagents (see `.claude/agents/DOX.md`).
 
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
@@ -279,9 +284,13 @@ strings outsort every HLC. Discard it; M1 was dev-only.
   half the product; a Go-only gate would let the client's tests rot.
 - `make test-go` — Go tests only, the fast inner loop for backend work.
 - `make build-web` — `npm ci` + Vite build into `web/dist`. **`web/dist` is
-  committed build output**: run this and `git add web/dist` after any change
-  under `web/src`, or the served app references assets that are not in the
-  repository. See `web/DOX.md`.
+  committed build output**: run this and `git add web/dist` (never `git add -u`)
+  after any change under `web/src`, `web/index.html` or `web/public`, or the
+  served app references assets — now including `sw.js` and the manifest — that
+  are not in the repository. `go test ./internal/api/` fails loudly when this is
+  skipped. See `web/DOX.md`.
+- `npm --prefix web run icons` — regenerates the committed PWA icons from
+  `web/public/icon.svg`. Run by hand only; there is no image step in the build.
 - `make run` — local server on `127.0.0.1:8080` with a gitignored dev DB. On a
   **fresh database this now needs `GTD_INITIAL_USER` and
   `GTD_INITIAL_PASSWORD`** or it exits 1:
@@ -333,9 +342,20 @@ strings outsort every HLC. Discard it; M1 was dev-only.
   `internal/api/items.go`. Files: `internal/api/projects.go`,
   `internal/api/contexts.go`. Detail in ./internal/api.
 
-_Not built yet (see the plan's milestones): instant capture — manifest, service_
-_worker, share target, shortcuts — M3. The real clarify/engage UI — M4. Dates &_
-_recurrence — M5. Weekly review — v2._
+- **Instant capture** — the milestone that justifies the project: an installable
+  Android PWA whose capture field is on screen and focused before any module
+  runs, plus the Android share sheet as an inbox. The manifest (`standalone`,
+  GET `share_target`, Quick-capture shortcut, `navigate-existing`), the Workbox
+  service worker with zero runtime caching, the pre-React boot shell and its
+  handoff into React, and the static-serving rules (two cache rules, ETags, SPA
+  fallback) that let a new service worker actually reach an installed client.
+  Start: `web/src/main.tsx`. Files: `web/index.html`,
+  `web/public/manifest.webmanifest`, `web/src/boot.ts`, `web/src/routes.ts`,
+  `web/src/pwa/`, `web/src/ui/ShareTarget.tsx`, `internal/api/static.go`. Detail
+  in ./web, ./internal/api.
+
+_Not built yet (see the plan's milestones): the real clarify/engage UI — M4._
+_Dates & recurrence — M5. Polish — M6. Weekly review — v2._
 
 ## Child DOX Index
 
@@ -349,7 +369,8 @@ _recurrence — M5. Weekly review — v2._
 - internal/auth/ — the security perimeter: argon2id, per-device tokens, login
   rate limiting, first-run account bootstrap.
 - internal/api/ — HTTP surface: the REST endpoints, auth middleware, error
-  shape, and embedded-PWA serving.
-- web/ — sub-root: the React + Dexie PWA — mirror, outbox, HLC port and sync
-  loop — plus its Go embed bridge and committed `dist/` build output.
+  shape, and embedded-PWA serving (cache rules, ETags, SPA fallback).
+- web/ — sub-root: the React + Dexie PWA — mirror, outbox, HLC port, sync loop,
+  and the instant-capture/install path (manifest, service worker, share target,
+  boot shell) — plus its Go embed bridge and committed `dist/` build output.
 - .claude/agents/ — project subagent definitions (architect / implementer).

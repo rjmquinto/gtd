@@ -69,8 +69,26 @@ another device might still need to see.
 
 - No inbound ports. `cloudflared` reaches `gtdd` over the Docker network at
   `http://gtdd:8080`; TLS terminates at the edge.
-- Do not let the edge cache `sw.js` or `manifest.webmanifest` — a stale service
-  worker pins itself on every client and is painful to dislodge. Add a cache
-  rule bypassing them. Fingerprinted assets are safe to cache aggressively.
+- **Cache Rule — one negative rule so it cannot go stale:** *Bypass cache when
+  `URI Path` does not start with `/assets/`.* This covers `/`, `/index.html`,
+  `/sw.js`, `/manifest.webmanifest`, `/icons/*` and every SPA-fallback path. The
+  server already sends `Cache-Control: no-cache` with a per-build ETag on all of
+  those, and `public, max-age=31536000, immutable` on `/assets/*` (Vite
+  fingerprints those filenames, so they are safe to cache forever). A stale
+  `sw.js` at the edge pins itself on every client and is painful to dislodge —
+  this rule plus `updateViaCache: 'none'` at registration is what prevents it.
+- **Rocket Loader: OFF** for this hostname. It defers and rewrites inline
+  scripts; it would break the boot shell's focus and blow the capture-latency
+  budget. Verify by viewing source on the tunnel host: the inline boot script
+  must be unmodified (no `type="text/rocketscript"`, no injected loader).
+- **Auto Minify / Mirage: OFF. Brotli: on. "Always Use HTTPS": on** — the
+  service worker requires a secure context; the tunnel provides it.
 - Optional: a WAF rate-limiting rule on `/api/auth/login` absorbs credential
   stuffing before it reaches home. Costs nothing.
+
+## Installing the PWA
+
+Open the tunnel hostname in Chrome on Android → ⋮ → *Install app*. `share_target`
+and `shortcuts` only exist for an installed PWA. After deploying a new build,
+launch the installed app **twice**: the first launch fetches the new service
+worker, the second runs it. `/healthz` `commit` changes on the second launch.
