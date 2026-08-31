@@ -16,6 +16,11 @@ run:
 test:
 	go test ./...
 
+# Go-only tests: the fast inner loop while working on the backend.
+.PHONY: test-go
+test-go:
+	go test ./...
+
 .PHONY: vet
 vet:
 	go vet ./...

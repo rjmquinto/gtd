@@ -256,16 +256,20 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0 (skeleton) and M1 (domain + CRUD) complete. The server has the full GTD data
-model — items, projects, contexts, item/context links — behind a REST API and a
-real auth perimeter (argon2id, per-device revocable tokens, per-user and per-IP
-login rate limiting). Every synced row already carries `id`, `updated_at`,
-`deleted_at`, and a globally ordered `server_seq`, and deletes are tombstones,
-so M2 has the substrate it needs. `web/dist/index.html` is a throwaway dev
-console, not the real client. M2 (sync engine: HLC, `/api/sync`, Dexie mirror,
-outbox) is next and is the hard milestone. The per-milestone build loop runs
-through the `gtd-architect` / `gtd-implementer` subagents (see
-`.claude/agents/DOX.md`).
+M0 (skeleton), M1 (domain + CRUD), and the **backend half of M2** complete. The
+server has the full GTD data model — items, projects, contexts, item/context
+links — behind a REST API and a real auth perimeter (argon2id, per-device
+revocable tokens, per-user and per-IP login rate limiting). The sync backend is
+in: a real hybrid logical clock stamps every synced row's `updated_at` (fixed-
+width, lexically sortable, node id embedded), and `GET`/`POST /api/sync` provide
+a paged change feed and a batched last-writer-wins merge with deterministic
+offline-collision resolution. The **M2 frontend is not built yet** — `web/` is
+still the M1 throwaway dev console; the Vite + React + Dexie client (mirror,
+outbox, sync loop) is the next pass. The per-milestone build loop runs through
+the `gtd-architect` / `gtd-implementer` subagents (see `.claude/agents/DOX.md`).
+
+An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
+strings outsort every HLC. Discard it; M1 was dev-only.
 
 ### Build & run
 - `make test` — full Go test suite (the milestone gate).
@@ -303,24 +307,33 @@ through the `gtd-architect` / `gtd-implementer` subagents (see
   the global transactional `server_seq` counter and tombstone rules that the
   sync cursor is built on. Start: `internal/store/seq.go`. Files:
   `internal/store/`. Detail in ./internal/store.
+- **Offline-first sync (server side)** — a hybrid logical clock on every synced
+  row and the `GET`/`POST /api/sync` pair: a paged change feed and a batched
+  last-writer-wins merge that resolves concurrent offline edits, tombstones, and
+  duplicate-name collisions deterministically. The client half (Dexie mirror,
+  outbox, sync loop) is not built yet. Start: `internal/store/sync_apply.go`.
+  Files: `internal/store/sync.go`, `internal/api/sync.go`, `internal/domain/hlc.go`.
+  Detail in ./internal/store, ./internal/domain.
 - **Capture, Clarify & Organize (REST)** — create an inbox item, move it through
   the GTD states, attach it to a project, tag it with contexts, and list by
   status. Server-side only so far; the offline client arrives in M2/M3. Start:
   `internal/api/items.go`. Files: `internal/api/projects.go`,
   `internal/api/contexts.go`. Detail in ./internal/api.
 
-_Not built yet (see the plan's milestones): offline-first sync — HLC, outbox,_
-_`/api/sync`, Dexie mirror — M2. Instant capture (share target, shortcuts) —_
-_M3. The real client UI — M3/M4. Dates & recurrence — M5. Weekly review — v2._
+_Not built yet (see the plan's milestones): the offline client — Dexie mirror,_
+_outbox, background sync loop, one-screen UI — M2 frontend. Instant capture_
+_(share target, shortcuts) — M3. The real client UI — M3/M4. Dates & recurrence_
+_— M5. Weekly review — v2._
 
 ## Child DOX Index
 
 - cmd/gtdd/ — the `gtdd` executable: process wiring, config, startup order,
   HTTP lifecycle.
-- internal/domain/ — GTD entities, the status state machine, IDs, the ordering
-  clock, and validation. No DB or HTTP imports.
+- internal/domain/ — GTD entities, the status state machine, IDs, the hybrid
+  logical clock, and validation. No DB or HTTP imports.
 - internal/store/ — SQLite: pragmas, goose migrations, the per-entity query
-  layer, the `server_seq` counter, and the tombstone/cascade rules.
+  layer, the `server_seq` counter, the tombstone/cascade rules, and the sync
+  engine (change feed + merge-apply).
 - internal/auth/ — the security perimeter: argon2id, per-device tokens, login
   rate limiting, first-run account bootstrap.
 - internal/api/ — HTTP surface: the REST endpoints, auth middleware, error
