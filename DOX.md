@@ -256,22 +256,32 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0 (skeleton), M1 (domain + CRUD), M2 (sync engine) and M3 (instant capture)
-complete. The server has
+M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant capture) and
+M4 (clarify & engage) complete. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
 clock stamps every synced row's `updated_at` (fixed-width, lexically sortable,
 node id embedded); `GET`/`POST /api/sync` provide a paged change feed and a
 batched last-writer-wins merge with deterministic offline-collision resolution;
-and `web/` is now the real Vite + React + Dexie client with a mirror, an outbox,
+and `web/` is the real Vite + React + Dexie client with a mirror, an outbox,
 a background push/pull loop and `navigator.storage.persist()`. It is also an
 installable Android PWA: a hand-written manifest with `display: standalone`, a
 GET `share_target`, a Quick-capture shortcut and `launch_handler`; a Workbox
 service worker that precaches the shell and caches **no** API response; and a
 capture path built so that nothing — IndexedDB, the clock, `persist()`, SW
 registration, the sync loop or the auth check — sits between the icon tap and a
-caret in the input. **M4 is next**: the real clarify/engage UI. The
+caret in the input.
+
+M4 made it a usable GTD system rather than a capture box: a five-tab client with
+one-item-at-a-time inbox clarification (single-key verbs on desktop, thumb
+targets on mobile, a resumable decomposition draft), engage lists filtered by
+context, and projects that enforce a single next action. That enforcement is
+**structural, not stored** — a project's next action is the live `next_action`
+item with the lowest `(sort_key, created_at, id)`, so two devices that promote
+different actions offline converge with no repair write. Every screen reads
+IndexedDB through one query module and writes through the one existing mutation
+path; M4 added **no** server endpoint. **M5 is next**: dates and recurrence. The
 per-milestone build loop runs through the `gtd-architect` / `gtd-implementer`
 subagents (see `.claude/agents/DOX.md`).
 
@@ -311,11 +321,13 @@ strings outsort every HLC. Discard it; M1 was dev-only.
   bootstrap, graceful shutdown, build-revision in `/healthz`. Start:
   `cmd/gtdd/main.go`. Files: `internal/api/`, `internal/store/`, `web/web.go`.
   Detail in ./cmd/gtdd, ./internal/api, ./internal/store.
-- **GTD domain model** — the item/project/context entities and the status state
+- **GTD domain model** — the item/project/context entities, the status state
   machine (`inbox -> next_action | waiting_for | someday | reference | done |
-  trash`) that every write path is checked against. Start:
-  `internal/domain/transitions.go`. Files: `internal/domain/`. Detail in
-  ./internal/domain.
+  trash`) that every write path is checked against, and the derived
+  single-next-action and stalled-project rules. Implemented once in Go and
+  ported to TypeScript so client and server can never disagree. Start:
+  `internal/domain/transitions.go`. Files: `internal/domain/`,
+  `web/src/domain/`. Detail in ./internal/domain, ./web.
 - **Auth perimeter** — the app's own auth is the only gate in front of the
   tunnel: argon2id passwords, per-device revocable tokens, per-user and per-IP
   login rate limiting, no default account. Start: `internal/auth/password.go`.
@@ -342,6 +354,16 @@ strings outsort every HLC. Discard it; M1 was dev-only.
   `internal/api/items.go`. Files: `internal/api/projects.go`,
   `internal/api/contexts.go`. Detail in ./internal/api.
 
+- **The GTD loop (client)** — the milestone that made the app usable: five-tab
+  navigation, one-item-at-a-time inbox clarification with single-key verbs and a
+  resumable decomposition draft, engage lists filtered by context, projects with
+  a structurally-enforced single next action and a stalled badge, and context
+  management. Entirely client-side over the Dexie mirror — one read module, the
+  one existing write path, no new server endpoint. Start:
+  `web/src/ui/clarify/Clarify.tsx`. Files: `web/src/ui/`, `web/src/db/queries.ts`,
+  `web/src/db/mutate.ts`, `web/src/routes.ts`, `web/src/nav.ts`. Detail in
+  ./web, ./web/src/ui.
+
 - **Instant capture** — the milestone that justifies the project: an installable
   Android PWA whose capture field is on screen and focused before any module
   runs, plus the Android share sheet as an inbox. The manifest (`standalone`,
@@ -354,15 +376,17 @@ strings outsort every HLC. Discard it; M1 was dev-only.
   `web/src/pwa/`, `web/src/ui/ShareTarget.tsx`, `internal/api/static.go`. Detail
   in ./web, ./internal/api.
 
-_Not built yet (see the plan's milestones): the real clarify/engage UI — M4._
-_Dates & recurrence — M5. Polish — M6. Weekly review — v2._
+_Not built yet (see the plan's milestones): dates & recurrence — M5. Polish
+(`gtdd backup`, stalled-project review surfacing) — M6. Weekly review — v2._
+_Deliberately cut, not deferred: time-available and energy fields and filters._
 
 ## Child DOX Index
 
 - cmd/gtdd/ — the `gtdd` executable: process wiring, config, startup order,
   HTTP lifecycle.
-- internal/domain/ — GTD entities, the status state machine, IDs, the hybrid
-  logical clock, and validation. No DB or HTTP imports.
+- internal/domain/ — GTD entities, the status state machine, the derived
+  single-next-action rule, IDs, the hybrid logical clock, and validation. No DB
+  or HTTP imports.
 - internal/store/ — SQLite: pragmas, goose migrations, the per-entity query
   layer, the `server_seq` counter, the tombstone/cascade rules, and the sync
   engine (change feed + merge-apply).
@@ -370,7 +394,9 @@ _Dates & recurrence — M5. Polish — M6. Weekly review — v2._
   rate limiting, first-run account bootstrap.
 - internal/api/ — HTTP surface: the REST endpoints, auth middleware, error
   shape, and embedded-PWA serving (cache rules, ETags, SPA fallback).
-- web/ — sub-root: the React + Dexie PWA — mirror, outbox, HLC port, sync loop,
-  and the instant-capture/install path (manifest, service worker, share target,
-  boot shell) — plus its Go embed bridge and committed `dist/` build output.
+- web/ — sub-root: the React + Dexie PWA — mirror, outbox, the three
+  `internal/domain` ports, sync loop, client-side routing, the read-only query
+  layer, the clarify/engage/project screens, and the instant-capture/install
+  path (manifest, service worker, share target, boot shell) — plus its Go embed
+  bridge and committed `dist/` build output.
 - .claude/agents/ — project subagent definitions (architect / implementer).
