@@ -1,0 +1,1129 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"gitea.internal.joshquinto.com/josh/gtd/internal/domain"
+)
+
+// --- fake wall ----------------------------------------------------------
+
+type advWall struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (w *advWall) now() time.Time      { w.mu.Lock(); defer w.mu.Unlock(); return w.t }
+func (w *advWall) add(d time.Duration) { w.mu.Lock(); w.t = w.t.Add(d); w.mu.Unlock() }
+func (w *advWall) set(t time.Time)     { w.mu.Lock(); w.t = t; w.mu.Unlock() }
+
+// --- fakeClient: implements the same client rules as web/ --------------
+
+type fakeClient struct {
+	t      *testing.T
+	name   string
+	wall   *advWall
+	clock  *domain.Clock
+	h      http.Handler
+	token  string
+	online bool
+
+	clockBlocked bool
+	cursor       int64
+	pullLimit    int
+
+	mirror map[string]map[string]any // key "kind|id" -> full sync row
+	outbox map[string]string         // key -> updated_at recorded at push-enqueue time
+}
+
+func newFakeClient(t *testing.T, h http.Handler, token, name, node string, wallOffset time.Duration) *fakeClient {
+	w := &advWall{t: time.Now().Add(wallOffset)}
+	return &fakeClient{
+		t: t, name: name, wall: w,
+		clock:  domain.NewClock(node, domain.WithWall(w.now)),
+		h:      h,
+		token:  token,
+		online: true,
+		mirror: map[string]map[string]any{},
+		outbox: map[string]string{},
+	}
+}
+
+func (c *fakeClient) now() string { return c.clock.Now().String() }
+
+func (c *fakeClient) req(method, path string, body any) *httptest.ResponseRecorder {
+	c.t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		r = bytes.NewReader(b)
+	}
+	req := httptest.NewRequest(method, path, r)
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	rec := httptest.NewRecorder()
+	c.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func (c *fakeClient) GoOffline()                  { c.online = false }
+func (c *fakeClient) GoOnline()                   { c.online = true }
+func (c *fakeClient) advanceWall(d time.Duration) { c.wall.add(d) }
+
+// --- local writes (mutate path) --------------------------------------
+
+func (c *fakeClient) create(kind string, row map[string]any) {
+	ts := c.now()
+	row["created_at"] = ts
+	row["updated_at"] = ts
+	row["deleted_at"] = nil
+	row["server_seq"] = float64(0)
+	k := kind + "|" + row["id"].(string)
+	c.mirror[k] = row
+	c.outbox[k] = ts
+}
+
+func (c *fakeClient) CreateItem(id, title string) {
+	c.create("item", map[string]any{
+		"id": id, "title": title, "note": "", "status": "inbox",
+		"project_id": nil, "completed_at": nil,
+	})
+}
+
+func (c *fakeClient) CreateItemInProject(id, title, projectID string) {
+	c.create("item", map[string]any{
+		"id": id, "title": title, "note": "", "status": "inbox",
+		"project_id": projectID, "completed_at": nil,
+	})
+}
+
+func (c *fakeClient) CreateProject(id, title string) {
+	c.create("project", map[string]any{
+		"id": id, "title": title, "outcome": "", "status": "active", "completed_at": nil,
+	})
+}
+
+func (c *fakeClient) CreateContext(id, name string) {
+	c.create("context", map[string]any{"id": id, "name": name})
+}
+
+func (c *fakeClient) CreateLink(id, itemID, contextID string) {
+	c.create("item_context", map[string]any{
+		"id": id, "item_id": itemID, "context_id": contextID,
+	})
+}
+
+func (c *fakeClient) EditItemTitle(id, title string) {
+	k := "item|" + id
+	row := cloneRow(c.mirror[k])
+	row["title"] = title
+	ts := c.now()
+	row["updated_at"] = ts
+	c.mirror[k] = row
+	c.outbox[k] = ts
+}
+
+func (c *fakeClient) DeleteItem(id string) {
+	ik := "item|" + id
+	ts := c.now()
+	row := cloneRow(c.mirror[ik])
+	row["deleted_at"] = ts
+	row["updated_at"] = ts
+	c.mirror[ik] = row
+	c.outbox[ik] = ts
+	// Cascade to this device's live links, locally, in the same "transaction".
+	for k, r := range c.mirror {
+		if strings.HasPrefix(k, "item_context|") && r["item_id"] == id && r["deleted_at"] == nil {
+			ts2 := c.now()
+			lr := cloneRow(r)
+			lr["deleted_at"] = ts2
+			lr["updated_at"] = ts2
+			c.mirror[k] = lr
+			c.outbox[k] = ts2
+		}
+	}
+}
+
+func cloneRow(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// --- sync loop --------------------------------------------------------
+
+type wireEnv struct {
+	Kind string         `json:"kind"`
+	Row  map[string]any `json:"row"`
+}
+
+func (c *fakeClient) absorb(hlc string) {
+	if h, err := domain.ParseHLC(hlc); err == nil {
+		_, _ = c.clock.Update(h) // a server ahead only warns the client; keep working
+	}
+}
+
+// Push posts the outbox (reading the current mirror), then compares-and-clears.
+// A losing local edit is adopted, never re-stamped.
+func (c *fakeClient) Push() {
+	if !c.online || c.clockBlocked || len(c.outbox) == 0 {
+		return
+	}
+	keys := sortedKeys(c.outbox)
+	recorded := map[string]string{}
+	var envs []wireEnv
+	for _, k := range keys {
+		kind := strings.SplitN(k, "|", 2)[0]
+		envs = append(envs, wireEnv{Kind: kind, Row: c.mirror[k]})
+		recorded[k] = c.outbox[k]
+	}
+
+	rec := c.req(http.MethodPost, "/api/sync", map[string]any{"changes": envs})
+	if rec.Code != http.StatusOK {
+		c.t.Fatalf("%s Push: status %d %s", c.name, rec.Code, rec.Body)
+	}
+	var resp struct {
+		Applied  []wireEnv `json:"applied"`
+		Rejected []struct {
+			Kind, ID, Reason string
+			Row              map[string]any `json:"row"`
+		} `json:"rejected"`
+		ServerHLC string `json:"server_hlc"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		c.t.Fatal(err)
+	}
+	c.absorb(resp.ServerHLC)
+
+	for _, e := range resp.Applied {
+		k := e.Kind + "|" + e.Row["id"].(string)
+		stillMatches := c.mirror[k] != nil && c.mirror[k]["updated_at"] == recorded[k]
+		c.mirror[k] = e.Row // adopt authoritative row (server_seq)
+		if stillMatches {
+			delete(c.outbox, k)
+		}
+	}
+	for _, r := range resp.Rejected {
+		k := r.Kind + "|" + r.ID
+		switch r.Reason {
+		case "stale", "duplicate":
+			if r.Row != nil {
+				c.mirror[k] = r.Row // adopt the winner
+			}
+			delete(c.outbox, k) // never re-stamp a losing local edit
+		case "clock_drift":
+			c.clockBlocked = true // block pushes; pull keeps running
+		case "missing_parent":
+			// keep the entry; retry next cycle
+		default: // invalid
+			// keep the entry
+		}
+	}
+}
+
+// Pull fetches from the cursor to the end, applying rows without ever enqueuing.
+func (c *fakeClient) Pull() {
+	if !c.online {
+		return
+	}
+	for {
+		if !c.pullPage() {
+			break
+		}
+	}
+}
+
+// pullPage fetches exactly one page; returns true if there is more to fetch.
+func (c *fakeClient) pullPage() bool {
+	if !c.online {
+		return false
+	}
+	limit := c.pullLimit
+	if limit == 0 {
+		limit = 500
+	}
+	rec := c.req(http.MethodGet, fmt.Sprintf("/api/sync?since=%d&limit=%d", c.cursor, limit), nil)
+	if rec.Code != http.StatusOK {
+		c.t.Fatalf("%s Pull: status %d %s", c.name, rec.Code, rec.Body)
+	}
+	var resp struct {
+		Changes []struct {
+			Kind string         `json:"kind"`
+			Row  map[string]any `json:"row"`
+		} `json:"changes"`
+		Cursor    int64  `json:"cursor"`
+		HasMore   bool   `json:"has_more"`
+		Reset     bool   `json:"reset"`
+		ServerHLC string `json:"server_hlc"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		c.t.Fatal(err)
+	}
+	c.absorb(resp.ServerHLC)
+	if resp.Reset {
+		c.cursor = 0
+		return true
+	}
+	for _, ch := range resp.Changes {
+		c.applyRemote(ch.Kind, ch.Row)
+	}
+	c.cursor = resp.Cursor
+	return resp.HasMore
+}
+
+func (c *fakeClient) applyRemote(kind string, row map[string]any) {
+	k := kind + "|" + row["id"].(string)
+	if local, ok := c.mirror[k]; ok {
+		if local["updated_at"].(string) > row["updated_at"].(string) {
+			return // strictly-newer local edit: keep it, its outbox entry will push
+		}
+	}
+	c.mirror[k] = row
+	delete(c.outbox, k) // a pull only ever deletes a superseded entry
+}
+
+func (c *fakeClient) Sync() {
+	c.Push()
+	c.Pull()
+}
+
+// PushDroppingResponse posts the batch but discards the response entirely and
+// leaves the outbox untouched — a crash between server commit and local clear.
+func (c *fakeClient) PushDroppingResponse() {
+	if !c.online || len(c.outbox) == 0 {
+		return
+	}
+	var envs []wireEnv
+	for _, k := range sortedKeys(c.outbox) {
+		envs = append(envs, wireEnv{Kind: strings.SplitN(k, "|", 2)[0], Row: c.mirror[k]})
+	}
+	rec := c.req(http.MethodPost, "/api/sync", map[string]any{"changes": envs})
+	if rec.Code != http.StatusOK {
+		c.t.Fatalf("%s PushDroppingResponse: status %d %s", c.name, rec.Code, rec.Body)
+	}
+}
+
+// --- inspection -------------------------------------------------------
+
+func (c *fakeClient) get(kind, id string) map[string]any { return c.mirror[kind+"|"+id] }
+
+func (c *fakeClient) liveItemTitles() map[string]string {
+	out := map[string]string{}
+	for k, r := range c.mirror {
+		if strings.HasPrefix(k, "item|") && r["deleted_at"] == nil {
+			out[r["id"].(string)] = r["title"].(string)
+		}
+	}
+	return out
+}
+
+func (c *fakeClient) outboxLen() int { return len(c.outbox) }
+
+func sortedKeys(m map[string]string) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
+}
+
+// --- shared rig ------------------------------------------------------
+
+func convergeRig(t *testing.T) (http.Handler, string) {
+	a := newAPI(t)
+	return a.h, a.token
+}
+
+// serverState pulls the whole feed with a throwaway client and returns rows
+// keyed "kind|id".
+func serverState(t *testing.T, h http.Handler, token string) map[string]map[string]any {
+	c := newFakeClient(t, h, token, "inspector", "0000000000000FFF", 0)
+	c.Pull()
+	return c.mirror
+}
+
+func rowsEqual(a, b map[string]any) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	fields := []string{"id", "updated_at", "server_seq"}
+	for _, f := range fields {
+		if fmt.Sprint(a[f]) != fmt.Sprint(b[f]) {
+			return false
+		}
+	}
+	return fmt.Sprint(a["deleted_at"]) == fmt.Sprint(b["deleted_at"])
+}
+
+func assertConverged(t *testing.T, key string, parties ...map[string]any) {
+	t.Helper()
+	for i := 1; i < len(parties); i++ {
+		if !rowsEqual(parties[0], parties[i]) {
+			t.Fatalf("%s did not converge: %v vs %v", key, parties[0], parties[i])
+		}
+	}
+}
+
+// --- D1..D16 ---------------------------------------------------------
+
+func TestConvergeConcurrentEditsSameItem(t *testing.T) {
+	run := func(t *testing.T, aFirst bool) {
+		h, tok := convergeRig(t)
+		a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+		b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+		a.CreateItem("X", "orig")
+		a.Sync()
+		b.Sync()
+
+		a.GoOffline()
+		b.GoOffline()
+		a.EditItemTitle("X", "A-title")
+		aHLC := a.get("item", "X")["updated_at"].(string)
+		b.advanceWall(time.Second)
+		b.EditItemTitle("X", "B-title")
+		bHLC := b.get("item", "X")["updated_at"].(string)
+		if !(bHLC > aHLC) {
+			t.Fatalf("test setup: b %q not > a %q", bHLC, aHLC)
+		}
+		a.GoOnline()
+		b.GoOnline()
+
+		order := []*fakeClient{a, b, a}
+		if !aFirst {
+			order = []*fakeClient{b, a, b}
+		}
+		for _, c := range order {
+			c.Sync()
+		}
+		// one more full round so the loser converges
+		a.Sync()
+		b.Sync()
+
+		srv := serverState(t, h, tok)["item|X"]
+		if srv["title"] != "B-title" || srv["updated_at"] != bHLC {
+			t.Fatalf("server row = %v, want B-title @ %q", srv, bHLC)
+		}
+		assertConverged(t, "item|X", srv, a.get("item", "X"), b.get("item", "X"))
+		if a.get("item", "X")["title"] != "B-title" || b.get("item", "X")["title"] != "B-title" {
+			t.Fatalf("clients not on B-title: A=%v B=%v", a.get("item", "X")["title"], b.get("item", "X")["title"])
+		}
+		if a.outboxLen() != 0 || b.outboxLen() != 0 {
+			t.Fatalf("outboxes not empty: A=%d B=%d", a.outboxLen(), b.outboxLen())
+		}
+	}
+	t.Run("A syncs first", func(t *testing.T) { run(t, true) })
+	t.Run("B syncs first", func(t *testing.T) { run(t, false) })
+}
+
+func TestConvergeTieBrokenByNodeID(t *testing.T) {
+	run := func(t *testing.T, aFirst bool) {
+		h, tok := convergeRig(t)
+		a := newFakeClient(t, h, tok, "A", "00000000000000AA", time.Minute)
+		b := newFakeClient(t, h, tok, "B", "00000000000000BB", time.Minute)
+
+		a.CreateItem("X", "orig")
+		a.Sync()
+		b.Sync()
+
+		a.GoOffline()
+		b.GoOffline()
+		// Pin both walls to one shared instant, comfortably ahead of every
+		// prior Now() and of the server clock: both edits then land at {P,0}.
+		tie := time.Now().Add(4 * time.Minute)
+		a.wall.set(tie)
+		b.wall.set(tie)
+		a.EditItemTitle("X", "A-title")
+		b.EditItemTitle("X", "B-title")
+		ah := a.get("item", "X")["updated_at"].(string)
+		bh := b.get("item", "X")["updated_at"].(string)
+		if ah[:17] != bh[:17] {
+			t.Fatalf("physical/logical differ: %q vs %q", ah, bh)
+		}
+		a.GoOnline()
+		b.GoOnline()
+
+		order := []*fakeClient{a, b, a, b}
+		if !aFirst {
+			order = []*fakeClient{b, a, b, a}
+		}
+		for _, c := range order {
+			c.Sync()
+		}
+
+		// Lexically greater node id wins: B ("...BB") > A ("...AA").
+		srv := serverState(t, h, tok)["item|X"]
+		if srv["title"] != "B-title" {
+			t.Fatalf("winner = %v, want B-title (greater node id)", srv["title"])
+		}
+		assertConverged(t, "item|X", srv, a.get("item", "X"), b.get("item", "X"))
+	}
+	t.Run("A first", func(t *testing.T) { run(t, true) })
+	t.Run("B first", func(t *testing.T) { run(t, false) })
+}
+
+func TestConvergeDeleteBeatsEdit(t *testing.T) {
+	run := func(t *testing.T, aFirst bool) {
+		h, tok := convergeRig(t)
+		a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+		b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+		a.CreateItem("X", "orig")
+		a.Sync()
+		b.Sync()
+
+		a.GoOffline()
+		b.GoOffline()
+		b.EditItemTitle("X", "B-edit")
+		a.advanceWall(2 * time.Minute)
+		a.DeleteItem("X")
+		if !(a.get("item", "X")["updated_at"].(string) > b.get("item", "X")["updated_at"].(string)) {
+			t.Fatal("setup: delete HLC not > edit HLC")
+		}
+		a.GoOnline()
+		b.GoOnline()
+
+		order := []*fakeClient{a, b}
+		if !aFirst {
+			order = []*fakeClient{b, a}
+		}
+		for i := 0; i < 2; i++ {
+			for _, c := range order {
+				c.Sync()
+			}
+		}
+
+		srv := serverState(t, h, tok)["item|X"]
+		if srv["deleted_at"] == nil {
+			t.Fatalf("server row for X not tombstoned: %v", srv)
+		}
+		if a.get("item", "X")["deleted_at"] == nil {
+			t.Fatal("A mirror X not tombstoned")
+		}
+		if b.get("item", "X")["deleted_at"] == nil {
+			t.Fatal("B mirror X not tombstoned (B must adopt the tombstone)")
+		}
+		if b.outboxLen() != 0 {
+			t.Fatalf("B outbox not empty: %d (B kept retrying its lost edit)", b.outboxLen())
+		}
+		rec := httptest.NewRequest(http.MethodGet, "/api/items", nil)
+		rec.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, rec)
+		var items []map[string]any
+		json.Unmarshal(w.Body.Bytes(), &items)
+		for _, it := range items {
+			if it["id"] == "X" {
+				t.Fatal("GET /api/items still lists X")
+			}
+		}
+	}
+	t.Run("A first", func(t *testing.T) { run(t, true) })
+	t.Run("B first", func(t *testing.T) { run(t, false) })
+}
+
+func TestConvergeEditBeatsDelete(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", "orig")
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.DeleteItem("X")
+	b.advanceWall(2 * time.Minute)
+	b.EditItemTitle("X", "B-edit")
+	a.GoOnline()
+	b.GoOnline()
+
+	for i := 0; i < 2; i++ {
+		a.Sync()
+		b.Sync()
+	}
+
+	srv := serverState(t, h, tok)["item|X"]
+	if srv["deleted_at"] != nil {
+		t.Fatalf("X should be live: %v", srv)
+	}
+	if srv["title"] != "B-edit" {
+		t.Fatalf("title = %v, want B-edit", srv["title"])
+	}
+	assertConverged(t, "item|X", srv, a.get("item", "X"), b.get("item", "X"))
+	if a.get("item", "X")["deleted_at"] != nil || b.get("item", "X")["deleted_at"] != nil {
+		t.Fatal("a client still holds a tombstone for a resurrected row")
+	}
+}
+
+func TestNoLostTombstone(t *testing.T) {
+	t.Run("a: silent B never made an edit", func(t *testing.T) {
+		h, tok := convergeRig(t)
+		a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+		b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+		a.CreateItem("X", "orig")
+		a.Sync()
+		b.Sync()
+		if b.get("item", "X") == nil {
+			t.Fatal("B did not receive X")
+		}
+		b.GoOffline()
+		a.advanceWall(time.Minute)
+		a.DeleteItem("X")
+		a.Sync()
+
+		b.GoOnline()
+		b.Sync()
+		if b.get("item", "X")["deleted_at"] == nil {
+			t.Fatal("B did not receive the tombstone")
+		}
+		// A syncs again: must not resurrect.
+		a.Sync()
+		if serverState(t, h, tok)["item|X"]["deleted_at"] == nil {
+			t.Fatal("X resurrected on the server")
+		}
+	})
+
+	t.Run("b: B made a stale edit then adopts the tombstone", func(t *testing.T) {
+		h, tok := convergeRig(t)
+		a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+		b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+		a.CreateItem("X", "orig")
+		a.Sync()
+		b.Sync()
+
+		b.GoOffline()
+		b.EditItemTitle("X", "B-stale")
+		a.advanceWall(2 * time.Minute)
+		a.DeleteItem("X")
+		a.Sync()
+
+		b.GoOnline()
+		b.Sync()
+		if b.get("item", "X")["deleted_at"] == nil {
+			t.Fatal("B did not adopt the authoritative tombstone")
+		}
+		if b.outboxLen() != 0 {
+			t.Fatalf("B outbox = %d, want 0", b.outboxLen())
+		}
+		a.Sync()
+		b.Sync()
+		if serverState(t, h, tok)["item|X"]["deleted_at"] == nil {
+			t.Fatal("X resurrected after a later sync")
+		}
+	})
+}
+
+func TestFreshClientFullPull(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+
+	for i := 0; i < 3; i++ {
+		a.CreateProject(fmt.Sprintf("p%d", i), fmt.Sprintf("P%d", i))
+	}
+	for i := 0; i < 10; i++ {
+		if i < 4 {
+			a.CreateItemInProject(fmt.Sprintf("i%d", i), fmt.Sprintf("I%d", i), fmt.Sprintf("p%d", i%3))
+		} else {
+			a.CreateItem(fmt.Sprintf("i%d", i), fmt.Sprintf("I%d", i))
+		}
+	}
+	for i := 0; i < 4; i++ {
+		a.CreateContext(fmt.Sprintf("c%d", i), fmt.Sprintf("@c%d", i))
+	}
+	for i := 0; i < 6; i++ {
+		a.CreateLink(fmt.Sprintf("l%d", i), fmt.Sprintf("i%d", i), fmt.Sprintf("c%d", i%4))
+	}
+	a.Sync()
+	a.advanceWall(time.Minute)
+	a.DeleteItem("i8")
+	a.DeleteItem("i9")
+	// delete a context by pushing a tombstone through the mutate path
+	c0 := cloneRow(a.mirror["context|c0"])
+	ts := a.now()
+	c0["deleted_at"] = ts
+	c0["updated_at"] = ts
+	a.mirror["context|c0"] = c0
+	a.outbox["context|c0"] = ts
+	a.Sync()
+
+	c := newFakeClient(t, h, tok, "C", "00000000000000CC", 0)
+	c.Pull()
+
+	if len(c.mirror) != len(a.mirror) {
+		t.Fatalf("C has %d rows, A has %d", len(c.mirror), len(a.mirror))
+	}
+	tombstones := 0
+	for k, ar := range a.mirror {
+		cr := c.mirror[k]
+		if cr == nil {
+			t.Fatalf("C missing %s", k)
+		}
+		if !rowsEqual(ar, cr) {
+			t.Fatalf("%s differs: A=%v C=%v", k, ar, cr)
+		}
+		if ar["deleted_at"] != nil {
+			tombstones++
+		}
+	}
+	if tombstones != 3 {
+		t.Fatalf("expected 3 tombstones mirrored, got %d", tombstones)
+	}
+	srvMax := int64(0)
+	for _, r := range c.mirror {
+		if s := int64(r["server_seq"].(float64)); s > srvMax {
+			srvMax = s
+		}
+	}
+	if c.cursor != srvMax {
+		t.Fatalf("C cursor = %d, want server max seq %d", c.cursor, srvMax)
+	}
+	if c.outboxLen() != 0 {
+		t.Fatalf("C outbox = %d, want 0 (a pull never enqueues)", c.outboxLen())
+	}
+}
+
+func TestPushCrashBeforeClearingOutboxRePushes(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+
+	a.GoOffline()
+	for i := 0; i < 5; i++ {
+		a.CreateItem(fmt.Sprintf("i%d", i), fmt.Sprintf("I%d", i))
+	}
+	a.GoOnline()
+
+	a.PushDroppingResponse() // server applied; client "crashed" before clearing
+
+	firstSeqs := map[string]any{}
+	for k, r := range serverState(t, h, tok) {
+		firstSeqs[k] = r["server_seq"]
+	}
+	if len(firstSeqs) != 5 {
+		t.Fatalf("server has %d rows after first push, want 5", len(firstSeqs))
+	}
+
+	// "restart": outbox still full, mirror intact. Push again.
+	rec := a.req(http.MethodPost, "/api/sync", func() any {
+		var envs []wireEnv
+		for _, k := range sortedKeys(a.outbox) {
+			envs = append(envs, wireEnv{Kind: "item", Row: a.mirror[k]})
+		}
+		return map[string]any{"changes": envs}
+	}())
+	var resp struct {
+		Applied  []wireEnv                 `json:"applied"`
+		Rejected []struct{ Reason string } `json:"rejected"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &resp)
+	if len(resp.Applied) != 0 || len(resp.Rejected) != 5 {
+		t.Fatalf("re-push: applied=%d rejected=%d, want 0/5", len(resp.Applied), len(resp.Rejected))
+	}
+	for _, r := range resp.Rejected {
+		if r.Reason != "duplicate" {
+			t.Fatalf("re-push reason = %q, want duplicate", r.Reason)
+		}
+	}
+	// now do a proper sync to clear the outbox
+	a.Sync()
+	if a.outboxLen() != 0 {
+		t.Fatalf("A outbox = %d after a clean sync, want 0", a.outboxLen())
+	}
+
+	after := serverState(t, h, tok)
+	if len(after) != 5 {
+		t.Fatalf("server has %d rows, want 5 (no duplicates)", len(after))
+	}
+	for k, r := range after {
+		if fmt.Sprint(r["server_seq"]) != fmt.Sprint(firstSeqs[k]) {
+			t.Fatalf("%s server_seq changed on re-push: %v -> %v", k, firstSeqs[k], r["server_seq"])
+		}
+	}
+	c := newFakeClient(t, h, tok, "C", "00000000000000CC", 0)
+	c.Pull()
+	if n := len(c.mirror); n != 5 {
+		t.Fatalf("fresh client sees %d items, want 5", n)
+	}
+}
+
+func TestPushCrashBeforeServerCommit(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+
+	a.GoOffline()
+	for i := 0; i < 5; i++ {
+		a.CreateItem(fmt.Sprintf("i%d", i), fmt.Sprintf("I%d", i))
+	}
+	// transport error before the request is sent == still offline, no request.
+	a.Push()
+
+	if len(serverState(t, h, tok)) != 0 {
+		t.Fatal("server holds rows despite the request never being sent")
+	}
+	if a.outboxLen() != 5 {
+		t.Fatalf("A outbox = %d, want 5", a.outboxLen())
+	}
+
+	a.GoOnline()
+	a.Sync()
+	if a.outboxLen() != 0 {
+		t.Fatalf("A outbox = %d after sync, want 0", a.outboxLen())
+	}
+	if n := len(serverState(t, h, tok)); n != 5 {
+		t.Fatalf("server has %d rows, want exactly 5", n)
+	}
+}
+
+func TestConvergeClockSkewFiveMinutes(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 5*time.Minute)
+
+	a.CreateItem("X", "A-create")
+	aCreateHLC := a.get("item", "X")["updated_at"].(string)
+	a.Sync()
+
+	b.Sync() // B absorbs A's HLC
+	b.EditItemTitle("X", "B-edit")
+	bEditHLC := b.get("item", "X")["updated_at"].(string)
+	b.Sync()
+
+	a.Sync() // A's clock jumps forward via server_hlc
+	a.EditItemTitle("X", "A-edit")
+	aEditHLC := a.get("item", "X")["updated_at"].(string)
+	a.Sync()
+
+	b.Sync()
+
+	if !(aCreateHLC < bEditHLC && bEditHLC < aEditHLC) {
+		t.Fatalf("causal chain broken: %q < %q < %q", aCreateHLC, bEditHLC, aEditHLC)
+	}
+	srv := serverState(t, h, tok)["item|X"]
+	if srv["title"] != "A-edit" {
+		t.Fatalf("final title = %v, want A-edit", srv["title"])
+	}
+	if !(srv["updated_at"].(string) > bEditHLC) {
+		t.Fatalf("final updated_at %q not greater than B's edit %q despite A's slow wall", srv["updated_at"], bEditHLC)
+	}
+	assertConverged(t, "item|X", srv, a.get("item", "X"), b.get("item", "X"))
+}
+
+func TestSkewedClientDoesNotStarveTheOther(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 5*time.Minute)
+
+	a.CreateItem("X", "start")
+	a.Sync()
+	b.Sync()
+
+	var prev string
+	var lastTitle string
+	for round := 0; round < 10; round++ {
+		lastTitle = fmt.Sprintf("A-%d", round)
+		a.EditItemTitle("X", lastTitle)
+		h1 := a.get("item", "X")["updated_at"].(string)
+		if prev != "" && !(h1 > prev) {
+			t.Fatalf("round %d A: HLC %q not > %q", round, h1, prev)
+		}
+		prev = h1
+		a.Sync()
+		b.Sync()
+		if b.get("item", "X")["title"] != lastTitle {
+			t.Fatalf("round %d: B did not converge to A's edit", round)
+		}
+
+		lastTitle = fmt.Sprintf("B-%d", round)
+		b.EditItemTitle("X", lastTitle)
+		h2 := b.get("item", "X")["updated_at"].(string)
+		if !(h2 > prev) {
+			t.Fatalf("round %d B: HLC %q not > %q", round, h2, prev)
+		}
+		prev = h2
+		b.Sync()
+		a.Sync()
+		if a.get("item", "X")["title"] != lastTitle {
+			t.Fatalf("round %d: A did not converge to B's edit (A starved?)", round)
+		}
+	}
+	srv := serverState(t, h, tok)["item|X"]
+	if srv["title"] != lastTitle {
+		t.Fatalf("final title = %v, want %q", srv["title"], lastTitle)
+	}
+}
+
+func TestConvergeInterleavedCreatesAndDeletes(t *testing.T) {
+	run := func(t *testing.T, aFirst bool) {
+		h, tok := convergeRig(t)
+		a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+		b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+		a.CreateItem("S", "shared")
+		a.Sync()
+		b.Sync()
+
+		a.GoOffline()
+		b.GoOffline()
+		a.CreateItem("a1", "A1")
+		a.CreateItem("a2", "A2")
+		a.advanceWall(2 * time.Minute)
+		a.DeleteItem("S")
+		b.CreateItem("b1", "B1")
+		b.EditItemTitle("S", "B-touched-S")
+		a.GoOnline()
+		b.GoOnline()
+
+		order := []*fakeClient{a, b}
+		if !aFirst {
+			order = []*fakeClient{b, a}
+		}
+		for i := 0; i < 3; i++ {
+			for _, c := range order {
+				c.Sync()
+			}
+		}
+
+		for _, id := range []string{"a1", "a2", "b1"} {
+			if a.get("item", id)["deleted_at"] != nil || b.get("item", id)["deleted_at"] != nil {
+				t.Fatalf("%s not live on both clients", id)
+			}
+		}
+		assertConverged(t, "item|S", serverState(t, h, tok)["item|S"], a.get("item", "S"), b.get("item", "S"))
+		if a.outboxLen() != 0 || b.outboxLen() != 0 {
+			t.Fatalf("outboxes: A=%d B=%d", a.outboxLen(), b.outboxLen())
+		}
+	}
+	t.Run("A first", func(t *testing.T) { run(t, true) })
+	t.Run("B first", func(t *testing.T) { run(t, false) })
+}
+
+func TestConvergeDuplicateContextNameOffline(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("ia", "IA")
+	b.CreateItem("ib", "IB")
+	a.Sync()
+	b.Sync()
+	a.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.CreateContext("ctx-aaa", "@errands")
+	a.CreateLink("la", "ia", "ctx-aaa")
+	b.CreateContext("ctx-bbb", "@errands")
+	b.CreateLink("lb", "ib", "ctx-bbb")
+	a.GoOnline()
+	b.GoOnline()
+
+	for i := 0; i < 3; i++ {
+		a.Sync()
+		b.Sync()
+	}
+
+	srv := serverState(t, h, tok)
+	liveErrands := 0
+	for k, r := range srv {
+		if strings.HasPrefix(k, "context|") && r["name"] == "@errands" && r["deleted_at"] == nil {
+			liveErrands++
+		}
+	}
+	if liveErrands != 1 {
+		t.Fatalf("live @errands on server = %d, want 1", liveErrands)
+	}
+	if srv["context|ctx-bbb"]["deleted_at"] == nil {
+		t.Fatal("higher-id context should be a tombstone")
+	}
+	// both items resolve to the surviving context ctx-aaa
+	for _, item := range []string{"ia", "ib"} {
+		found := false
+		for k, r := range srv {
+			if strings.HasPrefix(k, "item_context|") && r["item_id"] == item &&
+				r["context_id"] == "ctx-aaa" && r["deleted_at"] == nil {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("item %s has no live link to the surviving context", item)
+		}
+	}
+	// both clients agree with the server, field-for-field
+	for k, r := range srv {
+		kind := strings.SplitN(k, "|", 2)[0]
+		id := r["id"].(string)
+		assertConverged(t, k, r, a.get(kind, id))
+		assertConverged(t, k, r, b.get(kind, id))
+	}
+}
+
+func TestConvergeSameLinkPairOffline(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("I", "I")
+	a.CreateContext("C", "@c")
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.CreateLink("link-aaa", "I", "C")
+	b.CreateLink("link-bbb", "I", "C")
+	a.GoOnline()
+	b.GoOnline()
+
+	for i := 0; i < 3; i++ {
+		a.Sync()
+		b.Sync()
+	}
+
+	srv := serverState(t, h, tok)
+	live := 0
+	for k, r := range srv {
+		if strings.HasPrefix(k, "item_context|") && r["deleted_at"] == nil {
+			live++
+		}
+	}
+	if live != 1 {
+		t.Fatalf("live link rows = %d, want 1", live)
+	}
+	countLinks := func(c *fakeClient) int {
+		n := 0
+		for k, r := range c.mirror {
+			if strings.HasPrefix(k, "item_context|") && r["item_id"] == "I" &&
+				r["context_id"] == "C" && r["deleted_at"] == nil {
+				n++
+			}
+		}
+		return n
+	}
+	if countLinks(a) != 1 || countLinks(b) != 1 {
+		t.Fatalf("context appears %d/%d times on the item, want 1/1", countLinks(a), countLinks(b))
+	}
+}
+
+func TestConvergeThreeWay(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", "orig")
+	a.Sync()
+	b.Sync()
+	b.EditItemTitle("X", "B-edit")
+	b.Sync()
+
+	c := newFakeClient(t, h, tok, "C", "00000000000000CC", 0)
+	c.Pull()
+	c.advanceWall(time.Minute)
+	c.EditItemTitle("X", "C-edit")
+	c.Sync()
+
+	a.Sync()
+	b.Sync()
+	c.Sync()
+
+	srv := serverState(t, h, tok)["item|X"]
+	if srv["title"] != "C-edit" {
+		t.Fatalf("final title = %v, want C-edit", srv["title"])
+	}
+	assertConverged(t, "item|X", srv, a.get("item", "X"), b.get("item", "X"), c.get("item", "X"))
+}
+
+func TestConvergeCursorNeverSkips(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	for i := 0; i < 6; i++ {
+		a.CreateItem(fmt.Sprintf("seed%d", i), fmt.Sprintf("S%d", i))
+	}
+	a.Sync()
+
+	b.pullLimit = 2
+	// B fetches page 1 of 3.
+	b.pullPage()
+	firstCursor := b.cursor
+
+	// A pushes another batch mid-pull.
+	for i := 0; i < 4; i++ {
+		a.CreateItem(fmt.Sprintf("late%d", i), fmt.Sprintf("L%d", i))
+	}
+	a.Sync()
+
+	// B finishes paging, then pulls once more.
+	for b.pullPage() {
+	}
+	b.Pull()
+
+	if b.cursor < firstCursor {
+		t.Fatalf("B cursor went backwards: %d -> %d", firstCursor, b.cursor)
+	}
+	srv := serverState(t, h, tok)
+	if len(b.mirror) != len(srv) {
+		t.Fatalf("B holds %d rows, server has %d", len(b.mirror), len(srv))
+	}
+	for k, r := range srv {
+		if !rowsEqual(r, b.mirror[k]) {
+			t.Fatalf("%s not held by B: server=%v B=%v", k, r, b.mirror[k])
+		}
+	}
+}
+
+func TestSyncNeverResurrectsViaCascade(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("I", "I")
+	a.CreateContext("C", "@c")
+	a.CreateLink("L", "I", "C")
+	a.Sync()
+	b.Sync()
+	if b.get("item_context", "L") == nil {
+		t.Fatal("B did not receive the link")
+	}
+
+	b.GoOffline()
+	a.advanceWall(time.Minute)
+	a.DeleteItem("I") // cascades to link L locally
+	a.Sync()
+
+	b.GoOnline()
+	b.Pull()
+
+	if b.get("item_context", "L")["deleted_at"] == nil {
+		t.Fatal("B's link row was not tombstoned by the pull")
+	}
+	if b.outboxLen() != 0 {
+		t.Fatalf("B outbox = %d — B must not push a live version back", b.outboxLen())
+	}
+	b.Push()
+	a.Sync()
+	if serverState(t, h, tok)["item|I"]["deleted_at"] == nil {
+		t.Fatal("item I resurrected")
+	}
+	if serverState(t, h, tok)["item_context|L"]["deleted_at"] == nil {
+		t.Fatal("link L resurrected via cascade")
+	}
+}

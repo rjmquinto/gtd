@@ -83,6 +83,10 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("DELETE /api/projects/{id}", s.requireAuth(http.HandlerFunc(s.deleteProject)))
 	mux.Handle("GET /api/projects/{id}/items", s.requireAuth(http.HandlerFunc(s.listProjectItems)))
 
+	// Sync.
+	mux.Handle("GET /api/sync", s.requireAuth(http.HandlerFunc(s.getSync)))
+	mux.Handle("POST /api/sync", s.requireAuth(http.HandlerFunc(s.postSync)))
+
 	// Contexts.
 	mux.Handle("GET /api/contexts", s.requireAuth(http.HandlerFunc(s.listContexts)))
 	mux.Handle("POST /api/contexts", s.requireAuth(http.HandlerFunc(s.createContext)))
