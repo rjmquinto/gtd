@@ -8,7 +8,7 @@ export interface SharePayload {
   url: string
 }
 
-export type EngageList = 'next' | 'waiting' | 'someday'
+export type EngageList = 'next' | 'waiting' | 'someday' | 'scheduled'
 
 export interface EngageFilters {
   list: EngageList // default 'next'
@@ -26,7 +26,12 @@ export type Route =
   | { kind: 'project'; id: string }
   | { kind: 'more' }
 
-const ENGAGE_LISTS: readonly EngageList[] = ['next', 'waiting', 'someday']
+const ENGAGE_LISTS: readonly EngageList[] = [
+  'next',
+  'waiting',
+  'someday',
+  'scheduled',
+]
 
 // parseEngageFilters reads /engage's ?list= and ?ctx= query params. It is pure
 // and never throws: an unknown list falls back to 'next', missing/garbage ctx to

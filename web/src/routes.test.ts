@@ -107,6 +107,29 @@ describe('parseEngageFilters / engageSearch', () => {
       expect(parseEngageFilters(engageSearch(f))).toEqual(f)
     }
   })
+
+  it('parseEngageFiltersAcceptsScheduled', () => {
+    expect(parseEngageFilters('?list=scheduled').list).toBe('scheduled')
+    // unknown / empty / legacy still fall back to 'next', never throwing
+    expect(parseEngageFilters('?list=zzz').list).toBe('next')
+    expect(parseEngageFilters('?list=').list).toBe('next')
+    expect(() => parseEngageFilters('?time=15&energy=low')).not.toThrow()
+    expect(parseEngageFilters('?time=15&energy=low').list).toBe('next')
+  })
+
+  it('engageSearchRoundTripsIncludingScheduled', () => {
+    const fixtures: EngageFilters[] = [
+      { list: 'scheduled', contextIds: [] },
+      { list: 'scheduled', contextIds: ['x'] },
+      { list: 'next', contextIds: [] },
+      { list: 'waiting', contextIds: ['a', 'b'] },
+      { list: 'someday', contextIds: [] },
+      { list: 'scheduled', contextIds: ['0189-abc', '0189-def'] },
+    ]
+    for (const f of fixtures) {
+      expect(parseEngageFilters(engageSearch(f))).toEqual(f)
+    }
+  })
 })
 
 describe('sharedItemFields', () => {

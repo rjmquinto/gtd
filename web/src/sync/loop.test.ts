@@ -54,6 +54,7 @@ describe('E8 loop.test.ts / push then pull then clear', () => {
           'id', 'title', 'note', 'status', 'project_id', 'completed_at',
           'created_at', 'updated_at', 'deleted_at', 'server_seq',
           'delegated_to', 'sort_key', 'source_item_id',
+          'defer_date', 'due_date', 'rrule', 'series_id', 'occurrence_date',
         ]),
       )
     }

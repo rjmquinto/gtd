@@ -19,8 +19,11 @@ import {
   moveAction,
   mutate,
   promoteNextAction,
+  setItemDates,
   setItemStatus,
+  setRecurrence,
   undoClarify,
+  undoComplete,
   unlinkContext,
   type UndoEntry,
 } from './mutate'
@@ -245,6 +248,11 @@ function itemRow(over: Partial<ItemRow> & { id: string }): ItemRow {
     sort_key: 0,
     source_item_id: null,
     completed_at: null,
+    defer_date: null,
+    due_date: null,
+    rrule: null,
+    series_id: null,
+    occurrence_date: null,
     created_at: T0,
     updated_at: T0,
     deleted_at: null,
@@ -597,5 +605,364 @@ describe('mutate.test.ts / M4 projects + reorder', () => {
     expect(src.match(/upsertOutboxEntry\(/g) ?? []).toHaveLength(1)
     // ensureClock is awaited only by the two entry points into the write path.
     expect(src.match(/ensureClock\(/g) ?? []).toHaveLength(2)
+  })
+})
+
+// ===========================================================================
+// M5 — dates, recurrence mint, and undo (§9.6 "Write path")
+// ===========================================================================
+
+function freezeToday(y: number, m: number, d: number, hh = 12, mm = 0): void {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(y, m - 1, d, hh, mm))
+}
+
+async function seedRecurring(
+  over: Partial<ItemRow> & { id: string },
+): Promise<ItemRow> {
+  const row = itemRow({
+    status: 'next_action',
+    rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+    occurrence_date: '2026-03-02T14:00',
+    series_id: over.id,
+    ...over,
+  })
+  await db.items.add(row)
+  return row
+}
+
+const UUIDV7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+
+describe('mutate.test.ts / M5 setItemDates + setRecurrence', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('setItemDatesWritesOneRowAndClearsWithNull', async () => {
+    const id = await captureItem('pay rent')
+    await setItemDates(id, { deferDate: '2026-04-01', dueDate: '2026-04-05' })
+    let row = await db.items.get(id)
+    expect(row!.defer_date).toBe('2026-04-01')
+    expect(row!.due_date).toBe('2026-04-05')
+    expect(await db.outbox.where('[kind+id]').equals(['item', id]).count()).toBe(1)
+
+    await setItemDates(id, { dueDate: null })
+    row = await db.items.get(id)
+    expect(row!.due_date).toBeNull()
+    expect(row!.defer_date).toBe('2026-04-01') // untouched
+    expect(await db.outbox.where('[kind+id]').equals(['item', id]).count()).toBe(1)
+  })
+
+  it('setItemDatesRejectsMalformedDate', async () => {
+    await db.items.add(itemRow({ id: 'x', status: 'next_action' }))
+    const hlcBefore = await getMeta('hlc')
+    await expect(setItemDates('x', { deferDate: '2026-02-30' })).rejects.toThrow()
+    expect((await db.items.get('x'))!.defer_date).toBeNull()
+    expect(await db.outbox.count()).toBe(0)
+    expect(await getMeta('hlc')).toEqual(hlcBefore)
+  })
+
+  it('setRecurrenceSeedsSeriesIdToOwnId', async () => {
+    for (const rrule of ['FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=1', 'AFTER=14;UNIT=DAY']) {
+      const id = await captureItem('chore ' + rrule)
+      await setItemStatus(id, 'next_action')
+      await setRecurrence(id, { rrule, occurrenceDate: '2026-03-09T00:00' })
+      const row = await db.items.get(id)
+      expect(row!.series_id).toBe(id)
+      expect(row!.rrule).toBe(rrule)
+      expect(row!.occurrence_date).toBe('2026-03-09T00:00')
+    }
+  })
+
+  it('setRecurrenceRejectsBareDateAnchor', async () => {
+    await db.items.add(itemRow({ id: 'x', status: 'next_action' }))
+    await expect(
+      setRecurrence('x', { rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-09' }),
+    ).rejects.toThrow()
+    expect((await db.items.get('x'))!.rrule).toBeNull()
+    expect(await db.outbox.count()).toBe(0)
+  })
+
+  it('setRecurrenceRejectsMalformedOrMixedRule', async () => {
+    await db.items.add(itemRow({ id: 'x', status: 'next_action' }))
+    for (const rrule of ['every monday', 'AFTER=0;UNIT=DAY', 'FREQ=DAILY;INTERVAL=1;UNIT=DAY']) {
+      await expect(
+        setRecurrence('x', { rrule, occurrenceDate: '2026-03-09T00:00' }),
+      ).rejects.toThrow()
+    }
+    expect((await db.items.get('x'))!.rrule).toBeNull()
+    expect(await db.outbox.count()).toBe(0)
+  })
+
+  it('setRecurrenceSwitchesModeCleanly', async () => {
+    const id = await captureItem('x')
+    await setItemStatus(id, 'next_action')
+    await setRecurrence(id, {
+      rrule: 'FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU',
+      occurrenceDate: '2026-03-10T00:00',
+    })
+    await setRecurrence(id, { rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-10T00:00' })
+    const row = await db.items.get(id)
+    expect(row!.rrule).toBe('AFTER=14;UNIT=DAY')
+    expect(row!.rrule).not.toContain('BYDAY')
+    expect(row!.series_id).toBe(id)
+    expect(row!.occurrence_date).toBe('2026-03-10T00:00')
+  })
+
+  it('setRecurrenceNullClearsRuleOnly', async () => {
+    const id = await captureItem('x')
+    await setItemStatus(id, 'next_action')
+    await setRecurrence(id, { rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-10T00:00' })
+    await setRecurrence(id, null)
+    const row = await db.items.get(id)
+    expect(row!.rrule).toBeNull()
+    expect(row!.series_id).toBe(id) // survives
+    expect(row!.occurrence_date).toBe('2026-03-10T00:00') // survives
+  })
+})
+
+describe('mutate.test.ts / M5 recurrence mint on completion', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('completeCalendarModeMintsOneInstanceWithAFreshUuidV7', async () => {
+    freezeToday(2026, 3, 2)
+    await seedRecurring({ id: 'i1' })
+
+    const { mintedId } = await setItemStatus('i1', 'done')
+
+    expect(mintedId).not.toBeNull()
+    expect(mintedId!).toMatch(UUIDV7_RE)
+    expect(mintedId).not.toBe('i1')
+    expect(await db.items.count()).toBe(2)
+    const outbox = await db.outbox.toArray()
+    expect(outbox.map((e) => e.id).sort()).toEqual(['i1', mintedId].sort())
+    const minted = await db.items.get(mintedId!)
+    expect(minted!.status).toBe('next_action')
+    expect(minted!.series_id).toBe('i1')
+  })
+
+  it('completeCalendarModeRollsForwardPastMissedOccurrences', async () => {
+    freezeToday(2026, 3, 24)
+    await seedRecurring({ id: 'i1', occurrence_date: '2026-03-02T14:00' })
+
+    const { mintedId } = await setItemStatus('i1', 'done')
+    const minted = await db.items.get(mintedId!)
+    expect(minted!.occurrence_date).toBe('2026-03-30T14:00')
+    // no intermediate rows for the skipped Mondays
+    expect(await db.items.count()).toBe(2)
+  })
+
+  it('completeCalendarModeCompletedEarlyStepsOnce', async () => {
+    freezeToday(2026, 3, 9)
+    await seedRecurring({
+      id: 'i1',
+      rrule: 'FREQ=DAILY;INTERVAL=1',
+      occurrence_date: '2026-05-01T00:00',
+    })
+    const { mintedId } = await setItemStatus('i1', 'done')
+    expect((await db.items.get(mintedId!))!.occurrence_date).toBe('2026-05-02T00:00')
+  })
+
+  it('completeCompletionModeUsesTheCompletionDate', async () => {
+    freezeToday(2026, 3, 11) // 2 days after the 2026-03-09 due date
+    await seedRecurring({
+      id: 'i1',
+      rrule: 'AFTER=14;UNIT=DAY',
+      occurrence_date: '2026-03-09T08:00',
+    })
+    const { mintedId } = await setItemStatus('i1', 'done')
+    // 14 days from the LATE completion (03-11), not 12 from the due date
+    expect((await db.items.get(mintedId!))!.occurrence_date).toBe('2026-03-25T08:00')
+  })
+
+  it('completionModeDoesNotDeriveTheDateFromCompletedAt', async () => {
+    // 23:30 local — the HLC's UTC day may already be tomorrow, but the mint
+    // must use localToday().
+    freezeToday(2026, 3, 11, 23, 30)
+    await seedRecurring({
+      id: 'i1',
+      rrule: 'AFTER=14;UNIT=DAY',
+      occurrence_date: '2026-03-09T08:00',
+    })
+    const { mintedId } = await setItemStatus('i1', 'done')
+    const src = await db.items.get('i1')
+    expect(src!.completed_at).not.toBeNull() // an HLC was stamped
+    // localToday() is 2026-03-11 -> +14 -> 2026-03-25, NOT an HLC-derived day
+    expect((await db.items.get(mintedId!))!.occurrence_date).toBe('2026-03-25T08:00')
+  })
+
+  it('timeOfDayCarriedVerbatimInBothModes', async () => {
+    for (const [rrule, whenM, whenD] of [
+      ['FREQ=WEEKLY;INTERVAL=1;BYDAY=MO', 3, 2],
+      ['AFTER=5;UNIT=DAY', 3, 11],
+    ] as const) {
+      await db.items.clear()
+      freezeToday(2026, whenM, whenD)
+      await seedRecurring({ id: 'i1', rrule, occurrence_date: '2026-03-02T07:15' })
+      const { mintedId } = await setItemStatus('i1', 'done')
+      expect((await db.items.get(mintedId!))!.occurrence_date!.endsWith('T07:15')).toBe(true)
+      vi.useRealTimers()
+    }
+  })
+
+  it('completeCarriesForwardFieldsAndOffsets', async () => {
+    freezeToday(2026, 3, 24)
+    await db.projects.add(projRow({ id: 'P' }))
+    await seedRecurring({
+      id: 'i1',
+      title: 'weekly report',
+      note: 'the note',
+      project_id: 'P',
+      sort_key: 4.5,
+      delegated_to: 'Bob',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrence_date: '2026-03-02T14:00',
+      due_date: '2026-03-02', // offset 0 from the occurrence date
+      defer_date: '2026-02-27', // 3 days before
+    })
+    const { mintedId } = await setItemStatus('i1', 'done')
+    const m = await db.items.get(mintedId!)
+    expect(m!.title).toBe('weekly report')
+    expect(m!.note).toBe('the note')
+    expect(m!.project_id).toBe('P')
+    expect(m!.sort_key).toBe(4.5) // NOT maxKey + 1
+    expect(m!.delegated_to).toBe('Bob')
+    expect(m!.status).toBe('next_action')
+    expect(m!.completed_at).toBeNull()
+    expect(m!.source_item_id).toBe('i1')
+    // occurrence rolled to 2026-03-30; offsets preserved relative to it
+    expect(m!.occurrence_date).toBe('2026-03-30T14:00')
+    expect(m!.due_date).toBe('2026-03-30')
+    expect(m!.defer_date).toBe('2026-03-27')
+  })
+
+  it('completeMintsContextLinksWithFreshIds', async () => {
+    freezeToday(2026, 3, 2)
+    await seedRecurring({ id: 'i1' })
+    await db.item_contexts.bulkAdd([
+      { id: 'lc1', item_id: 'i1', context_id: 'ctx-a', created_at: T0, updated_at: T0, deleted_at: null, server_seq: 0, live: 1 },
+      { id: 'lc2', item_id: 'i1', context_id: 'ctx-b', created_at: T0, updated_at: T0, deleted_at: null, server_seq: 0, live: 1 },
+      { id: 'lc3', item_id: 'i1', context_id: 'ctx-c', created_at: T0, updated_at: T0, deleted_at: T0, server_seq: 0, live: 0 },
+    ] as never)
+
+    const { mintedId } = await setItemStatus('i1', 'done')
+    const newLinks = await db.item_contexts.where('[live+item_id]').equals([1, mintedId!]).toArray()
+    expect(newLinks).toHaveLength(2)
+    expect(newLinks.map((l) => l.context_id).sort()).toEqual(['ctx-a', 'ctx-b'])
+    for (const l of newLinks) {
+      expect(l.id).toMatch(UUIDV7_RE)
+      expect(['lc1', 'lc2', 'lc3']).not.toContain(l.id)
+    }
+  })
+
+  it('mintGuardBehaviour', async () => {
+    const futureOcc = '2999-01-01T00:00'
+    const pastOcc = '2000-01-01T00:00'
+    const cases: Array<{ name: string; sibling: Partial<ItemRow> | null; suppressed: boolean }> = [
+      { name: 'later open sibling', sibling: { status: 'next_action', occurrence_date: futureOcc }, suppressed: true },
+      { name: 'done sibling', sibling: { status: 'done', occurrence_date: futureOcc }, suppressed: false },
+      { name: 'trash sibling', sibling: { status: 'trash', occurrence_date: futureOcc }, suppressed: false },
+      { name: 'tombstoned sibling', sibling: { status: 'next_action', occurrence_date: futureOcc, deleted_at: T0, live: 0 }, suppressed: false },
+      { name: 'past-dated sibling', sibling: { status: 'next_action', occurrence_date: pastOcc }, suppressed: false },
+      { name: 'no sibling', sibling: null, suppressed: false },
+    ]
+    for (const rrule of ['FREQ=WEEKLY;INTERVAL=1;BYDAY=MO', 'AFTER=14;UNIT=DAY']) {
+      for (const c of cases) {
+        await db.items.clear()
+        freezeToday(2026, 3, 2)
+        await seedRecurring({ id: 'cur', rrule, occurrence_date: '2026-03-02T14:00' })
+        if (c.sibling) {
+          await db.items.add(itemRow({ id: 'sib', series_id: 'cur', rrule, ...c.sibling }))
+        }
+        const { mintedId } = await setItemStatus('cur', 'done')
+        expect(mintedId === null, `${rrule} / ${c.name}`).toBe(c.suppressed)
+        vi.useRealTimers()
+      }
+    }
+  })
+
+  it('completeMintRollsBackAsOneAndIssuesZeroFetches', async () => {
+    freezeToday(2026, 3, 2)
+    await seedRecurring({ id: 'i1' })
+
+    const realPut = db.items.put.bind(db.items)
+    let calls = 0
+    vi.spyOn(db.items, 'put').mockImplementation(((row: unknown) => {
+      calls += 1
+      if (calls >= 2) return Promise.reject(new Error('mint put failed'))
+      return realPut(row as ItemRow)
+    }) as typeof db.items.put)
+
+    await expect(setItemStatus('i1', 'done')).rejects.toThrow()
+
+    const src = await db.items.get('i1')
+    expect(src!.status).toBe('next_action') // completion rolled back too
+    expect(src!.completed_at).toBeNull()
+    expect(await db.items.count()).toBe(1) // no minted row
+    expect(await db.outbox.count()).toBe(0)
+
+    vi.restoreAllMocks()
+
+    // Offline: zero fetches.
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    await db.items.clear()
+    freezeToday(2026, 3, 2)
+    await seedRecurring({ id: 'i2' })
+    await setItemStatus('i2', 'done')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('undoCompleteTombstonesOnlyWhatItMinted', async () => {
+    // (a) complete then undo
+    freezeToday(2026, 3, 2)
+    await seedRecurring({ id: 'a1' })
+    await db.item_contexts.add({
+      id: 'al1', item_id: 'a1', context_id: 'ctx', created_at: T0, updated_at: T0, deleted_at: null, server_seq: 0, live: 1,
+    } as never)
+    const { mintedId } = await setItemStatus('a1', 'done')
+    const linkIds = (await db.item_contexts.where('[live+item_id]').equals([1, mintedId!]).toArray()).map((l) => l.id)
+
+    const entry: UndoEntry = {
+      sourceId: 'a1',
+      priorStatus: 'next_action',
+      priorCompletedAt: null,
+      spawnedIds: [
+        { kind: 'item', id: mintedId! },
+        ...linkIds.map((id) => ({ kind: 'item_context' as const, id })),
+      ],
+    }
+    await undoComplete(entry)
+
+    const minted = await db.items.get(mintedId!)
+    expect(minted!.live).toBe(0)
+    expect(minted!.deleted_at).not.toBeNull()
+    for (const id of linkIds) expect((await db.item_contexts.get(id))!.live).toBe(0)
+    const src = await db.items.get('a1')
+    expect(src!.status).toBe('next_action')
+    expect(src!.completed_at).toBeNull()
+
+    // (b) guard-suppressed mint then undo — must NOT tombstone the pre-existing
+    await db.items.clear()
+    freezeToday(2026, 3, 2)
+    await seedRecurring({ id: 'b1' })
+    await db.items.add(itemRow({ id: 'b-open', series_id: 'b1', status: 'next_action', occurrence_date: '2999-01-01T00:00' }))
+    const r = await setItemStatus('b1', 'done')
+    expect(r.mintedId).toBeNull()
+
+    await undoComplete({
+      sourceId: 'b1',
+      priorStatus: 'next_action',
+      priorCompletedAt: null,
+      spawnedIds: [],
+    })
+    expect((await db.items.get('b-open'))!.live).toBe(1) // untouched
+  })
+
+  it('everyDateMutationGoesThroughWriteOp', () => {
+    // no new entry point stamps an HLC, writes meta.hlc or touches the outbox
+    // outside writeOp — the counts stay exactly as the M4 assertion.
+    expect(mutateSource.match(/clock\.now\(\)/g) ?? []).toHaveLength(1)
+    expect(mutateSource.match(/key: 'hlc'/g) ?? []).toHaveLength(2)
+    expect(mutateSource.match(/upsertOutboxEntry\(/g) ?? []).toHaveLength(1)
   })
 })

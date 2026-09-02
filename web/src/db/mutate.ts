@@ -12,6 +12,9 @@ import type { Clock } from '../sync/hlc'
 import type { SharedItemFields } from '../routes'
 import { canTransitionTo } from '../domain/transitions'
 import { actionLess } from '../domain/actions'
+import { addDays, dateOf, diffDays, parseDate, parseDateTime } from '../domain/dates'
+import { nextOccurrence, parseRule } from '../domain/recurrence'
+import { localToday, openInstancesOfSeries } from './queries'
 import { ensureClock } from './meta'
 import {
   db,
@@ -166,8 +169,10 @@ export async function captureShared(f: SharedItemFields): Promise<ShareResult> {
   return result
 }
 
-export async function completeItem(id: string): Promise<void> {
-  await applyLocal([{ kind: 'item', id, set: { status: 'done' }, complete: true }])
+// completeItem funnels through setItemStatus so the recurrence mint (§5.3) can
+// never be forgotten by a completion site.
+export async function completeItem(id: string): Promise<{ mintedId: string | null }> {
+  return setItemStatus(id, 'done')
 }
 
 // deleteItem tombstones the item AND every live link on it, and enqueues them
@@ -210,12 +215,13 @@ function statusOp(
   }
 }
 
-async function assertTransition(id: string, to: string): Promise<void> {
+async function assertTransition(id: string, to: string): Promise<ItemRow> {
   const cur = await db.items.get(id)
   if (!cur) throw new Error(`setItemStatus: item ${id} not found`)
   if (!canTransitionTo(cur.status, to)) {
     throw new Error(`illegal status transition: ${cur.status} -> ${to}`)
   }
+  return cur
 }
 
 function checkDelegatedTo(to: string): void {
@@ -272,9 +278,169 @@ async function renumberProject(projectId: string): Promise<void> {
 
 // --- status writes -------------------------------------------------------
 
-export async function setItemStatus(id: string, status: string): Promise<void> {
-  await assertTransition(id, status)
-  await applyLocal([statusOp(id, status)])
+// setItemStatus is the ONE completion entry point. When the target is 'done' and
+// the row carries a recurrence rule, it also runs mintOps(cur, localToday()) and
+// includes those ops in the SAME applyLocal transaction — one write path, one
+// transaction. It returns the minted instance id (or null when the soft guard
+// suppressed the mint), so the caller that builds an UndoEntry knows whether the
+// undo should tombstone anything.
+export async function setItemStatus(
+  id: string,
+  status: string,
+): Promise<{ mintedId: string | null }> {
+  const cur = await assertTransition(id, status)
+  const ops: LocalOp[] = [statusOp(id, status)]
+  let mintedId: string | null = null
+  if (status === 'done') {
+    const minted = await mintOps(cur, localToday())
+    if (minted) {
+      ops.push(...minted.ops)
+      mintedId = minted.id
+    }
+  }
+  await applyLocal(ops)
+  return { mintedId }
+}
+
+interface MintResult {
+  id: string
+  ops: LocalOp[]
+}
+
+// mintOps builds the next-instance ops for a recurring item that is being
+// completed. `today` is localToday() — NEVER derived from completed_at, which is
+// an HLC (UTC ms) and is off by a day near midnight for anyone not on UTC.
+//
+// The soft guard: skip the mint when the series already has ANOTHER open
+// instance scheduled on or after today (reopen-and-recomplete, completing from
+// two screens, or a device that pulled a sibling's instance first — the normal
+// case). A stale OVERDUE open instance does NOT block. It cannot catch a true
+// simultaneous offline race and does not pretend to.
+async function mintOps(
+  cur: ItemRow,
+  today: string,
+): Promise<MintResult | null> {
+  if (!cur.rrule || !cur.occurrence_date || !cur.series_id) return null
+
+  const open = await openInstancesOfSeries(cur.series_id, today)
+  if (open.some((r) => r.id !== cur.id)) return null
+
+  const rule = parseRule(cur.rrule) // FREQ=… -> calendar, AFTER=… -> completion
+  const next = nextOccurrence(rule, cur.occurrence_date, today)
+  const nextId = uuidv7() // plain v7, both modes
+  const nextDate = dateOf(next)
+
+  const occDate = dateOf(cur.occurrence_date)
+  const dueOffset =
+    cur.due_date !== null ? diffDays(occDate, cur.due_date) : null
+  const deferOffset =
+    cur.defer_date !== null ? diffDays(occDate, cur.defer_date) : null
+
+  const ops: LocalOp[] = [
+    {
+      kind: 'item',
+      id: nextId,
+      set: {
+        title: cur.title, // VERBATIM
+        note: cur.note,
+        project_id: cur.project_id,
+        sort_key: cur.sort_key, // NEVER recomputed — keeps the slot
+        delegated_to: cur.delegated_to,
+        rrule: cur.rrule,
+        series_id: cur.series_id,
+        status: 'next_action', // always, both modes
+        occurrence_date: next,
+        due_date: dueOffset === null ? null : addDays(nextDate, -dueOffset),
+        defer_date: deferOffset === null ? null : addDays(nextDate, -deferOffset),
+        source_item_id: cur.id,
+        completed_at: null,
+      },
+    },
+  ]
+
+  const links = await db.item_contexts
+    .where('[live+item_id]')
+    .equals([1, cur.id])
+    .toArray()
+  for (const l of links) {
+    ops.push({
+      kind: 'item_context',
+      id: uuidv7(),
+      set: { item_id: nextId, context_id: l.context_id },
+    })
+  }
+
+  return { id: nextId, ops }
+}
+
+// --- dates & recurrence writes (§5.3) — still ONE write path -------------
+
+// setItemDates validates through the ported parseDate and THROWS before opening
+// the transaction — zero mirror writes, zero outbox entries. This mirrors
+// finiteKey(): a bad value on the wire is a per-row `invalid` that never clears
+// its outbox entry.
+export async function setItemDates(
+  id: string,
+  d: { deferDate?: string | null; dueDate?: string | null },
+): Promise<void> {
+  const set: Record<string, unknown> = {}
+  if (d.deferDate !== undefined) {
+    if (d.deferDate !== null) parseDate(d.deferDate)
+    set.defer_date = d.deferDate
+  }
+  if (d.dueDate !== undefined) {
+    if (d.dueDate !== null) parseDate(d.dueDate)
+    set.due_date = d.dueDate
+  }
+  if (Object.keys(set).length === 0) return
+  await applyLocal([{ kind: 'item', id, set }])
+}
+
+// setRecurrence sets or clears the rule. On first set, series_id defaults to the
+// item's OWN id — the first instance is the series root. `rrule` may be EITHER
+// grammar; occurrenceDate is always a full YYYY-MM-DDTHH:MM. setRecurrence(id,
+// null) clears rrule only; series_id and occurrence_date stay as provenance.
+export async function setRecurrence(
+  id: string,
+  r: { rrule: string; occurrenceDate: string } | null,
+): Promise<void> {
+  if (r === null) {
+    await applyLocal([{ kind: 'item', id, set: { rrule: null } }])
+    return
+  }
+  parseRule(r.rrule) // throws on malformed / mixed grammar; canonical-only
+  parseDateTime(r.occurrenceDate) // throws on a bare date
+  const cur = await db.items.get(id)
+  if (!cur) throw new Error(`setRecurrence: item ${id} not found`)
+  await applyLocal([
+    {
+      kind: 'item',
+      id,
+      set: {
+        rrule: r.rrule,
+        series_id: cur.series_id ?? id,
+        occurrence_date: r.occurrenceDate,
+      },
+    },
+  ])
+}
+
+// undoComplete is a NEW forward mutation, never a rollback — matching
+// undoClarify. It tombstones every id in entry.spawnedIds (the minted instance
+// and its links, present ONLY if the mint actually happened), restores
+// entry.priorStatus and clears completed_at, all in one transaction.
+export async function undoComplete(entry: UndoEntry): Promise<void> {
+  const ops: LocalOp[] = entry.spawnedIds.map((s) => ({
+    kind: s.kind,
+    id: s.id,
+    tombstone: true,
+  }))
+  const src = await db.items.get(entry.sourceId)
+  if (src && src.status === 'done' && entry.priorStatus !== 'next_action') {
+    ops.push(statusOp(entry.sourceId, 'next_action'))
+  }
+  ops.push(statusOp(entry.sourceId, entry.priorStatus))
+  await applyLocal(ops)
 }
 
 export async function updateItemText(
@@ -323,14 +489,22 @@ export async function attachToProject(
 
 // --- clarify: single-entity branches (re-status the source in place) ------
 
-export const clarifyToSomeday = (id: string): Promise<void> =>
-  setItemStatus(id, 'someday')
-export const clarifyToReference = (id: string): Promise<void> =>
-  setItemStatus(id, 'reference')
-export const clarifyToTrash = (id: string): Promise<void> =>
-  setItemStatus(id, 'trash')
-export const clarifyDoNow = (id: string): Promise<void> =>
-  setItemStatus(id, 'done')
+export async function clarifyToSomeday(id: string): Promise<void> {
+  await setItemStatus(id, 'someday')
+}
+export async function clarifyToReference(id: string): Promise<void> {
+  await setItemStatus(id, 'reference')
+}
+export async function clarifyToTrash(id: string): Promise<void> {
+  await setItemStatus(id, 'trash')
+}
+// clarifyDoNow is a completion path: it funnels through setItemStatus so a
+// recurring item ticked off in Clarify still mints its next instance. It returns
+// the minted instance id (or null when the soft guard suppressed the mint) so
+// the caller's UndoEntry knows whether undo should tombstone anything.
+export async function clarifyDoNow(id: string): Promise<{ mintedId: string | null }> {
+  return setItemStatus(id, 'done')
+}
 
 export async function clarifyDelegate(id: string, to: string): Promise<void> {
   checkDelegatedTo(to)
@@ -338,12 +512,35 @@ export async function clarifyDelegate(id: string, to: string): Promise<void> {
   await applyLocal([statusOp(id, 'waiting_for', { delegated_to: to })])
 }
 
+export interface ClarifyOrganize {
+  contextIds?: string[]
+  projectId?: string
+  // M5: dates and recurrence set in the same transaction as the status change,
+  // so a malformed value throws with ZERO writes (§8.1). Validation is up front.
+  deferDate?: string | null
+  dueDate?: string | null
+  recurrence?: { rrule: string; occurrenceDate: string } | null
+}
+
 export async function clarifyToNextAction(
   id: string,
-  organize?: { contextIds?: string[]; projectId?: string },
+  organize?: ClarifyOrganize,
 ): Promise<void> {
-  await assertTransition(id, 'next_action')
+  const cur = await assertTransition(id, 'next_action')
+  if (organize?.deferDate != null) parseDate(organize.deferDate)
+  if (organize?.dueDate != null) parseDate(organize.dueDate)
+  if (organize?.recurrence) {
+    parseRule(organize.recurrence.rrule)
+    parseDateTime(organize.recurrence.occurrenceDate)
+  }
   const set: Record<string, unknown> = { status: 'next_action', completed_at: null }
+  if (organize?.deferDate !== undefined) set.defer_date = organize.deferDate
+  if (organize?.dueDate !== undefined) set.due_date = organize.dueDate
+  if (organize?.recurrence) {
+    set.rrule = organize.recurrence.rrule
+    set.series_id = cur.series_id ?? id // first instance is the series root
+    set.occurrence_date = organize.recurrence.occurrenceDate
+  }
   if (organize?.projectId) {
     set.project_id = organize.projectId
     set.sort_key = finiteKey((await maxProjectSortKey(organize.projectId)) + 1.0)

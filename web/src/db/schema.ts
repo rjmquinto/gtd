@@ -89,6 +89,40 @@ export class GtdDB extends Dexie {
             if (r.source_item_id === undefined) r.source_item_id = null
           })
       })
+    // Version 3 (M5): one new index — series_id on items — backing
+    // openInstancesOfSeries() (the write-path soft guard) and the duplicate-flag
+    // read. IndexedDB does not index null, so this index holds ONLY recurring
+    // rows; that is desired and is asserted so nobody "fixes" it into a scan.
+    // Every v2 key is carried forward — removing a key from a version drops that
+    // index. The upgrade only backfills the five new item columns to null. Same
+    // prohibitions as v2, restated because this is the most dangerous code in
+    // the client: it MUST NOT touch updated_at / created_at / deleted_at / live
+    // / server_seq, MUST NOT add/remove/modify any outbox entry, and MUST NOT
+    // call ensureClock / writeOp / anything in mutate.ts. projects is NOT
+    // touched. It is a schema fix, not a mutation.
+    this.version(3)
+      .stores({
+        items:
+          'id, live, status, [live+status], project_id, [live+project_id], [live+status+project_id], series_id',
+        projects: 'id, live, status, [live+status]',
+        contexts: 'id, live, name',
+        item_contexts:
+          'id, live, item_id, context_id, [item_id+context_id], [live+item_id], [live+context_id]',
+        outbox: '++seq, kind, id, [kind+id]',
+        meta: 'key',
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table('items')
+          .toCollection()
+          .modify((r: Record<string, unknown>) => {
+            if (r.defer_date === undefined) r.defer_date = null
+            if (r.due_date === undefined) r.due_date = null
+            if (r.rrule === undefined) r.rrule = null
+            if (r.series_id === undefined) r.series_id = null
+            if (r.occurrence_date === undefined) r.occurrence_date = null
+          })
+      })
   }
 }
 
@@ -147,6 +181,11 @@ export function emptyRow(kind: Kind, id: string): MirrorRow {
         sort_key: 0,
         source_item_id: null,
         completed_at: null,
+        defer_date: null,
+        due_date: null,
+        rrule: null,
+        series_id: null,
+        occurrence_date: null,
       }
     case 'project':
       return { ...common, title: '', outcome: '', status: 'active', source_item_id: null, completed_at: null }
