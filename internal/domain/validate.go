@@ -5,6 +5,8 @@ import (
 	"math"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -43,6 +45,45 @@ func ValidateItemDetail(delegatedTo string, sortKey float64) error {
 	}
 	if math.IsNaN(sortKey) || math.IsInf(sortKey, 0) {
 		return fmt.Errorf("%w: sort_key must be finite", ErrValidation)
+	}
+	return nil
+}
+
+// ValidateItemDates checks the M5 scheduling fields. Every failure wraps
+// ErrValidation. A nil pointer is "absent" and always passes. No relation is
+// enforced between defer_date and due_date — a defer after the due date is
+// unusual but legal, and rejecting it on the sync path would wedge the outbox.
+func ValidateItemDates(deferDate, dueDate, rrule, seriesID, occurrenceDate *string) error {
+	if deferDate != nil {
+		if _, err := ParseDate(*deferDate); err != nil {
+			return fmt.Errorf("%w: invalid defer_date %q", ErrValidation, *deferDate)
+		}
+	}
+	if dueDate != nil {
+		if _, err := ParseDate(*dueDate); err != nil {
+			return fmt.Errorf("%w: invalid due_date %q", ErrValidation, *dueDate)
+		}
+	}
+	if occurrenceDate != nil {
+		if _, err := ParseDateTime(*occurrenceDate); err != nil {
+			return fmt.Errorf("%w: invalid occurrence_date %q (must be YYYY-MM-DDTHH:MM)", ErrValidation, *occurrenceDate)
+		}
+	}
+	if seriesID != nil {
+		if _, err := uuid.Parse(*seriesID); err != nil {
+			return fmt.Errorf("%w: series_id must be UUID text", ErrValidation)
+		}
+	}
+	if rrule != nil {
+		if _, err := ParseRule(*rrule); err != nil {
+			return fmt.Errorf("%w: invalid rrule %q", ErrValidation, *rrule)
+		}
+		if seriesID == nil {
+			return fmt.Errorf("%w: rrule requires series_id", ErrValidation)
+		}
+		if occurrenceDate == nil {
+			return fmt.Errorf("%w: rrule requires occurrence_date", ErrValidation)
+		}
 	}
 	return nil
 }

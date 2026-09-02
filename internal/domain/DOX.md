@@ -14,7 +14,15 @@ hard — everything here is pure and deterministic.
 - `actions.go` — `ActionLess`, `LeadingNextAction`, `IsStalled`: the derived
   "single next action per project" and "stalled project" rules.
 - `validate.go` — `ValidateItem`, `ValidateProject`, `ValidateContext`,
-  `ValidateItemDetail`.
+  `ValidateItemDetail`, `ValidateItemDates`.
+- `dates.go` — the civil `Date` (`YYYY-MM-DD`) and `DateTime`
+  (`YYYY-MM-DDTHH:MM`) types, `Weekday`, and all of their hand-rolled
+  arithmetic: `ParseDate`, `ParseDateTime`, `AddDays`, `AddMonths`, `Weekday`,
+  `DiffDays`, `DaysInMonth`, `DayOfMonth`, `NthWeekdayOfMonth`, `MakeDate`,
+  `MakeDateTime`, `WithDate`, `TimeOfDay`.
+- `recurrence.go` — the two recurrence grammars and the mode-branching
+  `NextOccurrence`: `Mode`, `Freq`, `Unit`, `Rule`, `ParseRule`,
+  `(Rule).String`.
 - `ids.go` — `NewID() string` (UUIDv7).
 - `hlc.go` — the `HLC` type and its fixed-width string codec, `NewNodeID`, and
   `Clock` (the process-owned hybrid logical clock the store stamps from).
@@ -39,6 +47,28 @@ hard — everything here is pure and deterministic.
   records which inbox item a clarify decomposition spawned this row from, may
   point at a row that does not exist, and nothing may reject a write because of
   it.
+- `Item` carries five M5 scheduling fields, all `*string`, all nullable:
+  `DeferDate`, `DueDate`, `Rrule`, `SeriesID`, `OccurrenceDate`. **`Project`
+  carries none of them** — M5 dates are items only; a project's deadline is its
+  next action's `DueDate`.
+  - `DeferDate` / `DueDate` are civil `YYYY-MM-DD` local days, **no time**. They
+    are compared against the device's local today, and a time on them would
+    demand a minute-resolution ticker to keep the badges honest.
+  - `OccurrenceDate` is a civil `YYYY-MM-DDTHH:MM` local **wall-clock** datetime
+    — no zone offset, no seconds, and **no bare-date form** (a date-only chore
+    stores `T00:00`). One canonical form, because `"2026-03-09"` sorts *before*
+    `"2026-03-09T00:00"` under byte comparison and two accepted forms would
+    interleave correctly only by accident.
+  - `SeriesID` is a **soft grouping key**, not a foreign key, on the same terms
+    as `SourceItemID`: it may dangle, nothing cascades on it, and `../store`
+    excludes it from `checkParents`.
+  - Nullable, never empty-string: `''` sorts below every real date and would
+    silently make every undated item overdue.
+- **The recurrence mode is the rule string's first token, never a stored
+  column.** `FREQ=…` is calendar-anchored, `AFTER=…` is completion-anchored, and
+  `ParseRule` dispatches on that prefix before reading anything else. A
+  `recurrence_mode` column would duplicate a fact already in `Rrule` with no
+  rule for resolving a disagreement.
 - `Status` values: `inbox`, `next_action`, `waiting_for`, `someday`,
   `reference`, `done`, `trash`. `project` is **not** an item status — a project
   is its own entity, and an item joins one via `Item.ProjectID`.
@@ -67,6 +97,76 @@ hard — everything here is pure and deterministic.
   rejects a **non-finite `SortKey`** (`NaN`, `±Inf`): a NaN makes `ActionLess`
   non-total and the derived next action nondeterministic across devices. Every
   failure wraps `ErrValidation` so callers use `errors.Is`.
+- `ValidateItemDates` checks the five M5 fields: each non-nil date parses under
+  `ParseDate`, `occurrence_date` under `ParseDateTime` (**a bare `YYYY-MM-DD` is
+  rejected here** — the one place a stale client trips), `series_id` is UUID
+  text, and a non-nil `rrule` parses under `ParseRule` **and requires both
+  `series_id` and `occurrence_date`** (neither mode can mint without a series
+  and an anchor). **No relation is enforced between `defer_date` and
+  `due_date`** — a defer after the due date is unusual but legal, and on the
+  sync path a rejection is an `invalid` that never clears the outbox entry.
+  `validate.go` therefore imports `github.com/google/uuid` (within this
+  package's allowed set) for the `series_id` check.
+- **Recurrence has two modes and they are different functions, not one function
+  with a flag** (`recurrence.go`). Both grammars are parsed **canonical-only**:
+  lowercase, reordered keys, whitespace, leading zeros (`INTERVAL=01`), `+1`, a
+  trailing `;`, a duplicate key and any mixing of the two grammars are all
+  `ErrValidation`. A lenient parser plus a canonical serializer would let two
+  devices store byte-different strings for the same semantics, and per-entity
+  LWW would then flap between them forever. `ParseRule(r.String()) == r` always.
+  - **Calendar** — `FREQ=<DAILY|WEEKLY|MONTHLY|YEARLY>;INTERVAL=<1..366>` plus a
+    per-frequency qualifier, keys in the fixed order
+    `FREQ, INTERVAL, BYMONTH, BYDAY, BYMONTHDAY`. Weekly `BYDAY` is 1–7 distinct
+    plain codes in Monday-first order and **forbids** an ordinal prefix; monthly
+    `BYDAY` is **exactly one** ordinal day (`2TU`, `-1FR`, ordinals `1..4` and
+    `-1`). The two forms are therefore syntactically disjoint, so RFC 5545's
+    overloading of `BYDAY` cannot become an ambiguity here. `BYMONTHDAY` is
+    `1..31` or **`-1`** (last day) — `-1` is the only negative accepted.
+    `BYMONTH` is required for `YEARLY` and forbidden elsewhere.
+  - **Completion** — `AFTER=<1..366>;UNIT=<DAY|WEEK|MONTH>`, two tokens and
+    nothing else. There is deliberately no `FROM=COMPLETION` token: it would be
+    a constant on every rule of that shape and would invite a second canonical
+    form that omits it.
+  - **The grammar carries no time of day.** It describes the pattern; the clock
+    lives in `occurrence_date` and is carried verbatim by the caller's mint.
+- **`NextOccurrence(r, from, today)` branches on the mode, and its two arguments
+  mean different things in each branch.**
+  - *Calendar*: `from` is the lattice anchor and `today` is a **floor**. The
+    result is the earliest lattice point **strictly after `from`** whose date is
+    **on or after `today`** — missed occurrences are skipped, never replayed.
+    Invariant: `next > from`. The month-end clamp applies to the **output only,
+    afresh at every step**, so the anchor is never rewritten: `BYMONTHDAY=31`
+    runs 31 Jan -> 28 Feb -> **31 Mar**.
+  - *Completion*: `today` **is** the completion date and is the sole date input;
+    `from`'s date is ignored and supplies only the time of day. The result is
+    `today + interval`, with `UNIT=MONTH` clamping the day. Invariant:
+    `next.Date() > today`. **`next` may be earlier than `from`** when something
+    is completed long before it was due — that is correct, and it is why
+    `next > from` is asserted for calendar mode only.
+  - *Both*: the time of day is carried verbatim from `from`, never sampled from
+    a clock and never derived from the rule.
+  - **Mode 2 ratchets and mode 1 does not** (`AFTER=1;UNIT=MONTH` runs 31 Jan ->
+    28 Feb -> 28 Mar). That is not an inconsistency: mode 2 re-anchors on the
+    completion every cycle by definition, so there is no anchor to preserve.
+    Both assertions live in `recurrence_test.go` so the asymmetry cannot be
+    misread as a bug.
+  - The monthly and yearly searches start at **k = 0** with the `cand > from`
+    guard doing the rejection (weekly starts at j = 0 for the same reason); only
+    daily starts at k = 1. For an on-lattice anchor this is identical to a k = 1
+    search; for an anchor edited **off** the lattice it re-phases to the current
+    period's lattice point instead of skipping a period. **The TypeScript port
+    must use the identical form** — see the port rule below.
+- **This package mints no recurrence ids and hashes nothing.** The next instance
+  gets a plain `NewID()` UUIDv7 in the client; there is no `uuidv5`, no
+  namespace constant and no SHA-1 anywhere in this milestone. A deliberately
+  deleted instance therefore can never be resurrected by another device's
+  offline mint, because that mint produces a different id.
+- **`dates.go` and `recurrence.go` must not import `time`.** All civil-date
+  arithmetic is hand-rolled over `(y, m, d)` integers so the TypeScript port can
+  be behaviour-identical; `time.Date` on one side and JS `Date` on the other
+  would smuggle a timezone into a timezone-free concept. Nothing here reads a
+  clock: "today" is always an argument, supplied by the client at the moment of
+  a completion tap.
 - `NewID` returns a UUIDv7 string: time-ordered, so IDs generated in sequence
   sort lexically in creation order and an offline client can mint its own.
   Deterministic collision resolution in sync ("lower id wins") relies on this.
@@ -111,15 +211,46 @@ hard — everything here is pure and deterministic.
 - HLC coverage: a shared golden-vector table (also used by the TypeScript port in
   `web/`), lexical order == causal order across mixed `Now()`/`Update()` runs,
   the drift-reject-does-not-advance guarantee, and the node-id tiebreak.
-- **Three files here are ported to TypeScript and must not drift**: `hlc.go` ->
+- `dates.go` coverage: `ParseDate`/`ParseDateTime` accept and reject tables
+  (including the **bare-date rejection** that pins the single-form decision),
+  month/year/leap crossings for `AddDays`, the day clamp for `AddMonths`, 14
+  weekday golden vectors, `DiffDays` antisymmetry, the 48-value `DaysInMonth`
+  leap table, `DayOfMonth` positive/clamp/`-1`, `NthWeekdayOfMonth` in
+  4-weekday and 5-weekday months, and an 8-value shuffle proving byte order is
+  chronological.
+- `recurrence.go` coverage: the accept/reject tables for **both** grammars
+  (including the mixed-grammar rejections and the canonical-integer rejections
+  `INTERVAL=01` / `BYMONTHDAY=+1` / `AFTER=014`), canonical round-tripping over
+  every production, and two shared fixtures — `mode1Fixture` (29 rows) and
+  `mode2Fixture` (7 rows) — driving both the per-behaviour named tests and the
+  invariants. `TestNextOccurrenceMonthlyAnchorIsNotRewritten` and
+  `TestCompletionModeMonthUnitRatchetsByDesign` are the pair that pins the
+  month-end asymmetry; `TestNextOccurrenceIsStrictlyAfterFromModeOneOnly` is
+  scoped to mode 1 on purpose. `TestNextOccurrenceIsPureGivenItsArguments`
+  re-runs the same call across five `TZ` values and requires byte-identical
+  results.
+- **Five files here are ported to TypeScript and must not drift**: `hlc.go` ->
   `web/src/sync/hlc.ts`, `transitions.go` -> `web/src/domain/transitions.ts`,
-  `actions.go` -> `web/src/domain/actions.ts`. Each port asserts the **same
-  fixture table** as the Go test (the HLC golden vectors, the 7x7 matrix, the
-  action-order fixture and its expected sequence). Change a fixture on both
-  sides or on neither.
+  `actions.go` -> `web/src/domain/actions.ts`, `dates.go` ->
+  `web/src/domain/dates.ts`, `recurrence.go` ->
+  `web/src/domain/recurrence.ts`. Each port asserts the **same fixture table**
+  as the Go test (the HLC golden vectors, the 7x7 matrix, the action-order
+  fixture, the date parse/arithmetic tables, and `mode1Fixture` +
+  `mode2Fixture` + both grammar tables). Change a fixture on both sides or on
+  neither. The recurrence port must also match the **k = 0 lattice-search
+  form**, which the fixtures do not currently distinguish from k = 1 — that is
+  a code-level obligation until a distinguishing row exists on both sides.
+- `TestDatesPackageDoesNotImportTime` is an AST scan asserting that neither
+  `dates.go` nor `recurrence.go` directly imports `time` or `crypto/sha1`. It
+  is deliberately a direct-import scan and **not** a `go list -deps` transitive
+  check: `crypto/sha1` is reachable through `github.com/google/uuid`, which has
+  been a permitted dependency since M1, so a transitive ban is unimplementable
+  and would not express the rule that matters.
 - `go list -deps` must show no `database/sql`, `net/http`, or `internal/store`
   in this package's imports (`crypto/rand`, `time` and `math` are expected —
-  `math` arrived with `ValidateItemDetail`'s finiteness guard).
+  `math` arrived with `ValidateItemDetail`'s finiteness guard, and `time`
+  reaches the package through `hlc.go`, never through `dates.go`/
+  `recurrence.go`).
 
 ## Feature Map
 - **GTD state machine** — which item status changes are legal. Start:
@@ -131,11 +262,23 @@ hard — everything here is pure and deterministic.
   `../../web/src/domain/actions.ts`.
 - **Entity model** — the item / project / context / item_context structs and
   their sync columns, plus the M4 detail fields (`DelegatedTo`, `SortKey`,
-  `SourceItemID`). Start: `item.go`. Files: `project.go`, `context.go`,
-  `item_context.go`.
+  `SourceItemID`) and the M5 scheduling fields (`DeferDate`, `DueDate`,
+  `Rrule`, `SeriesID`, `OccurrenceDate` — items only). Start: `item.go`. Files:
+  `project.go`, `context.go`, `item_context.go`.
+- **Civil dates** — the timezone-free `Date` / `DateTime` types and every piece
+  of calendar arithmetic the scheduling rules need, hand-rolled so the client
+  can be behaviour-identical. Start: `dates.go`. Ported to
+  `../../web/src/domain/dates.ts`.
+- **Recurrence** — the two rule grammars (calendar `FREQ=…` and completion
+  `AFTER=…`, disambiguated by the first token), their canonical-only parser and
+  serializer, and the mode-branching next-occurrence rule: roll-forward with
+  today as a floor for calendar, completion-date-plus-interval for completion.
+  Start: `recurrence.go`. Files: `dates.go`. Ported to
+  `../../web/src/domain/recurrence.ts`.
 - **Validation** — trim-and-bound checks shared by every write path, including
-  the `delegated_to` bound and the finite-`SortKey` guard. Start: `validate.go`.
-  Files: `errors.go`.
+  the `delegated_to` bound, the finite-`SortKey` guard, and the M5 date /
+  datetime / rule shape checks with their rule-requires-an-anchor rule. Start:
+  `validate.go`. Files: `errors.go`, `dates.go`, `recurrence.go`.
 - **Hybrid logical clock** — the fixed-width, lexically sortable `updated_at`
   token, its codec, and the send/receive/drift-guard rules. Start: `hlc.go`.
 - **ID generation** — client-mintable, time-ordered UUIDv7. Start: `ids.go`.
