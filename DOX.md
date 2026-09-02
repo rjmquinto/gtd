@@ -256,8 +256,8 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant capture) and
-M4 (clarify & engage) complete. The server has
+M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant capture),
+M4 (clarify & engage) and M5 (dates & recurrence) complete. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -281,7 +281,24 @@ context, and projects that enforce a single next action. That enforcement is
 item with the lowest `(sort_key, created_at, id)`, so two devices that promote
 different actions offline converge with no repair write. Every screen reads
 IndexedDB through one query module and writes through the one existing mutation
-path; M4 added **no** server endpoint. **M5 is next**: dates and recurrence. The
+path; M4 added **no** server endpoint.
+
+M5 added dates and recurrence, and — like M4 — **no server endpoint, no route
+and no scheduler**. Items carry `defer_date` and `due_date` (civil
+`YYYY-MM-DD` local days) plus `rrule`, `series_id` and `occurrence_date`
+(`YYYY-MM-DDTHH:MM` local wall time, no zone); defer and due are **query-time
+filters**, so there is no cron and no server job anywhere. Recurrence has **two
+modes**, disambiguated by the rule string's first token: calendar-anchored
+(`FREQ=…` — "2nd Tuesday of every month", "last Friday", "October 14 every two
+years") rolls forward past missed occurrences to the next lattice point on or
+after today, while completion-anchored (`AFTER=…` — "14 days after I finish
+it") restarts from the actual completion day. Completing an instance mints the
+next one **client-side, in the same transaction**, with a plain UUIDv7 id; a
+soft guard suppresses a double-advance, and the rare two-devices-offline race
+yields two valid instances that the UI badges and the user resolves in one tap.
+The calendar arithmetic and both grammars are ported Go↔TypeScript against
+shared fixtures — the port count is now **five pairs**. **M6 is next**: polish
+(`gtdd backup`, keyboard shortcuts, stalled-project surfacing). The
 per-milestone build loop runs through the `gtd-architect` / `gtd-implementer`
 subagents (see `.claude/agents/DOX.md`).
 
@@ -323,10 +340,11 @@ strings outsort every HLC. Discard it; M1 was dev-only.
   Detail in ./cmd/gtdd, ./internal/api, ./internal/store.
 - **GTD domain model** — the item/project/context entities, the status state
   machine (`inbox -> next_action | waiting_for | someday | reference | done |
-  trash`) that every write path is checked against, and the derived
-  single-next-action and stalled-project rules. Implemented once in Go and
-  ported to TypeScript so client and server can never disagree. Start:
-  `internal/domain/transitions.go`. Files: `internal/domain/`,
+  trash`) that every write path is checked against, the derived
+  single-next-action and stalled-project rules, and the civil-date and
+  recurrence rules. Implemented once in Go and ported to TypeScript — five file
+  pairs against shared fixtures — so client and server can never disagree.
+  Start: `internal/domain/transitions.go`. Files: `internal/domain/`,
   `web/src/domain/`. Detail in ./internal/domain, ./web.
 - **Auth perimeter** — the app's own auth is the only gate in front of the
   tunnel: argon2id passwords, per-device revocable tokens, per-user and per-IP
@@ -376,8 +394,19 @@ strings outsort every HLC. Discard it; M1 was dev-only.
   `web/src/pwa/`, `web/src/ui/ShareTarget.tsx`, `internal/api/static.go`. Detail
   in ./web, ./internal/api.
 
-_Not built yet (see the plan's milestones): dates & recurrence — M5. Polish
-(`gtdd backup`, stalled-project review surfacing) — M6. Weekly review — v2._
+- **Dates & recurrence** — defer and due dates as pure query-time filters, a
+  `scheduled` tickler list, overdue surfacing, and two-mode repeating tasks
+  (calendar-anchored with roll-forward, completion-anchored from the actual
+  completion day) whose next instance is minted client-side in the same
+  transaction as the completion. Entirely client-side over the mirror: **no
+  scheduler, no cron, no server job, no reminders**; the server stores and
+  shape-validates five strings. Start: `internal/domain/recurrence.go`. Files:
+  `internal/domain/dates.go`, `internal/store/migrations/00004_dates.sql`,
+  `web/src/domain/`, `web/src/db/mutate.ts`, `web/src/db/queries.ts`,
+  `web/src/ui/dates/`. Detail in ./internal/domain, ./internal/store, ./web.
+
+_Not built yet (see the plan's milestones): polish (`gtdd backup`,
+stalled-project review surfacing) — M6. Weekly review — v2._
 _Deliberately cut, not deferred: time-available and energy fields and filters._
 
 ## Child DOX Index
@@ -385,8 +414,8 @@ _Deliberately cut, not deferred: time-available and energy fields and filters._
 - cmd/gtdd/ — the `gtdd` executable: process wiring, config, startup order,
   HTTP lifecycle.
 - internal/domain/ — GTD entities, the status state machine, the derived
-  single-next-action rule, IDs, the hybrid logical clock, and validation. No DB
-  or HTTP imports.
+  single-next-action rule, IDs, the hybrid logical clock, civil dates, the two
+  recurrence grammars, and validation. No DB or HTTP imports.
 - internal/store/ — SQLite: pragmas, goose migrations, the per-entity query
   layer, the `server_seq` counter, the tombstone/cascade rules, and the sync
   engine (change feed + merge-apply).
@@ -394,9 +423,9 @@ _Deliberately cut, not deferred: time-available and energy fields and filters._
   rate limiting, first-run account bootstrap.
 - internal/api/ — HTTP surface: the REST endpoints, auth middleware, error
   shape, and embedded-PWA serving (cache rules, ETags, SPA fallback).
-- web/ — sub-root: the React + Dexie PWA — mirror, outbox, the three
+- web/ — sub-root: the React + Dexie PWA — mirror, outbox, the five
   `internal/domain` ports, sync loop, client-side routing, the read-only query
-  layer, the clarify/engage/project screens, and the instant-capture/install
-  path (manifest, service worker, share target, boot shell) — plus its Go embed
-  bridge and committed `dist/` build output.
+  layer, the clarify/engage/project/dates screens, the recurrence mint, and the
+  instant-capture/install path (manifest, service worker, share target, boot
+  shell) — plus its Go embed bridge and committed `dist/` build output.
 - .claude/agents/ — project subagent definitions (architect / implementer).
