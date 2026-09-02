@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { ItemRow } from '../../db/schema'
 import {
   deleteItem,
@@ -5,19 +6,33 @@ import {
   promoteNextAction,
   setItemStatus,
 } from '../../db/mutate'
+import { DateBadges } from '../dates/DateBadges'
+import { InlineDateEditor } from '../dates/InlineDateEditor'
 
 interface ActionRowProps {
   item: ItemRow
   focused: boolean
   isLeader: boolean
+  today: string
+  duplicateCount?: number
   onFocus: () => void
 }
 
 // ActionRow renders one action plus its controls. Keyboard verbs (a / [ / ] /
 // Enter / space / #) are handled by ProjectDetail's one document handler; the
-// buttons here are the touch equivalents.
-export function ActionRow({ item, focused, isLeader, onFocus }: ActionRowProps) {
+// buttons here are the touch equivalents. The "dates" button opens the inline
+// Defer / Due / Repeat editor. A deferred leader still leads — its "Deferred
+// until …" badge is shown here, not hidden.
+export function ActionRow({
+  item,
+  focused,
+  isLeader,
+  today,
+  duplicateCount,
+  onFocus,
+}: ActionRowProps) {
   const done = item.status === 'done'
+  const [editing, setEditing] = useState(false)
   return (
     <li
       aria-current={focused ? 'true' : undefined}
@@ -36,6 +51,7 @@ export function ActionRow({ item, focused, isLeader, onFocus }: ActionRowProps) 
       {item.status === 'waiting_for' && (
         <span className="rounded bg-gray-200 px-1 text-xs">waiting</span>
       )}
+      <DateBadges row={item} today={today} duplicateCount={duplicateCount} />
       {!done && (
         <>
           <button
@@ -72,6 +88,14 @@ export function ActionRow({ item, focused, isLeader, onFocus }: ActionRowProps) 
           >
             done
           </button>
+          <button
+            type="button"
+            aria-label={`Edit dates for ${item.title}`}
+            className="text-xs underline"
+            onClick={() => setEditing((e) => !e)}
+          >
+            dates
+          </button>
         </>
       )}
       <button
@@ -82,6 +106,13 @@ export function ActionRow({ item, focused, isLeader, onFocus }: ActionRowProps) 
       >
         #
       </button>
+      {editing && (
+        <InlineDateEditor
+          item={item}
+          today={today}
+          onClose={() => setEditing(false)}
+        />
+      )}
     </li>
   )
 }

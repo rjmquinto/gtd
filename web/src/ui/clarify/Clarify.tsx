@@ -14,6 +14,8 @@ import {
   clarifyToSomeday,
   clarifyToTrash,
   linkContext,
+  setItemDates,
+  setRecurrence,
   undoClarify,
   updateItemText,
   type DecomposeChild,
@@ -23,6 +25,7 @@ import { ClarifyItem } from './ClarifyItem'
 import { Decompose } from './Decompose'
 import { OrganizePanel, type OrganizeSelection } from './OrganizePanel'
 import { useClarifyQueue } from './useClarifyQueue'
+import { useToday } from '../dates/useToday'
 import { clearDraft, readDraft } from './draft'
 
 type Level =
@@ -48,8 +51,9 @@ function isTyping(): boolean {
 // advances (the liveQuery drops the re-statused item, so queue[0] becomes the
 // next).
 export function Clarify() {
+  const today = useToday()
   const [skip, setSkip] = useState<ReadonlySet<string>>(() => new Set())
-  const queue = useClarifyQueue(skip)
+  const queue = useClarifyQueue(skip, today)
   const current: ItemRow | undefined = queue[0]
   const curId = current?.id ?? null
 
@@ -81,7 +85,7 @@ export function Clarify() {
     void (async () => {
       const d = await readDraft()
       if (cancelled || !d) return
-      const q = await inboxQueue()
+      const q = await inboxQueue(today)
       if (cancelled) return
       const src = q.find((it) => it.id === d.source_id)
       const head = q.filter((it) => !skipRef.current.has(it.id))[0]
@@ -95,7 +99,7 @@ export function Clarify() {
     return () => {
       cancelled = true
     }
-  }, [curId])
+  }, [curId, today])
 
   const makeEntry = useCallback(
     (item: ItemRow, spawnedIds: { kind: Kind; id: string }[] = []): UndoEntry => ({
@@ -112,6 +116,20 @@ export function Clarify() {
       const entry = makeEntry(item)
       await run()
       setUndoEntry(entry)
+    },
+    [makeEntry],
+  )
+
+  // Do-it-now is a completion: if the item was recurring, setItemStatus minted
+  // the next instance, and undo must tombstone it. If the soft guard suppressed
+  // the mint, mintedId is null and undo tombstones nothing this action did not
+  // create.
+  const doNowDecision = useCallback(
+    async (item: ItemRow) => {
+      const { mintedId } = await clarifyDoNow(item.id)
+      setUndoEntry(
+        makeEntry(item, mintedId ? [{ kind: 'item', id: mintedId }] : []),
+      )
     },
     [makeEntry],
   )
@@ -134,11 +152,23 @@ export function Clarify() {
       await clarifyToNextAction(item.id, {
         contextIds: sel.contextIds,
         projectId: sel.projectId,
+        deferDate: sel.deferDate,
+        dueDate: sel.dueDate,
+        recurrence: sel.recurrence,
       })
     } else {
       await clarifyDelegate(item.id, who)
       for (const ctx of sel.contextIds) await linkContext(item.id, ctx)
       if (sel.projectId) await attachToProject(item.id, sel.projectId)
+      if (sel.deferDate !== null || sel.dueDate !== null) {
+        await setItemDates(item.id, {
+          deferDate: sel.deferDate,
+          dueDate: sel.dueDate,
+        })
+      }
+      if (sel.recurrence) {
+        await setRecurrence(item.id, sel.recurrence)
+      }
     }
     setUndoEntry(makeEntry(item))
   }
@@ -216,7 +246,7 @@ export function Clarify() {
     } else if (level === 'l2') {
       switch (key) {
         case 'd':
-          void decideSingle(current, () => clarifyDoNow(current.id))
+          void doNowDecision(current)
           break
         case 'w':
           setWho('')
@@ -362,6 +392,7 @@ export function Clarify() {
 
       {level === 'organize' && (
         <OrganizePanel
+          today={today}
           onCommit={(sel) => {
             void commitOrganize(current, sel)
           }}

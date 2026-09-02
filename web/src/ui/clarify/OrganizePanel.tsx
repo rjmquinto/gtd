@@ -3,22 +3,31 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../../db/schema'
 import { liveContexts } from '../../db/queries'
 import { createContext } from '../../db/mutate'
+import { DateField } from '../dates/DateFields'
+import { RepeatFields, type RecurrenceValue } from '../dates/RepeatFields'
 
 export interface OrganizeSelection {
   contextIds: string[]
   projectId?: string
+  deferDate: string | null
+  dueDate: string | null
+  recurrence: RecurrenceValue | null
 }
 
 interface OrganizePanelProps {
+  today: string
   onCommit: (sel: OrganizeSelection) => void
   onSkip: () => void
 }
 
-// The optional organize panel — TWO fields only: contexts (multi, type-ahead
-// that creates via mutate.createContext) and project (attach to an existing
-// one). NO minutes control, NO energy control — those were cut. Enter commits,
-// Esc skips (nothing written).
-export function OrganizePanel({ onCommit, onSkip }: OrganizePanelProps) {
+// The optional organize panel — FIVE controls, all optional: contexts (multi,
+// type-ahead that creates via mutate.createContext), project (attach to an
+// existing one), Defer until, Due, and Repeat (with the mode toggle). NO minutes
+// control, NO energy control — those were cut. Panel-local keys: c / j focus
+// contexts / project, d / u / r focus defer / due / repeat, Enter commits, Esc
+// skips (nothing written). The L2 key handler is not mounted here, so d/u/r are
+// free.
+export function OrganizePanel({ today, onCommit, onSkip }: OrganizePanelProps) {
   const contexts = useLiveQuery(() => liveContexts(), [], [])
   const projects = useLiveQuery(
     () => db.projects.where('[live+status]').equals([1, 'active']).toArray(),
@@ -28,11 +37,27 @@ export function OrganizePanel({ onCommit, onSkip }: OrganizePanelProps) {
   const [selCtx, setSelCtx] = useState<string[]>([])
   const [projectId, setProjectId] = useState('')
   const [query, setQuery] = useState('')
+  const [deferDate, setDeferDate] = useState<string | null>(null)
+  const [dueDate, setDueDate] = useState<string | null>(null)
+  const [recurrence, setRecurrence] = useState<RecurrenceValue | null>(null)
   const ctxRef = useRef<HTMLInputElement>(null)
   const projRef = useRef<HTMLSelectElement>(null)
+  const deferRef = useRef<HTMLInputElement>(null)
+  const dueRef = useRef<HTMLInputElement>(null)
+  const repeatRef = useRef<HTMLDivElement>(null)
 
-  const selRef = useRef({ selCtx, projectId })
-  selRef.current = { selCtx, projectId }
+  const selRef = useRef({ selCtx, projectId, deferDate, dueDate, recurrence })
+  selRef.current = { selCtx, projectId, deferDate, dueDate, recurrence }
+
+  function commit() {
+    onCommit({
+      contextIds: selRef.current.selCtx,
+      projectId: selRef.current.projectId || undefined,
+      deferDate: selRef.current.deferDate,
+      dueDate: selRef.current.dueDate,
+      recurrence: selRef.current.recurrence,
+    })
+  }
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -42,10 +67,7 @@ export function OrganizePanel({ onCommit, onSkip }: OrganizePanelProps) {
       }
       if (e.key === 'Enter') {
         e.preventDefault()
-        onCommit({
-          contextIds: selRef.current.selCtx,
-          projectId: selRef.current.projectId || undefined,
-        })
+        commit()
       } else if (e.key === 'Escape') {
         e.preventDefault()
         onSkip()
@@ -55,10 +77,20 @@ export function OrganizePanel({ onCommit, onSkip }: OrganizePanelProps) {
       } else if (e.key === 'j') {
         e.preventDefault()
         projRef.current?.focus()
+      } else if (e.key === 'd') {
+        e.preventDefault()
+        deferRef.current?.focus()
+      } else if (e.key === 'u') {
+        e.preventDefault()
+        dueRef.current?.focus()
+      } else if (e.key === 'r') {
+        e.preventDefault()
+        repeatRef.current?.querySelector('button')?.focus()
       }
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onCommit, onSkip])
 
   const matches = contexts.filter((c) =>
@@ -85,8 +117,11 @@ export function OrganizePanel({ onCommit, onSkip }: OrganizePanelProps) {
       <p className="text-sm font-medium">Organize</p>
 
       <div className="space-y-1">
-        <label className="text-xs text-gray-500">Contexts</label>
+        <label className="text-xs text-gray-500" htmlFor="organize-contexts">
+          Contexts
+        </label>
         <input
+          id="organize-contexts"
           ref={ctxRef}
           className="w-full rounded border px-2 py-1 text-base"
           placeholder="Filter or create a context…"
@@ -140,13 +175,33 @@ export function OrganizePanel({ onCommit, onSkip }: OrganizePanelProps) {
         </select>
       </div>
 
+      <DateField
+        label="Defer until"
+        inputId="organize-defer"
+        inputRef={deferRef}
+        value={deferDate}
+        today={today}
+        onChange={setDeferDate}
+      />
+      <DateField
+        label="Due"
+        inputId="organize-due"
+        inputRef={dueRef}
+        value={dueDate}
+        today={today}
+        onChange={setDueDate}
+      />
+
+      <div ref={repeatRef} className="space-y-1">
+        <span className="text-xs text-gray-500">Repeat</span>
+        <RepeatFields value={null} today={today} onChange={setRecurrence} />
+      </div>
+
       <div className="flex gap-2">
         <button
           type="button"
           className="rounded bg-black px-3 py-2 text-sm text-white"
-          onClick={() =>
-            onCommit({ contextIds: selCtx, projectId: projectId || undefined })
-          }
+          onClick={commit}
         >
           Commit
         </button>

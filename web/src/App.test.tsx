@@ -4,6 +4,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App } from './App'
 import appSource from './App.tsx?raw'
+import captureSource from './ui/Capture.tsx?raw'
 import { db } from './db/schema'
 import { setMeta } from './db/meta'
 import { __resetShareTargetForTests } from './ui/ShareTarget'
@@ -253,5 +254,16 @@ describe('App.test.tsx / M4 boot budget — first commit and lazy screens', () =
       /^\s*import\s[^\n]*from\s+['"]\.\/ui\/(clarify|engage|project|inbox|more)\//m,
     )
     expect(appSource).toMatch(/lazy\(\(\)\s*=>\s*import\(/)
+  })
+
+  it('recurrenceNotOnTheCapturePath', () => {
+    // The M5 date/recurrence code must not reach the entry chunk — App.tsx and
+    // Capture.tsx statically import none of domain/recurrence, domain/dates or
+    // ui/dates/. Every consumer is inside an already-lazy screen.
+    for (const src of [appSource, captureSource]) {
+      expect(src).not.toMatch(
+        /^\s*import\s[^\n]*from\s+['"][^'"]*\/(domain\/(recurrence|dates)|ui\/dates)\//m,
+      )
+    }
   })
 })

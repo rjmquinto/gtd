@@ -1,0 +1,140 @@
+// M5 §9.7 — project detail: the deferred-leader badge, the duplicate-series
+// badge and its one-tap clearing, and the recurring-completion slot re-derive.
+
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { ProjectDetail } from './ProjectDetail'
+import { db } from '../../db/schema'
+import { localToday } from '../../db/queries'
+import { nextOccurrence, parseRule } from '../../domain/recurrence'
+import { seedItem, seedProject, settle } from '../../test/seed'
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+})
+
+describe('ProjectDetail — M5 dates & recurrence', () => {
+  it('projectDetailBadgesDeferredLeaderAndIsNotStalled', async () => {
+    await seedProject({ id: 'P', title: 'Trip', status: 'active' })
+    await seedItem({
+      id: 'L',
+      title: 'book flights',
+      status: 'next_action',
+      project_id: 'P',
+      sort_key: 1,
+      defer_date: '2099-04-01',
+    })
+    await seedItem({
+      id: 'M',
+      title: 'pack bags',
+      status: 'next_action',
+      project_id: 'P',
+      sort_key: 2,
+    })
+
+    render(<ProjectDetail projectId="P" />)
+    const slot = await screen.findByLabelText('Current next action')
+    expect(within(slot).getByText('book flights')).toBeInTheDocument()
+    expect(within(slot).getByText('Deferred until 2099-04-01')).toBeInTheDocument()
+    expect(screen.queryByText('STALLED')).toBeNull()
+  })
+
+  it('duplicateSeriesBadgeAppearsAndClearsOnDelete', async () => {
+    await seedProject({ id: 'P', title: 'Chores', status: 'active' })
+    await seedItem({
+      id: 'i1',
+      title: 'water plants',
+      status: 'next_action',
+      project_id: 'P',
+      sort_key: 1,
+      series_id: 'S',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrence_date: '2026-03-02T00:00',
+    })
+    await seedItem({
+      id: 'i2',
+      title: 'water plants',
+      status: 'next_action',
+      project_id: 'P',
+      sort_key: 2,
+      series_id: 'S',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrence_date: '2026-03-09T00:00',
+    })
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    await waitFor(() =>
+      expect(
+        screen.getAllByText('Repeating: 2 open — keep one'),
+      ).toHaveLength(2),
+    )
+
+    // one tap: delete the non-leader instance
+    await userEvent.click(
+      screen.getAllByRole('button', { name: 'Delete water plants' })[1],
+    )
+
+    await waitFor(() =>
+      expect(screen.queryByText('Repeating: 2 open — keep one')).toBeNull(),
+    )
+    expect((await db.items.get('i2'))!.deleted_at).not.toBeNull()
+    expect((await db.items.get('i1'))!.deleted_at).toBeNull()
+    await settle()
+  })
+
+  it('completingRecurringLeaderRederivesSlotToTheNewInstance', async () => {
+    await seedProject({ id: 'P', status: 'active' })
+    await seedItem({
+      id: 'L',
+      title: 'take out bins',
+      status: 'next_action',
+      project_id: 'P',
+      sort_key: 1,
+      series_id: 'L',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrence_date: '2026-03-02T00:00',
+    })
+    await seedItem({
+      id: 'M',
+      title: 'other action',
+      status: 'next_action',
+      project_id: 'P',
+      sort_key: 2,
+    })
+
+    render(<ProjectDetail projectId="P" />)
+    const slot = await screen.findByLabelText('Current next action')
+    expect(within(slot).getByText('take out bins')).toBeInTheDocument()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Complete take out bins' }),
+    )
+
+    // the completed leader leaves the leader set; the minted instance carries
+    // the same sort_key, so it takes the slot with NO promote write.
+    await waitFor(async () => {
+      const items = await db.items.where('series_id').equals('L').toArray()
+      expect(items).toHaveLength(2)
+    })
+    const all = await db.items.where('series_id').equals('L').toArray()
+    const minted = all.find((i) => i.id !== 'L')!
+    const expectedOcc = nextOccurrence(
+      parseRule('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO'),
+      '2026-03-02T00:00',
+      localToday(),
+    )
+    expect(minted.status).toBe('next_action')
+    expect(minted.source_item_id).toBe('L')
+    expect(minted.occurrence_date).toBe(expectedOcc)
+    expect(minted.sort_key).toBe(1)
+
+    // exactly two rows written: the completion and the mint. No promote on M.
+    expect((await db.outbox.toArray()).map((e) => e.id).sort()).toEqual(
+      ['L', minted.id].sort(),
+    )
+    await settle()
+  })
+})

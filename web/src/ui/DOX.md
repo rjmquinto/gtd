@@ -18,6 +18,9 @@ no doc of its own** — they add no contract this doc does not already state:
 - `project/` — the project list and the project detail with its derived next
   action.
 - `more/` — context management plus the settings surface.
+- `dates/` — the defer/due date fields, the two-mode Repeat control, the badge
+  set, the inline editor those two are mounted in outside clarify, the
+  TypeScript-only `describeRule` wording, and the `useToday` render trigger.
 
 Loose files at this level are the pre-M4 components: `Capture.tsx`,
 `ItemList.tsx`, `Login.tsx`, `ShareTarget.tsx`, `SyncStatus.tsx`.
@@ -82,9 +85,17 @@ must never trash the item — there is a test).
 | | `x` | decompose |
 | | `Backspace` | back to level 1 |
 | Organize | `c` / `j` | contexts / attach to project |
+| | `d` / `u` / `r` | defer until / due / repeat |
 | | `Enter` / `Esc` | commit / skip organize |
 | Project detail | `a` `[` `]` `Enter` `space` `#` | add / move up / move down / promote / complete / delete |
 | Engage | `/` `j` `k` `Enter` | focus filter / down / up / complete |
+
+`d` / `u` / `r` are **panel-local** and collide with nothing: the organize panel
+owns its own handler, so clarify L2's `d` (do it now) is not mounted while it is
+open, and `c` / `j` / `Enter` / `Esc` keep their meanings. Deferring is a
+**modifier on `n`**, not a new branch — the decision tree did not grow a level,
+which supersedes M4's "the defer branch means only → `next_action` or
+→ `someday`".
 
 There is **no minutes and no energy control** anywhere — those fields were cut
 from M4, not deferred. Do not add them back.
@@ -114,7 +125,26 @@ zoom on focus. No key handling on touch.
 - **Project -> done** never silently completes the open actions. It offers an
   explicit "complete all" that writes N ops in one transaction.
 - **Engage.** Filter state lives in the URL, not in component state and not in
-  Dexie. Two dimensions only: list and contexts.
+  Dexie. Two dimensions only: list and contexts — the list now has a fourth
+  value, `scheduled` (the tickler). Tapping a row's **title** still completes it;
+  the `⋯` expander opens the inline date/repeat editor and must never steal the
+  primary tap.
+- **Dates and repeat controls.** The same three components mount in exactly
+  three places — the clarify organize panel, a project action row, and the
+  Engage `⋯` expander — via `dates/InlineDateEditor.tsx` outside clarify. They
+  write through `mutate.ts` (`setItemDates`, `setRecurrence`) like every other
+  screen and open no transaction of their own. The Repeat control **serialises
+  through the port**, never by hand: pick a shape, get a canonical
+  `FREQ=…`/`AFTER=…` string. Switching mode discards the other mode's
+  qualifiers and keeps the anchor. Date and time inputs are native
+  (`type="date"` / `type="time"`) at ≥16 px so Android does not zoom, with
+  Today / Tomorrow / Next week / Clear chips for the common cases.
+- **Date-dependent screens take `today` from `useToday()` and pass it into
+  `queries.ts`.** No screen calls `localToday()` itself, and no screen re-reads
+  the clock inside a `useLiveQuery`.
+- **No overdue badge on the tab bar.** A count there would force `TabBar` to
+  import `queries.ts`, which the first-commit rule forbids; the count lives in
+  the Engage header instead.
 - **ContextManager.** The duplicate-name check is **advisory** — creation is
   still permitted, because the server's lower-id-wins resolver is authoritative
   and a client-side block would diverge from it.
@@ -123,7 +153,10 @@ zoom on focus. No key handling on touch.
 - `npm --prefix web run test` — these screens are covered by
   `clarify/Clarify.test.tsx`, `engage/Engage.test.tsx`,
   `project/ProjectDetail.test.tsx`, `more/ContextManager.test.tsx`,
-  `nav/TabBar.test.tsx`, `ShareTarget.test.tsx` and the M4 blocks in
+  `nav/TabBar.test.tsx`, `ShareTarget.test.tsx`, the M5 files
+  `clarify/OrganizeDates.test.tsx`, `clarify/RecurrenceUndo.test.tsx`,
+  `engage/EngageDates.test.tsx`, `project/ProjectDates.test.tsx`,
+  `inbox/InboxDates.test.tsx`, `dates/useToday.test.ts`, and the M4/M5 blocks in
   `../App.test.tsx`.
 - Tests that must keep asserting, because each maps to a way a screen silently
   breaks the contracts above: every clarify branch writing exactly the entity and
@@ -137,6 +170,23 @@ zoom on focus. No key handling on touch.
   only for **active** projects; the engage filters round-tripping through the
   URL; the context delete cascading; and tab navigation never calling
   `location.reload`.
+- The M5 screen tests that must keep asserting: the organize panel showing
+  **five** controls and still no minutes/energy one; the Repeat control emitting
+  a canonical string for **every** shape (weekly, ordinal weekday, last weekday,
+  last day of month, yearly, completion) and seeding the completion-mode anchor;
+  a chosen time landing in the anchor and **not** in the rule; the mode toggle
+  discarding the other mode's qualifiers; `d`/`u`/`r` focusing their controls
+  while a literal keystroke into a focused date input does nothing else; the
+  clarify queue and the inbox count skipping deferred items while the collapsed
+  "Deferred (N)" group still shows them; a deferred row absent from `next` and
+  present in `scheduled`; the overdue/due-today badges and header count, with a
+  `T00:00` occurrence rendering date-only and any other time rendering with it;
+  `engageDeferredRowAppearsAfterMidnight` surfacing a row with **zero** writes,
+  **zero** outbox entries and **zero** fetches; the duplicate-series badge
+  appearing on **every** member and clearing when one is deleted; a deferred
+  leader still filling the project slot with a badge and **no** stalled badge;
+  and completing a recurring leader re-deriving the slot to the minted instance
+  with exactly two rows written and **no** promote write.
 - Residual React `act(...)` warnings from this folder are catalogued in
   `../../DOX.md` — all from a late `useLiveQuery`. A warning from any other
   cause is a signal to investigate.
@@ -171,6 +221,15 @@ zoom on focus. No key handling on touch.
 - **Contexts and settings** — context CRUD with the cascading delete, plus the
   device/settings surface. Start: `more/More.tsx`. Files:
   `more/ContextManager.tsx`.
+- **Date and repeat controls** — the defer/due fields with their one-tap chips,
+  the two-mode Repeat control that serialises a canonical rule string, the
+  overdue / due-today / deferred / repeats / duplicate-series badges, the human
+  rule wording, and the inline editor that mounts the first two outside clarify.
+  Start: `dates/RepeatFields.tsx`. Files: `dates/DateFields.tsx`,
+  `dates/DateBadges.tsx`, `dates/InlineDateEditor.tsx`, `dates/describeRule.ts`.
+- **Local-today render trigger** — one `setTimeout` to the next local midnight
+  plus a `visibilitychange` listener, so a defer date arrives with no job, no
+  write and no fetch. Start: `dates/useToday.ts`.
 
 ## Child DOX Index
 - (none)

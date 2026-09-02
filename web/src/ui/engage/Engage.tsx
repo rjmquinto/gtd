@@ -5,6 +5,7 @@ import type { EngageFilters } from '../../routes'
 import { FilterBar } from './FilterBar'
 import { ActionList } from './ActionList'
 import { useEngageFilters } from './useEngageFilters'
+import { useToday } from '../dates/useToday'
 
 function isTyping(): boolean {
   const el = document.activeElement
@@ -16,6 +17,7 @@ function isTyping(): boolean {
 // lives entirely in the URL (?list=&ctx=).
 export function Engage({ filters }: { filters: EngageFilters }) {
   const { setFilters } = useEngageFilters(filters)
+  const today = useToday()
   const contexts = useLiveQuery(() => liveContexts(), [], [])
   const barRef = useRef<HTMLDivElement>(null)
 
@@ -55,7 +57,7 @@ export function Engage({ filters }: { filters: EngageFilters }) {
       <div ref={barRef}>
         <FilterBar filters={filters} onChange={setFilters} />
       </div>
-      <ActionList filters={filters} onClearFilters={clearAll} />
+      <ActionList filters={filters} today={today} onClearFilters={clearAll} />
     </section>
   )
 }

@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../../db/schema'
 import { navigate } from '../../nav'
-import { leadingNextActionId, projectActions } from '../../db/queries'
+import {
+  leadingNextActionId,
+  projectActions,
+  seriesOpenCounts,
+} from '../../db/queries'
 import {
   deleteItem,
   deleteProject,
@@ -13,6 +17,7 @@ import {
 } from '../../db/mutate'
 import { ActionRow } from './ActionRow'
 import { AddAction } from './AddAction'
+import { useToday } from '../dates/useToday'
 
 const STATUSES = ['active', 'someday', 'done', 'dropped']
 
@@ -29,6 +34,14 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
     [projectId],
     null,
   )
+  const today = useToday()
+  const seriesCounts = useLiveQuery<Map<string, number>, Map<string, number>>(
+    () => seriesOpenCounts(),
+    [],
+    new Map<string, number>(),
+  )
+  const dupCount = (row: { series_id: string | null }): number | undefined =>
+    row.series_id !== null ? seriesCounts.get(row.series_id) : undefined
 
   const [title, setTitle] = useState('')
   const [outcome, setOutcome] = useState('')
@@ -200,6 +213,8 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
               item={leader}
               focused={ordered[focus]?.id === leader.id}
               isLeader
+              today={today}
+              duplicateCount={dupCount(leader)}
               onFocus={() => setFocus(0)}
             />
           </ul>
@@ -226,6 +241,8 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
               item={a}
               focused={ordered[focus]?.id === a.id}
               isLeader={false}
+              today={today}
+              duplicateCount={dupCount(a)}
               onFocus={() => setFocus(ordered.findIndex((o) => o.id === a.id))}
             />
           ))}
@@ -250,6 +267,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                 item={a}
                 focused={false}
                 isLeader={false}
+                today={today}
                 onFocus={() => {}}
               />
             ))}
