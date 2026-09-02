@@ -88,9 +88,9 @@ func (ap *applier) one(ctx context.Context, c Change) error {
 		return err
 	}
 
-	// checkParents deliberately does NOT validate source_item_id: it is a soft
-	// provenance breadcrumb, not a foreign key, and a missing breadcrumb must
-	// never reject an otherwise-valid decomposition row with missing_parent.
+	// checkParents deliberately does NOT validate source_item_id OR series_id:
+	// both are soft grouping keys, not foreign keys, and a missing one must
+	// never reject an otherwise-valid completion row with missing_parent.
 	if detail, err := ap.checkParents(ctx, c); err != nil {
 		return err
 	} else if detail != "" {
@@ -156,16 +156,18 @@ func (ap *applier) applyItem(ctx context.Context, in domain.Item, update bool) e
 	in.ServerSeq = seq
 	if update {
 		_, err = ap.tx.ExecContext(ctx,
-			`UPDATE items SET title=?, note=?, status=?, project_id=?, delegated_to=?, sort_key=?, source_item_id=?, completed_at=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
+			`UPDATE items SET title=?, note=?, status=?, project_id=?, delegated_to=?, sort_key=?, source_item_id=?, defer_date=?, due_date=?, rrule=?, series_id=?, occurrence_date=?, completed_at=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
 			in.Title, in.Note, string(in.Status), in.ProjectID,
-			in.DelegatedTo, in.SortKey, in.SourceItemID, in.CompletedAt,
-			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq, in.Id)
+			in.DelegatedTo, in.SortKey, in.SourceItemID,
+			in.DeferDate, in.DueDate, in.Rrule, in.SeriesID, in.OccurrenceDate,
+			in.CompletedAt, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq, in.Id)
 	} else {
 		_, err = ap.tx.ExecContext(ctx,
-			`INSERT INTO items (`+itemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			`INSERT INTO items (`+itemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			in.Id, in.Title, in.Note, string(in.Status), in.ProjectID,
-			in.DelegatedTo, in.SortKey, in.SourceItemID, in.CompletedAt,
-			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
+			in.DelegatedTo, in.SortKey, in.SourceItemID,
+			in.DeferDate, in.DueDate, in.Rrule, in.SeriesID, in.OccurrenceDate,
+			in.CompletedAt, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
 	}
 	if err != nil {
 		return err
@@ -575,6 +577,12 @@ func validateChange(c Change) string {
 			return err.Error()
 		}
 		if err := domain.ValidateItemDetail(c.Item.DelegatedTo, c.Item.SortKey); err != nil {
+			return err.Error()
+		}
+		// M5 date/datetime/rule shape — either grammar, including a mixed one —
+		// is a per-row invalid, never a CHECK constraint and never a batch 400.
+		if err := domain.ValidateItemDates(c.Item.DeferDate, c.Item.DueDate,
+			c.Item.Rrule, c.Item.SeriesID, c.Item.OccurrenceDate); err != nil {
 			return err.Error()
 		}
 		if !c.Item.Status.Valid() {

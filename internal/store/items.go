@@ -37,9 +37,22 @@ type ItemPatch struct {
 	SortKey           *float64
 	SourceItemID      *string
 	ClearSourceItemID bool
+
+	// M5 scheduling fields. "Clear wins" over the value for the three fields
+	// that carry a clear flag; there is deliberately no ClearSeriesID and no
+	// ClearOccurrenceDate — clearing a rule leaves the series membership and
+	// the schedule anchor as provenance.
+	DeferDate      *string
+	DueDate        *string
+	RRule          *string
+	SeriesID       *string
+	OccurrenceDate *string
+	ClearDeferDate bool
+	ClearDueDate   bool
+	ClearRRule     bool
 }
 
-const itemCols = `id, title, note, status, project_id, delegated_to, sort_key, source_item_id, completed_at, created_at, updated_at, deleted_at, server_seq`
+const itemCols = `id, title, note, status, project_id, delegated_to, sort_key, source_item_id, defer_date, due_date, rrule, series_id, occurrence_date, completed_at, created_at, updated_at, deleted_at, server_seq`
 
 // Create inserts a new item. If in.Id is empty a fresh UUIDv7 is generated.
 // created_at/updated_at are stamped and a new server_seq is assigned.
@@ -66,10 +79,11 @@ func (s *ItemStore) Create(ctx context.Context, in domain.Item) (domain.Item, er
 		}
 		in.ServerSeq = seq
 		_, err = tx.ExecContext(ctx,
-			`INSERT INTO items (`+itemCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO items (`+itemCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			in.Id, in.Title, in.Note, string(in.Status), in.ProjectID,
-			in.DelegatedTo, in.SortKey, in.SourceItemID, in.CompletedAt,
-			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
+			in.DelegatedTo, in.SortKey, in.SourceItemID,
+			in.DeferDate, in.DueDate, in.Rrule, in.SeriesID, in.OccurrenceDate,
+			in.CompletedAt, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
 		return err
 	})
 	if err != nil {
@@ -147,6 +161,35 @@ func (s *ItemStore) Update(ctx context.Context, id string, patch ItemPatch) (dom
 			v := *patch.SourceItemID
 			cur.SourceItemID = &v
 		}
+		switch {
+		case patch.ClearDeferDate:
+			cur.DeferDate = nil
+		case patch.DeferDate != nil:
+			v := *patch.DeferDate
+			cur.DeferDate = &v
+		}
+		switch {
+		case patch.ClearDueDate:
+			cur.DueDate = nil
+		case patch.DueDate != nil:
+			v := *patch.DueDate
+			cur.DueDate = &v
+		}
+		switch {
+		case patch.ClearRRule:
+			cur.Rrule = nil
+		case patch.RRule != nil:
+			v := *patch.RRule
+			cur.Rrule = &v
+		}
+		if patch.SeriesID != nil {
+			v := *patch.SeriesID
+			cur.SeriesID = &v
+		}
+		if patch.OccurrenceDate != nil {
+			v := *patch.OccurrenceDate
+			cur.OccurrenceDate = &v
+		}
 		now := s.db.clock.Now().String()
 		switch {
 		case cur.Status == domain.StatusDone && cur.CompletedAt == nil:
@@ -161,10 +204,11 @@ func (s *ItemStore) Update(ctx context.Context, id string, patch ItemPatch) (dom
 		cur.ServerSeq = seq
 		cur.UpdatedAt = now
 		_, err = tx.ExecContext(ctx,
-			`UPDATE items SET title = ?, note = ?, status = ?, project_id = ?, delegated_to = ?, sort_key = ?, source_item_id = ?, completed_at = ?, updated_at = ?, server_seq = ? WHERE id = ?`,
+			`UPDATE items SET title = ?, note = ?, status = ?, project_id = ?, delegated_to = ?, sort_key = ?, source_item_id = ?, defer_date = ?, due_date = ?, rrule = ?, series_id = ?, occurrence_date = ?, completed_at = ?, updated_at = ?, server_seq = ? WHERE id = ?`,
 			cur.Title, cur.Note, string(cur.Status), cur.ProjectID,
-			cur.DelegatedTo, cur.SortKey, cur.SourceItemID, cur.CompletedAt,
-			cur.UpdatedAt, cur.ServerSeq, id)
+			cur.DelegatedTo, cur.SortKey, cur.SourceItemID,
+			cur.DeferDate, cur.DueDate, cur.Rrule, cur.SeriesID, cur.OccurrenceDate,
+			cur.CompletedAt, cur.UpdatedAt, cur.ServerSeq, id)
 		if err != nil {
 			return err
 		}
@@ -242,16 +286,22 @@ type rowScanner interface {
 
 func scanItem(r rowScanner) (domain.Item, error) {
 	var (
-		it           domain.Item
-		status       string
-		projectID    sql.NullString
-		sourceItemID sql.NullString
-		completedAt  sql.NullString
-		deletedAt    sql.NullString
+		it             domain.Item
+		status         string
+		projectID      sql.NullString
+		sourceItemID   sql.NullString
+		deferDate      sql.NullString
+		dueDate        sql.NullString
+		rrule          sql.NullString
+		seriesID       sql.NullString
+		occurrenceDate sql.NullString
+		completedAt    sql.NullString
+		deletedAt      sql.NullString
 	)
 	err := r.Scan(&it.Id, &it.Title, &it.Note, &status, &projectID,
-		&it.DelegatedTo, &it.SortKey, &sourceItemID, &completedAt,
-		&it.CreatedAt, &it.UpdatedAt, &deletedAt, &it.ServerSeq)
+		&it.DelegatedTo, &it.SortKey, &sourceItemID,
+		&deferDate, &dueDate, &rrule, &seriesID, &occurrenceDate,
+		&completedAt, &it.CreatedAt, &it.UpdatedAt, &deletedAt, &it.ServerSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Item{}, fmt.Errorf("%w: item", domain.ErrNotFound)
 	}
@@ -264,6 +314,21 @@ func scanItem(r rowScanner) (domain.Item, error) {
 	}
 	if sourceItemID.Valid {
 		it.SourceItemID = &sourceItemID.String
+	}
+	if deferDate.Valid {
+		it.DeferDate = &deferDate.String
+	}
+	if dueDate.Valid {
+		it.DueDate = &dueDate.String
+	}
+	if rrule.Valid {
+		it.Rrule = &rrule.String
+	}
+	if seriesID.Valid {
+		it.SeriesID = &seriesID.String
+	}
+	if occurrenceDate.Valid {
+		it.OccurrenceDate = &occurrenceDate.String
 	}
 	if completedAt.Valid {
 		it.CompletedAt = &completedAt.String

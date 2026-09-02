@@ -59,7 +59,8 @@ func TestSyncItemRowCarriesNewFields(t *testing.T) {
 
 func TestSyncItemRowRoundTripsAsDuplicate(t *testing.T) {
 	a := newAPI(t)
-	created := createItem(t, a, map[string]any{"title": "x", "sort_key": 1.0})
+	// A dated, recurring row must POST back cleanly too (§M5).
+	created := createItem(t, a, recurringItemBody(map[string]any{"sort_key": 1.0}))
 	row := syncItemRowByID(t, a, created["id"].(string))
 
 	resp := postSync(t, a, envelope{Kind: "item", Row: row})

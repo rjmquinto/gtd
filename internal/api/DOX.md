@@ -80,11 +80,21 @@ every row they touch comes from `../store`.
   **`source_item_id` is always an explicit key, `null` when unset** — never
   omitted — so the client never has to distinguish absent from null. There is
   no `energy` or `time_minutes` field on either set and none is wanted.
-- **M4 added no route, no status code and no error shape.** The clarify, engage
-  and project screens are entirely client-side Dexie reads over the mirror; the
-  offline client reaches this data through `/api/sync` only. `GET /api/items`
-  gained no query parameter — an unknown one (`?energy=`) is ignored, as ever,
-  not an error.
+- Both DTO sets also carry the five M5 scheduling fields on **item rows only**:
+  `defer_date`, `due_date`, `rrule`, `series_id`, `occurrence_date`, every one a
+  `*string` and **always an explicit key, `null` when unset**. Project rows
+  carry none of them. There is **no `recurrence_mode` field** — the mode is the
+  `rrule` string's first token (`FREQ=` / `AFTER=`), and a separate field would
+  duplicate it with no rule for resolving a disagreement.
+- **Neither M4 nor M5 added a route, a status code or an error shape.** The
+  clarify, engage, project and date/recurrence screens are entirely client-side
+  Dexie reads over the mirror; the offline client reaches this data through
+  `/api/sync` only. `GET /api/items` gained no query parameter — an unknown one
+  (`?energy=`, `?due_before=`, `?overdue=`, `?mode=`) is ignored, as ever, not
+  an error.
+- **This layer is mode-agnostic and mints nothing.** It validates the shape of
+  five strings and hands them to `../store`. No recurrence is expanded server
+  side, ever.
 
 ### Auth
 - Everything under `/api` except `POST /api/auth/login` is wrapped in
@@ -109,7 +119,16 @@ every row they touch comes from `../store`.
 ### Entity handling
 - `PATCH` decodes into `map[string]json.RawMessage` so "absent" is
   distinguishable from "explicit null". `"project_id": null` clears the link;
-  omitting the key leaves it untouched.
+  omitting the key leaves it untouched. The same convention covers
+  `defer_date` / `due_date` / `rrule`; `series_id` and `occurrence_date` have no
+  clear path, so an explicit null on them is ignored.
+- **The M5 date fields are validated against the POST-PATCH combination, not the
+  incoming keys alone.** `patchItem` resolves each field's effective value
+  (clear wins, then an explicit set, then the current row) and calls
+  `domain.ValidateItemDates` on the result, so `PATCH {"rrule": "…"}` against an
+  item with no anchor is a 422 rather than a stored row that can never mint.
+  A malformed date, a bare-date `occurrence_date`, a non-canonical or **mixed**
+  rule, and a rule without an anchor are all **422**, never 400 and never 500.
 - A status change is validated with `domain.CanTransitionTo` **before** reaching
   the store; the store enforces no transition rules.
 - Text fields are `strings.TrimSpace`d before validation and before storage.
@@ -222,6 +241,27 @@ table, and without it Lighthouse flags the manifest.
   context delete and re-tag losing **no** link tombstone; and two devices
   decomposing the same inbox item keeping **all** spawned entities (client-minted
   UUIDv7s cannot collide — there is deliberately no server-side dedupe).
+- `dates_test.go` guards the M5 wire surface: item rows carry the five fields in
+  both DTO sets and as **explicit nulls** when unset; project rows carry none;
+  both rule grammars survive byte-identically and no `recurrence_mode` key
+  appears; a dated recurring row from `GET` POSTs back as `duplicate`; the 422s
+  above; `PATCH {"defer_date": null}` clearing while an omitted key does not;
+  a mode switch replacing the rule wholesale; and unknown date-ish query
+  parameters being ignored.
+- `recurrence_convergence_test.go` runs the M5 multi-client cases on the same
+  rig. Its `completeInstance` helper is the server-side mirror of the client's
+  `mintOps` and **must stay honest**: a plain `domain.NewID()` mint (the tests
+  assert the two devices' ids **differ**), the soft guard compared against
+  **today**, whole-day due/defer offsets, links re-minted with fresh ids, and
+  the real `domain.ParseRule`/`NextOccurrence` rather than a reimplementation.
+  The cases that must never be weakened: two devices completing the same
+  instance offline converge to **two** valid instances with no data loss and no
+  lost tombstone (the accepted degraded outcome, not a bug); deleting one twin
+  is a **one-action** fix that leaves the survivor's `server_seq` and
+  `updated_at` byte-identical; completing a twin mints **no third** instance;
+  a reopen-and-recomplete mints nothing in **either** mode; a stale **overdue**
+  open instance does **not** block the mint; and calendar catch-up and a late
+  completion-mode interval both survive the wire unchanged.
 - Static coverage must keep asserting: `no-cache` on `/`, `/sw.js` and
   `/manifest.webmanifest` (with `application/manifest+json`); `immutable` on
   `/assets/*` and **not** on `/icons/*`; `/capture` and `/share` byte-identical
@@ -248,8 +288,10 @@ table, and without it Lighthouse flags the manifest.
   Start: `sync.go`. Files: `../store/sync.go`, `../store/sync_apply.go`. Detail
   in ../store.
 - **Item REST API** — capture, list/filter, status transitions, the M4 detail
-  fields (`delegated_to`, `sort_key`, `source_item_id`), soft delete, and
-  context linking. Start: `items.go`. Files: `render.go`.
+  fields (`delegated_to`, `sort_key`, `source_item_id`), the M5 scheduling
+  fields (`defer_date`, `due_date`, `rrule`, `series_id`, `occurrence_date`)
+  with post-patch validation, soft delete, and context linking. Start:
+  `items.go`. Files: `render.go`.
 - **Project REST API** — project CRUD plus the child-items listing and
   `source_item_id` provenance. Start: `projects.go`. Files: `render.go`.
 - **Context REST API** — context CRUD. Start: `contexts.go`. Files: `render.go`.

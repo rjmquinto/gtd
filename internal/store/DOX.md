@@ -23,7 +23,13 @@ and the merge-apply). This is the only package that issues SQL.
   each with `NewXStore(db)` and `Create` / `Get` / `List` / `Update` /
   `SoftDelete` (or `Link` / `Unlink` / `ListForItem` for the join table), plus
   the `ItemFilter` / `ProjectFilter` and `ItemPatch` / `ProjectPatch` /
-  `ContextPatch` argument structs.
+  `ContextPatch` argument structs. `ItemPatch` carries the five M5 columns plus
+  **three** clear flags — `ClearDeferDate`, `ClearDueDate`, `ClearRRule`. There
+  is deliberately **no `ClearSeriesID` and no `ClearOccurrenceDate`**: clearing
+  a rule leaves the series membership and the schedule anchor as provenance, and
+  `ValidateItemDates` constrains only the forward direction (rule ⇒ anchor).
+  **`ItemFilter` gains nothing** — the server never filters by date, series or
+  mode.
 - The `account` and `tokens` schema lives in `migrations/` here, but the code
   that reads and writes those tables belongs to `../auth`.
 - Not owned: domain rules and status transitions (`../domain`), HTTP concerns
@@ -49,6 +55,24 @@ and the merge-apply). This is the only package that issues SQL.
   must come **before** the `DROP COLUMN`s, because the index references
   `sort_key`. Reversed, SQLite fails with
   `error in index idx_items_project_next after drop column`.
+- **`00004_dates.sql` is five `ALTER TABLE items ADD COLUMN`s and nothing
+  else** — `defer_date`, `due_date`, `rrule`, `series_id`, `occurrence_date`,
+  all nullable `TEXT`, no default, **no index and no CHECK**. Two recurrence
+  modes added no column: the mode is the `rrule` string's first token
+  (`FREQ=` / `AFTER=`), and a `recurrence_mode` column would duplicate a fact
+  already in the rule with no rule for resolving a disagreement.
+  **Because 00004 creates no index, its Down has no ordering constraint** —
+  the five `DROP COLUMN`s may be permuted freely, unlike 00003's. Say so in the
+  file rather than letting someone "tidy" the order later and assume it matters.
+- **Every migration shifts every single-`goose.Down` test by one step.**
+  `goose.Down` reverts exactly one migration, so a test that Downs once to reach
+  schema *N* silently starts testing *N+1* the moment a new migration lands —
+  and it keeps passing, which is what makes it dangerous.
+  `TestMigration00003Down` therefore Downs **twice** (00004, then 00003), and
+  every future migration must audit the same file. **The durable fix is a
+  `downTo(t, db, version)` helper** that loops `goose.Down` until
+  `goose.GetDBVersion` reports the wanted version; write it the next time a
+  migration is added rather than adding a third hand-counted Down.
 - Fixed pragmas on open: `journal_mode=WAL`, `foreign_keys=ON`,
   `busy_timeout=5000`, `synchronous=NORMAL`. DSN sets `_txlock=immediate` so a
   write transaction takes its lock at `BEGIN`. `Apply` additionally sets
@@ -94,6 +118,23 @@ carries `source_item_id TEXT` (migration `00003_clarify.sql`). There is **no
 `energy` and no `time_minutes` column** — those were considered for M4 and
 **cut, not deferred**; do not add them back speculatively.
 
+`items` also carries the five M5 scheduling columns, all nullable `TEXT`
+(migration `00004_dates.sql`): `defer_date` and `due_date` (`YYYY-MM-DD` local
+days), `occurrence_date` (`YYYY-MM-DDTHH:MM` local wall time, no zone, no
+seconds, **never a bare date**), `rrule` (canonical `FREQ=…` or `AFTER=…`) and
+`series_id`. **`projects` carries none of them** — M5 dates are items only.
+Nullable and never empty-string: `''` sorts below every real date and would
+silently make every undated item overdue.
+
+- **`series_id` has no `REFERENCES` clause and is excluded from `checkParents`**,
+  on exactly the same terms as `source_item_id`: it is a soft grouping key that
+  may point at a row in the same batch or at nothing, and a `missing_parent`
+  rejection would wedge a whole completion over a bookkeeping field.
+- **The store is mode-agnostic and mints nothing.** It never inspects which
+  recurrence mode a rule is in, never rolls a series forward, never computes a
+  completion interval and never dedupes a series. It stores five strings. The
+  mint is client-side, inside the same transaction as the completion.
+
 - **`source_item_id` has no `REFERENCES` clause and is deliberately excluded
   from `checkParents`.** It is a soft provenance breadcrumb recording which
   inbox item a clarify decomposition spawned the row from. A real FK would force
@@ -101,10 +142,11 @@ carries `source_item_id TEXT` (migration `00003_clarify.sql`). There is **no
   batch, and a `missing_parent` rejection would wedge an entire decomposition
   over a cosmetic field. It may dangle; nothing cascades on it.
 - **The new columns carry no CHECK constraints.** `domain.ValidateItemDetail`
-  (via `validateChange` on the sync path, and via `../api` on the REST path) is
-  the enforcement — consistent with the rule below that a CHECK must never be
-  what catches a bad row. It also keeps migration Down to four plain
-  `DROP COLUMN`s instead of a version-dependent table rebuild.
+  and `domain.ValidateItemDates` (via `validateChange` on the sync path, and via
+  `../api` on the REST path) are the enforcement — consistent with the rule
+  below that a CHECK must never be what catches a bad row. It also keeps each
+  migration's Down to plain `DROP COLUMN`s instead of a version-dependent table
+  rebuild.
 
 - `updated_at` holds an HLC string (fixed-width, lexically sortable — see
   `../domain/DOX.md`). It **may** be string-compared for last-writer-wins and
@@ -175,14 +217,19 @@ real constraint failure does).
   rejects an over-length field, an unknown status, an unparseable HLC, or an
   unknown `kind` as `invalid` on **that row only**; a CHECK constraint must
   never be what catches these. For `KindItem` it also calls
-  `domain.ValidateItemDetail(DelegatedTo, SortKey)`, so an over-long
-  `delegated_to` or a non-finite `sort_key` is a per-row `invalid` here rather
-  than a stored value that would make the derived next action nondeterministic.
+  `domain.ValidateItemDetail(DelegatedTo, SortKey)` and
+  `domain.ValidateItemDates(DeferDate, DueDate, Rrule, SeriesID,
+  OccurrenceDate)`, so an over-long `delegated_to`, a non-finite `sort_key`, a
+  malformed date, a bare-date `occurrence_date`, a non-canonical or **mixed**
+  rule, or a rule with no anchor is a per-row `invalid` here. A malformed date
+  or rule is a **normal per-row `invalid`, never a batch 400** — both are JSON
+  strings and always decode, unlike the non-finite `sort_key` case.
 - **`applyItem` and `applyProject` hand-write their `UPDATE` column lists.**
   Adding a synced column means editing those statements as well as the `*Cols`
   constants — the `INSERT`s pick the column up from the constant automatically,
   the `UPDATE`s do not, and a missed one silently drops that field on every
-  merge.
+  merge. `applyItem`'s `UPDATE` carries all five M5 columns;
+  `TestApplyItemUpdatesEveryDateColumn` is the guard.
 - **Referential integrity**: rows are dependency-sorted
   (`contexts → projects → items → item_contexts`) *and* `checkParents`
   pre-validates each FK against the batch-plus-DB (a tombstoned parent
@@ -258,7 +305,24 @@ real constraint failure does).
   accepting a dangling id and surviving its source's tombstone untouched, and
   `Apply` updating all three new columns, rejecting an over-long
   `delegated_to` / non-finite `sort_key` per row, and **not** treating
-  `source_item_id` as a parent.
+  `source_item_id` as a parent. **Its `TestMigration00003Down` Downs twice** —
+  see the migration-Down trap above; the two sibling 00003 tests must be audited
+  the same way whenever a migration is added.
+- `dates_test.go` covers migration 00004 in both directions and must keep
+  asserting: Up adds exactly the five columns as nullable `TEXT` with no default
+  and **no `recurrence_mode`**, `projects` gains none of them, and the **index
+  set is unchanged**; the five `DROP COLUMN`s succeed in a permuted order (the
+  no-ordering-constraint claim); Up leaves every pre-existing row's
+  `created_at`, `updated_at`, `deleted_at` and `server_seq` byte-identical and
+  `counters.server_seq` unmoved; no CHECK references any of the five. It also
+  covers the five round-tripping through `Create`/`Get`/`Update` in **both rule
+  grammars**, `ClearRRule` leaving `series_id` and `occurrence_date` intact,
+  `ItemFilter` still having no date field, `series_id` accepting a dangling id,
+  and `Apply` updating all five, rejecting a malformed date / bare-date
+  occurrence / malformed rule in either grammar / mixed grammar / rule-without-
+  anchor as a per-row `invalid`, **not** treating `series_id` as a parent, and
+  writing **exactly one row** for a completed recurring instance in either mode
+  (the store never mints).
 - Tombstone durability is asserted with raw SQL (row still present,
   `deleted_at` non-NULL, `server_seq` bumped) for items, projects, and
   contexts. Swapping any `SoftDelete` for a hard `DELETE` must fail the suite —
@@ -285,8 +349,10 @@ real constraint failure does).
   collision resolution, one transaction. Start: `sync_apply.go`. Files:
   `sync.go`.
 - **Item persistence** — item CRUD, status/project filters, the M4 detail
-  columns (`delegated_to`, `sort_key`, `source_item_id`), and the soft-delete
-  cascade onto context links. Start: `items.go`.
+  columns (`delegated_to`, `sort_key`, `source_item_id`), the M5 scheduling
+  columns (`defer_date`, `due_date`, `rrule`, `series_id`, `occurrence_date`)
+  with their three clear flags, and the soft-delete cascade onto context links.
+  Start: `items.go`. Files: `migrations/00004_dates.sql`.
 - **Project persistence** — project CRUD plus the child-item listing in
   next-action order (`sort_key, created_at, id`) and the delete-nulls-children
   cascade. Start: `projects.go`.

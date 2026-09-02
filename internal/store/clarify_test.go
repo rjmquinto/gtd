@@ -124,6 +124,10 @@ func TestMigration00003Down(t *testing.T) {
 	linksBefore := rawCount(t, db, `SELECT COUNT(*) FROM item_contexts`)
 
 	gooseReset(t)
+	// Revert 00004 (dates) first, then 00003 (clarify) — this test targets 00003.
+	if err := goose.Down(db.DB, "migrations"); err != nil {
+		t.Fatalf("goose Down 00004: %v", err)
+	}
 	if err := goose.Down(db.DB, "migrations"); err != nil {
 		t.Fatalf("goose Down 00003: %v", err)
 	}
@@ -151,8 +155,13 @@ func TestMigration00003PreservesExistingRows(t *testing.T) {
 	db := testDB(t)
 
 	gooseReset(t)
+	// Revert 00004 (dates) first, then 00003 (clarify) — this test targets 00003,
+	// so seeding must happen at the 00002 schema and goose.Up must re-run 00003.
 	if err := goose.Down(db.DB, "migrations"); err != nil {
-		t.Fatalf("goose Down: %v", err)
+		t.Fatalf("goose Down 00004: %v", err)
+	}
+	if err := goose.Down(db.DB, "migrations"); err != nil {
+		t.Fatalf("goose Down 00003: %v", err)
 	}
 
 	// Seed rows directly against the 00002 schema.
@@ -225,6 +234,10 @@ func TestMigration00003DoesNotBumpCounter(t *testing.T) {
 	db := testDB(t)
 	gooseReset(t)
 	before := counterValue(t, db)
+	// Revert 00004 (dates) then 00003 (clarify), so goose.Up re-runs 00003.
+	if err := goose.Down(db.DB, "migrations"); err != nil {
+		t.Fatal(err)
+	}
 	if err := goose.Down(db.DB, "migrations"); err != nil {
 		t.Fatal(err)
 	}
@@ -251,6 +264,14 @@ func TestMigrationIdempotentReopen(t *testing.T) {
 	n := rawCount(t, db2, `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_items_project_next'`)
 	if n != 1 {
 		t.Fatalf("idx_items_project_next count = %d after reopen, want 1", n)
+	}
+	// A re-run of 00004 would fail on ALTER ADD COLUMN; a clean reopen proves it
+	// did not, and the five M5 columns exist exactly once.
+	cols := itemColumns(t, db2)
+	for _, c := range []string{"defer_date", "due_date", "rrule", "series_id", "occurrence_date"} {
+		if !cols[c] {
+			t.Fatalf("column %q missing after reopen", c)
+		}
 	}
 }
 

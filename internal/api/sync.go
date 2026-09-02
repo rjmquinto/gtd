@@ -16,19 +16,24 @@ const maxSyncBatch = 1000
 // embedded contexts array) ---------------------------------------------------
 
 type syncItemRow struct {
-	ID           string  `json:"id"`
-	Title        string  `json:"title"`
-	Note         string  `json:"note"`
-	Status       string  `json:"status"`
-	ProjectID    *string `json:"project_id"`
-	DelegatedTo  string  `json:"delegated_to"`
-	SortKey      float64 `json:"sort_key"`
-	SourceItemID *string `json:"source_item_id"`
-	CompletedAt  *string `json:"completed_at"`
-	CreatedAt    string  `json:"created_at"`
-	UpdatedAt    string  `json:"updated_at"`
-	DeletedAt    *string `json:"deleted_at"`
-	ServerSeq    int64   `json:"server_seq"`
+	ID             string  `json:"id"`
+	Title          string  `json:"title"`
+	Note           string  `json:"note"`
+	Status         string  `json:"status"`
+	ProjectID      *string `json:"project_id"`
+	DelegatedTo    string  `json:"delegated_to"`
+	SortKey        float64 `json:"sort_key"`
+	SourceItemID   *string `json:"source_item_id"`
+	DeferDate      *string `json:"defer_date"`      // YYYY-MM-DD
+	DueDate        *string `json:"due_date"`        // YYYY-MM-DD
+	RRule          *string `json:"rrule"`           // FREQ=… (mode 1) or AFTER=… (mode 2)
+	SeriesID       *string `json:"series_id"`       // soft grouping key, not a FK
+	OccurrenceDate *string `json:"occurrence_date"` // YYYY-MM-DDTHH:MM, local wall time
+	CompletedAt    *string `json:"completed_at"`
+	CreatedAt      string  `json:"created_at"`
+	UpdatedAt      string  `json:"updated_at"`
+	DeletedAt      *string `json:"deleted_at"`
+	ServerSeq      int64   `json:"server_seq"`
 }
 
 type syncProjectRow struct {
@@ -274,8 +279,14 @@ func fromDomainItem(it domain.Item) syncItemRow {
 	return syncItemRow{
 		ID: it.Id, Title: it.Title, Note: it.Note, Status: string(it.Status),
 		ProjectID: it.ProjectID, DelegatedTo: it.DelegatedTo, SortKey: it.SortKey,
-		SourceItemID: it.SourceItemID, CompletedAt: it.CompletedAt,
-		CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, DeletedAt: it.DeletedAt,
+		SourceItemID:   it.SourceItemID,
+		DeferDate:      it.DeferDate,
+		DueDate:        it.DueDate,
+		RRule:          it.Rrule,
+		SeriesID:       it.SeriesID,
+		OccurrenceDate: it.OccurrenceDate,
+		CompletedAt:    it.CompletedAt,
+		CreatedAt:      it.CreatedAt, UpdatedAt: it.UpdatedAt, DeletedAt: it.DeletedAt,
 		ServerSeq: it.ServerSeq,
 	}
 }
@@ -284,8 +295,14 @@ func (r syncItemRow) toDomain() domain.Item {
 	return domain.Item{
 		Id: r.ID, Title: r.Title, Note: r.Note, Status: domain.Status(r.Status),
 		ProjectID: r.ProjectID, DelegatedTo: r.DelegatedTo, SortKey: r.SortKey,
-		SourceItemID: r.SourceItemID, CompletedAt: r.CompletedAt,
-		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, DeletedAt: r.DeletedAt,
+		SourceItemID:   r.SourceItemID,
+		DeferDate:      r.DeferDate,
+		DueDate:        r.DueDate,
+		Rrule:          r.RRule,
+		SeriesID:       r.SeriesID,
+		OccurrenceDate: r.OccurrenceDate,
+		CompletedAt:    r.CompletedAt,
+		CreatedAt:      r.CreatedAt, UpdatedAt: r.UpdatedAt, DeletedAt: r.DeletedAt,
 		ServerSeq: r.ServerSeq,
 	}
 }

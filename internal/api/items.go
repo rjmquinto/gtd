@@ -37,13 +37,18 @@ func (s *server) listItems(w http.ResponseWriter, r *http.Request) {
 }
 
 type itemCreateReq struct {
-	Title        *string  `json:"title"`
-	Note         *string  `json:"note"`
-	ProjectID    *string  `json:"project_id"`
-	Status       *string  `json:"status"`
-	DelegatedTo  *string  `json:"delegated_to"`
-	SortKey      *float64 `json:"sort_key"`
-	SourceItemID *string  `json:"source_item_id"`
+	Title          *string  `json:"title"`
+	Note           *string  `json:"note"`
+	ProjectID      *string  `json:"project_id"`
+	Status         *string  `json:"status"`
+	DelegatedTo    *string  `json:"delegated_to"`
+	SortKey        *float64 `json:"sort_key"`
+	SourceItemID   *string  `json:"source_item_id"`
+	DeferDate      *string  `json:"defer_date"`
+	DueDate        *string  `json:"due_date"`
+	RRule          *string  `json:"rrule"`
+	SeriesID       *string  `json:"series_id"`
+	OccurrenceDate *string  `json:"occurrence_date"`
 }
 
 func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +89,11 @@ func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
+	if err := domain.ValidateItemDates(req.DeferDate, req.DueDate, req.RRule,
+		req.SeriesID, req.OccurrenceDate); err != nil {
+		writeDomainError(w, err)
+		return
+	}
 	if req.ProjectID != nil {
 		if _, err := s.projects.Get(r.Context(), *req.ProjectID); err != nil {
 			if errors.Is(err, domain.ErrNotFound) {
@@ -96,13 +106,18 @@ func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	created, err := s.items.Create(r.Context(), domain.Item{
-		Title:        title,
-		Note:         note,
-		Status:       status,
-		ProjectID:    req.ProjectID,
-		DelegatedTo:  delegatedTo,
-		SortKey:      sortKey,
-		SourceItemID: req.SourceItemID,
+		Title:          title,
+		Note:           note,
+		Status:         status,
+		ProjectID:      req.ProjectID,
+		DelegatedTo:    delegatedTo,
+		SortKey:        sortKey,
+		SourceItemID:   req.SourceItemID,
+		DeferDate:      req.DeferDate,
+		DueDate:        req.DueDate,
+		Rrule:          req.RRule,
+		SeriesID:       req.SeriesID,
+		OccurrenceDate: req.OccurrenceDate,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -255,6 +270,52 @@ func (s *server) patchItem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// M5 scheduling fields. defer_date / due_date / rrule follow the "clear
+	// wins" convention (null clears); series_id / occurrence_date have no clear
+	// path, so null on them is ignored.
+	if rm, ok := raw["defer_date"]; ok {
+		if string(rm) == "null" {
+			patch.ClearDeferDate = true
+		} else if !bindStringField(w, rm, "defer_date", &patch.DeferDate) {
+			return
+		}
+	}
+	if rm, ok := raw["due_date"]; ok {
+		if string(rm) == "null" {
+			patch.ClearDueDate = true
+		} else if !bindStringField(w, rm, "due_date", &patch.DueDate) {
+			return
+		}
+	}
+	if rm, ok := raw["rrule"]; ok {
+		if string(rm) == "null" {
+			patch.ClearRRule = true
+		} else if !bindStringField(w, rm, "rrule", &patch.RRule) {
+			return
+		}
+	}
+	if rm, ok := raw["series_id"]; ok && string(rm) != "null" {
+		if !bindStringField(w, rm, "series_id", &patch.SeriesID) {
+			return
+		}
+	}
+	if rm, ok := raw["occurrence_date"]; ok && string(rm) != "null" {
+		if !bindStringField(w, rm, "occurrence_date", &patch.OccurrenceDate) {
+			return
+		}
+	}
+	if datePatchTouched(raw) {
+		defer1 := effectivePtr(cur.DeferDate, patch.DeferDate, patch.ClearDeferDate)
+		due := effectivePtr(cur.DueDate, patch.DueDate, patch.ClearDueDate)
+		rule := effectivePtr(cur.Rrule, patch.RRule, patch.ClearRRule)
+		series := effectivePtr(cur.SeriesID, patch.SeriesID, false)
+		occ := effectivePtr(cur.OccurrenceDate, patch.OccurrenceDate, false)
+		if err := domain.ValidateItemDates(defer1, due, rule, series, occ); err != nil {
+			writeDomainError(w, err)
+			return
+		}
+	}
+
 	updated, err := s.items.Update(r.Context(), cur.Id, patch)
 	if err != nil {
 		writeDomainError(w, err)
@@ -266,6 +327,41 @@ func (s *server) patchItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, dto)
+}
+
+// bindStringField unmarshals a raw JSON string into *dst, writing a 400 and
+// returning false on a type mismatch.
+func bindStringField(w http.ResponseWriter, rm json.RawMessage, field string, dst **string) bool {
+	var v string
+	if err := json.Unmarshal(rm, &v); err != nil {
+		writeError(w, http.StatusBadRequest, field+" must be a string or null")
+		return false
+	}
+	v = strings.TrimSpace(v)
+	*dst = &v
+	return true
+}
+
+// datePatchTouched reports whether any M5 scheduling key is present in the body.
+func datePatchTouched(raw map[string]json.RawMessage) bool {
+	for _, k := range []string{"defer_date", "due_date", "rrule", "series_id", "occurrence_date"} {
+		if _, ok := raw[k]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// effectivePtr resolves the post-patch value of a nullable string column:
+// a clear wins, then an explicit set, then the current value.
+func effectivePtr(cur, set *string, clear bool) *string {
+	if clear {
+		return nil
+	}
+	if set != nil {
+		return set
+	}
+	return cur
 }
 
 func (s *server) deleteItem(w http.ResponseWriter, r *http.Request) {
