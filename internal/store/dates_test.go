@@ -88,10 +88,7 @@ func TestMigration00004AddsNoIndex(t *testing.T) {
 	db := testDB(t)
 	after := indexNames(t, db)
 
-	gooseReset(t)
-	if err := goose.Down(db.DB, "migrations"); err != nil { // revert 00004
-		t.Fatalf("goose Down 00004: %v", err)
-	}
+	downTo(t, db.DB, 3) // revert 00004
 	before := indexNames(t, db)
 
 	if strings.Join(before, ",") != strings.Join(after, ",") {
@@ -99,7 +96,7 @@ func TestMigration00004AddsNoIndex(t *testing.T) {
 	}
 }
 
-func TestMigration00004Down(t *testing.T) {
+func TestMigration00004DownPermutedOrder(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
 	items := NewItemStore(db)
@@ -117,10 +114,8 @@ func TestMigration00004Down(t *testing.T) {
 	itemsBefore := rawCount(t, db, `SELECT COUNT(*) FROM items`)
 	linksBefore := rawCount(t, db, `SELECT COUNT(*) FROM item_contexts`)
 
-	gooseReset(t)
-	if err := goose.Down(db.DB, "migrations"); err != nil {
-		t.Fatalf("goose Down 00004: %v", err)
-	}
+	// Revert 00004 via the helper, not a hand-counted goose.Down.
+	downTo(t, db.DB, 3)
 	for _, gone := range []string{"defer_date", "due_date", "rrule", "series_id", "occurrence_date"} {
 		if itemColumns(t, db)[gone] {
 			t.Errorf("items still has column %q after Down", gone)
@@ -152,10 +147,7 @@ func TestMigration00004DownOrderIsNotLoadBearing(t *testing.T) {
 
 func TestMigration00004PreservesExistingRows(t *testing.T) {
 	db := testDB(t)
-	gooseReset(t)
-	if err := goose.Down(db.DB, "migrations"); err != nil { // now at 00003
-		t.Fatalf("goose Down: %v", err)
-	}
+	downTo(t, db.DB, 3) // now at the 00003 schema
 
 	type snap struct {
 		id, createdAt, updatedAt string
@@ -222,11 +214,8 @@ func TestMigration00004PreservesExistingRows(t *testing.T) {
 
 func TestMigration00004DoesNotBumpCounter(t *testing.T) {
 	db := testDB(t)
-	gooseReset(t)
 	before := counterValue(t, db)
-	if err := goose.Down(db.DB, "migrations"); err != nil {
-		t.Fatal(err)
-	}
+	downTo(t, db.DB, 3)
 	if err := goose.Up(db.DB, "migrations"); err != nil {
 		t.Fatal(err)
 	}

@@ -1,15 +1,20 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"gitea.internal.joshquinto.com/josh/gtd/internal/auth"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/domain"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/store"
+	"gitea.internal.joshquinto.com/josh/gtd/web"
 )
 
 // --- helpers -------------------------------------------------------------
@@ -508,6 +513,148 @@ func TestTouchTokenThrottled(t *testing.T) {
 	}
 	if after2 != after5 {
 		t.Fatalf("last_used_at moved within the throttle window: %q -> %q", after2, after5)
+	}
+}
+
+// --- restored-backup / reset ------------------------------------------
+
+func openStoreAt(t *testing.T, path string) *store.DB {
+	t.Helper()
+	db, err := store.Open(path)
+	if err != nil {
+		t.Fatalf("store.Open(%s): %v", path, err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+// serverOn builds an authenticated rig around an already-open store, logging in
+// as the seeded (or copied-in) account.
+func serverOn(t *testing.T, db *store.DB) *testAPI {
+	t.Helper()
+	authStore := auth.NewStore(db.DB)
+	if err := auth.EnsureAccount(t.Context(), db.DB, "me", "correct horse"); err != nil {
+		t.Fatalf("EnsureAccount: %v", err)
+	}
+	h := Handler(Config{
+		DB: db, Auth: authStore, Limiter: auth.NewLimiter(), WebFS: web.FS(), Commit: "test",
+	})
+	a := &testAPI{h: h}
+	rec := a.do(t, http.MethodPost, "/api/auth/login", "",
+		map[string]string{"username": "me", "password": "correct horse", "device_name": "rig"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login: %d %s", rec.Code, rec.Body)
+	}
+	var out map[string]string
+	mustDecode(t, rec, &out)
+	a.token = out["token"]
+	if a.token == "" {
+		t.Fatal("login returned no token")
+	}
+	return a
+}
+
+func TestRestoredBackupServesResetToAnAheadClient(t *testing.T) {
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "gtd.db")
+	src := openStoreAt(t, srcPath)
+	a := serverOn(t, src)
+
+	seedOneOfEach(t, a)
+	extra := createItem(t, a, map[string]any{"title": "to be deleted"})
+	if rec := a.auth(t, http.MethodDelete, "/api/items/"+extra["id"].(string), nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d", rec.Code)
+	}
+
+	copyPath := filepath.Join(dir, "restore.db")
+	if err := store.VacuumInto(context.Background(), srcPath, copyPath); err != nil {
+		t.Fatalf("VacuumInto: %v", err)
+	}
+
+	// The live server races ahead of the snapshot: 20 more writes.
+	for i := 0; i < 20; i++ {
+		createItem(t, a, map[string]any{"title": fmt.Sprintf("post-snapshot %d", i)})
+	}
+	aheadCursor := int64(getSync(t, a, "?since=0")["cursor"].(float64))
+
+	// Serve the restored copy to the now-ahead client.
+	b := serverOn(t, openStoreAt(t, copyPath))
+	r := getSync(t, b, fmt.Sprintf("?since=%d", aheadCursor))
+	if r["reset"] != true {
+		t.Fatalf("reset = %v, want true", r["reset"])
+	}
+	if int64(r["cursor"].(float64)) != 0 {
+		t.Fatalf("cursor = %v, want 0", r["cursor"])
+	}
+	if len(r["changes"].([]any)) != 0 {
+		t.Fatalf("changes = %v, want []", r["changes"])
+	}
+
+	full := getSync(t, b, "?since=0")
+	rows := changeRows(full)
+	if len(rows) == 0 {
+		t.Fatal("copy returned no changes on since=0")
+	}
+	tomb := false
+	for _, row := range rows {
+		if row["deleted_at"] != nil {
+			tomb = true
+		}
+	}
+	if !tomb {
+		t.Error("copy's full state carries no tombstone")
+	}
+}
+
+func TestResetIsFalseWhenCursorEqualsMaxSeq(t *testing.T) {
+	a := newAPI(t)
+	seedOneOfEach(t, a)
+	max := int64(getSync(t, a, "?since=0")["cursor"].(float64))
+
+	r := getSync(t, a, fmt.Sprintf("?since=%d", max))
+	if r["reset"] != false {
+		t.Fatalf("reset = %v at since==MaxSeq, want false (ahead means strictly greater)", r["reset"])
+	}
+	if len(r["changes"].([]any)) != 0 {
+		t.Fatalf("changes = %v at the boundary, want []", r["changes"])
+	}
+}
+
+func TestRestoredBackupKeepsTheServerNodeID(t *testing.T) {
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "gtd.db")
+	src := openStoreAt(t, srcPath)
+	a := serverOn(t, src)
+	seedOneOfEach(t, a)
+
+	var srcNode string
+	if err := src.QueryRow(`SELECT value FROM meta WHERE key='node_id'`).Scan(&srcNode); err != nil {
+		t.Fatal(err)
+	}
+	srcMax, err := src.MaxHLC(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	copyPath := filepath.Join(dir, "restore.db")
+	if err := store.VacuumInto(context.Background(), srcPath, copyPath); err != nil {
+		t.Fatal(err)
+	}
+	cp := openStoreAt(t, copyPath)
+
+	var cpNode string
+	if err := cp.QueryRow(`SELECT value FROM meta WHERE key='node_id'`).Scan(&cpNode); err != nil {
+		t.Fatal(err)
+	}
+	if cpNode != srcNode {
+		t.Fatalf("copy node_id %q != source %q — a restore must not regenerate identity", cpNode, srcNode)
+	}
+	cpMax, err := cp.MaxHLC(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpMax.String() != srcMax.String() {
+		t.Fatalf("MaxHLC floor diverged across the restore: source %s copy %s", srcMax, cpMax)
 	}
 }
 

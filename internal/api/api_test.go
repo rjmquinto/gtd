@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
@@ -11,6 +10,11 @@ import (
 	"gitea.internal.joshquinto.com/josh/gtd/web"
 )
 
+// newTestServer builds a handler with a real store but nil Auth/Limiter. It is
+// for the static-serving and embed tests, which only ever hit unauthenticated
+// routes (/, /healthz, /sw.js, and the /api 401 that requireAuth returns before
+// touching the store). Anything that needs an authenticated route must use the
+// newAPI(t) rig instead — see api_domain_test.go.
 func newTestServer(t *testing.T) http.Handler {
 	t.Helper()
 	db, err := store.Open(filepath.Join(t.TempDir(), "gtd.db"))
@@ -22,9 +26,8 @@ func newTestServer(t *testing.T) http.Handler {
 }
 
 func TestHealthz(t *testing.T) {
-	rec := httptest.NewRecorder()
-	newTestServer(t).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-
+	a := newAPI(t)
+	rec := a.do(t, http.MethodGet, "/healthz", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
@@ -41,13 +44,27 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestServesEmbeddedIndex(t *testing.T) {
-	rec := httptest.NewRecorder()
-	newTestServer(t).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-
+	a := newAPI(t)
+	rec := a.do(t, http.MethodGet, "/", "", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	if ct := rec.Header().Get("Content-Type"); ct == "" {
 		t.Error("missing Content-Type on served index")
+	}
+}
+
+// TestM0RigServesAnAuthenticatedRoute proves the M0 file's nil-Auth follow-up is
+// closed: its tests now run on the real rig, so an authenticated route added
+// here reaches the store instead of nil-dereferencing.
+func TestM0RigServesAnAuthenticatedRoute(t *testing.T) {
+	a := newAPI(t)
+	rec := a.auth(t, http.MethodGet, "/api/items", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/items: status %d, want 200", rec.Code)
+	}
+	var items []any
+	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil {
+		t.Fatalf("body is not a JSON array: %q (%v)", rec.Body.String(), err)
 	}
 }

@@ -21,14 +21,16 @@ var migrationsFS embed.FS
 // DB wraps the SQLite handle. It is safe for concurrent use.
 type DB struct {
 	*sql.DB
-	clock *domain.Clock
+	clock                 *domain.Clock
+	migrationSnapshotPath string
 }
 
 // Option configures Open.
 type Option func(*openOptions)
 
 type openOptions struct {
-	clock *domain.Clock
+	clock    *domain.Clock
+	snapshot *migrationSnapshot
 }
 
 // WithClock injects a pre-built clock instead of the one Open would construct.
@@ -70,6 +72,14 @@ func Open(path string, opts ...Option) (*DB, error) {
 	}
 
 	db := &DB{DB: sqlDB}
+
+	// Snapshot the pre-migration state before the first write of any kind
+	// (migrations, ensureNodeID). A snapshot failure aborts Open.
+	if err := db.snapshotBeforeMigrate(path, oo.snapshot); err != nil {
+		sqlDB.Close()
+		return nil, err
+	}
+
 	if err := db.migrate(); err != nil {
 		sqlDB.Close()
 		return nil, err

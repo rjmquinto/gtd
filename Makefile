@@ -45,6 +45,13 @@ vet:
 tidy:
 	go mod tidy
 
+# Manual verification against a real running origin (localhost or the tunnel
+# host). NOT part of `test` / `test-go` — the gate stays Go + node only, no
+# Chrome and no network.
+.PHONY: verify
+verify:
+	HOST=$(HOST) bash scripts/verify.sh
+
 .PHONY: docker
 docker:
 	docker build -t gtdd:local .

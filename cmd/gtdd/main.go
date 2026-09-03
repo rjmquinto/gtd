@@ -1,15 +1,25 @@
 // Command gtdd is the gtd server: one binary serving the JSON API and the
 // embedded PWA from a single SQLite file.
+//
+// With no arguments it runs the server. It also has a few subcommands:
+//
+//	gtdd backup [path] [--keep N]   write a consistent SQLite backup
+//	gtdd version                    print "gtdd <commit> <goversion>"
+//	gtdd help                       print usage
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"runtime/debug"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -20,6 +30,11 @@ import (
 )
 
 func main() {
+	code, runServer := dispatch(os.Args[1:], os.Stdout, os.Stderr)
+	if !runServer {
+		os.Exit(code)
+	}
+
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if err := run(log); err != nil {
 		log.Error("fatal", "err", err)
@@ -27,15 +42,72 @@ func main() {
 	}
 }
 
+// dispatch routes the command line. runServer is true only when the process
+// should start the HTTP server; otherwise code is the process exit status
+// (0 ok, 1 runtime failure, 2 usage error).
+func dispatch(args []string, stdout, stderr io.Writer) (code int, runServer bool) {
+	if len(args) == 0 {
+		return 0, true
+	}
+	switch args[0] {
+	case "backup":
+		if err := runBackup(stdout, stderr, args[1:]); err != nil {
+			if errors.Is(err, errUsage) {
+				usage(stderr)
+				return 2, false
+			}
+			fmt.Fprintln(stderr, err)
+			return 1, false
+		}
+		return 0, false
+	case "version", "--version", "-v":
+		printVersion(stdout)
+		return 0, false
+	case "help", "-h", "--help":
+		usage(stdout)
+		return 0, false
+	default:
+		usage(stderr)
+		return 2, false
+	}
+}
+
+func printVersion(w io.Writer) {
+	fmt.Fprintf(w, "gtdd %s %s\n", commit(), runtime.Version())
+}
+
+func usage(w io.Writer) {
+	fmt.Fprint(w, `gtdd — self-hosted GTD server
+
+usage:
+  gtdd                     run the server (configured entirely by environment)
+  gtdd backup [path]       write a consistent, compacted SQLite backup of GTD_DB
+                           [--keep N]  prune old auto-named backups, keeping N
+  gtdd version             print the build revision and Go version
+  gtdd help                print this message
+
+environment:
+  GTD_ADDR, GTD_DB, GTD_INITIAL_USER, GTD_INITIAL_PASSWORD,
+  GTD_BACKUP_DIR, GTD_MIGRATION_SNAPSHOT, GTD_MIGRATION_SNAPSHOT_MAX_BYTES
+`)
+}
+
 func run(log *slog.Logger) error {
 	cfg := loadConfig()
 
-	db, err := store.Open(cfg.dbPath)
+	var opts []store.Option
+	if cfg.snapshotEnabled {
+		opts = append(opts, store.WithMigrationSnapshot(cfg.backupDir, cfg.snapshotMaxBytes))
+	}
+	db, err := store.Open(cfg.dbPath, opts...)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	log.Info("database ready", "path", cfg.dbPath)
+	if p := db.MigrationSnapshotPath(); p != "" {
+		log.Info("pre-migration snapshot written", "path", p)
+	}
 
 	authStore := auth.NewStore(db.DB)
 	if err := auth.EnsureAccount(context.Background(), db.DB, cfg.initialUser, cfg.initialPassword); err != nil {
@@ -79,24 +151,40 @@ func run(log *slog.Logger) error {
 }
 
 type config struct {
-	addr            string
-	dbPath          string
-	initialUser     string
-	initialPassword string
+	addr             string
+	dbPath           string
+	initialUser      string
+	initialPassword  string
+	backupDir        string
+	snapshotEnabled  bool
+	snapshotMaxBytes int64
 }
 
 func loadConfig() config {
+	dbPath := env("GTD_DB", "/data/gtd.db")
 	return config{
-		addr:            env("GTD_ADDR", ":8080"),
-		dbPath:          env("GTD_DB", "/data/gtd.db"),
-		initialUser:     os.Getenv("GTD_INITIAL_USER"),
-		initialPassword: os.Getenv("GTD_INITIAL_PASSWORD"),
+		addr:             env("GTD_ADDR", ":8080"),
+		dbPath:           dbPath,
+		initialUser:      os.Getenv("GTD_INITIAL_USER"),
+		initialPassword:  os.Getenv("GTD_INITIAL_PASSWORD"),
+		backupDir:        env("GTD_BACKUP_DIR", defaultBackupDir(dbPath)),
+		snapshotEnabled:  env("GTD_MIGRATION_SNAPSHOT", "on") != "off",
+		snapshotMaxBytes: envInt64("GTD_MIGRATION_SNAPSHOT_MAX_BYTES", 1<<30),
 	}
 }
 
 func env(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
+	}
+	return def
+}
+
+func envInt64(key string, def int64) int64 {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			return n
+		}
 	}
 	return def
 }

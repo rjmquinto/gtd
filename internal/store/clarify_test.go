@@ -104,7 +104,7 @@ func gooseReset(t *testing.T) {
 	}
 }
 
-func TestMigration00003Down(t *testing.T) {
+func TestMigration00003DownLeavesRowCountsUnchanged(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
 	items := NewItemStore(db)
@@ -123,14 +123,8 @@ func TestMigration00003Down(t *testing.T) {
 	itemsBefore := rawCount(t, db, `SELECT COUNT(*) FROM items`)
 	linksBefore := rawCount(t, db, `SELECT COUNT(*) FROM item_contexts`)
 
-	gooseReset(t)
-	// Revert 00004 (dates) first, then 00003 (clarify) — this test targets 00003.
-	if err := goose.Down(db.DB, "migrations"); err != nil {
-		t.Fatalf("goose Down 00004: %v", err)
-	}
-	if err := goose.Down(db.DB, "migrations"); err != nil {
-		t.Fatalf("goose Down 00003: %v", err)
-	}
+	// Revert to the 00002 schema — downTo, not a hand-counted pair of Downs.
+	downTo(t, db.DB, 2)
 
 	if indexExists(t, db, "idx_items_project_next") {
 		t.Error("idx_items_project_next still present after Down")
@@ -154,15 +148,8 @@ func TestMigration00003Down(t *testing.T) {
 func TestMigration00003PreservesExistingRows(t *testing.T) {
 	db := testDB(t)
 
-	gooseReset(t)
-	// Revert 00004 (dates) first, then 00003 (clarify) — this test targets 00003,
-	// so seeding must happen at the 00002 schema and goose.Up must re-run 00003.
-	if err := goose.Down(db.DB, "migrations"); err != nil {
-		t.Fatalf("goose Down 00004: %v", err)
-	}
-	if err := goose.Down(db.DB, "migrations"); err != nil {
-		t.Fatalf("goose Down 00003: %v", err)
-	}
+	// Revert to the 00002 schema; goose.Up then re-runs 00003 (and 00004).
+	downTo(t, db.DB, 2)
 
 	// Seed rows directly against the 00002 schema.
 	type snap struct {
@@ -232,15 +219,9 @@ func TestMigration00003PreservesExistingRows(t *testing.T) {
 
 func TestMigration00003DoesNotBumpCounter(t *testing.T) {
 	db := testDB(t)
-	gooseReset(t)
 	before := counterValue(t, db)
-	// Revert 00004 (dates) then 00003 (clarify), so goose.Up re-runs 00003.
-	if err := goose.Down(db.DB, "migrations"); err != nil {
-		t.Fatal(err)
-	}
-	if err := goose.Down(db.DB, "migrations"); err != nil {
-		t.Fatal(err)
-	}
+	// Revert to the 00002 schema, so goose.Up re-runs 00003 (and 00004).
+	downTo(t, db.DB, 2)
 	if err := goose.Up(db.DB, "migrations"); err != nil {
 		t.Fatal(err)
 	}
