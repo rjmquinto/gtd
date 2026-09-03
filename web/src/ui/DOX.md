@@ -125,7 +125,7 @@ disabled while `isTyping()`:
 | | `d` / `u` / `r` | defer until / due / repeat |
 | | `Enter` / `Esc` | commit / skip organize |
 | Project detail | `a` `[` `]` `Enter` `space` `#` | add / move up / move down / promote / complete / delete |
-| Engage | `j` `k` `Enter` `1`–`9` | down / up / complete / toggle context 1–9 |
+| Engage | `j` `k` `Enter` `1`–`9` (+ global `/`) | down / up / complete / toggle context 1–9; `/` focuses the filter bar |
 
 - **Clarify's `?` is deleted** — its `level === 'help'` state and inline "Key
   help" panel are gone; `?` is the global overlay everywhere.
@@ -138,15 +138,23 @@ disabled while `isTyping()`:
   Deferring is a **modifier on `n`**, not a new branch — the decision tree did
   not grow a level, which supersedes M4's "the defer branch means only →
   `next_action` or → `someday`".
-- **`KEYMAP` in `keys.ts` is the single source of truth** for both the overlay
-  and this table. `keys.test.ts::everyRouteKindHasAHelpEntry` (compile-time
-  exhaustive) and `GlobalKeys.test.tsx::documentedScreenKeysAllHaveAnEffect`
-  (fires every documented key at its mounted screen) keep the two from drifting.
-  There is deliberately **no `docs/keyboard.md`** — a third copy would rot.
-- Known cosmetic edge: pressing `?` while the overlay is already open *via the
-  More button* (so `GlobalKeys`'s own `helpOpen` is false) briefly opens
-  `GlobalKeys`'s copy too — both are capture-phase `document` listeners. Low
-  severity, left as-is.
+- **`KEYMAP` in `keys.ts` drives the `?` overlay**, and
+  `GlobalKeys.test.tsx::documentedScreenKeysAllHaveAnEffect` fires every key it
+  lists at that screen (with `GlobalKeys` mounted) so a documented key that does
+  nothing fails. `keys.test.ts::everyRouteKindHasAHelpEntry` is exhaustive over
+  `Route['kind']` — but **compile-time only**, so the `make test` `tsc -b` step
+  is what actually enforces it. This table above is hand-kept and reconciled by
+  eye against `KEYMAP` and the screen handlers; it may carry a note `KEYMAP`
+  omits (the clarify `Esc`-fallthrough is one — it works via the global layer,
+  so it is not a `KEYMAP.screen.clarify` entry). There is deliberately **no
+  `docs/keyboard.md`** — a third copy would rot.
+- Known edge, recorded not fixed: pressing `?` while the overlay is already open
+  *via the More button* (so `GlobalKeys`'s own `helpOpen` is false) also opens
+  `GlobalKeys`'s copy — both are capture-phase `document` listeners. This can put
+  **two `role="dialog"` elements** in the tree at once, which is an a11y issue
+  and would break any `getByRole('dialog')` query. The v2 fix is for `More` not
+  to own the overlay — call an `openHelp()` exposed through a context
+  `GlobalKeys` owns.
 
 There is **no minutes and no energy control** anywhere — those fields were cut
 from M4, not deferred. Do not add them back.

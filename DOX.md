@@ -321,15 +321,13 @@ An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
 
 ### Build & run
-- `make test` — the milestone gate: the Go suite, then `npm ci` + the frontend
-  vitest suite in `web/`. **The gate now requires node**, because the frontend is
-  half the product; a Go-only gate would let the client's tests rot. Known gap:
-  `make test` runs `vitest run`, which transpiles without type-checking, so a
-  type error confined to a `web/src/**/*.test.ts` file passes the gate while
-  breaking `make build-web` (`tsc -b`) — and `web/dist` is committed, so that is
-  a broken deploy the gate cannot see. Run `make build-web` (or
-  `npm --prefix web run typecheck`) before a milestone is called done until this
-  is folded into the gate.
+- `make test` — the milestone gate: the Go suite, then `npm ci`, the frontend
+  `tsc -b` type-check, and the frontend vitest suite in `web/`. **The gate
+  requires node**, because the frontend is half the product; a Go-only gate
+  would let the client's tests rot. The `typecheck` step is load-bearing:
+  `vitest run` transpiles without type-checking, so without it a type error in a
+  `*.test.ts` file would pass the gate while breaking `make build-web` — and
+  `web/dist` is committed, so that is a broken deploy. (This bit M5.)
 - `make test-go` — Go tests only, the fast inner loop for backend work.
 - `make verify HOST=<origin>` — the manual end-to-end curl checks (V1–V12) in
   `scripts/verify.sh` against a running server (`make run` locally, or the
@@ -343,6 +341,10 @@ strings outsort every HLC. Discard it; M1 was dev-only.
   skipped. See `web/DOX.md`.
 - `npm --prefix web run icons` — regenerates the committed PWA icons from
   `web/public/icon.svg`. Run by hand only; there is no image step in the build.
+- `.gitattributes` forces `text` on every source extension so a stray control
+  byte can never make `git diff` treat a source file as binary. This actually
+  happened — a NUL in `web/src/sync/loop.ts`'s `mapKey` made the sync loop, the
+  most safety-critical file in the client, unreviewable from M2 until M6.
 - `make run` — local server on `127.0.0.1:8080` with a gitignored dev DB. On a
   **fresh database this now needs `GTD_INITIAL_USER` and
   `GTD_INITIAL_PASSWORD`** or it exits 1:

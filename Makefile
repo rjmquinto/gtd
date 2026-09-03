@@ -19,10 +19,15 @@ run:
 	mkdir -p dist-local
 	GTD_ADDR=127.0.0.1:8080 GTD_DB=$(GTD_DB) go run ./cmd/gtdd
 
-# Full milestone gate: Go suite, then the frontend suite.
+# Full milestone gate: Go suite, then the frontend type-check and suite.
+# `npm run test` is `vitest run`, which transpiles without type-checking, so a
+# type error confined to a *.test.ts file would otherwise pass the gate while
+# breaking `make build-web` (`tsc -b`) — and web/dist is committed, so that is a
+# broken deploy. `typecheck` runs the same `tsc -b` and closes the hole.
 .PHONY: test
 test: test-go
 	npm --prefix web ci
+	npm --prefix web run typecheck
 	npm --prefix web run test
 
 # Go-only tests: the fast inner loop while working on the backend.

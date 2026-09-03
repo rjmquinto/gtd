@@ -789,7 +789,7 @@ drifted.**
 | `stalledBadgeStillRendersInsideTheSection` | 1 stalled project | The per-row "no next action" badge is still present (M4 behaviour preserved) |
 | `deferredLeaderProjectIsNotInTheStalledSection` | Active project whose only next action has a future `defer_date` | Not in the stalled section (M5's date-blind leader rule); appears under Active with its next-action title. (`ProjectList` renders no date badge — the "Deferred until …" badge is `ProjectDetail`'s, covered by M5's `projectDetailBadgesDeferredLeaderAndIsNotStalled`.) |
 | `nonActiveProjectsAreNeverStalled` | someday / done / dropped, each with no next action | None appears in the section, none badged |
-| `projectGroupsSortDeterministically` | Projects inserted in scrambled order with colliding titles | Every group ordered by `(title, id)`; the order is identical across two renders from independently-shuffled Dexie insert orders |
+| `projectGroupsSortDeterministically` | Projects inserted in scrambled order with colliding titles | Every group renders in `(title, id)` order — asserted against the scrambled insert order, and stable across a re-render. (The `id` tiebreak itself is proven by `projectGroupComparatorBreaksTitleTiesById`, a direct total-order test on `byTitleThenId`, because a component-level test cannot discriminate it — fake-indexeddb returns index queries in primary-key order and `Array.sort` is stable.) |
 
 ### 10.8 Frontend — test hygiene
 

@@ -52,8 +52,8 @@ here.
   `backup.go` says so.
 - The flag must precede the path (`gtdd backup --keep 3`, not
   `gtdd backup /dir --keep 3`) — Go's `flag` stops at the first positional. A
-  flag after the path is a loud usage error, not a silent ignore.
-- `--keep` before the path is the documented form; every doc example uses it.
+  flag after the path is a loud usage error, not a silent ignore. Every doc
+  example uses the flag-first form.
 
 ### Configuration
 - Environment variables only, read once in `loadConfig`:
