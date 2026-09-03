@@ -54,6 +54,11 @@ export const CHORD_TARGETS: Readonly<Record<string, string>> = {
   m: '/more',
 }
 
+// `/` deliberately appears in BOTH `global` and `screen.engage`: the global
+// handler is generic ("focus this screen's main input"), and the engage entry
+// documents what that resolves to there (the filter bar). This is intentional,
+// not a duplicate to "fix" — `noKeymapScopeBindsAKeyTwice` only checks for
+// collisions WITHIN a scope.
 export const KEYMAP: {
   global: KeyHelp[]
   screen: Record<RouteKind, KeyHelp[]>

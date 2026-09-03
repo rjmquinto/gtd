@@ -567,7 +567,11 @@ describe('GlobalKeys — screen verbs still fire', () => {
         : 'none'
     }
 
-    // clarify — every key handled by Clarify's own handler
+    // clarify — every key handled by Clarify's own handler, with GlobalKeys
+    // mounted alongside so a regression that let the capture-phase layer swallow
+    // a non-owned key would fail here. (`before/after.html` inequality is the
+    // weakest of the three signals — a late useLiveQuery repaint could satisfy
+    // it — so the db and active-element signals carry the real weight.)
     const clarifyPrereq: Record<string, string[]> = {
       u: ['s'],
       d: ['a'],
@@ -581,7 +585,12 @@ describe('GlobalKeys — screen verbs still fire', () => {
       await db.items.clear()
       await seedItem({ id: 'c1', title: 'first item' })
       await seedItem({ id: 'c2', title: 'second item' })
-      render(<Clarify />)
+      render(
+        <PrimaryInputProvider>
+          <GlobalKeys route={{ kind: 'clarify' }} />
+          <Clarify />
+        </PrimaryInputProvider>,
+      )
       await screen.findByText('first item')
       for (const p of clarifyPrereq[entry.keys] ?? []) {
         fireKey(p)
@@ -657,7 +666,12 @@ describe('GlobalKeys — screen verbs still fire', () => {
       await seedItem({ id: 'p1', title: 'act 1', status: 'next_action', project_id: 'P', sort_key: 1 })
       await seedItem({ id: 'p2', title: 'act 2', status: 'next_action', project_id: 'P', sort_key: 2 })
       await seedItem({ id: 'p3', title: 'act 3', status: 'next_action', project_id: 'P', sort_key: 3 })
-      render(<ProjectDetail projectId="P" />)
+      render(
+        <PrimaryInputProvider>
+          <GlobalKeys route={{ kind: 'project', id: 'P' }} />
+          <ProjectDetail projectId="P" />
+        </PrimaryInputProvider>,
+      )
       await screen.findByLabelText('Current next action')
       for (const p of projPrereq[entry.keys] ?? []) {
         fireKey(p)
