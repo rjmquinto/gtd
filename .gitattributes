@@ -1,0 +1,11 @@
+# Keep source diffs textual even if a stray control byte sneaks in, so
+# `git diff` / `git add -p` never fall back to "Binary files differ".
+*.go    text diff=go
+*.ts    text
+*.tsx   text
+*.sql   text
+*.md    text
+*.json  text
+*.mjs   text
+*.css   text
+*.html  text

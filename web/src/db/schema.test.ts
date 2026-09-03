@@ -385,13 +385,13 @@ describe('db/schema — v3 upgrade', () => {
     // A freshly-minted item row (the base every LocalOp builds on) must carry
     // the five M5 date columns as explicit null — never absent, never '' —
     // matching the wire contract (§2.4) and the Dexie v3 shape.
-    const row = emptyRow('item', 'x') as Record<string, unknown>
+    const row = emptyRow('item', 'x') as unknown as Record<string, unknown>
     for (const k of ['defer_date', 'due_date', 'rrule', 'series_id', 'occurrence_date']) {
       expect(k in row).toBe(true)
       expect(row[k]).toBeNull()
     }
     // projects gain none of them.
-    const p = emptyRow('project', 'p') as Record<string, unknown>
+    const p = emptyRow('project', 'p') as unknown as Record<string, unknown>
     for (const k of ['defer_date', 'due_date', 'rrule', 'series_id', 'occurrence_date']) {
       expect(k in p).toBe(false)
     }
