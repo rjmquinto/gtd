@@ -2,20 +2,13 @@
 // mirror rows DIRECTLY (not through mutate.ts) so a test starts from a known
 // state with an empty outbox — the assertions are about what the screen writes.
 
-import { act } from '@testing-library/react'
 import { db, type ItemRow, type ProjectRow } from '../db/schema'
 
-let seq = 0
+// settle (and the per-screen helpers) live in ./settle now; re-exported so the
+// existing `from '../../test/seed'` imports keep working.
+export { settle, settleApp } from './settle'
 
-// settle flushes pending microtasks/timers (Dexie transactions, liveQuery
-// re-runs, post-await setState in async click handlers) inside act(), so a
-// screen test does not leak an "update not wrapped in act" warning after its
-// assertions.
-export async function settle(ms = 50): Promise<void> {
-  await act(async () => {
-    await new Promise((r) => setTimeout(r, ms))
-  })
-}
+let seq = 0
 
 export function ts(n: number): string {
   return String(n).padStart(14, '0') + '-0000-00000000000000AA'
