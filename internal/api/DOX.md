@@ -211,14 +211,17 @@ table, and without it Lighthouse flags the manifest.
   Both layers are required: the SW handles an installed offline client, this
   handles a first visit, a desktop browser, and a client mid-SW-update.
 
-### Follow-ups
-- The M0 `api_test.go` builds `Handler` with nil `Auth` and `Limiter`. That is
-  fine while it only exercises `/healthz` and `/`, but any new test there that
-  touches an authenticated route will nil-deref. Use the `newAPI(t)` rig in
-  `api_domain_test.go` (or the sync rigs) instead. `static_test.go` and
-  `embed_test.go` share that rig via `newTestServer(t)` and stay within its
-  limits — `TestKnownAPIRoutesStillWork` only asserts the unauthenticated 401,
-  which `requireAuth` returns before touching the nil store.
+### Test rigs
+- `newAPI(t)` (`api_domain_test.go`) is the real rig: a temp-file store, a
+  seeded account, a live token. `api_test.go`'s `TestHealthz` /
+  `TestServesEmbeddedIndex` now run on it (the old nil-`Auth`/`Limiter` build is
+  gone), and `TestM0RigServesAnAuthenticatedRoute` pins that an authenticated
+  route there reaches the store instead of nil-dereferencing.
+- `newTestServer(t)` still exists, **only** for `static_test.go` and
+  `embed_test.go` — it builds `Handler` with a real store but nil `Auth`, so it
+  may hit only unauthenticated routes (`/`, `/healthz`, `/sw.js`, and the `/api`
+  401 that `requireAuth` returns before touching the store). A comment on it
+  says so.
 
 ## Verification
 - `go test ./internal/api/` — spins the real handler with a temp-file store and

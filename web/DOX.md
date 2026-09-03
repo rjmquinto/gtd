@@ -150,10 +150,12 @@ field under 500 ms, cold, offline). The order is the contract:
    `__gtdBootSubmit` is honoured once, behind a `useRef` guard so StrictMode's
    double-invoked effect cannot double-capture.
 5. `App` renders `<Capture>` **alone** in the first commit; `SyncStatus`,
-   `ItemList`, `TabBar` and `Login` arrive on the next tick. On a deep link
-   (`/engage`, `/projects/<id>`) the first commit is **empty** — the screen
-   mounts on the `full` tick. A deep link is never the icon-tap path; the
-   manifest's `start_url` is `/`.
+   `ItemList`, `TabBar`, `GlobalKeys` and `Login` arrive on the next tick (the
+   `full` gate). `PrimaryInputProvider` wraps the whole tree — it is above the
+   `full` gate, but is React-only (no listener, no Dexie) so it costs nothing.
+   On a deep link (`/engage`, `/projects/<id>`) the first commit is **empty** —
+   the screen mounts on the `full` tick. A deep link is never the icon-tap path;
+   the manifest's `start_url` is `/`.
 6. **Every screen module is `React.lazy`.** `Inbox`, `Clarify`, `Engage`,
    `ProjectList`, `ProjectDetail` and `More` are dynamic imports, so the clarify/
    engage/project module graph — Dexie queries, filter parsing, the action
@@ -166,13 +168,16 @@ field under 500 ms, cold, offline). The order is the contract:
    inside an already-lazy screen, and `RepeatFields`, `InlineDateEditor` and
    `useToday` build as their own chunks. `recurrenceNotOnTheCapturePath`
    asserts it.
-7. **`TabBar` is the one permitted static screen-adjacent import.** It is ~1.5 kB
-   and imports only `nav.ts` (which `App.tsx` already imports) and a type. It
+7. **`TabBar` and `GlobalKeys` are the two permitted static screen-adjacent
+   imports.** Both are tiny, sit inside the `full` gate (absent from the first
+   commit — `tabBarNotInFirstCommit`, `globalKeysIsNotInTheFirstCommit`), and
    **may never import Dexie, `queries.ts`, `mutate.ts` or `fetch`** — that is the
-   condition on which it stays static. Lazy-loading the nav chrome would add a
-   Suspense boundary and a chunk fetch to every cold start and pop the bar in
-   late, which is slower in practice. It is still absent from the first commit
-   (`tabBarNotInFirstCommit`).
+   condition on which they stay static. `TabBar` imports only `nav.ts` and a
+   type. `GlobalKeys` imports only `../nav`, `./keys`, `./PrimaryInputContext`,
+   the `Route` type, React, and `./ShortcutHelp` **via `lazy()`** (the overlay
+   chunk is not on the cold path). A key handler cannot be lazy — it would not be
+   listening — so `GlobalKeys` itself is static but installs its one
+   capture-phase `keydown` listener only on mount. See `src/ui/DOX.md`.
 8. **`<Login>` never gates capture.** It renders *below* `<Capture>`, and only
    once the auth `useLiveQuery` has actually resolved to a falsy value — never
    while it is still `undefined`, or every cold start flashes a login screen.
@@ -404,14 +409,25 @@ which no test would catch.
   while Engage shows nothing for that project until the date arrives.
 
 ### Remote applies: one path only
-- **`src/db/applyRemote.ts` is the only path that writes a pulled row, and it
-  never enqueues.** It only ever *deletes* an outbox entry it has superseded.
+- **`src/db/applyRemote.ts` is the only path that writes a pulled row.** In the
+  default case it **never enqueues** — it only ever *deletes* an outbox entry it
+  has superseded.
 - Per row: a strictly-newer local `updated_at` wins and the remote row is skipped
   (its outbox entry will push it); otherwise the remote row is adopted and any
   outbox entry for that id is deleted.
 - **A losing local row is adopted as-is, never re-stamped with a fresh HLC.**
   Re-stamping turns last-writer-wins into last-syncer-wins and, with two devices
   retrying, into a livelock. This is the single most important client rule.
+- **The one exception to "never enqueues": a `reset` pull.** `applyPage` /
+  `applyRemoteRow` take `ApplyOpts { reenqueueLocalWins?: boolean }`. When it is
+  set (only the sync loop sets it, only during a restore's `reset` re-pull), a
+  strictly-newer local row that would otherwise just be skipped is re-enqueued
+  via `upsertOutboxEntry(kind, id, local.updated_at)` — **at the mirror row's
+  existing `updated_at`, never a fresh HLC** (re-stamping would still be
+  last-syncer-wins). A strictly-newer local **tombstone** is re-enqueued the
+  same way, so a post-snapshot deletion is pushed back, not resurrected. Equal
+  or older local rows: remote wins, no enqueue, exactly as always. Without opts
+  the code path is byte-unchanged.
 - **The mirror keeps tombstones.** Nothing is ever `.delete()`d from a mirror
   table; the UI filters the indexed `live` flag (1 = live, 0 = tombstoned), which
   is client-only and stripped before a row goes on the wire.
@@ -455,6 +471,18 @@ which no test would catch.
   a slow client merely loses LWW ties, it poisons nothing.
 - `meta.cursor` absent means 0, which pulls the full state including tombstones.
   There is no separate initial-sync path.
+- **`reset` pull (a restored server).** When `GET /api/sync` replies
+  `reset: true` (the client's cursor is ahead of the rewound `server_seq`),
+  `pullPhase` sets `meta.cursor = 0` **and** `meta.reset_pending = true` in one
+  `db.transaction`, then re-pulls from 0. Every page pulled while
+  `reset_pending` is set is applied with `{ reenqueueLocalWins: true }` (see
+  "Remote applies"). On the **final** page (`has_more === false`), `applyPage`
+  and `deleteMeta('reset_pending')` run in one `db.transaction('rw',
+  allTables())` — Dexie nests `applyPage`'s own rw tx inside it — so the flag
+  clears in the same transaction that commits the last page's cursor; a
+  mid-page failure rolls back both. `reset_pending` is durable, so a tab killed
+  after `cursor = 0` but before the final page resumes in re-enqueue mode. The
+  server side is unchanged — see `internal/api/DOX.md`.
 
 ### Dexie schema (version 3)
 ```
@@ -507,12 +535,16 @@ database. They are schema fixes, not mutations.
 `meta` keys: `node_id` (this device's causal identity — 16 hex, minted once,
 deliberately **unrelated to the auth token** so a re-login does not change the
 device's causal identity), `hlc` (last issued, persisted inside the mutation
-transaction so a reload can never re-issue a lower HLC), `cursor`, `token`,
+transaction so a reload can never re-issue a lower HLC), `cursor`,
+`reset_pending` (`true` while a restore's `reset` re-pull is in progress — set
+with `cursor = 0`, cleared with the final page; see "The sync loop"), `token`,
 `last_sync`, `auth_state`, `sync_state`, `persist_requested`, `persist_granted`,
 `last_share` (`{key, id, at}` — the last share payload ingested, backing the
 60 s dedupe window), `clarify_draft` (`{source_id, children, at}` — the
 in-progress decompose split). `meta` is keyed on `key` alone, so a new key needs
-**no** `db.version()` bump.
+**no** `db.version()` bump — `reset_pending` added none. `meta.ts` exports
+`getMeta` / `setMeta` / `deleteMeta`, all zone-scoped so they join an enclosing
+rw transaction.
 
 **`clarify_draft` is deliberately not a mutation.** It is debounced 500 ms while
 the user types a decomposition, restored on mount only if `source_id` still
@@ -602,22 +634,25 @@ file/image sharing, the Badging API.
   genuinely different audience. Its sub-folders (`clarify/`, `engage/`,
   `project/`, `inbox/`, `more/`, `nav/`) are grouping folders and get no docs.
   The next candidate is `src/sync/` if the loop ever outgrows one file.
-- **`act(...)` warning baseline: ~27**, and the count alone is no longer the
-  signal — the attribution is. Current split, measured after M5: `Clarify` 16,
-  `App` 3, `SyncStatus` 2, `Engage` 2, `ActionList` 1, `ItemList` 1,
-  `ProjectDetail` 1, `ContextManager` 1. **Every one has the same single
-  cause**: a `useLiveQuery` resolving after a test's last `await`. The three
-  M5 additions (`Engage`, `ActionList`, `ItemList`) are the same category — the
-  Engage screens now also re-render on a `useToday` bump, which gives the late
-  query one more way to land after the assertion.
-  `Clarify` dominates because it is queue-driven and every decision re-fires
-  `useClarifyQueue`. The suite is deterministically green. `settleApp()` in
-  `App.test.tsx` and `settle()` in the screen tests are the pattern for avoiding
-  them. **The rule is unchanged but now reads: a warning from a component
-  outside that list, or from anything other than a late `useLiveQuery`, is a
-  signal to investigate — not more noise to accept.** Mechanically wrapping the
-  remaining assertions in `settle()` is an M6-polish candidate, deliberately not
-  done mid-milestone: a `settle()` in the wrong place hides a real race.
+- **`act(...)` warnings: the baseline is zero, and the suite fails on one.**
+  `web/src/test/setup.ts` installs a `console.error` collector; any
+  `/not wrapped in act/` message throws in `afterEach` (and `afterAll` for
+  stragglers). The old "~27, watch the attribution" rule is gone — the count was
+  timing-dependent and drifted run to run, so "no growth" was unenforceable.
+  How zero is held **without editing ~100 tests**: `setup.ts` opts out of
+  Testing Library's auto-cleanup (`@testing-library/react/dont-cleanup-after-each`)
+  and orders `afterEach` explicitly — real timers → flush pending
+  liveQuery/Dexie work inside `act()` for ~50 ms (only if something rendered) →
+  `cleanup()` → `unstubAllGlobals` → collector check. That central flush covers
+  the common cause (a `useLiveQuery` landing after a test's last `await`), so no
+  existing test file needed a `settle()` edit. Honest trade: a blanket 50 ms
+  flush means an update inside that window no longer *warns* anywhere — a
+  genuinely unawaited assertion now fails as an ordinary assertion failure
+  instead. A test that still needs its own `settle()` (from
+  `src/test/settle.ts`, re-exported by `src/test/seed.ts`) must follow the four
+  hygiene rules in that file: settle after the assertions or as an awaited
+  action, never as the assertion, never replacing a `findBy*`, never in
+  try/catch, never on a failing test.
 
 ## Verification
 - **`npm --prefix web run test`** — vitest + jsdom + `fake-indexeddb`, with
@@ -640,6 +675,20 @@ file/image sharing, the Badging API.
   the pull; 401 preserving the outbox; offline issuing zero fetches;
   `persist()` asked exactly once; and capture landing in Dexie with **zero**
   fetch calls.
+- The restore-recovery suite (`src/sync/reset.test.ts`) must keep asserting:
+  a `reset` pull re-enqueues a strictly-newer local row **and** a strictly-newer
+  local tombstone, across every kind, **at the existing `updated_at`** (a
+  `Clock.now` spy is never called; `meta.hlc` unmoved at the `applyPage` level);
+  a **normal** pull still enqueues nothing; equal / older local rows are adopted
+  with no enqueue; `reset_pending` is set atomically with `cursor = 0` and
+  cleared with the final page; a page failure mid-reset rolls back both cursor
+  and flag; `reset_pending` survives a simulated tab death; and a rewound
+  server + a client with post-snapshot rows (one a tombstone) converge in one
+  push+pull cycle with no resurrection.
+- **The act() gate:** `npm --prefix web test` must emit **zero**
+  `not wrapped in act` warnings — run it a few times, the collector in
+  `setup.ts` throws on one. `src/test/setup.test.ts` proves the collector itself
+  catches a synthetic warning and ignores an unrelated `console.error`.
 - The M4 suite must keep asserting, because each maps to a way the client
   silently breaks: the **v2 upgrade** leaving `updated_at`/`created_at`/
   `deleted_at`/`live`/`server_seq` untouched and the outbox byte-identical
@@ -695,7 +744,10 @@ file/image sharing, the Badging API.
   `ensureClock` -> `requestPersistence` -> `registerServiceWorker` ->
   `startSync`; the capture input alone in the first commit and an **empty**
   first commit on a deep link; `App.tsx` statically importing **no** screen
-  module; the tab bar absent from the first commit; **no `<Login>` while
+  module; the tab bar **and `GlobalKeys`** absent from the first commit (no
+  `keydown` listener on `document` when `render()` returns), `GlobalKeys.tsx`
+  reaching no Dexie/`queries`/`mutate`/`fetch`, and `ShortcutHelp` staying
+  `lazy`; **no `<Login>` while
   the auth liveQuery is unresolved**; capture working signed out; the boot
   shell's typed value and focus adopted and `#boot` removed; a pending boot
   submit captured exactly once under StrictMode; `captureShared` idempotent
@@ -764,20 +816,33 @@ file/image sharing, the Badging API.
   navigation half, with engage filter state carried in the URL. Start:
   `src/routes.ts`. Files: `src/nav.ts`, `src/ui/nav/TabBar.tsx`.
 - **Background sync loop** — push/pull cycle, compare-and-clear, rejection
-  handling, backoff, single-flight, and the four triggers. Start:
+  handling, backoff, single-flight, the four triggers, and restore recovery
+  (the `reset` re-pull that re-enqueues strictly-newer local rows and tombstones
+  at their existing HLC, durable via `meta.reset_pending`). Start:
   `src/sync/loop.ts`. Files: `src/sync/client.ts`, `src/sync/types.ts`,
-  `src/db/applyRemote.ts`.
+  `src/db/applyRemote.ts` (`ApplyOpts`), `src/db/meta.ts`.
 - **Storage persistence** — asks for durable IndexedDB once and degrades to a
   warning. Start: `src/storage/persist.ts`.
 - **App shell** — the route switch, the lazy-screen boundary, login, the capture
-  field, the recent-captures list, sync status and warning banners. Start:
-  `src/App.tsx`. Files: `src/ui/`, `src/main.tsx`. Detail in ./src/ui.
+  field, the recent-captures list, sync status and warning banners, and the two
+  static screen-adjacent imports (`TabBar`, `GlobalKeys`) inside the `full`
+  gate, wrapped in `PrimaryInputProvider`. Start: `src/App.tsx`. Files:
+  `src/ui/`, `src/main.tsx`. Detail in ./src/ui.
+- **Global keyboard layer** — one capture-phase `document` keydown listener
+  above the screens: `g`-chord tab navigation, the `?` overlay (rendered from a
+  pure `KEYMAP` that is also the source of the per-screen verb docs), `/` to
+  focus the current screen's registered primary input, and `Escape` semantics.
+  No Dexie, no mutation, no bare-letter shortcut. Start: `src/ui/GlobalKeys.tsx`.
+  Files: `src/ui/keys.ts`, `src/ui/ShortcutHelp.tsx`,
+  `src/ui/PrimaryInputContext.tsx`. Detail in ./src/ui.
 - **Clarify, engage and projects (the GTD loop UI)** — one-item-at-a-time inbox
   processing with single-key verbs and a resumable decompose draft, engage lists
-  filtered by context, and the project view with its derived single next action
-  and stalled badge. Start: `src/ui/clarify/Clarify.tsx`. Files:
-  `src/ui/engage/`, `src/ui/project/`, `src/ui/inbox/`, `src/ui/more/`,
-  `src/db/queries.ts`, `src/db/mutate.ts`. Detail in ./src/ui.
+  filtered by context, and the project view with its derived single next action,
+  a per-row stalled badge, and a pinned "Needs a next action (N)" section at the
+  top of the project list (presentational, in `ProjectList.tsx`). Start:
+  `src/ui/clarify/Clarify.tsx`. Files: `src/ui/engage/`, `src/ui/project/`,
+  `src/ui/inbox/`, `src/ui/more/`, `src/db/queries.ts`, `src/db/mutate.ts`.
+  Detail in ./src/ui.
 - **Dates and recurrence (client surface)** — the defer/due date fields with
   their one-tap chips, the two-mode Repeat control that serialises a canonical
   rule string, the overdue / due-today / deferred / repeats / duplicate-series

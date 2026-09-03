@@ -256,8 +256,9 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant capture),
-M4 (clarify & engage) and M5 (dates & recurrence) complete. The server has
+M0–M6 complete — **v1 is reached**. M0 (skeleton), M1 (domain + CRUD),
+M2 (sync engine), M3 (instant capture), M4 (clarify & engage),
+M5 (dates & recurrence) and M6 (polish) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -297,10 +298,24 @@ next one **client-side, in the same transaction**, with a plain UUIDv7 id; a
 soft guard suppresses a double-advance, and the rare two-devices-offline race
 yields two valid instances that the UI badges and the user resolves in one tap.
 The calendar arithmetic and both grammars are ported Go↔TypeScript against
-shared fixtures — the port count is now **five pairs**. **M6 is next**: polish
-(`gtdd backup`, keyboard shortcuts, stalled-project surfacing). The
-per-milestone build loop runs through the `gtd-architect` / `gtd-implementer`
-subagents (see `.claude/agents/DOX.md`).
+shared fixtures — the port count is **five pairs**.
+
+M6 was polish, and — like M4 and M5 — **no migration, no schema change, no
+Dexie `db.version()` bump, no server endpoint, no wire-format change**. It added
+three `gtdd` subcommands (`backup`, `version`, `help`); a `VACUUM INTO` backup
+that never routes through `store.Open` (so it cannot mutate the database it
+copies) plus an always-on pre-migration snapshot with a size guard; a **global
+keyboard layer** (`g`-chord tab navigation, a `?` overlay rendered from a pure
+`KEYMAP`, `/` to focus a screen's primary input, `Escape` semantics) that reads
+no Dexie and writes nothing; a pinned stalled-project section at the top of the
+Projects list (presentational only); and the `act()`-warning cleanup — the web
+suite now fails on a single "not wrapped in act" warning. **The one behavioural
+change is restore recovery**: after a `gtdd backup` restore rewinds
+`server_seq`, a client's `reset` re-pull re-enqueues any strictly-newer local
+row (or tombstone) **at its existing HLC**, so post-snapshot work is pushed back
+rather than silently lost or resurrected. The per-milestone build loop runs
+through the `gtd-architect` / `gtd-implementer` subagents (see
+`.claude/agents/DOX.md`).
 
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
@@ -308,8 +323,18 @@ strings outsort every HLC. Discard it; M1 was dev-only.
 ### Build & run
 - `make test` — the milestone gate: the Go suite, then `npm ci` + the frontend
   vitest suite in `web/`. **The gate now requires node**, because the frontend is
-  half the product; a Go-only gate would let the client's tests rot.
+  half the product; a Go-only gate would let the client's tests rot. Known gap:
+  `make test` runs `vitest run`, which transpiles without type-checking, so a
+  type error confined to a `web/src/**/*.test.ts` file passes the gate while
+  breaking `make build-web` (`tsc -b`) — and `web/dist` is committed, so that is
+  a broken deploy the gate cannot see. Run `make build-web` (or
+  `npm --prefix web run typecheck`) before a milestone is called done until this
+  is folded into the gate.
 - `make test-go` — Go tests only, the fast inner loop for backend work.
+- `make verify HOST=<origin>` — the manual end-to-end curl checks (V1–V12) in
+  `scripts/verify.sh` against a running server (`make run` locally, or the
+  tunnel host). **Not** part of `make test` — it needs a live origin and,
+  for the Lighthouse check, Chrome.
 - `make build-web` — `npm ci` + Vite build into `web/dist`. **`web/dist` is
   committed build output**: run this and `git add web/dist` (never `git add -u`)
   after any change under `web/src`, `web/index.html` or `web/public`, or the
@@ -326,18 +351,37 @@ strings outsort every HLC. Discard it; M1 was dev-only.
   network and point a tunnel ingress rule at `http://gtdd:8080`.
 - Config: `GTD_ADDR` (default `:8080`), `GTD_DB` (default `/data/gtd.db`),
   `GTD_INITIAL_USER` / `GTD_INITIAL_PASSWORD` (no default — see
-  `docs/operations.md`).
+  `docs/operations.md`), `GTD_BACKUP_DIR` (default `<dir(GTD_DB)>/backups`),
+  `GTD_MIGRATION_SNAPSHOT` (`on` by default; `=off` disables the pre-migration
+  snapshot), `GTD_MIGRATION_SNAPSHOT_MAX_BYTES` (default 1 GiB).
 - There is **no default account**. The app refuses to start rather than ship a
   known password onto the public internet. Both `GTD_INITIAL_*` vars are ignored
   once an account exists.
+- `gtdd` also has non-server subcommands, all of which exit without binding the
+  listener: `gtdd backup [path] [--keep N]` writes a consistent, compacted,
+  WAL-free SQLite copy (`VACUUM INTO`, never `store.Open`); `gtdd version`
+  (`--version` / `-v`) prints `gtdd <commit> <goversion>`; `gtdd help`
+  (`-h` / `--help`) prints usage. An unknown first argument is a usage error
+  (exit 2), never a fall-through to the server. See `cmd/gtdd/DOX.md` and
+  `docs/operations.md`.
 
 ## Feature Map
 
 - **Server bootstrap** — single binary serves the JSON API and the embedded PWA
   from one SQLite file: env config, migrations on open, first-run account
-  bootstrap, graceful shutdown, build-revision in `/healthz`. Start:
-  `cmd/gtdd/main.go`. Files: `internal/api/`, `internal/store/`, `web/web.go`.
-  Detail in ./cmd/gtdd, ./internal/api, ./internal/store.
+  bootstrap, graceful shutdown, build-revision in `/healthz`; plus the
+  `backup` / `version` / `help` subcommands that run instead of the server.
+  Start: `cmd/gtdd/main.go`. Files: `cmd/gtdd/backup.go`, `internal/api/`,
+  `internal/store/`, `web/web.go`. Detail in ./cmd/gtdd, ./internal/api,
+  ./internal/store.
+- **Backup & migration safety** — `gtdd backup` writes a consistent compacted
+  copy via `VACUUM INTO` on a read-only handle (never `store.Open`, so it never
+  writes the source), with auto-naming, same-second collision retry, `--keep N`
+  pruning of auto-named files only, and an fsync; plus an always-on
+  `VACUUM INTO` snapshot before any pending migration, size-guarded and
+  abort-on-failure. Start: `internal/store/backup.go`. Files:
+  `cmd/gtdd/backup.go`, `docs/operations.md`. Detail in ./internal/store,
+  ./cmd/gtdd.
 - **GTD domain model** — the item/project/context entities, the status state
   machine (`inbox -> next_action | waiting_for | someday | reference | done |
   trash`) that every write path is checked against, the derived
@@ -361,7 +405,11 @@ strings outsort every HLC. Discard it; M1 was dev-only.
   edits, tombstones and duplicate-name collisions deterministically), and the
   client mirror/outbox/loop that lets the UI read and write IndexedDB only. The
   same HLC encoding is implemented twice — `internal/domain/hlc.go` and
-  `web/src/sync/hlc.ts` — and must stay byte-identical. Start:
+  `web/src/sync/hlc.ts` — and must stay byte-identical. Includes **restore
+  recovery**: when a `gtdd backup` restore rewinds `server_seq`, the server
+  replies `reset: true` to an ahead client, and the client's re-pull re-enqueues
+  any strictly-newer local row or tombstone at its existing HLC
+  (`meta.reset_pending`, durable across a mid-reset restart). Start:
   `internal/store/sync_apply.go`. Files: `internal/store/sync.go`,
   `internal/api/sync.go`, `internal/domain/hlc.go`, `web/src/sync/`,
   `web/src/db/`. Detail in ./internal/store, ./internal/domain, ./web.
@@ -375,12 +423,26 @@ strings outsort every HLC. Discard it; M1 was dev-only.
 - **The GTD loop (client)** — the milestone that made the app usable: five-tab
   navigation, one-item-at-a-time inbox clarification with single-key verbs and a
   resumable decomposition draft, engage lists filtered by context, projects with
-  a structurally-enforced single next action and a stalled badge, and context
-  management. Entirely client-side over the Dexie mirror — one read module, the
-  one existing write path, no new server endpoint. Start:
+  a structurally-enforced single next action, a per-row stalled badge and (M6) a
+  pinned "Needs a next action (N)" section at the top of the Projects list, and
+  context management. Entirely client-side over the Dexie mirror — one read
+  module, the one existing write path, no new server endpoint. Start:
   `web/src/ui/clarify/Clarify.tsx`. Files: `web/src/ui/`, `web/src/db/queries.ts`,
   `web/src/db/mutate.ts`, `web/src/routes.ts`, `web/src/nav.ts`. Detail in
   ./web, ./web/src/ui.
+- **Global keyboard layer** — a single capture-phase `keydown` listener above
+  the screens: `g`-chord tab navigation, a `?` shortcut overlay rendered from a
+  pure `KEYMAP` (also the source of the per-screen verb docs), `/` to focus the
+  current screen's registered primary input, and `Escape` semantics. Reads no
+  Dexie, writes nothing, adds no mutating shortcut. Start:
+  `web/src/ui/GlobalKeys.tsx`. Files: `web/src/ui/keys.ts`,
+  `web/src/ui/ShortcutHelp.tsx`, `web/src/ui/PrimaryInputContext.tsx`. Detail in
+  ./web/src/ui.
+- **Manual verification** — the curl/Lighthouse end-to-end checks that are not
+  in the automated gate (they need a live origin and Chrome), run with
+  `make verify HOST=<origin>`, plus the M-1…M-13 manual checklist in
+  `docs/operations.md` (M-7 capture latency and M-13 the restore drill need real
+  hardware). Start: `scripts/verify.sh`. Files: `docs/operations.md`, `Makefile`.
 
 - **Instant capture** — the milestone that justifies the project: an installable
   Android PWA whose capture field is on screen and focused before any module
@@ -405,14 +467,13 @@ strings outsort every HLC. Discard it; M1 was dev-only.
   `web/src/domain/`, `web/src/db/mutate.ts`, `web/src/db/queries.ts`,
   `web/src/ui/dates/`. Detail in ./internal/domain, ./internal/store, ./web.
 
-_Not built yet (see the plan's milestones): polish (`gtdd backup`,
-stalled-project review surfacing) — M6. Weekly review — v2._
+_v1 is complete (M0–M6). Next: the weekly review workflow — v2._
 _Deliberately cut, not deferred: time-available and energy fields and filters._
 
 ## Child DOX Index
 
 - cmd/gtdd/ — the `gtdd` executable: process wiring, config, startup order,
-  HTTP lifecycle.
+  HTTP lifecycle, and the `backup` / `version` / `help` subcommands.
 - internal/domain/ — GTD entities, the status state machine, the derived
   single-next-action rule, IDs, the hybrid logical clock, civil dates, the two
   recurrence grammars, and validation. No DB or HTTP imports.

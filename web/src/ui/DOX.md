@@ -2,9 +2,10 @@
 
 ## Purpose
 The React component layer: the capture field, the share-target ingest, the
-header/banners, and the five M4 screens — Inbox, Clarify, Engage, Projects and
-More. This is where the GTD loop is actually driven by a human, on a phone with
-a thumb or on a desktop with single-key verbs.
+header/banners, the five M4 screens — Inbox, Clarify, Engage, Projects and
+More — and the global keyboard layer above them. This is where the GTD loop is
+actually driven by a human, on a phone with a thumb or on a desktop with
+single-key verbs.
 
 ## Ownership
 Owns everything under `src/ui/`. Six sub-folders, each a **grouping folder with
@@ -22,8 +23,12 @@ no doc of its own** — they add no contract this doc does not already state:
   set, the inline editor those two are mounted in outside clarify, the
   TypeScript-only `describeRule` wording, and the `useToday` render trigger.
 
-Loose files at this level are the pre-M4 components: `Capture.tsx`,
-`ItemList.tsx`, `Login.tsx`, `ShareTarget.tsx`, `SyncStatus.tsx`.
+Loose files at this level: the pre-M4 components `Capture.tsx`, `ItemList.tsx`,
+`Login.tsx`, `ShareTarget.tsx`, `SyncStatus.tsx`; and the M6 global keyboard
+layer `keys.ts` (pure `KEYMAP` + `isTyping` + chord constants, zero imports),
+`GlobalKeys.tsx` (the capture-phase listener), `ShortcutHelp.tsx` (the lazy `?`
+overlay) and `PrimaryInputContext.tsx` (the `/`-target registry). These four are
+**not** a new boundary — they add no contract this doc does not state.
 
 Not owned: the Dexie schema, the write path and the read path (`../db/`), the
 sync loop and the HLC (`../sync/`), the route table and `pushState`
@@ -59,17 +64,49 @@ product, and this folder is where it gets broken. The rules from
 - `App` renders `<Capture>` **alone** in the first commit at `/`, and an
   **empty** shell on a deep link. Nothing else may be added to that commit.
 - **Every screen is `React.lazy`.** `Capture` is the only static screen import.
-- **`TabBar` is the one permitted static screen-adjacent import**, on the
-  condition that it imports only `../../nav` and types. It **may never import
-  Dexie, `queries.ts`, `mutate.ts` or `fetch`**. Breaking that condition means
-  making it lazy.
+- **`TabBar` and `GlobalKeys` are the two permitted static screen-adjacent
+  imports**, each on the condition that it imports **no Dexie, `queries.ts`,
+  `mutate.ts` or `fetch`**. `TabBar` reaches only `../../nav` and types;
+  `GlobalKeys` only `../nav`, `./keys`, `./PrimaryInputContext`, the `Route`
+  type, React, and `./ShortcutHelp` via `lazy()`. `GlobalKeys` must stay static
+  (a lazy key handler would not be listening) but installs its listener only on
+  mount, inside the `full` gate — `globalKeysIsNotInTheFirstCommit` pins it.
+  Breaking either condition means making that component lazy.
+- `PrimaryInputContext` wraps the App tree above the `full` gate. It is
+  React-only — no listener, no Dexie — so it is free on the boot path.
 - A component may not import a screen module statically to reach a helper — move
   the helper instead.
 
 ### Keyboard verbs (desktop)
-One `useEffect` key handler per screen, bound to `document`, **disabled whenever
-an `input` or `textarea` has focus** (a literal `t` typed into the edit field
-must never trash the item — there is a test).
+
+**The global layer** (`GlobalKeys.tsx`, capture-phase `document` listener,
+mounted once in the `full` gate) sits above every screen handler:
+
+| Key | Action |
+| --- | --- |
+| `g` then `c`/`i`/`e`/`p`/`m` | navigate to Capture / Inbox / Engage / Projects / More. 1200 ms window; `g` alone does nothing; an unmapped second key cancels silently and is **not** re-dispatched; the pending `g` clears on route change and window `blur`; `e.repeat` is ignored. |
+| `/` | focus the current screen's **primary input** (registered via `PrimaryInputContext`), or nothing where none is registered. |
+| `?` | open / close the `ShortcutHelp` overlay (rendered from `KEYMAP`; also reachable on touch via **More → Keyboard shortcuts**). |
+| `Esc` | overlay open → close it and stop. Else a field focused → blur it and stop. Else fall through to the screen (clarify's undo). |
+
+- **Ignored entirely:** any event with `ctrlKey` / `metaKey` / `altKey`, and any
+  `isComposing` (IME) event. Browser/OS shortcuts are untouched (`preventDefault`
+  is never called on them).
+- When the global layer consumes a key it calls `stopPropagation()` in the
+  capture phase, so the screen's bubble-phase handler never also fires. This is
+  deterministic regardless of mount order.
+- **Nothing fires while typing.** `isTyping(el)` — `input`, `textarea`, `select`
+  or a `contenteditable` element focused — is now the **one shared predicate**
+  in `keys.ts`; it replaced the four private copies in `Engage.tsx`,
+  `ActionList.tsx`, `Clarify.tsx` and `ProjectDetail.tsx` and the inline check in
+  `OrganizePanel.tsx`. `Esc` is the only key allowed through while typing, and
+  it only blurs.
+- Deliberate: on `/` (Capture) the capture field holds focus from the first
+  frame, so `g`-chords and `?` are unreachable there until `Esc` or a click
+  away. The capture field must never lose a keystroke to a shortcut.
+
+**Per-screen handlers** — one `useEffect` listener each, bound to `document`,
+disabled while `isTyping()`:
 
 | Screen | Key | Verb |
 | --- | --- | --- |
@@ -77,7 +114,7 @@ must never trash the item — there is a test).
 | | `s` / `r` / `t` | someday / reference / trash |
 | | `e` | edit title + note in place |
 | | `k` | skip (session-only; leaves it in the inbox) |
-| | `u` / `Esc` | undo the last decision |
+| | `u` / `Esc` | undo the last decision (`Esc` falls through the global layer when no overlay/field) |
 | Clarify L2 | `d` | do it now -> `done` |
 | | `w` | delegate -> `waiting_for` + who |
 | | `n` | next action |
@@ -88,14 +125,28 @@ must never trash the item — there is a test).
 | | `d` / `u` / `r` | defer until / due / repeat |
 | | `Enter` / `Esc` | commit / skip organize |
 | Project detail | `a` `[` `]` `Enter` `space` `#` | add / move up / move down / promote / complete / delete |
-| Engage | `/` `j` `k` `Enter` | focus filter / down / up / complete |
+| Engage | `j` `k` `Enter` `1`–`9` | down / up / complete / toggle context 1–9 |
 
-`d` / `u` / `r` are **panel-local** and collide with nothing: the organize panel
-owns its own handler, so clarify L2's `d` (do it now) is not mounted while it is
-open, and `c` / `j` / `Enter` / `Esc` keep their meanings. Deferring is a
-**modifier on `n`**, not a new branch — the decision tree did not grow a level,
-which supersedes M4's "the defer branch means only → `next_action` or
-→ `someday`".
+- **Clarify's `?` is deleted** — its `level === 'help'` state and inline "Key
+  help" panel are gone; `?` is the global overlay everywhere.
+- **Engage's own `/` handler is gone** — `/` is global; Engage just registers
+  its filter bar's first button as the primary input (the same element the old
+  handler focused). `1`–`9` stay screen-local.
+- `d` / `u` / `r` are **panel-local** and collide with nothing: the organize
+  panel owns its own handler, so clarify L2's `d` (do it now) is not mounted
+  while it is open, and `c` / `j` / `Enter` / `Esc` keep their meanings.
+  Deferring is a **modifier on `n`**, not a new branch — the decision tree did
+  not grow a level, which supersedes M4's "the defer branch means only →
+  `next_action` or → `someday`".
+- **`KEYMAP` in `keys.ts` is the single source of truth** for both the overlay
+  and this table. `keys.test.ts::everyRouteKindHasAHelpEntry` (compile-time
+  exhaustive) and `GlobalKeys.test.tsx::documentedScreenKeysAllHaveAnEffect`
+  (fires every documented key at its mounted screen) keep the two from drifting.
+  There is deliberately **no `docs/keyboard.md`** — a third copy would rot.
+- Known cosmetic edge: pressing `?` while the overlay is already open *via the
+  More button* (so `GlobalKeys`'s own `helpOpen` is false) briefly opens
+  `GlobalKeys`'s copy too — both are capture-phase `document` listeners. Low
+  severity, left as-is.
 
 There is **no minutes and no energy control** anywhere — those fields were cut
 from M4, not deferred. Do not add them back.
@@ -104,7 +155,10 @@ from M4, not deferred. Do not add them back.
 The same components. Every verb is a full-width ≥48 px row with an icon and a
 label, stacked in the **bottom half** of the screen (thumb zone), with the item
 title and note pinned at the top. Every input is ≥16 px so Android does not
-zoom on focus. No key handling on touch.
+zoom on focus. No key handling on touch — `GlobalKeys` adds exactly one
+`keydown` listener and zero pointer/touch listeners, so it is inert on a phone;
+the `?` overlay is reached through **More → Keyboard shortcuts** (the same lazy
+`ShortcutHelp`).
 
 ### Screen-specific rules
 - **Clarify.** A decision producing exactly one entity re-statuses the source in
@@ -119,9 +173,19 @@ zoom on focus. No key handling on touch.
   whatever `queries.leadingNextActionId` returns. Promoting writes one row's
   `sort_key`; the incumbent is not written and must not be. Completing the
   leader re-derives the slot with no extra write. An active project with no
-  leader shows the stalled badge and a focused "add the next action" input —
-  that passive indicator is the whole M4 stalled feature; the review workflow is
-  v2.
+  leader shows the stalled badge and a focused "add the next action" input.
+- **Project list.** Stalled projects (active, no derived leader) are **moved**
+  into a pinned "Needs a next action (N)" section at the top — never duplicated
+  into their normal group — and the section is **absent** when N = 0. Every
+  group (the stalled section and active/someday/done/dropped) sorts by
+  `byTitleThenId` — `(title.localeCompare, id)` — so two devices agree on row
+  order. This is **purely presentational**: `ProjectList.tsx` only, reading the
+  `stalled` flag `projectSummaries()` already returns. No new query, no schema
+  change, no domain change. `isStalled` stays date-blind and active-only (a
+  deferred-leader project is not stalled). The count renders in that header
+  **only** — never on the `TabBar` (a count there forces a Dexie import into the
+  first commit) and never in the Engage header. This pinned section plus the
+  per-row badge is the whole stalled feature; the review workflow is v2.
 - **Project -> done** never silently completes the open actions. It offers an
   explicit "complete all" that writes N ops in one transaction.
 - **Engage.** Filter state lives in the URL, not in component state and not in
@@ -187,9 +251,18 @@ zoom on focus. No key handling on touch.
   leader still filling the project slot with a badge and **no** stalled badge;
   and completing a recurring leader re-deriving the slot to the minted instance
   with exactly two rows written and **no** promote write.
-- Residual React `act(...)` warnings from this folder are catalogued in
-  `../../DOX.md` — all from a late `useLiveQuery`. A warning from any other
-  cause is a signal to investigate.
+- **React `act(...)` warnings: the baseline is zero and the suite fails on one**
+  (the `console.error` collector in `src/test/setup.ts`; mechanism in
+  `../../DOX.md`). A new warning is a real defect, not noise to absorb.
+- The keyboard layer is covered by `keys.test.ts` (§10.5 — `KEYMAP` shape,
+  `isTyping`, zero imports) and `GlobalKeys.test.tsx` (§10.6 — every g-chord
+  target and the window/blur/route-change/`repeat` rules, `?` toggle, `/` focus,
+  `Esc` semantics, capture-phase `stopPropagation` for owned keys with
+  passthrough for the rest, `isTyping` suppression, the overlay swallowing every
+  screen verb and restoring focus, the More touch path, Clarify no longer
+  handling `?`, Engage `1`–`9` still working, `GlobalKeys` not in the first
+  commit / importing no Dexie / adding only a `keydown` listener, `ShortcutHelp`
+  lazy, and `TabBar` unchanged).
 
 ## Feature Map
 - **Instant capture UI** — the capture field that adopts the boot shell's typed
@@ -214,12 +287,18 @@ zoom on focus. No key handling on touch.
 - **Engage lists** — next-action / waiting / someday, filtered by context, with
   the leader rule applied to the next list. Start: `engage/Engage.tsx`. Files:
   `engage/FilterBar.tsx`, `engage/ActionList.tsx`, `engage/useEngageFilters.ts`.
-- **Projects and the single next action** — the project list with its stalled
-  badge, and the detail view with the derived next-action slot, reordering and
-  completion. Start: `project/ProjectDetail.tsx`. Files:
-  `project/ProjectList.tsx`, `project/ActionRow.tsx`, `project/AddAction.tsx`.
-- **Contexts and settings** — context CRUD with the cascading delete, plus the
-  device/settings surface. Start: `more/More.tsx`. Files:
+- **Projects and the single next action** — the project list with its per-row
+  stalled badge and the pinned "Needs a next action (N)" section, and the detail
+  view with the derived next-action slot, reordering and completion. Start:
+  `project/ProjectDetail.tsx`. Files: `project/ProjectList.tsx`
+  (`byTitleThenId`), `project/ActionRow.tsx`, `project/AddAction.tsx`.
+- **Global keyboard layer** — the capture-phase keydown listener, the `KEYMAP`
+  source of truth, the lazy `?` overlay, and the `/`-target registry. Start:
+  `GlobalKeys.tsx`. Files: `keys.ts`, `ShortcutHelp.tsx`,
+  `PrimaryInputContext.tsx`.
+- **Contexts and settings** — context CRUD with the cascading delete, the
+  device/settings surface, and the touch-reachable "Keyboard shortcuts" entry
+  that opens the lazy `ShortcutHelp`. Start: `more/More.tsx`. Files:
   `more/ContextManager.tsx`.
 - **Date and repeat controls** — the defer/due fields with their one-tap chips,
   the two-mode Repeat control that serialises a canonical rule string, the

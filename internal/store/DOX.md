@@ -6,10 +6,16 @@ hand-written query layer for every entity, and the sync engine (the change feed
 and the merge-apply). This is the only package that issues SQL.
 
 ## Ownership
-- `store.go` — `Open(path, ...Option)`: opens the DB, applies pragmas, runs
-  migrations, builds (or accepts via `WithClock`) the process HLC `Clock`, and
-  returns `*DB` (an embedded `*sql.DB` plus an unexported `clock`). Also
-  `ensureNodeID` and `bootstrapClock`.
+- `store.go` — `Open(path, ...Option)`: opens the DB, applies pragmas, takes the
+  pre-migration snapshot (when `WithMigrationSnapshot` is set), runs migrations,
+  builds (or accepts via `WithClock`) the process HLC `Clock`, and returns `*DB`
+  (an embedded `*sql.DB` plus an unexported `clock` and
+  `migrationSnapshotPath`). Also `ensureNodeID` and `bootstrapClock`.
+- `backup.go` — `VacuumInto(ctx, src, dst)` (the standalone read-only backup
+  copy behind `gtdd backup`), the `WithMigrationSnapshot(dir, maxBytes)` option,
+  `(*DB).MigrationSnapshotPath()`, `snapshotBeforeMigrate`, and
+  `const BackupTimeFormat = "20060102T150405Z"`. See "Backup and snapshots"
+  below.
 - `migrations/*.sql` — goose migration files, embedded via `//go:embed`. Applied
   in order on every `Open`; must be idempotent to re-run.
 - `seq.go` — `(*DB).withTx` and `nextSeq`: the transaction helper and the global
@@ -67,12 +73,14 @@ and the merge-apply). This is the only package that issues SQL.
 - **Every migration shifts every single-`goose.Down` test by one step.**
   `goose.Down` reverts exactly one migration, so a test that Downs once to reach
   schema *N* silently starts testing *N+1* the moment a new migration lands —
-  and it keeps passing, which is what makes it dangerous.
-  `TestMigration00003Down` therefore Downs **twice** (00004, then 00003), and
-  every future migration must audit the same file. **The durable fix is a
-  `downTo(t, db, version)` helper** that loops `goose.Down` until
-  `goose.GetDBVersion` reports the wanted version; write it the next time a
-  migration is added rather than adding a third hand-counted Down.
+  and it keeps passing, which is what makes it dangerous. **The fix is in
+  place**: `downTo(t, db, target)` in `migrate_test.go` loops `goose.Down` until
+  `goose.GetDBVersion` reports `target`, failing on any error, and **`downToErr`
+  (its T-free core) rejects a `target` above the current version** rather than
+  no-op'ing — a wrong target must be loud. Every 00003 and 00004 down test is
+  converted onto it (`downTo(…, 2)` for the 00003 tests, `downTo(…, 3)` for
+  00004), so a new migration needs no per-test audit — just the right `target`.
+  Do not add a hand-counted `goose.Down` chain again.
 - Fixed pragmas on open: `journal_mode=WAL`, `foreign_keys=ON`,
   `busy_timeout=5000`, `synchronous=NORMAL`. DSN sets `_txlock=immediate` so a
   write transaction takes its lock at `BEGIN`. `Apply` additionally sets
@@ -85,6 +93,36 @@ and the merge-apply). This is the only package that issues SQL.
 - `Open` takes functional `Option`s. `WithClock(c)` injects a pre-built
   `domain.Clock` — tests use it to pin the wall-clock source; production never
   passes it. With no option, `Open` calls `bootstrapClock`.
+  `WithMigrationSnapshot(dir, maxBytes)` enables the pre-migration snapshot.
+  `store` reads **no** environment: `cmd/gtdd` reads `GTD_*` and supplies these.
+
+### Backup and snapshots (`backup.go`)
+- **`VacuumInto(ctx, src, dst)` never calls `Open`.** `Open` writes
+  (`ensureNodeID` inserts a row, migrations run), and a backup command must not
+  mutate the database it is copying. `VacuumInto` opens the source with
+  `sql.Open("sqlite", "file:<src>?mode=ro")`, sets only `PRAGMA busy_timeout`,
+  and issues a single `VACUUM INTO ?` (modernc supports the parameterised form).
+  `?mode=ro` is deliberately stronger than the "open read-write, issue no
+  writes" the design allowed — a hot WAL is still recovered into the copy
+  because SQLite may recreate `-shm`; only a non-writable *directory* fails it,
+  which is the wrong-uid case `docs/operations.md` already warns about
+  (`hintUnwritableDir` annotates the opaque error).
+- The destination is claimed with `os.OpenFile(dst, O_CREATE|O_EXCL|O_WRONLY)`.
+  `O_EXCL` is both the refuse-to-overwrite check **and** the ownership proof: a
+  later failure only ever `removeQuietly`s a file this call created, so two
+  `gtdd backup` runs racing the same name cannot delete each other's output.
+  The copy is `fsync`ed; no directory fsync.
+- **Pre-migration snapshot** (`snapshotBeforeMigrate`, called from `Open`
+  between the pragmas and `migrate()`): a `VacuumInto` copy to
+  `<dir>/pre-migration-<fromVersion>-<UTC stamp>.db`, taken **iff** the option
+  is set **and** `0 < currentVersion < maxEmbeddedMigrationVersion` **and** the
+  file is ≤ `maxBytes`. A fresh DB (`currentVersion == 0` — the real guard; the
+  file is already ~4 KiB by then from `journal_mode=WAL`), an at-head DB, and a
+  non-goose DB are all skipped without failing. **A snapshot failure aborts
+  `Open`** — it returns the error and does not migrate. `maxEmbeddedMigrationVersion`
+  parses the leading integer of every `migrations/*.sql` name.
+- `(*DB).MigrationSnapshotPath()` reports the snapshot this `Open` wrote, or
+  `""`. `cmd/gtdd` logs it.
 
 ### The process clock
 - Every synced-row write stamps `updated_at` (and `completed_at`) from
@@ -305,14 +343,16 @@ real constraint failure does).
   accepting a dangling id and surviving its source's tombstone untouched, and
   `Apply` updating all three new columns, rejecting an over-long
   `delegated_to` / non-finite `sort_key` per row, and **not** treating
-  `source_item_id` as a parent. **Its `TestMigration00003Down` Downs twice** —
-  see the migration-Down trap above; the two sibling 00003 tests must be audited
-  the same way whenever a migration is added.
+  `source_item_id` as a parent. **Its 00003 down tests use `downTo(t, db, 2)`**
+  (see the migration-Down trap above) and must keep asserting both the `items`
+  **and** `item_contexts` row counts after the Down — the anti-cascade guard.
 - `dates_test.go` covers migration 00004 in both directions and must keep
   asserting: Up adds exactly the five columns as nullable `TEXT` with no default
   and **no `recurrence_mode`**, `projects` gains none of them, and the **index
   set is unchanged**; the five `DROP COLUMN`s succeed in a permuted order (the
-  no-ordering-constraint claim); Up leaves every pre-existing row's
+  no-ordering-constraint claim — `TestMigration00004DownOrderIsNotLoadBearing`
+  keeps a raw permuted DROP, kept alongside the `downTo(t, db, 3)`-converted
+  tests because it asserts a different claim); Up leaves every pre-existing row's
   `created_at`, `updated_at`, `deleted_at` and `server_seq` byte-identical and
   `counters.server_seq` unmoved; no CHECK references any of the five. It also
   covers the five round-tripping through `Create`/`Get`/`Update` in **both rule
@@ -334,11 +374,34 @@ real constraint failure does).
   tombstoned id, dependency ordering, `missing_parent` isolation, both
   collision resolvers, single-transaction rollback, clock-drift rejection, and
   `MaxHLC` seeding across a simulated restart including the empty-DB zero case).
+  It also covers the restore/reset server half:
+  `TestRestoredBackupServesResetToAnAheadClient` (a real `VacuumInto` copy
+  served by a second rig replies `reset:true, cursor:0` to `?since=<ahead>` and
+  the re-pull still carries the tombstone),
+  `TestResetIsFalseWhenCursorEqualsMaxSeq` (the boundary), and
+  `TestRestoredBackupKeepsTheServerNodeID` (a `VacuumInto` copy carries
+  `meta['node_id']` and the `MaxHLC` floor, so a restored server is not a fresh
+  sync node).
+- `backup_test.go` covers `VacuumInto` (never creates `node_id`, never writes
+  the source, refuses an existing destination, creates the dest dir, deletes its
+  own partial on failure but leaves a pre-existing file untouched, stays
+  internally consistent under a concurrent writer, and a same-name race yields
+  exactly one winner) and `snapshotBeforeMigrate` (the version window and size
+  guard, fresh/at-head/non-goose all skipped, and a snapshot failure aborting
+  `Open` **and** the migration).
+- `migrate_test.go` owns `downTo` / `downToErr` and
+  `TestDownToReachesTheRequestedVersion` (lands exactly at target, no-op at
+  target, loud on a too-high target).
 
 ## Feature Map
 - **Database lifecycle** — open, configure, migrate the SQLite file, and build
   the process HLC clock (node id + max-HLC seed). Start: `store.go`. Files:
   `migrations/`.
+- **Backup and pre-migration snapshot** — `VacuumInto`, a consistent compacted
+  WAL-free copy of the file taken through a read-only handle (never `Open`,
+  never a source write); plus the always-on `VACUUM INTO` snapshot before any
+  pending migration, size-guarded and abort-on-failure. Start: `backup.go`.
+  Files: `store.go`. The `gtdd backup` CLI wrapper is in `../../cmd/gtdd`.
 - **Change counter** — the global, transactional `server_seq` that orders every
   write and drives the sync cursor. Start: `seq.go`. Files:
   `migrations/00002_domain.sql`.

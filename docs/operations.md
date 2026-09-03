@@ -11,6 +11,9 @@ no config file and no CLI flags.
 | `GTD_DB` | `/data/gtd.db` | SQLite file. Put it on a named volume; it is the entire application state. |
 | `GTD_INITIAL_USER` | *(none)* | Username for the single account, used only on first run. |
 | `GTD_INITIAL_PASSWORD` | *(none)* | Password for that account, used only on first run. |
+| `GTD_BACKUP_DIR` | `<dir(GTD_DB)>/backups` | Output directory for `gtdd backup`'s auto-named file and for the pre-migration snapshot. Created `0o750` only when a file is actually written. |
+| `GTD_MIGRATION_SNAPSHOT` | `on` | Set to `off` to disable the pre-migration snapshot. |
+| `GTD_MIGRATION_SNAPSHOT_MAX_BYTES` | `1073741824` (1 GiB) | Skip the pre-migration snapshot when `GTD_DB` is larger than this. |
 
 ## First run
 
@@ -60,10 +63,98 @@ limiting do nothing.
 
 ## Backup
 
-Copy the SQLite file while the server is stopped, or use `VACUUM INTO` for a hot
-copy. A `gtdd backup` subcommand that does this lands in M6. Deleted rows are
-tombstones, not removals, so the file grows slowly and never loses history that
-another device might still need to see.
+### `gtdd backup`
+
+```sh
+docker exec gtdd gtdd backup
+# -> /data/backups/gtd-20260902T041530Z.db   (one line, stdout)
+```
+
+`gtdd backup` runs SQLite `VACUUM INTO` against `GTD_DB` and writes **one
+consistent, compacted, WAL-free file** — no `-wal`/`-shm` sidecars, journal mode
+`delete`. It is safe while the server is running: `VACUUM INTO` takes a WAL read
+transaction that neither blocks nor is blocked by the writer, so the output is
+the state as of one instant, not a smear.
+
+- It **never runs migrations** and **never writes the source** — in particular
+  it does not create `meta.node_id` the way starting the server does. A binary
+  newer than the on-disk schema therefore backs up the *old* schema, which makes
+  "back up, then upgrade" safe.
+- Run it **as the user that owns the DB file** — `docker exec gtdd gtdd backup`,
+  not from the host. A WAL reader needs write access to `-shm`.
+- **stdout is exactly one line: the absolute path of the created file**, so
+  `BACKUP=$(docker exec gtdd gtdd backup)` works. Everything else (a single slog
+  line with path, size and duration; any error) goes to stderr.
+- Exit codes: `0` success · `1` runtime failure (missing DB, unwritable dir,
+  SQLite error) · `2` usage error (unknown subcommand, bad flag).
+- Default output: `<GTD_BACKUP_DIR>/gtd-<UTC RFC3339, colons stripped>.db`. Pass
+  a path to override: `gtdd backup /tmp/x.db` (exact file) or
+  `gtdd backup /some/dir/` (auto-name inside it). It never overwrites: an
+  existing destination is exit 1; a same-second auto-name collision retries
+  `-1`…`-9`.
+
+`--keep N` prunes the auto-named directory to the newest `N` by mtime. It only
+runs for the default directory with no path argument, never follows a symlink,
+never touches a non-matching name, and **never touches `pre-migration-*.db`**.
+Retention is otherwise the operator's job — restic/backrest holds the real
+history.
+
+### backrest / restic recipe
+
+```sh
+# host cron, or a backrest pre-backup hook
+docker exec gtdd gtdd backup --keep 3
+```
+
+Then back up the Docker volume with **`/data/gtd.db*` excluded** and
+`/data/backups/` included. Backing up `gtd.db` + `-wal` + `-shm` as three loose
+files through a non-atomic volume snapshot is exactly the torn-copy risk
+`gtdd backup` removes; leaving them in the source set gives restic a
+choose-wrong option at restore time.
+
+### Snapshot before every migration
+
+Before applying any pending migration, `gtdd` writes a `VACUUM INTO` snapshot to
+`<GTD_BACKUP_DIR>/pre-migration-<fromVersion>-<UTC ts>.db`. It fires only when
+the database already has a schema behind the binary's embedded set and is no
+larger than `GTD_MIGRATION_SNAPSHOT_MAX_BYTES`. **A snapshot failure aborts
+startup — the migration does not run.** Set `GTD_MIGRATION_SNAPSHOT=off` to
+disable. These snapshots are the safety net for a bad migration and are **never**
+pruned by `--keep`.
+
+### Restore drill
+
+1. Stop the container.
+2. Replace `/data/gtd.db` with the backup file; delete any stray
+   `/data/gtd.db-wal` and `/data/gtd.db-shm`.
+3. Start the container.
+
+A restored snapshot rewinds `counters.server_seq` and every row's `server_seq`.
+On its next pull, any client whose sync cursor is now ahead of the restored
+server gets `reset: true`, drops its cursor to 0 and re-pulls the whole mirror
+from scratch.
+
+**Post-snapshot changes are recovered, not lost.** A row a client wrote and
+synced *after* the backup was taken had its outbox entry cleared, and the reset
+re-pull delivers the older restored version. During a reset pull the client
+runs in re-enqueue mode: when the incoming restored row loses the
+last-writer-wins compare to a strictly-newer local row, that local row is
+re-enqueued into the outbox **at its existing `updated_at` HLC** — not
+re-stamped, so it stays last-writer-wins, not last-syncer-wins. A local
+tombstone that is strictly newer than the restored live row is re-enqueued the
+same way, so a deletion made after the snapshot is pushed back rather than
+resurrected. The re-enqueue mode is durable (`meta.reset_pending`), so a tab
+killed mid-reset resumes it on the next launch. On the next sync cycle the
+client pushes those rows, the server applies them (newer HLC wins) or replies
+`duplicate`/`stale`, and the outbox clears — the restored server and every
+device converge in **one** cycle, with no manual repair.
+
+Checklist item **M-13** is the acceptance test: restore a backup, relaunch a
+device that had synced past it, and confirm both the `reset` re-pull *and* the
+reappearance of that device's post-snapshot rows on the server.
+
+Deleted rows are tombstones, not removals, so the live file grows slowly and
+never loses history another device might still need.
 
 ## Cloudflare
 
@@ -92,3 +183,30 @@ Open the tunnel hostname in Chrome on Android → ⋮ → *Install app*. `share_
 and `shortcuts` only exist for an installed PWA. After deploying a new build,
 launch the installed app **twice**: the first launch fetches the new service
 worker, the second runs it. `/healthz` `commit` changes on the second launch.
+
+## Release verification
+
+`make test` is Go + node only — no Chrome, no network. The checks below need a
+real origin or a real device and are run by hand on a deploy. `make verify
+HOST=<origin>` (→ `scripts/verify.sh`) automates the curl-testable ones (V1–V12)
+against `make run` locally or the tunnel host.
+
+| # | Check | Needs |
+| --- | --- | --- |
+| M-1 | Lighthouse PWA audit on the tunnel host: installable, offline `start_url` 200, no `Cache-Control` warning on `sw.js` | Chrome |
+| M-2 | Deploy twice; the installed client picks up the new SW on the **second** launch; `/healthz` `commit` changes | real deploy |
+| M-3 | `sw.js` → `no-cache` + Cloudflare `BYPASS`/`DYNAMIC`; `/assets/*` → `HIT` on the second request | `make verify HOST=…` |
+| M-4 | View source on the tunnel host: Rocket Loader has not rewritten the inline boot script | browser |
+| M-5 | Physical Android: install, airplane mode, kill from recents, relaunch → capture field appears offline; share a link from Chrome; type two items; reconnect; all three on the desktop app with the shared URL in its note | phone |
+| M-6 | Share into an already-running instance → it is reused, not cold-started | phone |
+| M-7 | **Capture latency (the binding constraint):** 60 fps screen record, cold from the icon and from the Quick-capture shortcut, tap → caret visible. Budget **< 500 ms**. Record the number in `web/DOX.md`. | phone |
+| M-8 | Two browser profiles against `make run`: DevTools-offline capture in one, go online, it appears in the other within one sync interval | desktop |
+| M-9 | Clean checkout builds with no node toolchain (`go build ./...` against the committed `web/dist`) | — |
+| M-10 | Two devices complete the same recurring instance offline → two flagged instances, one tap resolves | two devices |
+| M-11 | App left open across local midnight → a deferred item surfaces with no reload | any device |
+| M-12 | `gtdd backup` on the live deployment while capturing from the phone; the output file opens and contains the item captured just before it | real deploy |
+| M-13 | **Restore drill (acceptance test for restore recovery):** restore a backup, relaunch a device that had synced past it, confirm the `reset` re-pull happens **and** the device's post-snapshot rows reappear on the server | real deploy |
+
+M-7 and M-13 are the two that decide whether the release is good: the capture
+budget is the reason the project exists, and M-13 proves `gtdd backup` is a
+backup and not a data-loss button.
