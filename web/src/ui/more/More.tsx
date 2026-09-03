@@ -1,11 +1,17 @@
+import { Suspense, lazy, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { getMeta, setMeta } from '../../db/meta'
 import { SyncStatus } from '../SyncStatus'
 import { ContextManager } from './ContextManager'
 
+// The `?` overlay is normally opened from the keyboard, which a phone does not
+// have. This entry is the touch-reachable path to the same lazy component.
+const ShortcutHelp = lazy(() => import('../ShortcutHelp'))
+
 // More holds everything that is neither capture nor a GTD list: context
 // management, sync status, storage-persistence state, and logout.
 export function More() {
+  const [helpOpen, setHelpOpen] = useState(false)
   const persistGranted = useLiveQuery(
     () => getMeta<boolean | null>('persist_granted'),
     [],
@@ -25,6 +31,26 @@ export function More() {
       <SyncStatus />
 
       <ContextManager />
+
+      <section className="space-y-1 text-sm">
+        <h2 className="font-semibold">Keyboard</h2>
+        <button
+          type="button"
+          className="rounded border px-3 py-2 text-sm"
+          onClick={() => setHelpOpen(true)}
+        >
+          Keyboard shortcuts
+        </button>
+      </section>
+
+      {helpOpen && (
+        <Suspense fallback={null}>
+          <ShortcutHelp
+            route={{ kind: 'more' }}
+            onClose={() => setHelpOpen(false)}
+          />
+        </Suspense>
+      )}
 
       <section className="space-y-1 text-sm">
         <h2 className="font-semibold">This device</h2>

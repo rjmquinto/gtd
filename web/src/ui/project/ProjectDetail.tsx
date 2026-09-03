@@ -18,13 +18,10 @@ import {
 import { ActionRow } from './ActionRow'
 import { AddAction } from './AddAction'
 import { useToday } from '../dates/useToday'
+import { isTyping } from '../keys'
+import { useRegisterPrimaryInput } from '../PrimaryInputContext'
 
 const STATUSES = ['active', 'someday', 'done', 'dropped']
-
-function isTyping(): boolean {
-  const el = document.activeElement
-  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
-}
 
 export function ProjectDetail({ projectId }: { projectId: string }) {
   const project = useLiveQuery(() => db.projects.get(projectId), [projectId])
@@ -48,6 +45,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   const [confirmDone, setConfirmDone] = useState(false)
   const [focus, setFocus] = useState(0)
   const addRef = useRef<HTMLInputElement>(null)
+  useRegisterPrimaryInput(() => addRef.current)
 
   const pTitle = project?.title
   const pOutcome = project?.outcome
@@ -70,7 +68,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (isTyping()) return
+      if (isTyping(document.activeElement)) return
       const target = ordered[focus]
       switch (e.key) {
         case 'a':

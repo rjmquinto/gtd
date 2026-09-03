@@ -5,6 +5,7 @@ import { liveContexts } from '../../db/queries'
 import { createContext } from '../../db/mutate'
 import { DateField } from '../dates/DateFields'
 import { RepeatFields, type RecurrenceValue } from '../dates/RepeatFields'
+import { isTyping } from '../keys'
 
 export interface OrganizeSelection {
   contextIds: string[]
@@ -61,10 +62,7 @@ export function OrganizePanel({ today, onCommit, onSkip }: OrganizePanelProps) {
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      const el = document.activeElement
-      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-        return
-      }
+      if (isTyping(document.activeElement)) return
       if (e.key === 'Enter') {
         e.preventDefault()
         commit()

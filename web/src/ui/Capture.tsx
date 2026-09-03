@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { captureItem } from '../db/mutate'
 import { removeBootShell } from '../boot'
+import { useRegisterPrimaryInput } from './PrimaryInputContext'
 
 export interface CaptureProps {
   initialValue?: string
@@ -13,6 +14,7 @@ export function Capture({ initialValue = '', autoSubmit = false }: CaptureProps)
   const [title, setTitle] = useState(initialValue)
   const inputRef = useRef<HTMLInputElement>(null)
   const autoSubmitted = useRef(false)
+  useRegisterPrimaryInput(() => inputRef.current)
 
   // Same frame as the first paint: drop the boot shell and take the caret, so
   // there is no blank flicker and no lost focus across the swap.

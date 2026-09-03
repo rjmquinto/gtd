@@ -26,6 +26,7 @@ import { Decompose } from './Decompose'
 import { OrganizePanel, type OrganizeSelection } from './OrganizePanel'
 import { useClarifyQueue } from './useClarifyQueue'
 import { useToday } from '../dates/useToday'
+import { isTyping } from '../keys'
 import { clearDraft, readDraft } from './draft'
 
 type Level =
@@ -36,14 +37,6 @@ type Level =
   | 'organize'
   | 'project'
   | 'decompose'
-  | 'help'
-
-function isTyping(): boolean {
-  const el = document.activeElement
-  return (
-    el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
-  )
-}
 
 // Clarify processes the inbox one item at a time. The queue is derived from
 // Dexie minus a session-only skip set; only queue[0] is ever shown. Each
@@ -239,9 +232,6 @@ export function Clarify() {
         case 'Escape':
           void doUndo()
           break
-        case '?':
-          setLevel('help')
-          break
       }
     } else if (level === 'l2') {
       switch (key) {
@@ -279,13 +269,9 @@ export function Clarify() {
   // their own keys.
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (isTyping() || !current) return
-      if (level === 'help') {
-        setLevel('l1')
-        return
-      }
+      if (isTyping(document.activeElement) || !current) return
       if (level !== 'l1' && level !== 'l2') return
-      const l1Keys = ['a', 's', 'r', 't', 'e', 'k', 'u', 'Escape', '?']
+      const l1Keys = ['a', 's', 'r', 't', 'e', 'k', 'u', 'Escape']
       const l2Keys = ['d', 'w', 'n', 'p', 'x', 'Backspace', 'Escape']
       const known = level === 'l1' ? l1Keys : l2Keys
       if (!known.includes(e.key)) return
@@ -448,21 +434,6 @@ export function Clarify() {
           }}
           onCancel={() => setLevel('l2')}
         />
-      )}
-
-      {level === 'help' && (
-        <div className="rounded border p-3 text-sm" aria-label="Key help">
-          <p className="font-medium">Keys</p>
-          <p>a actionable · s someday · r reference · t trash · e edit · k skip · u undo</p>
-          <p>d do now · w delegate · n next action · p project · x decompose</p>
-          <button
-            type="button"
-            className="mt-2 rounded border px-3 py-2"
-            onClick={() => setLevel('l1')}
-          >
-            Close
-          </button>
-        </div>
       )}
     </section>
   )

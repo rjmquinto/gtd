@@ -6,20 +6,22 @@ import { FilterBar } from './FilterBar'
 import { ActionList } from './ActionList'
 import { useEngageFilters } from './useEngageFilters'
 import { useToday } from '../dates/useToday'
-
-function isTyping(): boolean {
-  const el = document.activeElement
-  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
-}
+import { isTyping } from '../keys'
+import { useRegisterPrimaryInput } from '../PrimaryInputContext'
 
 // Engage: pick work from a filtered list of next actions. FilterBar owns the
 // list tabs + context chips; ActionList renders queries.engageList. Filter state
-// lives entirely in the URL (?list=&ctx=).
+// lives entirely in the URL (?list=&ctx=). `/` (focus the filter bar) is the
+// global layer's job now — Engage just registers the bar as its primary input.
 export function Engage({ filters }: { filters: EngageFilters }) {
   const { setFilters } = useEngageFilters(filters)
   const today = useToday()
   const contexts = useLiveQuery(() => liveContexts(), [], [])
   const barRef = useRef<HTMLDivElement>(null)
+
+  useRegisterPrimaryInput(
+    () => barRef.current?.querySelector('button') ?? null,
+  )
 
   function clearAll() {
     setFilters({ list: 'next', contextIds: [] })
@@ -27,12 +29,7 @@ export function Engage({ filters }: { filters: EngageFilters }) {
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (isTyping()) return
-      if (e.key === '/') {
-        e.preventDefault()
-        barRef.current?.querySelector('button')?.focus()
-        return
-      }
+      if (isTyping(document.activeElement)) return
       if (e.key >= '1' && e.key <= '9') {
         const idx = Number(e.key) - 1
         const ctx = contexts[idx]

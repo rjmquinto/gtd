@@ -5,8 +5,10 @@ import type { BootState } from './boot'
 import type { Route } from './routes'
 import { useRoute } from './nav'
 import { Capture } from './ui/Capture'
+import { GlobalKeys } from './ui/GlobalKeys'
 import { ItemList } from './ui/ItemList'
 import { Login } from './ui/Login'
+import { PrimaryInputProvider } from './ui/PrimaryInputContext'
 import { ShareTarget } from './ui/ShareTarget'
 import { SyncStatus } from './ui/SyncStatus'
 import { TabBar } from './ui/nav/TabBar'
@@ -60,8 +62,8 @@ function Screen({ route }: { route: Route }) {
 
 // One <main>, no router library. Two hard rules from the capture budget:
 //   1. Cold start at '/' -> the first commit renders <Capture> and nothing else.
-//      SyncStatus, the recently-captured strip, the screen, the tab bar and
-//      Login all arrive on the `full` tick.
+//      SyncStatus, the recently-captured strip, the screen, GlobalKeys, the tab
+//      bar and Login all arrive on the `full` tick.
 //   2. Cold start at a deep link -> the first commit is an empty <main>; the
 //      screen mounts with `full`.
 //   3. <Login> renders BELOW the fold and only once the token liveQuery has
@@ -84,20 +86,23 @@ export function App({ route, boot }: AppProps) {
     r.kind === 'app' || r.kind === 'capture' || r.kind === 'share'
 
   return (
-    <main className="mx-auto max-w-2xl space-y-4 p-4 pb-24">
-      {full && <SyncStatus />}
-      {isCapture && (
-        <Capture initialValue={boot.value} autoSubmit={boot.submitted} />
-      )}
-      {r.kind === 'share' && <ShareTarget payload={r.payload} />}
-      {isCapture && full && <ItemList />}
-      {full && (
-        <Suspense fallback={null}>
-          <Screen route={r} />
-        </Suspense>
-      )}
-      {full && <TabBar route={r} />}
-      {full && signedOut && <Login />}
-    </main>
+    <PrimaryInputProvider>
+      <main className="mx-auto max-w-2xl space-y-4 p-4 pb-24">
+        {full && <SyncStatus />}
+        {isCapture && (
+          <Capture initialValue={boot.value} autoSubmit={boot.submitted} />
+        )}
+        {r.kind === 'share' && <ShareTarget payload={r.payload} />}
+        {isCapture && full && <ItemList />}
+        {full && (
+          <Suspense fallback={null}>
+            <Screen route={r} />
+          </Suspense>
+        )}
+        {full && <GlobalKeys route={r} />}
+        {full && <TabBar route={r} />}
+        {full && signedOut && <Login />}
+      </main>
+    </PrimaryInputProvider>
   )
 }

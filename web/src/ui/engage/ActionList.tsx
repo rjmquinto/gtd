@@ -11,16 +11,12 @@ import { setItemStatus } from '../../db/mutate'
 import type { EngageFilters } from '../../routes'
 import { DateBadges } from '../dates/DateBadges'
 import { InlineDateEditor } from '../dates/InlineDateEditor'
+import { isTyping } from '../keys'
 
 interface ActionListProps {
   filters: EngageFilters
   today: string
   onClearFilters: () => void
-}
-
-function isTyping(): boolean {
-  const el = document.activeElement
-  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
 }
 
 // ActionList renders queries.engageList(filters, today). Each row: title, project
@@ -68,7 +64,7 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (isTyping()) return
+      if (isTyping(document.activeElement)) return
       if (e.key === 'j') {
         e.preventDefault()
         setFocus((f) => Math.min(f + 1, rows.length - 1))
