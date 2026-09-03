@@ -7,6 +7,9 @@
 //               current updated_at still equals what was pushed. A row edited
 //               again mid-flight keeps its entry and is pushed next cycle.
 //   a losing local row is adopted, never re-stamped with a fresh HLC.
+//   reset pull  a restored server sends reset:true; the re-pull runs in
+//               re-enqueue mode (meta.reset_pending) so a locally-newer row is
+//               pushed back at its existing updated_at, never re-stamped.
 //
 // Triggers (all funnel through syncOnce's single-flight guard):
 //   window 'online'            -> immediate
@@ -22,7 +25,7 @@ import {
   toMirrorRow,
   toWireRow,
 } from '../db/schema'
-import { getClock, getMeta, setMeta } from '../db/meta'
+import { deleteMeta, getClock, getMeta, setMeta } from '../db/meta'
 import { applyPage } from '../db/applyRemote'
 import { AuthError, HttpError, pull, push } from './client'
 import { ClockDriftError, MAX_DRIFT_MS, parseHLC } from './hlc'
@@ -275,13 +278,29 @@ async function pullPhase(): Promise<PullOutcome> {
     await absorbServerHlc(resp.server_hlc)
 
     if (resp.reset) {
+      // A restored server. Drop the cursor AND arm reset-recovery in ONE
+      // transaction: every page pulled while reset_pending is set re-enqueues a
+      // strictly-newer local row (or tombstone) at its existing updated_at, so a
+      // tab death mid-reset still resumes in re-enqueue mode.
       await db.transaction('rw', db.meta, async () => {
         await setMeta('cursor', 0)
+        await setMeta('reset_pending', true)
       })
       continue
     }
 
-    await applyPage(resp.changes, resp.cursor)
+    const resetPending = (await getMeta<boolean>('reset_pending')) === true
+    const opts = { reenqueueLocalWins: resetPending }
+    if (resetPending && !resp.has_more) {
+      // Clear the flag in the SAME transaction that commits the final page's
+      // cursor write (Dexie nests applyPage's rw tx into this one).
+      await db.transaction('rw', allTables(), async () => {
+        await applyPage(resp.changes, resp.cursor, opts)
+        await deleteMeta('reset_pending')
+      })
+    } else {
+      await applyPage(resp.changes, resp.cursor, opts)
+    }
     await maybeUnblockClock(resp.server_hlc)
 
     if (!resp.has_more) return 'ok'

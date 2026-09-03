@@ -4,6 +4,10 @@
 //   node_id            16 hex chars, this device's causal identity (stable)
 //   hlc                last issued HLC string, persisted inside the mutation tx
 //   cursor             server_seq the client has pulled through
+//   reset_pending      true while a `reset` re-pull is in progress, so a tab
+//                      death mid-reset resumes in re-enqueue mode. Set in the
+//                      same tx that drops the cursor to 0; cleared in the same
+//                      tx that commits the reset pull's final page.
 //   token              bearer token for /api/sync
 //   last_sync          ms epoch of the last successful sync
 //   auth_state         'active' | 'signed_out'
@@ -24,6 +28,7 @@ export type MetaKey =
   | 'node_id'
   | 'hlc'
   | 'cursor'
+  | 'reset_pending'
   | 'token'
   | 'last_sync'
   | 'auth_state'
@@ -42,6 +47,12 @@ export async function getMeta<T = unknown>(key: MetaKey): Promise<T | undefined>
 // db.meta it participates in that transaction (Dexie zone-scoped).
 export async function setMeta(key: MetaKey, value: unknown): Promise<void> {
   await db.meta.put({ key, value })
+}
+
+// deleteMeta removes one meta key. Like setMeta it participates in an enclosing
+// rw transaction that includes db.meta (Dexie zone-scoped).
+export async function deleteMeta(key: MetaKey): Promise<void> {
+  await db.meta.delete(key)
 }
 
 // --- the client clock -----------------------------------------------------
