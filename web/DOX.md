@@ -1,0 +1,874 @@
+# web
+
+Sub-root: the frontend is its own project with its own build toolchain. Treat
+this DOX.md as the local root for everything under `web/`. It inherits every
+root DOX rule and does not weaken any.
+
+## Purpose
+The gtd PWA — the only client, serving as both the web app and the installed
+Android app. Offline-first: all reads and writes go to a local IndexedDB store
+(Dexie); a background loop reconciles with the server through
+`GET`/`POST /api/sync`. **The UI never awaits the network**, and **nothing
+blocks first paint of the capture input.**
+
+## Ownership
+Owns everything under `web/`. Five parts:
+- **The app** (`src/`, `index.html`, and the Vite/TS/Tailwind/ESLint config) —
+  React + TypeScript, built by Vite. This is the frontend proper.
+- **`public/`** — static assets copied verbatim into `dist/`: the hand-written
+  `manifest.webmanifest`, the source mark `icon.svg`, and the committed
+  `icons/*.png`.
+- **`scripts/`** — `gen-icons.mjs`, run by hand via `npm run icons`. Not part of
+  the build.
+- **`dist/`** — committed build output (see Local Contracts).
+- **`web.go`** — a thin Go bridge: `//go:embed all:dist` plus `FS()`, so `gtdd`
+  can serve the built assets. The only Go file under `web/`; it belongs to the
+  backend build, not the frontend, and is covered by the root DOX's Go rules.
+
+Not owned: the static-serving contract (cache headers, ETags, the SPA
+fallback) — that is `../internal/api/static.go`; this package only has to keep
+`dist/` internally consistent.
+
+Not owned: the wire contract itself (`../internal/api/sync.go` defines it; this
+package mirrors it), the merge semantics of `POST /api/sync`
+(`../internal/store`), and the HLC's normative definition
+(`../internal/domain/hlc.go` — see the port obligation below).
+
+## Local Contracts
+
+### Toolchain and layout
+- React 18 + TypeScript (strict) + Vite 5 + Tailwind 3. No component library, no
+  router, no state-management library — `dexie-react-hooks` `useLiveQuery` **is**
+  the state layer.
+- Dependency versions in `package.json` are **pinned exactly** (no `^`/`~`);
+  `package-lock.json` is committed. `npm ci`, never `npm install`, in any
+  scripted path.
+- Source layout, and what each folder owns:
+  - `src/db/` — the Dexie mirror, the only two paths that write it, and
+    `queries.ts`, the only path that reads it for a screen.
+  - `src/sync/` — the HLC port, the wire types, the fetch client, the loop.
+    **Untouched by M5** — the loop, the client and the HLC did not change.
+  - `src/domain/` — the `transitions`, `actions`, `dates` and `recurrence` ports
+    of `internal/domain`. Pure: no Dexie, no React, no fetch, and (for the two
+    M5 files) **no `Date` at all**.
+  - `src/ui/` — presentational components and the screens. **Its own DOX
+    boundary** — see `src/ui/DOX.md`. `src/ui/dates/` (the date and repeat
+    controls, the badges, and `useToday`) is a grouping folder inside it with no
+    doc of its own.
+  - `src/storage/` — `navigator.storage` interaction.
+  - `src/pwa/` — service-worker registration and update policy.
+  - `src/test/` — vitest setup, shared fixtures and the M4 `seed.ts` helpers.
+  - `src/routes.ts` — pure route parsing, engage-filter parsing and the
+    share-payload mapping. No DOM writes, no Dexie.
+  - `src/nav.ts` — `navigate()` / `useRoute()`. The DOM-touching half of routing.
+  - `src/boot.ts` — the boot-shell → React handoff (`readBootState`,
+    `removeBootShell`).
+- `sharp` is a devDependency solely for `npm run icons`. It is a native binary
+  and it is on the `npm ci` path of `make test`; that is a known cost, accepted
+  because the icons are committed and the alternative was a hand-maintained
+  binary blob with no reproducible source.
+- `tsconfig.json` is `composite` with `emitDeclarationOnly` into
+  `node_modules/.tmp/`. That is deliberate: `tsc -b` needs an output target, and
+  emitting real JS beside the sources would confuse Vite. Do not "simplify" it
+  into a non-composite config — `tsc -b` then fails with TS6310.
+
+### Build output
+- Build output goes to `web/dist/` and is **committed to git**, so
+  `go build ./...` and the Docker image work with no node toolchain present.
+  `web/.gitignore` deliberately does not ignore it.
+- After any change under `web/src/` or `index.html`, run **`make build-web`** and
+  commit the regenerated `dist/` in the same commit. Vite fingerprints the asset
+  filenames, so a rebuild produces **new files under `dist/assets/` and deletes
+  the old ones** — `git add web/dist` (not `git add -u`), or the committed
+  `index.html` will reference assets that are not in the repository and the
+  served app will 404 its own JavaScript while still compiling and deploying
+  cleanly.
+- The build now also emits `sw.js`, `workbox-<hash>.js` and, copied from
+  `public/`, `manifest.webmanifest`, `icon.svg` and `icons/*.png`. All of them
+  are new files under `dist/` — `git add web/dist`, never `git add -u`, or the
+  embed 404s its own service worker while still compiling and deploying
+  cleanly. `internal/api/embed_test.go` is the guard.
+
+### Service worker and installability
+- Generated by `vite-plugin-pwa` (`strategies: 'generateSW'`, `filename:
+  'sw.js'`). We write no service-worker source.
+- **`runtimeCaching` is deliberately empty.** The app is offline-first through
+  Dexie, not through cached responses. A cached `GET /api/sync` page would
+  replay a stale cursor and stall sync silently — the worst failure available
+  in this system. `navigateFallbackDenylist: [/^\/api\//, /^\/healthz$/]` keeps
+  the navigation fallback off the API for the same reason.
+- `navigateFallback: '/index.html'` is what serves `/capture` and `/share`
+  offline. The Go handler's SPA fallback covers the same paths when the SW is
+  absent or mid-update; **both layers are required**, neither is redundant.
+- Updates are **silent**: `clientsClaim` + `skipWaiting`, applied on the next
+  cold launch. There is no update prompt and **no `controllerchange` →
+  `location.reload()`** — a reload mid-typing loses the thought. Do not add one.
+- Registration is hand-written in `src/pwa/register.ts`, not
+  `virtual:pwa-register`: at most once per page, `updateViaCache: 'none'`, and
+  `registration.update()` on a visible tab at most once an hour so a new deploy
+  reaches a long-lived installed client without a cold start. All failures are
+  warned and swallowed — registration can never throw into the boot path.
+- A stale `sw.js` pinned on every client is prevented by **three independent
+  layers**, all needed: the server's `Cache-Control: no-cache` + ETag,
+  `updateViaCache: 'none'`, and a Cloudflare cache-bypass rule
+  (`docs/operations.md`). The failure only shows up on the *second* deploy.
+
+### Manifest and icons
+- `public/manifest.webmanifest` is **hand-written**; `manifest: false` in the
+  plugin, and `index.html` carries the `<link rel="manifest">` itself. It is
+  product surface — `share_target`, `shortcuts`, `launch_handler` — and must
+  stay diffable and testable from both suites.
+- **`"id": "/"` is permanent.** Changing `id` (or `start_url` while `id` is
+  absent) makes Chrome treat this as a new app: the installed icon stays on the
+  home screen pointing at a dead identity.
+- Android needs a **maskable** icon or it draws a shrunken white-bordered badge.
+  `icons/icon-maskable-512.png` keeps the mark at ~60% on a solid field.
+- Icons are regenerated with `npm run icons` (`scripts/gen-icons.mjs`, `sharp`)
+  from `public/icon.svg` and **committed**. There is no image step in the build.
+- `<meta name="theme-color">` in `index.html` must equal the manifest's
+  `theme_color`; a test asserts it.
+
+### The capture path — nothing blocks first paint
+This is the binding constraint of the whole product (icon tap → caret in the
+field under 500 ms, cold, offline). The order is the contract:
+
+1. `index.html` paints a **pre-React boot shell**: a real focused
+   `<input id="gtd-boot-input">` inside `<div id="boot">` (a *sibling* of
+   `#root`, so React never owns it), styled by **inlined critical CSS** — the
+   Tailwind stylesheet is a `<link>` and must not gate it. A ~10-line inline,
+   non-module script focuses the input and, on submit, only sets
+   `window.__gtdBootSubmit = true`. It touches no storage and mints no ids.
+2. `main.tsx` calls `readBootState()` and `readRoute()` synchronously, then
+   `createRoot(...).render(...)` — **with no `await` before it**.
+3. Only in `afterFirstPaint` (rAF → `requestIdleCallback`) does `startup()` run:
+   `ensureClock()` → `requestPersistence()` → `registerServiceWorker()` →
+   `startSync()`. `main.test.ts` asserts all four are at **zero** calls at the
+   moment `render()` returns, then asserts that exact order.
+4. `Capture` adopts the boot value as its initial state, takes the caret and
+   calls `removeBootShell()` in a **`useLayoutEffect`** — same frame as its own
+   first paint, so there is no blank flicker and no lost keystroke. A pending
+   `__gtdBootSubmit` is honoured once, behind a `useRef` guard so StrictMode's
+   double-invoked effect cannot double-capture.
+5. `App` renders `<Capture>` **alone** in the first commit; `SyncStatus`,
+   `ItemList`, `TabBar`, `GlobalKeys` and `Login` arrive on the next tick (the
+   `full` gate). `PrimaryInputProvider` wraps the whole tree — it is above the
+   `full` gate, but is React-only (no listener, no Dexie) so it costs nothing.
+   On a deep link (`/engage`, `/projects/<id>`) the first commit is **empty** —
+   the screen mounts on the `full` tick. A deep link is never the icon-tap path;
+   the manifest's `start_url` is `/`.
+6. **Every screen module is `React.lazy`.** `Inbox`, `Clarify`, `Engage`,
+   `ProjectList`, `ProjectDetail` and `More` are dynamic imports, so the clarify/
+   engage/project module graph — Dexie queries, filter parsing, the action
+   comparator — is not in the entry chunk. `Capture` is the **only** static
+   screen import. `screensAreLazyLoaded` asserts `App.tsx` contains no static
+   `./ui/{clarify,engage,project,inbox,more}/` import. **The M5 date and
+   recurrence code is off the cold-start path on the same terms**: neither
+   `App.tsx` nor `Capture.tsx` statically imports `domain/dates`,
+   `domain/recurrence` or anything under `ui/dates/` — every consumer sits
+   inside an already-lazy screen, and `RepeatFields`, `InlineDateEditor` and
+   `useToday` build as their own chunks. `recurrenceNotOnTheCapturePath`
+   asserts it.
+7. **`TabBar` and `GlobalKeys` are the two permitted static screen-adjacent
+   imports.** Both are tiny, sit inside the `full` gate (absent from the first
+   commit — `tabBarNotInFirstCommit`, `globalKeysIsNotInTheFirstCommit`), and
+   **may never import Dexie, `queries.ts`, `mutate.ts` or `fetch`** — that is the
+   condition on which they stay static. `TabBar` imports only `nav.ts` and a
+   type. `GlobalKeys` imports only `../nav`, `./keys`, `./PrimaryInputContext`,
+   the `Route` type, React, and `./ShortcutHelp` **via `lazy()`** (the overlay
+   chunk is not on the cold path). A key handler cannot be lazy — it would not be
+   listening — so `GlobalKeys` itself is static but installs its one
+   capture-phase `keydown` listener only on mount. See `src/ui/DOX.md`.
+8. **`<Login>` never gates capture.** It renders *below* `<Capture>`, and only
+   once the auth `useLiveQuery` has actually resolved to a falsy value — never
+   while it is still `undefined`, or every cold start flashes a login screen.
+   A signed-out capture lands in Dexie and the outbox and pushes after the next
+   login.
+9. The clock is therefore **not** on the boot path: `ensureClock()` memoises
+   `initClock()` and the write path awaits it. Known Android limitation:
+   programmatic `focus()` on a fresh navigation usually does not raise the soft
+   keyboard without a user gesture. The budget is measured to caret-in-field;
+   the mitigation is a large top-of-screen target at `font-size: 16px` (no
+   zoom). Do not chase it further.
+
+### Share target
+- `share_target` is **GET**, `action: /share`. A plain navigation works with
+  zero custom service-worker code and degrades to the Go SPA fallback if the SW
+  is missing or mid-update; POST would need `injectManifest` and a hand-written
+  `fetch` handler for file sharing, which is deferred. Revisit only when files
+  are actually needed.
+- `routes.ts::sharedItemFields` maps the payload: `url` falls back to the first
+  `https?://\S+` **inside `text`** (YouTube, Twitter and many Android apps send
+  no `url` param); title is the first non-empty of `title`, the URL-stripped
+  text, the URL; whitespace collapsed. **Invariant: a found URL always appears
+  in the note**, so nothing is lost to truncation.
+- **Truncate by Unicode scalar** (`Array.from`, never `String.slice`): title to
+  500, note to 100 000, matching `../internal/domain/validate.go`. This is not
+  cosmetic — an over-long row is rejected `invalid` by the server, and the
+  loop's `invalid` branch bumps `attempts` and **never clears the outbox
+  entry**, so the row would wedge the outbox forever. A blank `/share` must
+  write nothing for exactly the same reason.
+- A double-fire (StrictMode, Android delivering the intent twice, back/forward)
+  is defended **three times**: the module-scope `ingestedKey` guard in
+  `ShareTarget.tsx`, the `meta.last_share` 60 s window checked **inside**
+  `captureShared`'s transaction, and `history.replaceState(null,'','/')` after
+  ingest. Removing any one of them re-opens a duplicate path.
+- `launch_handler.client_mode: ["navigate-existing","auto"]` reuses a running
+  instance — that is what avoids the cold start. Accepted cost: sharing into an
+  already-open app performs a real navigation and discards in-progress text.
+
+### The Go ports — five files, one rule
+Five TypeScript files are behaviour-identical ports of a Go original in
+`../internal/domain`. **Each asserts the same fixture table as its Go test.**
+Change a fixture on both sides or on neither — a silent divergence means two
+devices disagree about ordering, legality or *when the next occurrence falls*,
+which no test would catch.
+
+| TypeScript | Go original | Shared fixture |
+| --- | --- | --- |
+| `src/sync/hlc.ts` | `hlc.go` | the five golden vectors |
+| `src/domain/transitions.ts` | `transitions.go` | the 7x7 matrix |
+| `src/domain/actions.ts` | `actions.go` | the action-order fixture + expected sequence |
+| `src/domain/dates.ts` | `dates.go` | the date/datetime parse + arithmetic tables |
+| `src/domain/recurrence.ts` | `recurrence.go` | both grammar tables + `mode1Fixture` (29 rows) + `mode2Fixture` (7 rows) |
+
+- **HLC**: the same `<12 hex physical ms>-<4 hex logical>-<16 hex node id>`
+  encoding, the same 34-character fixed width, the same `now()` / `update()`
+  rules, the same 10-minute drift tolerance. Changing the encoding on one side
+  silently breaks every LWW comparison in the system.
+- **transitions**: `canTransitionTo` closes a real hole — `mutate.ts` used to
+  perform no transition check and `store.Apply` deliberately performs none
+  either, so an illegal transition written offline would sync cleanly and
+  permanently. Every status-writing entry point in `mutate.ts` calls it first and
+  **throws** on an illegal move. `done -> inbox` stays rejected: the clarify undo
+  writes `done -> next_action -> inbox` as two ops in one transaction, and the
+  outbox coalesces so the intermediate never reaches the wire.
+- **actions**: `actionLess` / `leadingNextActionId` / `isStalled`. The single
+  next action is **derived, never stored** — see `src/db/queries.ts`.
+- **dates / recurrence**: the civil `Date` and `DateTime` string types and all
+  their arithmetic, plus both rule grammars and the mode-branching
+  `nextOccurrence`. **Neither file may contain `new Date`, `Date.now`,
+  `toISOString` or `getTimezoneOffset`** — a source-scan test asserts it — and
+  neither may contain a hash: there is no `uuidv5`, no namespace constant and no
+  SHA-1 anywhere in this client. "Today" is always an argument. The monthly and
+  yearly lattice searches start at **k = 0** with a `cand > from` guard (weekly
+  at j = 0, daily at k = 1), matching Go exactly; the shared fixtures do **not**
+  currently distinguish k = 0 from k = 1, so this is a code-level obligation
+  when either side is edited.
+- `src/sync/hlc.ts` must stay **free of Dexie imports**. The clock singleton and
+  its persistence live in `src/db/meta.ts`; this keeps the port comparable to the
+  Go original and avoids a `db` ↔ `sync` import cycle. `src/domain/` is pure for
+  the same reason and imports nothing but `src/sync/hlc` types.
+- `src/domain/` gets **no DOX.md of its own**: four pure files whose only real
+  contract is the port-parity rule stated here, alongside the identical rule for
+  the HLC port. Splitting it across two docs would fragment one rule. Revisit
+  only if `src/domain/` ever gains a **non-port** module.
+- **`src/ui/dates/describeRule.ts` is deliberately NOT a port.** Go never renders
+  a rule, so only the machine grammar is fixture-shared; the human wording is
+  TypeScript-only and free to change without touching Go.
+
+### Local writes: one path only
+- **`src/db/mutate.ts` is the only path that writes a local mutation.** Every
+  mutation, in a **single Dexie transaction**: stamps a fresh HLC, persists it to
+  `meta.hlc`, writes the mirror row (maintaining `live`), and upserts one outbox
+  entry on `[kind+id]`. The row and its outbox entry are two halves of one write;
+  if either fails, both roll back.
+- That per-op body is `writeOp(clock, op)`, and it is called from **exactly
+  two** entry points: `applyLocal` (typed capture, status change, delete) and
+  `captureShared` (the share target, which additionally reads and writes
+  `meta.last_share` in the same transaction). `captureShared` is a second entry
+  into the one write path, **not a second write path** — never duplicate the
+  HLC/outbox/`meta.hlc` logic to add a third. M5's `setItemDates`,
+  `setRecurrence`, `undoComplete` and the recurrence mint all build a
+  `LocalOp[]` and go through `applyLocal` like everything else.
+
+### Recurrence: the mint lives inside `setItemStatus`
+- **The mint is part of the completion, not a separate call.** Every completion
+  site — the Engage row, the project row, clarify's do-now, `ItemList` — routes
+  through `setItemStatus(id, 'done')`, which returns `{ mintedId }`. Putting the
+  mint anywhere else guarantees one site forgets it.
+- **The completion and the mint are ONE `applyLocal` transaction.** Two
+  transactions with a crash between them loses the series.
+- **The soft guard**: skip the mint when the series already has *another* open
+  instance (`status` not `done`/`trash`, live) whose `occurrence_date` date part
+  is **on or after today**. It catches reopen-and-recomplete, completing from two
+  screens, and any device that pulled a sibling's instance before acting. A
+  stale **overdue** open instance does **not** block — a forgotten occurrence
+  must never silently stall a series. It cannot catch a true simultaneous
+  offline race and does not pretend to.
+- **`today` comes from `queries.localToday()`, never from `completed_at`.**
+  `completed_at` is an HLC (UTC ms plus a logical counter); a calendar day taken
+  from it is off by a day near midnight for anyone not on UTC, which would
+  corrupt every completion-mode interval.
+- Carried forward to the new instance **verbatim**: `title`, `note`,
+  `project_id`, `sort_key`, `delegated_to`, `rrule`, `series_id`, and the time
+  of day. `sort_key` verbatim is load-bearing — a `maxKey + 1` computation would
+  march the series to the end of its project every cycle, and it is what lets
+  the project's next-action slot re-derive to the new instance with **no promote
+  write**. Status is always `next_action`; `source_item_id` records the
+  completed instance; `due_date` and `defer_date` keep their whole-day offsets
+  from the occurrence. The id is a plain `uuidv7()`, and so is each re-minted
+  context link.
+- **Undo tombstones only what the mint actually wrote.** `setItemStatus` reports
+  `mintedId`; when the guard suppressed the mint it is `null`, the `UndoEntry`'s
+  `spawnedIds` is empty, and `undoComplete` must not tombstone the pre-existing
+  instance it did not create.
+- **The duplicate-series flag is a different predicate from the guard, on
+  purpose.** The guard asks "is there already a **future** open instance, so I
+  need not mint?"; the flag (`duplicateSeriesIds`) asks "does this series have
+  **more than one** open instance at all?" and is date-blind, so a missed
+  occurrence sitting beside a current one is surfaced too. That breadth is
+  wanted, not a false positive.
+- `ensureClock()` is awaited **before** `db.transaction(...)` opens. Awaiting
+  inside a Dexie transaction leaves the zone and aborts it; this ordering is not
+  optional.
+- The outbox stores a **reference** (`kind`, `id`, `updated_at`, `attempts`,
+  `last_error`), never a payload. Repeated edits to one row coalesce into one
+  entry; the push reads the current mirror row at push time.
+- Deleting an item tombstones the item **and every live link on it** in that same
+  transaction, enqueuing all of them. The server never cascades on sync — the
+  client does, here. The same rule applies to the two M4 cascades:
+  `deleteContext` tombstones the context **and every live link on it**, and
+  `deleteProject` tombstones the project and sets `project_id: null` on every
+  **live** child (already-tombstoned children are left completely alone — no
+  resurrect, no re-broadcast), each mirroring the store's own cascade.
+- Ids are UUIDv7 (`uuidv7()` in `mutate.ts`), matching `domain.NewID()`. The
+  server's "lower id wins" collision rule depends on v7's time ordering.
+- **`completed_at` follows `status`.** Every status write clears it for a
+  non-`done` status and stamps it for `done`, mirroring `ItemStore.Update`.
+  Getting this wrong is not cosmetic: `Apply` copies the client row verbatim, so
+  a stale `completed_at` on a reopened item becomes authoritative server-side.
+- **A clarify decision that produces more than one entity is ONE `applyLocal`.**
+  `clarifyToProject` writes project + first action + the source's move to
+  `trash` as three ops in one transaction; `clarifyDecompose` writes every child
+  plus the source in one. All-or-nothing, one outbox entry each, every spawned
+  row carrying `source_item_id`. A single-entity decision (`s`/`r`/`t`/`d`/`w`/
+  `n`) re-statuses the source in place instead.
+- **`sort_key` must always be finite.** `finiteKey()` guards every computed key
+  and `renumberProject()` rewrites a project's list to `1.0 … N` when midpoints
+  collapse below `1e-9`. This is load-bearing, not defensive: a non-finite
+  `sort_key` on the wire is a **400 for the whole batch** (JSON has no NaN/Inf),
+  which the loop treats as a generic retry, so it would wedge the **entire**
+  outbox behind that one row. See `../internal/api/DOX.md`.
+- **`linkContext` never un-tombstones.** A live link is a no-op; otherwise it
+  inserts a **new row with a new id**, so both the removal and the re-add survive
+  as separate changes — matching the store.
+
+### Screen reads: one path only
+- **`src/db/queries.ts` is the only path a screen reads the mirror through, and
+  it never writes.** Screens call it inside `useLiveQuery`; they do not build
+  Dexie queries themselves. Everything is client-side — neither M4 nor M5 added
+  a server endpoint.
+- Every read filters the indexed `live` flag; a tombstoned row and a `trash`-
+  status row are two different exclusions and both are asserted.
+- The surface is `localToday`, the `isDeferred` / `isOverdue` / `isDueToday`
+  predicates, `inboxQueue`, `inboxDeferred`, `engageList`, `overdueCount`,
+  `openInstancesOfSeries`, `seriesOpenCounts`, `duplicateSeriesIds`,
+  `projectActions`, `leadingNextActionId`, `projectSummaries`,
+  `contextsForItems` and `liveContexts`.
+- **`localToday(now = new Date())` is the ONE place the client reads the wall
+  clock for date purposes.** It derives `YYYY-MM-DD` from **local** components —
+  never `toISOString().slice(0,10)`, which is UTC and is off by a day for half
+  the planet for part of every day. Everything else takes `today` as an
+  argument, which is why `inboxQueue(today)` and `engageList(f, today)` require
+  it: a query module that reads the clock is untestable and would force fake
+  timers into every screen test.
+- **Date boundaries are strict and asserted**: `defer_date === today` is **not**
+  deferred (it has arrived); `due_date === today` is **not** overdue (it is due
+  today). Both are plain string compares — `YYYY-MM-DD` sorts lexically as it
+  sorts chronologically, which is the whole reason for the format.
+- **`occurrence_date`'s time never makes anything overdue**, in either mode.
+  Minute-resolution overdue would need a minute-resolution ticker. The time
+  surfaces in exactly two places: **sort order within a day** (the `next` and
+  `scheduled` lists) and **row display**.
+- Deferred rows are dropped from `next` and `waiting`, kept in `someday` (the
+  review list — an item invisible everywhere is an item you will believe you
+  lost), and are the *point* of `scheduled`. The `next` list sorts
+  `(due_date ?? '9999-12-31', occurrence_date ?? …, created_at, id)`, so overdue
+  floats to the top while undated rows keep M4's oldest-first order among
+  themselves.
+- **The engage leader is computed BEFORE the context filter.** `engageList`
+  derives each project's leading next action over its **full** live
+  `next_action` set, then applies the context intersect, then keeps
+  `project_id === null` or the project's leader. The leader is a property of the
+  **project**, not of a filtered view — otherwise two devices with different
+  filters would display different next actions for the same project and the
+  engage list would contradict the project view, repealing the invariant the
+  whole derived-`min` design rests on. Accepted consequence: a project whose
+  leader is `@home` does not appear in an `@errands` list even if it has an
+  `@errands` action further down. If that errand were doable now it should have
+  been promoted — one keystroke in the project view.
+  `engageLeaderIsProjectWideNotFilterScoped` pins this.
+- The leader rule applies to the `next` list only; `waiting` and `someday` list
+  every matching row.
+- **The deferred filter is applied AFTER the leader is computed**, for the same
+  reason as the context filter. `leadingNextActionId` and `isStalled` stay
+  completely **date-blind**: a leader that depended on `today` would depend on
+  the device's timezone and on the current minute, repealing the derived-`min`
+  invariant. So a deferred leader still leads, the project is **not** stalled,
+  and the project view badges it "Deferred until …" rather than hiding it —
+  while Engage shows nothing for that project until the date arrives.
+
+### Remote applies: one path only
+- **`src/db/applyRemote.ts` is the only path that writes a pulled row.** In the
+  default case it **never enqueues** — it only ever *deletes* an outbox entry it
+  has superseded.
+- Per row: a strictly-newer local `updated_at` wins and the remote row is skipped
+  (its outbox entry will push it); otherwise the remote row is adopted and any
+  outbox entry for that id is deleted.
+- **A losing local row is adopted as-is, never re-stamped with a fresh HLC.**
+  Re-stamping turns last-writer-wins into last-syncer-wins and, with two devices
+  retrying, into a livelock. This is the single most important client rule.
+- **The one exception to "never enqueues": a `reset` pull.** `applyPage` /
+  `applyRemoteRow` take `ApplyOpts { reenqueueLocalWins?: boolean }`. When it is
+  set (only the sync loop sets it, only during a restore's `reset` re-pull), a
+  strictly-newer local row that would otherwise just be skipped is re-enqueued
+  via `upsertOutboxEntry(kind, id, local.updated_at)` — **at the mirror row's
+  existing `updated_at`, never a fresh HLC** (re-stamping would still be
+  last-syncer-wins). A strictly-newer local **tombstone** is re-enqueued the
+  same way, so a post-snapshot deletion is pushed back, not resurrected. Equal
+  or older local rows: remote wins, no enqueue, exactly as always. Without opts
+  the code path is byte-unchanged.
+- **The mirror keeps tombstones.** Nothing is ever `.delete()`d from a mirror
+  table; the UI filters the indexed `live` flag (1 = live, 0 = tombstoned), which
+  is client-only and stripped before a row goes on the wire.
+- A page's rows and `meta.cursor` are written in **one transaction**. Advancing
+  the cursor outside it silently loses a page forever.
+
+### The sync loop
+- Order is **push, then pull**. Pushing first means the server has merged this
+  device's edits before the pull, so the pull returns the resolved state and the
+  device converges in one cycle.
+- **Compare-and-clear runs on the push response, not after the pull.** An outbox
+  entry clears only if the mirror row's `updated_at` still equals what was
+  pushed; a row edited again mid-flight keeps its entry, refreshes it, and is
+  **not** clobbered by the server's now-stale row. Deferring the clear past the
+  pull would compare against a mirror the pull may already have replaced.
+- Triggers, all funnelled through one single-flight guard: `online` event,
+  post-`mutate()` 2 s debounce, `visibilitychange` → visible, and a 60 s
+  `setInterval` backstop.
+- Failure handling, by case:
+  - **offline** (`navigator.onLine === false`) — return `skipped`, issue **zero**
+    fetches, leave the outbox untouched.
+  - **401** — stop the loop, set `meta.auth_state = 'signed_out'`, and **keep the
+    outbox intact**. Never clear the outbox on an auth failure.
+  - **network error / 5xx** — exponential backoff 2 s → 4 s → … capped at 5 min,
+    reset on success.
+  - **413** — halve the push batch size (floor 50) and retry.
+  - **`stale` / `duplicate`** — adopt the authoritative row, clear the entry.
+  - **`missing_parent`** — the one reason that does **not** clear the entry; bump
+    `attempts` and retry next cycle (the parent may be arriving from another
+    device).
+  - **`clock_drift`** — set `meta.sync_state = 'clock_blocked'`: the **push phase
+    stops, the pull phase keeps running**, and the header shows a banner. Data is
+    never dropped and the loop never spins. The block clears when a pull's
+    `server_hlc` comes back within the 10-minute drift tolerance of the local
+    clock's last physical component — that is exactly the server's own admission
+    test, so an unblock is immediately followed by a push that succeeds, and if
+    it does not the next rejection simply re-blocks.
+- Drift is **asymmetric on purpose**: the server rejecting a *fast* client blocks
+  pushes, because that client's rows would outrank everything forever. A client
+  finding the *server* more than 10 minutes ahead only warns and keeps pushing —
+  a slow client merely loses LWW ties, it poisons nothing.
+- `meta.cursor` absent means 0, which pulls the full state including tombstones.
+  There is no separate initial-sync path.
+- **`reset` pull (a restored server).** When `GET /api/sync` replies
+  `reset: true` (the client's cursor is ahead of the rewound `server_seq`),
+  `pullPhase` sets `meta.cursor = 0` **and** `meta.reset_pending = true` in one
+  `db.transaction`, then re-pulls from 0. Every page pulled while
+  `reset_pending` is set is applied with `{ reenqueueLocalWins: true }` (see
+  "Remote applies"). On the **final** page (`has_more === false`), `applyPage`
+  and `deleteMeta('reset_pending')` run in one `db.transaction('rw',
+  allTables())` — Dexie nests `applyPage`'s own rw tx inside it — so the flag
+  clears in the same transaction that commits the last page's cursor; a
+  mid-page failure rolls back both. `reset_pending` is durable, so a tab killed
+  after `cursor = 0` but before the final page resumes in re-enqueue mode. The
+  server side is unchanged — see `internal/api/DOX.md`.
+
+### Dexie schema (version 3)
+```
+items:         'id, live, status, [live+status], project_id,
+                [live+project_id], [live+status+project_id], series_id'
+projects:      'id, live, status, [live+status]'
+contexts:      'id, live, name'
+item_contexts: 'id, live, item_id, context_id, [item_id+context_id],
+                [live+item_id], [live+context_id]'
+outbox:        '++seq, kind, id, [kind+id]'
+meta:          'key'
+```
+Mirror rows are the wire row plus `live`. Any schema change needs a new
+`db.version(n)` with an upgrade function — never edit an earlier version in
+place, or existing installs fail to open. Removing a key from a version
+**drops** that index, so every earlier version's keys are carried forward
+rather than pruned.
+
+`series_id` is the one index M5 added. It backs `openInstancesOfSeries()` — the
+mint's soft guard, which runs on the **write path** and must not be a table
+scan — and the duplicate-series flag. **IndexedDB does not index `null`, so this
+index contains only recurring rows.** Here the null trap works in our favour;
+`seriesIdIndexOmitsNonRecurringRows` pins it so nobody "fixes" it into a scan.
+
+What each M4 key is for: `[live+status]` (inbox queue, engage status set) ·
+`[live+status+project_id]` (the leader query) · `[live+project_id]` (a project's
+action list, the `deleteProject` live-children cascade) · `[live+context_id]`
+(the engage context filter) · `[live+item_id]` (context chips, the `deleteItem`
+and `unlinkContext` cascades).
+
+**The compound-index null trap.** IndexedDB does not index `null`, so
+`[live+project_id]` and `[live+status+project_id]` **silently omit every row
+with `project_id === null`** — that is, every standalone next action. The "no
+project" case must be queried as `[live+status]` plus a JS
+`project_id === null` filter and **never** through a compound index containing
+`project_id`. Two tests pin this (`compoundProjectIndexOmitsNullProject`,
+`engageIncludesStandaloneAndLeadingActions`).
+
+**Every upgrade function is the most dangerous code in the client.** v2
+backfills `delegated_to: ''`, `sort_key: 0`, `source_item_id: null` on items and
+`source_item_id: null` on projects; v3 backfills `defer_date`, `due_date`,
+`rrule`, `series_id` and `occurrence_date` to `null` on items and **touches
+`projects` not at all**. Both MUST NOT touch `updated_at`, `created_at`,
+`deleted_at`, `live` or `server_seq`, MUST NOT add or modify any `outbox` entry,
+and MUST NOT call `ensureClock`, `writeOp` or anything in `mutate.ts`. If either
+stamped an HLC and enqueued, every device would push its entire mirror on
+upgrade and the last device to upgrade would win LWW on every row in the
+database. They are schema fixes, not mutations.
+
+`meta` keys: `node_id` (this device's causal identity — 16 hex, minted once,
+deliberately **unrelated to the auth token** so a re-login does not change the
+device's causal identity), `hlc` (last issued, persisted inside the mutation
+transaction so a reload can never re-issue a lower HLC), `cursor`,
+`reset_pending` (`true` while a restore's `reset` re-pull is in progress — set
+with `cursor = 0`, cleared with the final page; see "The sync loop"), `token`,
+`last_sync`, `auth_state`, `sync_state`, `persist_requested`, `persist_granted`,
+`last_share` (`{key, id, at}` — the last share payload ingested, backing the
+60 s dedupe window), `clarify_draft` (`{source_id, children, at}` — the
+in-progress decompose split). `meta` is keyed on `key` alone, so a new key needs
+**no** `db.version()` bump — `reset_pending` added none. `meta.ts` exports
+`getMeta` / `setMeta` / `deleteMeta`, all zone-scoped so they join an enclosing
+rw transaction.
+
+**`clarify_draft` is deliberately not a mutation.** It is debounced 500 ms while
+the user types a decomposition, restored on mount only if `source_id` still
+resolves to a live `inbox` item, and deleted inside the transaction that commits
+the split. Writing it stamps **no HLC**, enqueues **nothing** and touches no
+mirror table — so it is not a second write path and must never be routed through
+`writeOp`. It exists because losing a half-typed 30-second decomposition to an
+Android tab eviction is exactly the failure this product exists to prevent.
+
+### Storage and latency
+- `navigator.storage.persist()` is requested **exactly once**, guarded by
+  `meta.persist_requested`; the outcome goes in `meta.persist_granted`
+  (`true` | `false` | `null` when the API is absent or throws). Denial shows a
+  dismissible warning and the app **continues normally** — it never blocks
+  capture. Android evicts IndexedDB under pressure without this, which is data
+  loss, not a cache miss.
+- `main.tsx` renders **before** awaiting anything at all — see "The capture
+  path" above. Capture never waits on storage, clock, network or auth.
+- The capture screen writes to Dexie and returns immediately. Budget: icon tap
+  to caret-in-field under 500 ms.
+
+### Routing and navigation
+There is still **no router library** — the whole thing is `src/routes.ts` plus
+`src/nav.ts`, about 100 lines.
+
+- `src/routes.ts` stays **pure**: no DOM writes, no Dexie, no `history`. It owns
+  the route table (`/`, `/capture`, `/share`, `/inbox`, `/clarify`, `/engage`,
+  `/projects`, `/projects/<id>`, `/more`; anything else -> `app`, never a 404),
+  the share-payload mapping, and `parseEngageFilters` / `engageSearch`.
+- `src/nav.ts` owns everything that touches the DOM: `navigate(path, {replace})`
+  over `history.pushState`/`replaceState`, and `useRoute(initial)` subscribing to
+  `popstate` plus an internal event. `useRoute` takes the already-parsed initial
+  route so **nothing reads `window.location` during the first render**.
+- **Engage filter state lives in the URL** (`?list=&ctx=`), not in Dexie and not
+  in `meta`. It survives a reload for free and needs no schema. Unknown or
+  garbage parameters fall back to defaults and never throw, so an old bookmark
+  cannot break the screen. `list` has **four** values — `next`, `waiting`,
+  `someday` and `scheduled` (the tickler). `scheduled` is a fourth tab on an
+  existing screen rather than a sixth nav tab or a new route: one value in an
+  existing enum, in the URL for free, no lazy chunk, no `TabBar` change.
+- Deep links work offline with no server change: the SW `navigateFallback` and
+  the Go SPA fallback both already serve `index.html` for any extensionless
+  path.
+
+### Current scope
+The client is now the full GTD loop: capture, an inbox list, the one-item-at-a-
+time clarify flow, engage lists filtered by context, projects with a derived
+single next action, context management, and **dates and recurrence** — defer and
+due dates, a four-tab Engage list including the `scheduled` tickler, and
+two-mode repeating tasks that mint their own next instance on completion. The
+weekly review is v2.
+
+There is **no scheduler, no cron, no server job, no notification and no
+reminder** anywhere in this. Defer and due are query-time filters; the mint runs
+on a completion tap, which is a user action, not a timer. `useToday` is a render
+trigger — one `setTimeout` to the next local midnight plus a `visibilitychange`
+listener — that writes nothing, stamps no HLC, touches no Dexie table and issues
+no fetch. It lives in `src/ui/dates/` rather than `src/db/` because it is a React
+hook: `src/db/` owns the mirror and its read/write paths, not component state.
+
+Explicitly **not** built in the recurrence grammar: `COUNT`, `UNTIL`,
+`BYSETPOS`, `EXDATE`, `BYWEEKNO`, `BYYEARDAY`, `WKST`, hourly/minutely
+frequencies, a `BYMONTHDAY` below `-1`, a multi-ordinal `BYDAY`, a 5th-of-month
+ordinal, and a yearly ordinal weekday. Switching a rule's mode **discards** the
+other mode's qualifiers rather than translating them — there is no honest
+mapping from "2nd Tuesday" to "every N days". Dates carry no timezone offset and
+no seconds, and no time of day appears on `defer_date` or `due_date`.
+
+Explicitly **not** built: any time-available or energy field or filter — those
+were considered for M4 and **cut, not deferred**. There is no `energy` or
+`time_minutes` anywhere in the schema, the wire types, the mirror or the UI.
+
+Explicitly **not** built and not wanted yet: push notifications, the Background
+Sync / Periodic Background Sync APIs (the `online` + post-mutate debounce +
+`visibilitychange` + 60 s backstop triggers are sufficient), offline analytics,
+file/image sharing, the Badging API.
+
+## Work Guidance
+- Frontend framework is settled (React); styling is Tailwind, no component
+  library.
+- `src/db/`, `src/sync/`, `src/domain/`, `src/storage/` and `src/pwa/` each
+  carry a real contract but are **not** separate DOX boundaries: none is
+  separately built, run or tested, and their contracts are stated above where a
+  reader lands first. Splitting the sync story across three docs would fragment
+  something that must be read as one piece, and `src/pwa/` is a single file.
+  `src/ui/` **is** a boundary as of M4 — it grew from 5 files to ~24 with a
+  genuinely different audience. Its sub-folders (`clarify/`, `engage/`,
+  `project/`, `inbox/`, `more/`, `nav/`) are grouping folders and get no docs.
+  The next candidate is `src/sync/` if the loop ever outgrows one file.
+- **`act(...)` warnings: the baseline is zero, and the suite fails on one.**
+  `web/src/test/setup.ts` installs a `console.error` collector; any
+  `/not wrapped in act/` message throws in `afterEach` (and `afterAll` for
+  stragglers). The old "~27, watch the attribution" rule is gone — the count was
+  timing-dependent and drifted run to run, so "no growth" was unenforceable.
+  How zero is held **without editing ~100 tests**: `setup.ts` opts out of
+  Testing Library's auto-cleanup (`@testing-library/react/dont-cleanup-after-each`)
+  and orders `afterEach` explicitly — real timers → flush pending
+  liveQuery/Dexie work inside `act()` for ~50 ms (only if something rendered) →
+  `cleanup()` → `unstubAllGlobals` → collector check. That central flush covers
+  the common cause (a `useLiveQuery` landing after a test's last `await`), so no
+  existing test file needed a `settle()` edit. Honest trade: a blanket 50 ms
+  flush means an update inside that window no longer *warns* anywhere — a
+  genuinely unawaited assertion now fails as an ordinary assertion failure
+  instead. A test that still needs its own `settle()` (from
+  `src/test/settle.ts`, re-exported by `src/test/seed.ts`) must follow the four
+  hygiene rules in that file: settle after the assertions or as an awaited
+  action, never as the assertion, never replacing a `findBy*`, never in
+  try/catch, never on a failing test.
+
+## Verification
+- **`npm --prefix web run test`** — vitest + jsdom + `fake-indexeddb`, with
+  `fetch` hand-stubbed (no msw). Part of the root `make test` gate, so the
+  milestone gate now requires node.
+- `npm --prefix web run build` (runs `tsc -b` then Vite), `npm --prefix web run
+  lint`. The build must emit `dist/sw.js`, `dist/manifest.webmanifest`,
+  `dist/icons/*.png` and `dist/assets/*.js`.
+- Backend bridge: `go build ./web` — the embed must resolve, which means
+  `dist/index.html` and everything it references must be committed.
+  `go test ./internal/api/` then checks it from the other side: the embed
+  contains the SW, manifest and icons; every URL the manifest names returns 200
+  through the real handler; and `index.html` references only embedded files.
+- The suite must keep asserting, because each maps to a way sync silently breaks:
+  the five golden HLC vectors; mirror row **and** outbox entry rolling back
+  together on an aborted mutation; push-then-pull call order; the three
+  pull-versus-local-edit cases (older / newer / equal) plus the mid-flight edit;
+  a page failure leaving zero rows **and** an unchanged cursor; a `stale`
+  rejection adopted without re-stamping; `clock_drift` blocking the push but not
+  the pull; 401 preserving the outbox; offline issuing zero fetches;
+  `persist()` asked exactly once; and capture landing in Dexie with **zero**
+  fetch calls.
+- The restore-recovery suite (`src/sync/reset.test.ts`) must keep asserting:
+  a `reset` pull re-enqueues a strictly-newer local row **and** a strictly-newer
+  local tombstone, across every kind, **at the existing `updated_at`** (a
+  `Clock.now` spy is never called; `meta.hlc` unmoved at the `applyPage` level);
+  a **normal** pull still enqueues nothing; equal / older local rows are adopted
+  with no enqueue; `reset_pending` is set atomically with `cursor = 0` and
+  cleared with the final page; a page failure mid-reset rolls back both cursor
+  and flag; `reset_pending` survives a simulated tab death; and a rewound
+  server + a client with post-snapshot rows (one a tombstone) converge in one
+  push+pull cycle with no resurrection.
+- **The act() gate:** `npm --prefix web test` must emit **zero**
+  `not wrapped in act` warnings — run it a few times, the collector in
+  `setup.ts` throws on one. `src/test/setup.test.ts` proves the collector itself
+  catches a synthetic warning and ignores an unrelated `console.error`.
+- The M4 suite must keep asserting, because each maps to a way the client
+  silently breaks: the **v2 upgrade** leaving `updated_at`/`created_at`/
+  `deleted_at`/`live`/`server_seq` untouched and the outbox byte-identical
+  (including `seq`/`attempts`/`last_error`), opened against a **real** v1
+  database; the compound-index null trap in both directions; the three Go ports
+  against their shared fixtures; `setItemStatus` clearing `completed_at` and
+  refusing an illegal transition with **zero** writes; the multi-entity clarify
+  writes rolling back as one; a decomposition issuing **zero** fetches with every
+  spawned row carrying `source_item_id`; `clarify_draft` creating no outbox entry
+  and not moving `meta.hlc`; promotion writing **only** the promoted row (the
+  incumbent's `updated_at` and `server_seq` untouched); 200 successive promotes
+  all leaving a finite `sort_key`; `deleteContext` cascading in **one**
+  transaction; `deleteProject` leaving tombstoned children byte-identical;
+  `engageLeaderIsProjectWideNotFilterScoped`; and the engage filters composing
+  AND-across / OR-within over live rows only.
+- The M5 suite must keep asserting, because each maps to a way dates or
+  recurrence silently break: the **five port fixtures** matching their Go tables
+  row-for-row (`mode1Fixture`, `mode2Fixture` and both grammar tables are
+  mechanically identical to `internal/domain/recurrence_test.go`); the source
+  scans finding **no `Date` and no hash** in `domain/dates.ts` /
+  `domain/recurrence.ts`; the **v3 upgrade** opened against a real v2 database
+  leaving the outbox byte-identical (`seq`/`attempts`/`last_error` included) and
+  `updated_at`/`created_at`/`deleted_at`/`live`/`server_seq` untouched, with
+  `projects` not touched at all; the `series_id` index holding **only** recurring
+  rows; `localToday` using local components and provably differing from
+  `toISOString()`; the deferred and overdue **boundaries** (`=== today` is
+  neither); the occurrence time never making anything overdue;
+  `engageUndatedOrderIsUnchangedFromM4`;
+  `deferredLeaderStillLeadsButIsFilteredFromEngage`;
+  `openInstancesAndDuplicateFlagUseDifferentPredicates`; the **six-case
+  `mintGuardBehaviour` table run in both modes**; the mint carrying `sort_key`
+  verbatim and the due/defer offsets across a catch-up jump;
+  `completionModeDoesNotDeriveTheDateFromCompletedAt`; the completion and the
+  mint **rolling back as one** with zero fetches; and
+  `undoCompleteTombstonesOnlyWhatItMinted` in both the minted and the
+  guard-suppressed case.
+- The M5 screen suite must keep asserting: the organize panel's **five**
+  controls with no minutes/energy control; the Repeat control emitting a
+  **canonical** string for every shape (weekly, ordinal weekday, last weekday,
+  last day of month, yearly, completion) with the UI never hand-building it; the
+  mode toggle discarding the other mode's qualifiers; a time landing in the
+  anchor and **not** in the rule; a deferred row absent from `next` and present
+  in `scheduled`; `engageDeferredRowAppearsAfterMidnight` surfacing a row with
+  **zero writes, zero outbox entries and zero fetches**;
+  `duplicateSeriesBadgeAppearsAndClearsOnDelete` end to end; a deferred leader
+  still **shown** in the project slot and **not** stalled; and
+  `completingRecurringLeaderRederivesSlotToTheNewInstance` writing exactly two
+  rows (the completion and the mint) with **no promote write**.
+- The capture-path suite must keep asserting, because each maps to a way the
+  500 ms budget or the share path silently breaks: all four startup steps at
+  **zero** calls at the moment `render()` returns — **on `/` and on a deep
+  link** — then in the order
+  `ensureClock` -> `requestPersistence` -> `registerServiceWorker` ->
+  `startSync`; the capture input alone in the first commit and an **empty**
+  first commit on a deep link; `App.tsx` statically importing **no** screen
+  module; the tab bar **and `GlobalKeys`** absent from the first commit (no
+  `keydown` listener on `document` when `render()` returns), `GlobalKeys.tsx`
+  reaching no Dexie/`queries`/`mutate`/`fetch`, and `ShortcutHelp` staying
+  `lazy`; **no `<Login>` while
+  the auth liveQuery is unresolved**; capture working signed out; the boot
+  shell's typed value and focus adopted and `#boot` removed; a pending boot
+  submit captured exactly once under StrictMode; `captureShared` idempotent
+  inside the 60 s window and *not* outside it, rolling back as one transaction,
+  and issuing zero fetches; a share double-mount creating **one** item;
+  `history.replaceState` called after ingest; title truncated to 500 Unicode
+  scalars with the full text preserved in the note; a blank `/share` writing
+  nothing; `register()` called exactly once with `updateViaCache: 'none'`; and
+  **no `controllerchange` subscription**.
+- Manifest validity is asserted from the source file (`manifest.test.ts`):
+  required members, `id`/`start_url`/`scope` = `/`, a maskable 512 icon,
+  `share_target` GET -> `/share`, the Quick-capture shortcut,
+  `launch_handler` including `navigate-existing`, every icon `src` resolving to
+  a real file, and `index.html`'s `theme-color` matching the manifest's.
+- Not automated (run by hand): two browser profiles against `make run` — capture
+  in one with DevTools offline, go online, confirm it appears in the other within
+  one sync interval; and a clean checkout building with no node toolchain.
+- **Not automated, and the checks that actually decide the milestone** — run on
+  the real tunnel hostname, not localhost, and record the latency number here:
+  - Lighthouse PWA audit: installable, offline `start_url` 200, no
+    `Cache-Control` warning on `sw.js`.
+  - **Deploy twice** and confirm an installed client picks up the new SW on the
+    second launch. Edge caching of `sw.js` only shows up on the second deploy.
+  - `curl -sI https://<host>/sw.js` -> `no-cache` and a Cloudflare
+    BYPASS/DYNAMIC; `/assets/<hash>.js` -> HIT on the second request. View
+    source and confirm Rocket Loader has not rewritten the inline boot script.
+  - Physical Android: install, airplane mode, kill from recents and relaunch
+    (must reach the capture field offline), share a link from Chrome, type two
+    items, reconnect, confirm all three on the desktop app with the shared
+    item's **URL in its note**. Share into a running instance and confirm it is
+    reused, not cold-started.
+  - **Capture latency, the binding constraint:** screen-record at 60 fps, cold
+    start from the icon and from the long-press Quick-capture shortcut, measure
+    tap -> caret visible. Budget **< 500 ms**. Measured: _not yet run_.
+
+## Feature Map
+- **Frontend embed bridge** — exposes the built `dist/` tree to the Go server.
+  Start: `web.go`. Files: `dist/`.
+- **Local mirror and the single write path** — the Dexie schema (v3), the `live`
+  flag, and the one transaction (`writeOp`) that writes a row plus its outbox
+  reference, entered from `applyLocal` and `captureShared`; plus the M4 entry
+  points (clarify verbs, decomposition, undo, promote/move, project and context
+  cascades) and the M5 ones (`setItemDates`, `setRecurrence`, `undoComplete`).
+  Start: `src/db/mutate.ts`. Files: `src/db/schema.ts`, `src/db/meta.ts`.
+- **Recurrence mint** — completing a repeating item spawns its next instance in
+  the **same transaction** as the completion: roll forward (calendar) or
+  completion-date-plus-interval (completion mode), a plain UUIDv7 id, fields and
+  date offsets carried forward, a soft guard against double-advancing, and an
+  undo that tombstones only what it actually minted. Start: `src/db/mutate.ts`
+  (`setItemStatus`). Files: `src/domain/recurrence.ts`, `src/db/queries.ts`
+  (`openInstancesOfSeries`, `duplicateSeriesIds`).
+- **Read-only mirror queries** — the single path every screen reads through: the
+  inbox queue and its deferred group, the engage list (leader-before-context,
+  then the deferred filter, then the due-date sort), the `scheduled` tickler, the
+  overdue count, a project's ordered actions, the derived leader, project
+  summaries with the stalled flag, the series predicates, and context lookups.
+  `localToday` is the client's one wall-clock read. Start: `src/db/queries.ts`.
+  Files: `src/domain/actions.ts`, `src/domain/dates.ts`.
+- **TypeScript ports of `internal/domain`** — the HLC codec, the status
+  transition machine, the derived-next-action rule, the civil date/datetime
+  types and the two recurrence grammars, each asserted against its Go test's
+  fixture table. Start: `src/domain/actions.ts`. Files:
+  `src/domain/transitions.ts`, `src/domain/dates.ts`,
+  `src/domain/recurrence.ts`, `src/sync/hlc.ts`. Detail in ../internal/domain.
+- **Client-side routing** — the pure route/filter table and the `pushState`
+  navigation half, with engage filter state carried in the URL. Start:
+  `src/routes.ts`. Files: `src/nav.ts`, `src/ui/nav/TabBar.tsx`.
+- **Background sync loop** — push/pull cycle, compare-and-clear, rejection
+  handling, backoff, single-flight, the four triggers, and restore recovery
+  (the `reset` re-pull that re-enqueues strictly-newer local rows and tombstones
+  at their existing HLC, durable via `meta.reset_pending`). Start:
+  `src/sync/loop.ts`. Files: `src/sync/client.ts`, `src/sync/types.ts`,
+  `src/db/applyRemote.ts` (`ApplyOpts`), `src/db/meta.ts`.
+- **Storage persistence** — asks for durable IndexedDB once and degrades to a
+  warning. Start: `src/storage/persist.ts`.
+- **App shell** — the route switch, the lazy-screen boundary, login, the capture
+  field, the recent-captures list, sync status and warning banners, and the two
+  static screen-adjacent imports (`TabBar`, `GlobalKeys`) inside the `full`
+  gate, wrapped in `PrimaryInputProvider`. Start: `src/App.tsx`. Files:
+  `src/ui/`, `src/main.tsx`. Detail in ./src/ui.
+- **Global keyboard layer** — one capture-phase `document` keydown listener
+  above the screens: `g`-chord tab navigation, the `?` overlay (rendered from a
+  pure `KEYMAP` that is also the source of the per-screen verb docs), `/` to
+  focus the current screen's registered primary input, and `Escape` semantics.
+  No Dexie, no mutation, no bare-letter shortcut. Start: `src/ui/GlobalKeys.tsx`.
+  Files: `src/ui/keys.ts`, `src/ui/ShortcutHelp.tsx`,
+  `src/ui/PrimaryInputContext.tsx`. Detail in ./src/ui.
+- **Clarify, engage and projects (the GTD loop UI)** — one-item-at-a-time inbox
+  processing with single-key verbs and a resumable decompose draft, engage lists
+  filtered by context, and the project view with its derived single next action,
+  a per-row stalled badge, and a pinned "Needs a next action (N)" section at the
+  top of the project list (presentational, in `ProjectList.tsx`). Start:
+  `src/ui/clarify/Clarify.tsx`. Files: `src/ui/engage/`, `src/ui/project/`,
+  `src/ui/inbox/`, `src/ui/more/`, `src/db/queries.ts`, `src/db/mutate.ts`.
+  Detail in ./src/ui.
+- **Dates and recurrence (client surface)** — the defer/due date fields with
+  their one-tap chips, the two-mode Repeat control that serialises a canonical
+  rule string, the overdue / due-today / deferred / repeats / duplicate-series
+  badges, the inline editor mounted from an Engage row and a project action row,
+  and `useToday` — the midnight + visibility render trigger that makes a defer
+  date arrive without a job. Start: `src/ui/dates/RepeatFields.tsx`. Files:
+  `src/ui/dates/`, `src/domain/recurrence.ts`, `src/domain/dates.ts`,
+  `src/db/queries.ts`, `src/db/mutate.ts`, `src/routes.ts`. Detail in ./src/ui.
+- **Instant-capture boot path** — the pre-React boot shell in `index.html`, the
+  synchronous handoff of its typed value and caret into React, and the load
+  order that keeps IndexedDB, the clock, `persist()`, SW registration and the
+  sync loop off the path to first paint. Start: `src/main.tsx`. Files:
+  `index.html`, `src/boot.ts`, `src/ui/Capture.tsx`, `src/App.tsx`,
+  `src/db/meta.ts` (`ensureClock`).
+- **Share target** — receives an Android share (`GET /share?title&text&url`),
+  maps it to an inbox item with the URL preserved in the note, and dedupes a
+  double-fire three ways. Start: `src/ui/ShareTarget.tsx`. Files:
+  `src/routes.ts`, `src/db/mutate.ts` (`captureShared`),
+  `public/manifest.webmanifest`.
+- **Service worker and install** — Workbox `generateSW` precache with no runtime
+  caching, the navigation fallback, the hand-written registration with
+  `updateViaCache: 'none'` and the hourly visible-tab update check, the manifest
+  and the icon set. Start: `src/pwa/register.ts`. Files: `vite.config.ts`,
+  `public/manifest.webmanifest`, `public/icon.svg`, `public/icons/`,
+  `scripts/gen-icons.mjs`. Serving rules in ../internal/api.
+
+## Child DOX Index
+- src/ui/ — the React component and screen layer: what a screen may touch, the
+  keyboard verb table, and the first-commit / lazy-screen rules.

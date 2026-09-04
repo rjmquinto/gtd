@@ -1,0 +1,112 @@
+# cmd/gtdd
+
+## Purpose
+The `gtdd` executable: the single binary that serves the JSON API and the
+embedded PWA from one SQLite file. This package is process wiring only —
+config, dependency construction, HTTP server lifecycle, signal handling — plus a
+small set of non-server subcommands (`backup`, `version`, `help`).
+
+## Ownership
+Owns `main.go` (entrypoint, the `dispatch` command router, `run`, config
+loading, dependency construction, graceful shutdown, build-revision reporting)
+and `backup.go` (the `gtdd backup` subcommand — flag parsing, auto-naming,
+`--keep` pruning; the copy itself is `store.VacuumInto`). Delegates the HTTP
+surface to `internal/api`, persistence to `internal/store`, credentials to
+`internal/auth`, and the embedded frontend to `web`. No business logic lives
+here.
+
+## Local Contracts
+
+### Command dispatch
+- `main` calls `dispatch(os.Args[1:], stdout, stderr) (code int, runServer bool)`
+  before doing anything else. `runServer` is true **only** for a bare `gtdd`
+  with no arguments; every subcommand returns `runServer=false` and `main` exits
+  with `code`.
+- Subcommands: `backup` (see below), `version` / `--version` / `-v` (prints
+  `gtdd <commit> <goversion>` to stdout, exit 0), `help` / `-h` / `--help`
+  (usage to stdout, exit 0).
+- **An unknown first argument is a usage error: usage to stderr, exit 2.** It
+  must never fall through to starting the server — a typo'd subcommand starting
+  a second process that fights the real one for the same SQLite file is the
+  failure this guards against.
+- Exit codes across the binary: `0` ok · `1` runtime failure · `2` usage error
+  (unknown subcommand, bad flag, too many args).
+
+### `gtdd backup [path] [--keep N]`
+- Never calls `store.Open` — that runs migrations and writes `meta.node_id`. It
+  uses `store.VacuumInto`, which opens the source **read-only**. See
+  `internal/store/DOX.md`.
+- **stdout is exactly one line: the absolute path of the created file** (so
+  `B=$(gtdd backup)` works). Everything else — one slog JSON line with path,
+  bytes and duration, plus any error — goes to stderr.
+- Output path: an explicit file arg is used verbatim; an existing-directory arg
+  or no arg auto-names `<dir>/gtd-<UTC stamp>.db` where the stamp is
+  `store.BackupTimeFormat` (`20060102T150405Z`). `GTD_BACKUP_DIR` is the default
+  directory. A same-second name collision retries `-1`…`-9`, then fails (exit 1,
+  never an overwrite).
+- `--keep N` prunes auto-named backups (`autoNamePattern` =
+  `^gtd-\d{8}T\d{6}Z(-\d)?\.db$`), keeping the newest N by mtime. It runs
+  **only** for the configured backup dir with no path arg, never follows a
+  symlink or non-regular file, and never matches `pre-migration-*.db`. The
+  `\d{8}T\d{6}Z` body must track `store.BackupTimeFormat` — a comment in
+  `backup.go` says so.
+- The flag must precede the path (`gtdd backup --keep 3`, not
+  `gtdd backup /dir --keep 3`) — Go's `flag` stops at the first positional. A
+  flag after the path is a loud usage error, not a silent ignore. Every doc
+  example uses the flag-first form.
+
+### Configuration
+- Environment variables only, read once in `loadConfig`:
+  - `GTD_ADDR` — listen address (default `:8080`).
+  - `GTD_DB` — SQLite file path (default `/data/gtd.db`).
+  - `GTD_INITIAL_USER` / `GTD_INITIAL_PASSWORD` — the first-run account. No
+    default, and no fallback: on a database with no account row, if either is
+    empty `auth.EnsureAccount` returns `ErrNeedInitialCredentials`, `run`
+    propagates it, and the process **exits 1**. Shipping a default password
+    would put a known credential on the public internet, so refusing to start is
+    the correct behaviour — do not add a fallback.
+  - Both are ignored once an account exists, so it is safe to leave them set in
+    a compose file; they are not a password-change mechanism.
+  - `GTD_BACKUP_DIR` — auto-named backup directory and pre-migration snapshot
+    directory (default `<dir(GTD_DB)>/backups`).
+  - `GTD_MIGRATION_SNAPSHOT` — anything but `off` (the default is `on`) passes
+    `store.WithMigrationSnapshot` into `store.Open`. `=off` omits the option.
+  - `GTD_MIGRATION_SNAPSHOT_MAX_BYTES` — size guard for that snapshot, via the
+    new `envInt64` helper (default `1<<30`, 1 GiB).
+- `store` still reads **no** environment variable: `loadConfig` reads these and
+  passes them to `store.Open` as functional options.
+- Startup order is fixed: open the store (which runs migrations, creating the
+  `account` table) → `auth.EnsureAccount` → build `auth.NewStore` and
+  `auth.NewLimiter` → `api.Handler`. The account check must come after
+  migrations and before the listener binds.
+- The `auth.Limiter` is constructed here and is per-process in-memory state; a
+  restart clears every login lockout.
+- Logs are JSON on stdout via `log/slog`. Never log a password or a token.
+- `run` returns an error rather than calling `os.Exit`; only `main` exits.
+- SIGINT/SIGTERM trigger a 10s graceful shutdown.
+
+## Verification
+- `go build ./cmd/gtdd` and `go vet ./...`.
+- `go test ./cmd/gtdd/` — `dispatch` routing and exit codes (bare / `backup` /
+  `version` / `help` / unknown), `gtdd version` output shape, the auto-name
+  format, and `--keep` pruning (newest-N by mtime, `pre-migration-*` untouched,
+  no-path-arg guard).
+- Manual: `GTD_INITIAL_USER=... GTD_INITIAL_PASSWORD=... make run`, then
+  `curl localhost:8080/healthz` returns `{"status":"ok",...}`.
+- Manual: `make run` against a fresh DB with no `GTD_INITIAL_*` set must exit 1
+  with the "no account exists" message and bind no port.
+- Manual: `docker exec gtdd gtdd backup` prints one path; the file opens clean
+  with no `-wal`/`-shm` sidecar.
+
+## Feature Map
+- **Server bootstrap** — load config, open the store (runs migrations, and by
+  default snapshots first), ensure the single account exists or refuse to start,
+  build the auth store and login limiter, start the HTTP server, shut down
+  cleanly on signal. Start: `main.go`.
+- **`gtdd backup` subcommand** — flag parsing, output-path resolution
+  (explicit / existing-dir / auto-named with same-second collision retry),
+  `--keep N` pruning of auto-named files, and the one-line-path stdout contract.
+  The copy is `store.VacuumInto`. Start: `backup.go`.
+
+## Child DOX Index
+- (none)

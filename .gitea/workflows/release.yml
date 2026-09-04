@@ -1,0 +1,89 @@
+name: Release
+
+# On push to main: run the full gate, then build and push the gtdd image to the
+# Gitea container registry (Packages) tagged with VERSION, and create a matching
+# release.
+#
+# The gate job is not redundant with pr.yml. main takes direct pushes in this
+# repo, and those never run pr.yml — without `gate` a direct push would publish
+# an image from code no CI had ever built.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Full milestone gate
+        run: make test
+
+  release:
+    needs: [gate]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version and registry
+        id: meta
+        run: |
+          set -eu
+          version=$(tr -d '[:space:]' < VERSION)
+          registry=$(printf '%s' "${{ github.server_url }}" | sed -E 's#^https?://##')
+          echo "version=$version"   >> "$GITHUB_OUTPUT"
+          echo "registry=$registry" >> "$GITHUB_OUTPUT"
+          echo "image=$registry/${{ github.repository }}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to the Gitea container registry
+        run: |
+          echo "${{ secrets.PAT }}" | \
+            docker login "${{ steps.meta.outputs.registry }}" \
+              -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and push the gtdd image
+        # One image: gtdd is a single binary that serves the API and the
+        # embedded PWA. The build context must keep .git (see .dockerignore) so
+        # `go build` can stamp vcs.revision, which /healthz reports.
+        run: |
+          set -eu
+          IMG="${{ steps.meta.outputs.image }}"
+          V="${{ steps.meta.outputs.version }}"
+          docker build -t "$IMG:$V" -t "$IMG:latest" .
+          docker push "$IMG:$V"
+          docker push "$IMG:latest"
+
+      - name: Create Gitea release
+        env:
+          TOKEN: ${{ secrets.PAT }}
+          V: ${{ steps.meta.outputs.version }}
+        run: |
+          set -eu
+          body="Automated release for v$V.\n\nImage:\n- ${{ steps.meta.outputs.image }}:$V"
+          payload=$(printf '{"tag_name":"v%s","target_commitish":"%s","name":"v%s","body":"%s"}' \
+            "$V" "${{ github.sha }}" "$V" "$body")
+          code=$(curl -s -o /tmp/rel.json -w '%{http_code}' -X POST \
+            "${{ github.server_url }}/api/v1/repos/${{ github.repository }}/releases" \
+            -H "Authorization: token $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "$payload")
+          if [ "$code" = "201" ]; then
+            echo "Created release v$V"
+          elif [ "$code" = "409" ]; then
+            echo "Release v$V already exists; skipping."
+          else
+            echo "::error::Release creation failed (HTTP $code)"; cat /tmp/rel.json; exit 1
+          fi

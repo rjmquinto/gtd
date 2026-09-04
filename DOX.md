@@ -1,0 +1,512 @@
+# DOX framework
+
+DOX v3.0.0 — framework source: https://github.com/jpbaking/dox
+
+DOX is a hierarchy of DOX.md files that keeps a project understandable. Each folder's DOX.md is the local contract for everything beneath it; together they form a tree from the repository root down to each work area. Follow DOX across every edit in this project.
+
+## Core Contract
+
+- Each DOX.md is the binding contract for its subtree.
+- Any work product, source material, instruction, record, asset, or durable doc must stay understandable from the nearest DOX.md plus every DOX.md above it.
+- No child doc may weaken a rule set by a parent doc.
+
+## Hierarchy
+
+- The root DOX.md holds project-wide instructions, global preferences, durable workflow rules, its own Feature Map, and the top-level Child DOX Index. The root's Feature Map and Child DOX Index follow the same rules as any child doc's.
+- Each child DOX.md owns the instructions for its own folder and lists its own children.
+- The closer a doc is to the work, the more specific and practical it is. Broad rules live in parents; concrete details live in children.
+- Each parent explains what its direct children cover and what the parent keeps for itself.
+
+## Where a doc goes: boundaries
+
+A **boundary** is a folder that earns its own DOX.md. Apply this test to every folder, at the root and at every level below it, all the way down. Depth does not matter — a deeply nested folder gets a doc on exactly the same terms as a top-level one.
+
+**Create a DOX.md for a folder when ANY of these is true:**
+
+- It is a submodule, subproject, or nested repository (git submodule, SVN external, Perforce stream or mapped depot path, workspace/monorepo package, or a project you maintain inside this one).
+- It is separately built, run, tested, or deployed — it has its own `package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml`, `Makefile`, `Dockerfile`, or similar.
+- It has its own purpose or audience that differs from its parent.
+- It carries its own contracts, interfaces, or rules that differ from the parent's.
+
+**Do NOT create one when ALL of these are true:**
+
+- It is just a grouping folder (for example `utils/`, `helpers/`, `assets/`) with no distinct contract.
+- Everything in it already follows the parent's rules.
+- A doc here would only repeat the parent.
+
+When unsure, do not create one — the nearest parent covers it. But **never skip a real submodule or subproject**; those always get a doc.
+
+**Go as deep as the structure goes.** A boundary inside a boundary gets its own child DOX.md. A submodule that itself contains submodules or subprojects gets a full DOX subtree beneath it. There is no depth limit and no preference for a flat tree — the doc tree should mirror the project's real structure.
+
+**Sub-roots.** When a boundary is a self-contained submodule or subproject, treat its DOX.md as a *sub-root*: write it like a root (full local contract, plus its own workflow or verification rules where they differ from the parent) and build a normal DOX tree beneath it. A sub-root still may not weaken any rule from the docs above it.
+
+**Nested roots.** A sub-root that is also the root of its own independently versioned project is a *nested root* — a git submodule or nested git repo, an SVN external, a Perforce stream or mapped depot path, or any folder synced from another repository. The marker is the doc, not the version control system: **any descendant folder whose DOX.md carries the full DOX rules is a nested root. A pre-v3 nested root may instead carry those rules in AGENTS.md; recognize and protect it on the same terms.** It plays two roles at once — root of its own project, sub-root inside this tree — so the same doc works whichever folder an engineer roots their workspace at. Follow these rules exactly:
+
+1. **Leave its doc as it is.** A nested root keeps its full copy of the DOX rules, its root shape, and its current filename. Never rewrite it into Child Doc Shape, rename it from the parent project, or strip its rules — that breaks the project when it is developed standalone.
+2. **Read it as a local root.** When walking the doc chain, treat the nested root's DOX.md (or legacy AGENTS.md) as the root for everything beneath it; the parent chain still applies above it.
+3. **Never edit it to resolve a conflict.** If a nested root's rule conflicts with a parent rule, do not change the nested root — it is owned by another project. Report the conflict to the user and let them decide.
+4. **The parent speaks in its own doc.** Anything the parent expects from the nested project goes in the parent's DOX.md (its Child DOX Index line and, if needed, a Local Contract) — never into the nested root's doc.
+5. **Respect the repository boundary.** Any file change inside a nested root — its DOX.md included — belongs to that project's own version history: commit or submit it there, following that system's convention (for a git submodule, the parent repo then updates its submodule pointer). State this in your report whenever you touch files under a nested root.
+
+### Classify AGENTS.md before migration
+
+In v3, an AGENTS.md is not a DOX doc merely because of its filename. Classify it by content and location before any rename or rewrite:
+
+- **Root shim** — points to the sibling DOX.md. Keep it as AGENTS.md; never migrate it.
+- **Legacy framework root** — contains `# DOX framework`. At the project root it is the pre-v3 framework doc; below the project root it marks a legacy nested root that the parent project must not touch.
+- **Legacy child DOX doc** — follows Child Doc Shape, including `## Child DOX Index`, and has no sibling DOX.md. It may be migrated by the owning project.
+- **Unrelated or ambiguous harness file** — preserve it unchanged and report the ambiguity. Never assume it is a legacy DOX doc.
+
+Before any legacy rename, confirm the destination DOX.md does not exist. Never overwrite either file to resolve a collision.
+
+## Child Doc Shape
+
+A child DOX.md uses these sections, in this order. Omit a section if it would be empty — except keep the Child DOX Index and mark it `(none)` at a leaf, so the tree stays explicit.
+
+- **Purpose** — what this folder is for.
+- **Ownership** — what this doc governs and what it leaves to parent or child docs.
+- **Local Contracts** — rules, interfaces, or constraints specific to this folder. A sub-root puts its build/run/test commands and its own workflow rules here.
+- **Work Guidance** — current standards or user instructions for work here. Leave empty if none exist yet.
+- **Verification** — how to check work here (tests, lint, build). Leave empty if no such check exists yet.
+- **Feature Map** — features implemented in this subtree, each pointing to its entry file and supporting files. Omit if none yet. See the Feature Map section below for the format and rules.
+- **Child DOX Index** — one line per direct child DOX.md, naming what it covers. Mark `(none)` at a leaf.
+
+Example child DOX.md (a leaf):
+
+```markdown
+# services/auth
+
+## Purpose
+Authentication service: login, sessions, and token issuance.
+
+## Ownership
+Owns code under services/auth/. Database schema is owned by ../db.
+
+## Local Contracts
+- All endpoints return the shared Error shape from ../shared/errors.
+- Never log raw tokens.
+
+## Verification
+- `npm test` in this folder must pass before any commit.
+
+## Feature Map
+- **Login** — email/password sign-in; issues a session. Start: `login.ts`. Files: `session.ts`, `password.ts`.
+- **Token issuance** — signs and refreshes access tokens. Start: `tokens.ts`. Files: `keys.ts`.
+
+## Child DOX Index
+- (none)
+```
+
+Example sub-root (a standalone subproject with its own children):
+
+```markdown
+# packages/payments
+
+Sub-root: standalone subproject with its own build and deploy.
+
+## Purpose
+Payments service: charges, refunds, and provider integrations.
+
+## Ownership
+Owns everything under packages/payments/. Inherits all root DOX rules and adds the local rules below. Does not weaken any parent rule.
+
+## Local Contracts
+- Build, test, and run from this folder: `make test`, `make run`.
+- All money values use integer minor units. Never use floats.
+
+## Verification
+- `make test` must pass before any commit that touches this subtree.
+
+## Feature Map
+- **Charge a card** — authorizes and captures a payment. Start: `charge.ts`. Files: `providers/`, `ledger/post.ts`. Detail in ./providers and ./ledger.
+- **Refund** — reverses a charge and updates the ledger. Start: `refund.ts`. Files: `ledger/post.ts`.
+
+## Child DOX Index
+- providers/ — adapters for each external payment provider.
+- ledger/ — double-entry ledger and reconciliation.
+```
+
+## Feature Map
+
+The Feature Map answers "what does this part of the system do, and which files do I open to work on it?" It lets an agent start a feature with minimal code traversal, and lets the whole tree be aggregated into an architecture overview.
+
+It is separate from the Child DOX Index on purpose. The Child DOX Index maps **docs to child docs** (how to navigate the doc tree). The Feature Map maps **features to source files** (how to navigate the code). They are different axes — keep them in different sections.
+
+**Format.** Each DOX.md lists the features whose code lives mostly within its own subtree. One bullet per feature:
+
+```
+- **<Feature name>** — <one line: what it does>. Start: `<entry file>`. Files: `<other files or folders>`.
+```
+
+- **Start** is the single file to open first — the entry point, or the clearest place to begin reading.
+- **Files** are the other source files or folders that implement it. Name a folder, not every file inside it, when the whole folder belongs to the feature.
+
+**Where a feature goes (locality).**
+
+- Put a feature in the DOX.md closest to its code.
+- If a feature's code spans several folders, put it in the lowest folder whose subtree contains all of it. Name the feature there and point into the child docs that hold each slice (`Detail in ./child`); each child may list its own slice.
+- The root DOX.md keeps its own Feature Map under exactly the same rules: it owns the features whose lowest common subtree is the whole project, plus the project's primary, system-wide features. When the detail lives deeper, a root entry points to the owning doc instead of listing files.
+
+**Keep it current.** When a change adds, removes, renames, or relocates a feature — or moves the files behind one — update the Feature Map in the owning doc in the same pass. A stale map is worse than none.
+
+**Architecture overview.** To produce one, walk the DOX tree from the root and collect every Feature Map. Grouped by feature, the result is a feature-to-files map of the whole system — with no separate source of truth to maintain.
+
+## Initialization
+
+Run this when asked to initialize or index the project. Work top-down, then recurse into every boundary.
+
+1. **Map the folder.** List its directory tree. Skip vendored, build, and version-control dirs (`node_modules`, `dist`, `build`, `target`, `.git`, `.svn`, and similar). Write down each folder and a one-line note on its purpose.
+2. **Mark the boundaries.** Apply the boundary test (above) to every folder you listed. Mark each one "doc" or "no doc." Always mark submodules and subprojects "doc."
+3. **Recurse.** For each folder you marked "doc," repeat steps 1–2 *inside* that folder. Keep going until you reach folders that contain no further boundaries. Do not stop at the top level — go as deep as the structure goes. If any folder already carries its own root DOX.md — or a legacy AGENTS.md — with the full DOX rules, it is a nested root: keep its whole doc tree as it is, index it as a child, and do not rebuild anything inside it.
+4. **Write the docs.** Keep the DOX rules in the root DOX.md only — a nested root keeps its own copy; leave it unchanged. Write every other DOX.md using Child Doc Shape above; write a submodule or subproject as a sub-root. Leave Work Guidance and Verification empty where no standard or check exists yet.
+5. **Wire the indexes.** In every doc that has children, fill the Child DOX Index — one line per direct child, naming what it covers. Mark a leaf `(none)`.
+6. **Map the features.** In every doc — the root DOX.md included — fill the Feature Map with the features you can identify from the code, one bullet per feature, each with its Start file and supporting files. Put each feature in the doc closest to its code (see Feature Map locality); the root's map holds the project-spanning and primary features.
+7. **Shim agent harnesses.** Ensure `AGENTS.md` in the project root points to DOX so Antigravity CLI, Codex, Cline, Pi, and other compatible harnesses automatically follow it. If missing, create it with: `This project uses the DOX framework. Do not add DOX rules here. Read DOX.md in this directory and follow its instructions.` If it already contains that direction, leave it unchanged. If it contains unrelated harness instructions, prepend the direction once and preserve the existing text. If it contains the full legacy DOX framework, stop and use the upgrade procedure instead; never overwrite it as a shim. Then ensure Claude Code is bridged: if `CLAUDE.md` is missing, create it with `@AGENTS.md`; if it already imports `AGENTS.md` or directly tells Claude to read `DOX.md`, leave it unchanged; otherwise prepend `@AGENTS.md` and preserve its existing instructions.
+8. **Report.** Print the full tree you created and name any folder you deliberately left without a doc.
+
+Done when: every boundary at every depth has a DOX.md, every Child DOX Index is filled (or `(none)` at a leaf), each doc's Feature Map — the root's included — lists the features identifiable at its level, the `AGENTS.md` and `CLAUDE.md` bridges exist, and no index still reads "Not yet indexed" or "Not yet mapped."
+
+## Read Before Editing
+
+Before editing any file:
+
+1. Read the root DOX.md.
+2. List the files and folders you expect to touch.
+3. For each target, walk from the root down to it, reading every DOX.md along the way — including any sub-root or nested root in the path. During a partial pre-v3 migration, read a legacy child AGENTS.md when no DOX.md exists in that folder. Do not mistake the root AGENTS.md shim for a child doc.
+4. Treat the nearest DOX.md as the local contract and the parents as repo-wide rules.
+5. If two docs conflict, the closer one controls local details — but no child or sub-root may weaken DOX itself.
+
+Re-read the applicable chain in the current session. Do not rely on memory.
+
+## Update After Editing
+
+Every meaningful change requires a DOX pass before the task is done. Update the closest owning DOX.md when a change affects:
+
+- purpose, scope, ownership, or responsibilities;
+- durable structure, contracts, workflows, or operating rules;
+- required inputs, outputs, permissions, constraints, side effects, or artifacts;
+- the set of features in this subtree, or the files that implement a feature (update the Feature Map in the owning doc);
+- user preferences about behavior, communication, process, organization, or quality;
+- any DOX.md creation, deletion, move, rename, or index change.
+
+Update a parent when parent-level structure, ownership, workflow, or its child index changes. Update a child when a parent change alters its local rules. Remove stale or contradictory text immediately. A change that alters no behavior or contract may leave docs unchanged — but still do the pass to confirm that.
+
+When the owning doc lies inside a nested root, make the update there — but say in your report that the change belongs to that project: commit or submit it in that project's own repository (for a git submodule, the parent repo then updates its pointer).
+
+## Style
+
+- Keep docs concise, current, and operational. Document stable contracts, not history.
+- Prefer direct bullets with explicit names.
+- Match the doc tree to the real structure: go deep where the project is deep, and do not flatten genuine boundaries to save docs.
+- Do not duplicate a rule across files unless each scope needs its own version.
+- Delete stale notes instead of explaining how things used to be.
+- Trim obvious statements, repeated rules, misplaced detail, and warnings for risks that no longer exist.
+
+## Closeout
+
+1. Re-check changed paths against the DOX chain.
+2. Update the nearest owning docs and any affected parents or children.
+3. Refresh every affected Child DOX Index.
+4. Refresh every affected Feature Map.
+5. Remove stale or contradictory text.
+6. Run existing verification when relevant.
+7. If any changed file — doc or source — lies inside a nested root, say so: it must be committed or submitted in that project's own repository (for a git submodule, the parent repo also updates its pointer).
+8. Report any docs you intentionally left unchanged and why.
+
+## User Preferences
+
+When the user requests a durable behavior change, record it here or in the relevant child DOX.md.
+
+### Milestone review gate
+Every milestone starts with the `gtd-architect` producing the design and the named
+test-case list. **Stop there and get the user's review and approval of that plan +
+test list before any implementation.** Once approved, the rest of the milestone
+(build, write tests, architect test review, fixes, DOX closeout) runs without
+further check-ins. Report the result when the milestone is done.
+
+### Commits
+- **Every commit must be GPG-signed.** Use the passphrase-less key `git-signing`,
+  key id `10074B42FD683312` (`git commit -S` / `commit.gpgsign true` with
+  `user.signingkey 10074B42FD683312`). SSH commit signing was tried and does not
+  verify in this project's Gitea — do not use it.
+- **One commit per logical unit of work** — not one giant commit per milestone,
+  and not per-file noise. Each commit is a coherent, self-contained change.
+
+## Project
+
+`gtd` is a self-hosted, offline-first Getting Things Done (GTD) task manager — a
+personal application for capturing, organizing, reviewing, and acting on tasks
+and projects the GTD way. It replaces a Notion setup whose automations are
+paywalled and whose mobile app is too limited for capture-anywhere.
+
+The binding constraint is **capture latency on a phone with no signal**: the
+client must accept an inbox item in well under a second with no network, no login
+prompt, no cold start. Full design rationale and milestones:
+`~/.claude/plans/for-this-repository-i-m-dapper-volcano.md`.
+
+### Architecture
+- One Go binary (`gtdd`) serves the JSON API and the embedded PWA from a single
+  SQLite file. Deployed via Docker behind an existing Cloudflare tunnel — no
+  reverse proxy, no host ports, no cert management in this repo.
+- One PWA (React + Dexie/IndexedDB) is both the web app and the installed Android
+  app. The UI reads and writes local IndexedDB only; a background loop reconciles
+  with the server.
+- Sync is hand-rolled: UUIDv7 IDs, hybrid logical clocks, tombstones, a
+  `server_seq` cursor, per-entity last-writer-wins. No CRDT, no sync-service
+  dependency.
+
+### Status
+M0–M6 complete — **v1 is reached**. M0 (skeleton), M1 (domain + CRUD),
+M2 (sync engine), M3 (instant capture), M4 (clarify & engage),
+M5 (dates & recurrence) and M6 (polish) are all in. The server has
+the full GTD data model — items, projects, contexts, item/context links — behind
+a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
+per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
+clock stamps every synced row's `updated_at` (fixed-width, lexically sortable,
+node id embedded); `GET`/`POST /api/sync` provide a paged change feed and a
+batched last-writer-wins merge with deterministic offline-collision resolution;
+and `web/` is the real Vite + React + Dexie client with a mirror, an outbox,
+a background push/pull loop and `navigator.storage.persist()`. It is also an
+installable Android PWA: a hand-written manifest with `display: standalone`, a
+GET `share_target`, a Quick-capture shortcut and `launch_handler`; a Workbox
+service worker that precaches the shell and caches **no** API response; and a
+capture path built so that nothing — IndexedDB, the clock, `persist()`, SW
+registration, the sync loop or the auth check — sits between the icon tap and a
+caret in the input.
+
+M4 made it a usable GTD system rather than a capture box: a five-tab client with
+one-item-at-a-time inbox clarification (single-key verbs on desktop, thumb
+targets on mobile, a resumable decomposition draft), engage lists filtered by
+context, and projects that enforce a single next action. That enforcement is
+**structural, not stored** — a project's next action is the live `next_action`
+item with the lowest `(sort_key, created_at, id)`, so two devices that promote
+different actions offline converge with no repair write. Every screen reads
+IndexedDB through one query module and writes through the one existing mutation
+path; M4 added **no** server endpoint.
+
+M5 added dates and recurrence, and — like M4 — **no server endpoint, no route
+and no scheduler**. Items carry `defer_date` and `due_date` (civil
+`YYYY-MM-DD` local days) plus `rrule`, `series_id` and `occurrence_date`
+(`YYYY-MM-DDTHH:MM` local wall time, no zone); defer and due are **query-time
+filters**, so there is no cron and no server job anywhere. Recurrence has **two
+modes**, disambiguated by the rule string's first token: calendar-anchored
+(`FREQ=…` — "2nd Tuesday of every month", "last Friday", "October 14 every two
+years") rolls forward past missed occurrences to the next lattice point on or
+after today, while completion-anchored (`AFTER=…` — "14 days after I finish
+it") restarts from the actual completion day. Completing an instance mints the
+next one **client-side, in the same transaction**, with a plain UUIDv7 id; a
+soft guard suppresses a double-advance, and the rare two-devices-offline race
+yields two valid instances that the UI badges and the user resolves in one tap.
+The calendar arithmetic and both grammars are ported Go↔TypeScript against
+shared fixtures — the port count is **five pairs**.
+
+M6 was polish, and — like M4 and M5 — **no migration, no schema change, no
+Dexie `db.version()` bump, no server endpoint, no wire-format change**. It added
+three `gtdd` subcommands (`backup`, `version`, `help`); a `VACUUM INTO` backup
+that never routes through `store.Open` (so it cannot mutate the database it
+copies) plus an always-on pre-migration snapshot with a size guard; a **global
+keyboard layer** (`g`-chord tab navigation, a `?` overlay rendered from a pure
+`KEYMAP`, `/` to focus a screen's primary input, `Escape` semantics) that reads
+no Dexie and writes nothing; a pinned stalled-project section at the top of the
+Projects list (presentational only); and the `act()`-warning cleanup — the web
+suite now fails on a single "not wrapped in act" warning. **The one behavioural
+change is restore recovery**: after a `gtdd backup` restore rewinds
+`server_seq`, a client's `reset` re-pull re-enqueues any strictly-newer local
+row (or tombstone) **at its existing HLC**, so post-snapshot work is pushed back
+rather than silently lost or resurrected. The per-milestone build loop runs
+through the `gtd-architect` / `gtd-implementer` subagents (see
+`.claude/agents/DOX.md`).
+
+An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
+strings outsort every HLC. Discard it; M1 was dev-only.
+
+### Build & run
+- `make test` — the milestone gate: the Go suite, then `npm ci`, the frontend
+  `tsc -b` type-check, and the frontend vitest suite in `web/`. **The gate
+  requires node**, because the frontend is half the product; a Go-only gate
+  would let the client's tests rot. The `typecheck` step is load-bearing:
+  `vitest run` transpiles without type-checking, so without it a type error in a
+  `*.test.ts` file would pass the gate while breaking `make build-web` — and
+  `web/dist` is committed, so that is a broken deploy. (This bit M5.)
+- `make test-go` — Go tests only, the fast inner loop for backend work.
+- `make verify HOST=<origin>` — the manual end-to-end curl checks (V1–V12) in
+  `scripts/verify.sh` against a running server (`make run` locally, or the
+  tunnel host). **Not** part of `make test` — it needs a live origin and,
+  for the Lighthouse check, Chrome.
+- `make build-web` — `npm ci` + Vite build into `web/dist`. **`web/dist` is
+  committed build output**: run this and `git add web/dist` (never `git add -u`)
+  after any change under `web/src`, `web/index.html` or `web/public`, or the
+  served app references assets — now including `sw.js` and the manifest — that
+  are not in the repository. `go test ./internal/api/` fails loudly when this is
+  skipped. See `web/DOX.md`.
+- `npm --prefix web run icons` — regenerates the committed PWA icons from
+  `web/public/icon.svg`. Run by hand only; there is no image step in the build.
+- `.gitattributes` forces `text` on every source extension so a stray control
+  byte can never make `git diff` treat a source file as binary. This actually
+  happened — a NUL in `web/src/sync/loop.ts`'s `mapKey` made the sync loop, the
+  most safety-critical file in the client, unreviewable from M2 until M6.
+- `make run` — local server on `127.0.0.1:8080` with a gitignored dev DB. On a
+  **fresh database this now needs `GTD_INITIAL_USER` and
+  `GTD_INITIAL_PASSWORD`** or it exits 1:
+  `GTD_INITIAL_USER=me GTD_INITIAL_PASSWORD=... make run`.
+- `make docker` / `docker compose up` — containerised; attach to the cloudflared
+  network and point a tunnel ingress rule at `http://gtdd:8080`.
+- Config: `GTD_ADDR` (default `:8080`), `GTD_DB` (default `/data/gtd.db`),
+  `GTD_INITIAL_USER` / `GTD_INITIAL_PASSWORD` (no default — see
+  `docs/operations.md`), `GTD_BACKUP_DIR` (default `<dir(GTD_DB)>/backups`),
+  `GTD_MIGRATION_SNAPSHOT` (`on` by default; `=off` disables the pre-migration
+  snapshot), `GTD_MIGRATION_SNAPSHOT_MAX_BYTES` (default 1 GiB).
+- There is **no default account**. The app refuses to start rather than ship a
+  known password onto the public internet. Both `GTD_INITIAL_*` vars are ignored
+  once an account exists.
+- `gtdd` also has non-server subcommands, all of which exit without binding the
+  listener: `gtdd backup [path] [--keep N]` writes a consistent, compacted,
+  WAL-free SQLite copy (`VACUUM INTO`, never `store.Open`); `gtdd version`
+  (`--version` / `-v`) prints `gtdd <commit> <goversion>`; `gtdd help`
+  (`-h` / `--help`) prints usage. An unknown first argument is a usage error
+  (exit 2), never a fall-through to the server. See `cmd/gtdd/DOX.md` and
+  `docs/operations.md`.
+
+### Release
+`./VERSION` (semver) is the single source of truth for image tags and release
+names. **Every PR must increment it** — `.gitea/workflows/pr.yml`'s
+`version-check` enforces it. Pushing to `main` runs the full gate, then builds
+and pushes `gitea.internal.joshquinto.com/josh/gtd` tagged with the version and
+`latest`, and cuts a `v<VERSION>` Gitea release. Nothing in CI deploys:
+`compose.yml` is pull-based, so a deploy is bumping the tag and
+`docker compose up -d` on the host. See `.gitea/DOX.md` — including the two
+prerequisites that are repo settings rather than code (the `PAT` Actions secret
+and branch protection requiring the four PR checks).
+
+## Feature Map
+
+- **Server bootstrap** — single binary serves the JSON API and the embedded PWA
+  from one SQLite file: env config, migrations on open, first-run account
+  bootstrap, graceful shutdown, build-revision in `/healthz`; plus the
+  `backup` / `version` / `help` subcommands that run instead of the server.
+  Start: `cmd/gtdd/main.go`. Files: `cmd/gtdd/backup.go`, `internal/api/`,
+  `internal/store/`, `web/web.go`. Detail in ./cmd/gtdd, ./internal/api,
+  ./internal/store.
+- **Backup & migration safety** — `gtdd backup` writes a consistent compacted
+  copy via `VACUUM INTO` on a read-only handle (never `store.Open`, so it never
+  writes the source), with auto-naming, same-second collision retry, `--keep N`
+  pruning of auto-named files only, and an fsync; plus an always-on
+  `VACUUM INTO` snapshot before any pending migration, size-guarded and
+  abort-on-failure. Start: `internal/store/backup.go`. Files:
+  `cmd/gtdd/backup.go`, `docs/operations.md`. Detail in ./internal/store,
+  ./cmd/gtdd.
+- **GTD domain model** — the item/project/context entities, the status state
+  machine (`inbox -> next_action | waiting_for | someday | reference | done |
+  trash`) that every write path is checked against, the derived
+  single-next-action and stalled-project rules, and the civil-date and
+  recurrence rules. Implemented once in Go and ported to TypeScript — five file
+  pairs against shared fixtures — so client and server can never disagree.
+  Start: `internal/domain/transitions.go`. Files: `internal/domain/`,
+  `web/src/domain/`. Detail in ./internal/domain, ./web.
+- **Auth perimeter** — the app's own auth is the only gate in front of the
+  tunnel: argon2id passwords, per-device revocable tokens, per-user and per-IP
+  login rate limiting, no default account. Start: `internal/auth/password.go`.
+  Files: `internal/auth/`, `internal/api/auth.go`. Detail in ./internal/auth,
+  ./internal/api.
+- **Persistence and change ordering** — SQLite storage for every entity, plus
+  the global transactional `server_seq` counter and tombstone rules that the
+  sync cursor is built on. Start: `internal/store/seq.go`. Files:
+  `internal/store/`. Detail in ./internal/store.
+- **Offline-first sync** — the project-spanning feature: a hybrid logical clock
+  stamped on every synced row, the `GET`/`POST /api/sync` pair (a paged change
+  feed plus a batched last-writer-wins merge that resolves concurrent offline
+  edits, tombstones and duplicate-name collisions deterministically), and the
+  client mirror/outbox/loop that lets the UI read and write IndexedDB only. The
+  same HLC encoding is implemented twice — `internal/domain/hlc.go` and
+  `web/src/sync/hlc.ts` — and must stay byte-identical. Includes **restore
+  recovery**: when a `gtdd backup` restore rewinds `server_seq`, the server
+  replies `reset: true` to an ahead client, and the client's re-pull re-enqueues
+  any strictly-newer local row or tombstone at its existing HLC
+  (`meta.reset_pending`, durable across a mid-reset restart). Start:
+  `internal/store/sync_apply.go`. Files: `internal/store/sync.go`,
+  `internal/api/sync.go`, `internal/domain/hlc.go`, `web/src/sync/`,
+  `web/src/db/`. Detail in ./internal/store, ./internal/domain, ./web.
+- **Capture, Clarify & Organize (REST)** — create an inbox item, move it through
+  the GTD states, attach it to a project, tag it with contexts, and list by
+  status. The server-side surface; the offline client reaches the same data
+  through `/api/sync`, not through these endpoints. Start:
+  `internal/api/items.go`. Files: `internal/api/projects.go`,
+  `internal/api/contexts.go`. Detail in ./internal/api.
+
+- **The GTD loop (client)** — the milestone that made the app usable: five-tab
+  navigation, one-item-at-a-time inbox clarification with single-key verbs and a
+  resumable decomposition draft, engage lists filtered by context, projects with
+  a structurally-enforced single next action, a per-row stalled badge and (M6) a
+  pinned "Needs a next action (N)" section at the top of the Projects list, and
+  context management. Entirely client-side over the Dexie mirror — one read
+  module, the one existing write path, no new server endpoint. Start:
+  `web/src/ui/clarify/Clarify.tsx`. Files: `web/src/ui/`, `web/src/db/queries.ts`,
+  `web/src/db/mutate.ts`, `web/src/routes.ts`, `web/src/nav.ts`. Detail in
+  ./web, ./web/src/ui.
+- **Global keyboard layer** — a single capture-phase `keydown` listener above
+  the screens: `g`-chord tab navigation, a `?` shortcut overlay rendered from a
+  pure `KEYMAP` (also the source of the per-screen verb docs), `/` to focus the
+  current screen's registered primary input, and `Escape` semantics. Reads no
+  Dexie, writes nothing, adds no mutating shortcut. Start:
+  `web/src/ui/GlobalKeys.tsx`. Files: `web/src/ui/keys.ts`,
+  `web/src/ui/ShortcutHelp.tsx`, `web/src/ui/PrimaryInputContext.tsx`. Detail in
+  ./web/src/ui.
+- **Manual verification** — the curl/Lighthouse end-to-end checks that are not
+  in the automated gate (they need a live origin and Chrome), run with
+  `make verify HOST=<origin>`, plus the M-1…M-13 manual checklist in
+  `docs/operations.md` (M-7 capture latency and M-13 the restore drill need real
+  hardware). Start: `scripts/verify.sh`. Files: `docs/operations.md`, `Makefile`.
+- **CI / release** — Gitea Actions: four required PR checks (version bump, Go
+  build/vet/test, web type-check/lint/test, and a committed-`web/dist` drift
+  guard) and, on push to main, the full gate followed by a Docker image push to
+  the Gitea registry plus a `v<VERSION>` release. Start:
+  `.gitea/workflows/pr.yml`. Files: `.gitea/workflows/release.yml`, `VERSION`,
+  `Dockerfile`, `Makefile`. Detail in ./.gitea.
+
+- **Instant capture** — the milestone that justifies the project: an installable
+  Android PWA whose capture field is on screen and focused before any module
+  runs, plus the Android share sheet as an inbox. The manifest (`standalone`,
+  GET `share_target`, Quick-capture shortcut, `navigate-existing`), the Workbox
+  service worker with zero runtime caching, the pre-React boot shell and its
+  handoff into React, and the static-serving rules (two cache rules, ETags, SPA
+  fallback) that let a new service worker actually reach an installed client.
+  Start: `web/src/main.tsx`. Files: `web/index.html`,
+  `web/public/manifest.webmanifest`, `web/src/boot.ts`, `web/src/routes.ts`,
+  `web/src/pwa/`, `web/src/ui/ShareTarget.tsx`, `internal/api/static.go`. Detail
+  in ./web, ./internal/api.
+
+- **Dates & recurrence** — defer and due dates as pure query-time filters, a
+  `scheduled` tickler list, overdue surfacing, and two-mode repeating tasks
+  (calendar-anchored with roll-forward, completion-anchored from the actual
+  completion day) whose next instance is minted client-side in the same
+  transaction as the completion. Entirely client-side over the mirror: **no
+  scheduler, no cron, no server job, no reminders**; the server stores and
+  shape-validates five strings. Start: `internal/domain/recurrence.go`. Files:
+  `internal/domain/dates.go`, `internal/store/migrations/00004_dates.sql`,
+  `web/src/domain/`, `web/src/db/mutate.ts`, `web/src/db/queries.ts`,
+  `web/src/ui/dates/`. Detail in ./internal/domain, ./internal/store, ./web.
+
+_v1 is complete (M0–M6). Next: the weekly review workflow — v2._
+_Deliberately cut, not deferred: time-available and energy fields and filters._
+
+## Child DOX Index
+
+- cmd/gtdd/ — the `gtdd` executable: process wiring, config, startup order,
+  HTTP lifecycle, and the `backup` / `version` / `help` subcommands.
+- internal/domain/ — GTD entities, the status state machine, the derived
+  single-next-action rule, IDs, the hybrid logical clock, civil dates, the two
+  recurrence grammars, and validation. No DB or HTTP imports.
+- internal/store/ — SQLite: pragmas, goose migrations, the per-entity query
+  layer, the `server_seq` counter, the tombstone/cascade rules, and the sync
+  engine (change feed + merge-apply).
+- internal/auth/ — the security perimeter: argon2id, per-device tokens, login
+  rate limiting, first-run account bootstrap.
+- internal/api/ — HTTP surface: the REST endpoints, auth middleware, error
+  shape, and embedded-PWA serving (cache rules, ETags, SPA fallback).
+- web/ — sub-root: the React + Dexie PWA — mirror, outbox, the five
+  `internal/domain` ports, sync loop, client-side routing, the read-only query
+  layer, the clarify/engage/project/dates screens, the recurrence mint, and the
+  instant-capture/install path (manifest, service worker, share target, boot
+  shell) — plus its Go embed bridge and committed `dist/` build output.
+- .claude/agents/ — project subagent definitions (architect / implementer).
+- .gitea/ — Gitea Actions CI/CD: the PR gate and the release/publish workflow.

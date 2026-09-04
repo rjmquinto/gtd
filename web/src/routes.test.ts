@@ -1,0 +1,209 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+  engageSearch,
+  parseEngageFilters,
+  readRoute,
+  sharedItemFields,
+  type EngageFilters,
+  type SharePayload,
+} from './routes'
+
+function loc(url: string): { pathname: string; search: string } {
+  const u = new URL(url, 'http://x')
+  return { pathname: u.pathname, search: u.search }
+}
+
+function payload(over: Partial<SharePayload> = {}): SharePayload {
+  return { title: '', text: '', url: '', ...over }
+}
+
+describe('readRoute', () => {
+  it('TestRouteAppForRoot', () => {
+    expect(readRoute(loc('/'))).toEqual({ kind: 'app' })
+  })
+
+  it('TestRouteCaptureForCapturePath', () => {
+    expect(readRoute(loc('/capture'))).toEqual({ kind: 'capture' })
+    expect(readRoute(loc('/capture?focus=1'))).toEqual({ kind: 'capture' })
+  })
+
+  it('TestRouteShareWithParams', () => {
+    expect(
+      readRoute(loc('/share?title=T&text=X&url=https%3A%2F%2Fe.com')),
+    ).toEqual({
+      kind: 'share',
+      payload: { title: 'T', text: 'X', url: 'https://e.com' },
+    })
+  })
+
+  it('TestRouteShareWithNoParamsFallsBackToCapture', () => {
+    expect(readRoute(loc('/share'))).toEqual({ kind: 'capture' })
+    expect(readRoute(loc('/share?title=&text=&url='))).toEqual({ kind: 'capture' })
+    expect(readRoute(loc('/share?text=%20%20'))).toEqual({ kind: 'capture' })
+  })
+
+  it('TestRouteUnknownPathIsApp', () => {
+    expect(readRoute(loc('/whatever/deep'))).toEqual({ kind: 'app' })
+  })
+
+  it('readRouteTable', () => {
+    const nextFilters: EngageFilters = { list: 'next', contextIds: [] }
+    const cases: [string, unknown][] = [
+      ['/', { kind: 'app' }],
+      ['/capture', { kind: 'capture' }],
+      ['/share?title=T&text=X&url=https%3A%2F%2Fe.com', { kind: 'share', payload: { title: 'T', text: 'X', url: 'https://e.com' } }],
+      ['/share', { kind: 'capture' }],
+      ['/inbox', { kind: 'inbox' }],
+      ['/clarify', { kind: 'clarify' }],
+      ['/engage', { kind: 'engage', filters: nextFilters }],
+      ['/engage?list=waiting&ctx=a,b', { kind: 'engage', filters: { list: 'waiting', contextIds: ['a', 'b'] } }],
+      ['/projects', { kind: 'projects' }],
+      ['/projects/', { kind: 'projects' }],
+      ['/projects/0189-abc', { kind: 'project', id: '0189-abc' }],
+      ['/nonsense', { kind: 'app' }],
+    ]
+    for (const [url, want] of cases) {
+      expect(readRoute(loc(url)), url).toEqual(want)
+    }
+  })
+
+  it('readRouteIsPure', () => {
+    const push = vi.spyOn(window.history, 'pushState')
+    const replace = vi.spyOn(window.history, 'replaceState')
+    const r1 = readRoute(loc('/engage?list=someday&ctx=x,y'))
+    const r2 = readRoute(loc('/engage?list=someday&ctx=x,y'))
+    expect(r1).toEqual(r2)
+    expect(r1).toEqual({ kind: 'engage', filters: { list: 'someday', contextIds: ['x', 'y'] } })
+    expect(push).not.toHaveBeenCalled()
+    expect(replace).not.toHaveBeenCalled()
+    push.mockRestore()
+    replace.mockRestore()
+  })
+})
+
+describe('parseEngageFilters / engageSearch', () => {
+  it('parseEngageFiltersDefaults', () => {
+    const f = parseEngageFilters('')
+    expect(f).toEqual({ list: 'next', contextIds: [] })
+    expect(Object.keys(f).sort()).toEqual(['contextIds', 'list'])
+  })
+
+  it('parseEngageFiltersRejectsGarbage', () => {
+    expect(parseEngageFilters('?list=zzz&ctx=')).toEqual({ list: 'next', contextIds: [] })
+    // legacy time/energy params are silently ignored, never an error
+    expect(() => parseEngageFilters('?time=15&energy=low&est=1')).not.toThrow()
+    expect(parseEngageFilters('?time=15&energy=low&est=1')).toEqual({ list: 'next', contextIds: [] })
+  })
+
+  it('engageSearchRoundTrips', () => {
+    const fixtures: EngageFilters[] = [
+      { list: 'next', contextIds: [] },
+      { list: 'waiting', contextIds: ['a'] },
+      { list: 'someday', contextIds: ['a', 'b', 'c'] },
+      { list: 'next', contextIds: ['0189-abc', '0189-def'] },
+      { list: 'waiting', contextIds: [] },
+    ]
+    for (const f of fixtures) {
+      expect(parseEngageFilters(engageSearch(f))).toEqual(f)
+    }
+  })
+
+  it('parseEngageFiltersAcceptsScheduled', () => {
+    expect(parseEngageFilters('?list=scheduled').list).toBe('scheduled')
+    // unknown / empty / legacy still fall back to 'next', never throwing
+    expect(parseEngageFilters('?list=zzz').list).toBe('next')
+    expect(parseEngageFilters('?list=').list).toBe('next')
+    expect(() => parseEngageFilters('?time=15&energy=low')).not.toThrow()
+    expect(parseEngageFilters('?time=15&energy=low').list).toBe('next')
+  })
+
+  it('engageSearchRoundTripsIncludingScheduled', () => {
+    const fixtures: EngageFilters[] = [
+      { list: 'scheduled', contextIds: [] },
+      { list: 'scheduled', contextIds: ['x'] },
+      { list: 'next', contextIds: [] },
+      { list: 'waiting', contextIds: ['a', 'b'] },
+      { list: 'someday', contextIds: [] },
+      { list: 'scheduled', contextIds: ['0189-abc', '0189-def'] },
+    ]
+    for (const f of fixtures) {
+      expect(parseEngageFilters(engageSearch(f))).toEqual(f)
+    }
+  })
+})
+
+describe('sharedItemFields', () => {
+  it('TestShareChromeLinkTitleAndUrl', () => {
+    const f = sharedItemFields(
+      payload({ title: 'Example Domain', text: 'Example Domain', url: 'https://example.com/a' }),
+    )!
+    expect(f.title).toBe('Example Domain')
+    expect(f.note).toContain('https://example.com/a')
+  })
+
+  it('TestShareUrlInsideTextOnly', () => {
+    const f = sharedItemFields(payload({ text: 'Cool video\nhttps://youtu.be/abc' }))!
+    expect(f.title).toBe('Cool video')
+    expect(f.note).toContain('https://youtu.be/abc')
+    expect(f.title).not.toContain('http')
+  })
+
+  it('TestSharePlainTextNoUrl', () => {
+    const f = sharedItemFields(payload({ text: 'buy milk' }))!
+    expect(f.title).toBe('buy milk')
+    expect(f.note).toBe('')
+  })
+
+  it('TestShareUrlOnly', () => {
+    const f = sharedItemFields(payload({ url: 'https://example.com/x' }))!
+    expect(f.title).toBe('https://example.com/x')
+    expect(f.note).toContain('https://example.com/x')
+  })
+
+  it('TestShareTitleTruncatedTo500Runes', () => {
+    const text = 'a'.repeat(1200)
+    const f = sharedItemFields(payload({ text }))!
+    expect(Array.from(f.title).length).toBe(500)
+    expect(f.note).toContain(text)
+  })
+
+  it('TestShareTitleCountsRunesNotBytes', () => {
+    const text = '\u{1F600}'.repeat(600)
+    const f = sharedItemFields(payload({ text }))!
+    expect(Array.from(f.title).length).toBe(500)
+    const roundTripped = new TextDecoder().decode(new TextEncoder().encode(f.title))
+    expect(roundTripped).toBe(f.title) // no lone surrogate survived the cut
+    expect(f.title.endsWith('\u{1F600}')).toBe(true)
+  })
+
+  it('TestShareNoteTruncatedTo100kRunes', () => {
+    const text = 'b'.repeat(120_000)
+    const f = sharedItemFields(payload({ text }))!
+    expect(Array.from(f.note).length).toBeLessThanOrEqual(100_000)
+  })
+
+  it('TestShareCollapsesNewlinesInTitle', () => {
+    const f = sharedItemFields(payload({ text: 'line one\nline two' }))!
+    expect(f.title).toBe('line one line two')
+    expect(f.note).toContain('\n')
+  })
+
+  it('TestShareAllBlankReturnsNull', () => {
+    expect(sharedItemFields(payload())).toBeNull()
+    expect(sharedItemFields(payload({ title: '  ', text: '\n', url: ' ' }))).toBeNull()
+  })
+
+  it('TestShareNoteAlwaysCarriesTheUrl', () => {
+    const fixtures: SharePayload[] = [
+      payload({ title: 'Example Domain', text: 'Example Domain', url: 'https://example.com/a' }),
+      payload({ text: 'Cool video\nhttps://youtu.be/abc' }),
+      payload({ url: 'https://example.com/x' }),
+      payload({ title: 'T', text: 'read this https://news.example/story now', url: '' }),
+    ]
+    for (const fx of fixtures) {
+      const f = sharedItemFields(fx)!
+      const expected = fx.url.trim() || fx.text.match(/https?:\/\/\S+/)![0]
+      expect(f.note).toContain(expected)
+    }
+  })
+})

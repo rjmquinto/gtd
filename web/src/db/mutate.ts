@@ -1,0 +1,919 @@
+// The ONLY local write path. Every mutation:
+//   - stamps a strictly-increasing HLC and persists it to meta.hlc
+//   - writes the mirror row (maintaining `live`)
+//   - upserts one outbox reference on [kind+id]
+// all in a SINGLE Dexie transaction. If any step throws, the whole mutation
+// rolls back — the mirror row and the outbox entry are two halves of one write.
+//
+// A pull never comes through here; see applyRemote.ts.
+
+import type { Kind } from '../sync/types'
+import type { Clock } from '../sync/hlc'
+import type { SharedItemFields } from '../routes'
+import { canTransitionTo } from '../domain/transitions'
+import { actionLess } from '../domain/actions'
+import { addDays, dateOf, diffDays, parseDate, parseDateTime } from '../domain/dates'
+import { nextOccurrence, parseRule } from '../domain/recurrence'
+import { localToday, openInstancesOfSeries } from './queries'
+import { ensureClock } from './meta'
+import {
+  db,
+  emptyRow,
+  type ItemRow,
+  type MirrorRow,
+  tableFor,
+  upsertOutboxEntry,
+} from './schema'
+import { scheduleSync } from '../sync/loop'
+
+// uuidv7 mints a time-ordered id, matching the server's domain.NewID(). v7 sorts
+// lexically in creation order, which the "lower id wins" collision rule relies
+// on.
+export function uuidv7(): string {
+  const b = new Uint8Array(16)
+  crypto.getRandomValues(b)
+  const ts = Date.now()
+  b[0] = Math.floor(ts / 2 ** 40) & 0xff
+  b[1] = Math.floor(ts / 2 ** 32) & 0xff
+  b[2] = Math.floor(ts / 2 ** 24) & 0xff
+  b[3] = Math.floor(ts / 2 ** 16) & 0xff
+  b[4] = Math.floor(ts / 2 ** 8) & 0xff
+  b[5] = ts & 0xff
+  b[6] = (b[6] & 0x0f) | 0x70
+  b[8] = (b[8] & 0x3f) | 0x80
+  const hex = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+interface LocalOp {
+  kind: Kind
+  id: string
+  set?: Record<string, unknown>
+  tombstone?: boolean
+  complete?: boolean
+}
+
+const ALL_TABLES = () => [
+  db.items,
+  db.projects,
+  db.contexts,
+  db.item_contexts,
+  db.outbox,
+  db.meta,
+]
+
+// writeOp applies one op — mirror row + one outbox entry — and returns the HLC
+// it stamped. It assumes it is already inside the rw transaction. This is the
+// single per-op body; applyLocal and captureShared both call it so the
+// HLC/outbox/meta.hlc logic is never duplicated.
+async function writeOp(clock: Clock, op: LocalOp): Promise<string> {
+  const table = tableFor(op.kind)
+  const existing = (await table.get(op.id)) as MirrorRow | undefined
+  const hlc = clock.now().toString()
+  const base = existing ?? emptyRow(op.kind, op.id)
+  const row = {
+    ...base,
+    ...(op.set ?? {}),
+    id: op.id,
+    updated_at: hlc,
+  } as MirrorRow & { deleted_at: string | null; completed_at?: string | null }
+  if (!existing) row.created_at = hlc
+  if (op.tombstone) row.deleted_at = hlc
+  if (op.complete) row.completed_at = hlc
+  row.live = row.deleted_at ? 0 : 1
+  await table.put(row as MirrorRow)
+  await upsertOutboxEntry(op.kind, op.id, hlc)
+  return hlc
+}
+
+// applyLocal runs a group of ops as one transaction. Each op gets its own fresh
+// HLC (so a multi-row delete still yields strictly-increasing timestamps); the
+// last one is persisted to meta.hlc. The clock is awaited BEFORE the transaction
+// opens — awaiting inside a Dexie transaction leaves the zone and aborts it.
+async function applyLocal(ops: LocalOp[]): Promise<void> {
+  const clock = await ensureClock()
+  await db.transaction('rw', ALL_TABLES(), async () => {
+    let lastHlc = ''
+    for (const op of ops) {
+      lastHlc = await writeOp(clock, op)
+    }
+    await db.meta.put({ key: 'hlc', value: lastHlc })
+  })
+  scheduleSync()
+}
+
+// mutate is the general entry point used by tests and callers that already hold
+// the full field set. Returns the row id.
+export async function mutate(
+  kind: Kind,
+  input: Record<string, unknown> & { id?: string },
+): Promise<string> {
+  const id = typeof input.id === 'string' && input.id ? input.id : uuidv7()
+  const set: Record<string, unknown> = { ...input }
+  delete set.id
+  await applyLocal([{ kind, id, set }])
+  return id
+}
+
+// captureItem writes a fresh inbox item and returns immediately-usable id.
+export async function captureItem(title: string): Promise<string> {
+  const id = uuidv7()
+  await applyLocal([{ kind: 'item', id, set: { title: title.trim(), status: 'inbox' } }])
+  return id
+}
+
+export interface ShareResult {
+  id: string
+  deduped: boolean
+}
+
+interface LastShare {
+  key: string
+  id: string
+  at: number
+}
+
+// captureShared writes an inbox item from a Web Share Target payload. In ONE
+// transaction it checks the meta.last_share dedupe window and, if this is a new
+// payload, runs the same per-op body applyLocal uses. It is a legitimate second
+// entry into the write path — not a second write path: the HLC/outbox/meta.hlc
+// logic is writeOp's, shared with applyLocal.
+export async function captureShared(f: SharedItemFields): Promise<ShareResult> {
+  const clock = await ensureClock()
+  let result: ShareResult = { id: '', deduped: false }
+  await db.transaction('rw', ALL_TABLES(), async () => {
+    const prev = (await db.meta.get('last_share'))?.value as LastShare | undefined
+    if (
+      prev &&
+      prev.key === f.sourceKey &&
+      Date.now() - prev.at < 60_000 &&
+      (await db.items.get(prev.id))
+    ) {
+      result = { id: prev.id, deduped: true }
+      return
+    }
+    const id = uuidv7()
+    const hlc = await writeOp(clock, {
+      kind: 'item',
+      id,
+      set: { title: f.title, note: f.note, status: 'inbox' },
+    })
+    await db.meta.put({ key: 'hlc', value: hlc })
+    await db.meta.put({
+      key: 'last_share',
+      value: { key: f.sourceKey, id, at: Date.now() } satisfies LastShare,
+    })
+    result = { id, deduped: false }
+  })
+  if (!result.deduped) scheduleSync()
+  return result
+}
+
+// completeItem funnels through setItemStatus so the recurrence mint (§5.3) can
+// never be forgotten by a completion site.
+export async function completeItem(id: string): Promise<{ mintedId: string | null }> {
+  return setItemStatus(id, 'done')
+}
+
+// deleteItem tombstones the item AND every live link on it, and enqueues them
+// all, in ONE transaction. The server never cascades — the client does, here.
+export async function deleteItem(id: string): Promise<void> {
+  const links = await db.item_contexts
+    .where('item_id')
+    .equals(id)
+    .filter((l) => l.live === 1)
+    .toArray()
+  await applyLocal([
+    { kind: 'item', id, tombstone: true },
+    ...links.map((l) => ({ kind: 'item_context' as const, id: l.id, tombstone: true })),
+  ])
+}
+
+// ===========================================================================
+// M4 entry points. Every one below builds a LocalOp[] and calls applyLocal —
+// none re-implements the HLC / outbox / meta.hlc logic (that is writeOp's, and
+// writeOp is only ever reached through applyLocal or captureShared).
+// ===========================================================================
+
+const MAX_DELEGATED_LEN = 200
+
+// statusOp is the shared status-change op. completed_at follows the status,
+// matching ItemStore.Update: set for 'done', CLEARED for every other status.
+// This fixes the M3 bug where reopening a done item kept its stale timestamp.
+function statusOp(
+  id: string,
+  status: string,
+  extra?: Record<string, unknown>,
+): LocalOp {
+  if (status === 'done') {
+    return { kind: 'item', id, set: { ...(extra ?? {}), status }, complete: true }
+  }
+  return {
+    kind: 'item',
+    id,
+    set: { ...(extra ?? {}), status, completed_at: null },
+  }
+}
+
+async function assertTransition(id: string, to: string): Promise<ItemRow> {
+  const cur = await db.items.get(id)
+  if (!cur) throw new Error(`setItemStatus: item ${id} not found`)
+  if (!canTransitionTo(cur.status, to)) {
+    throw new Error(`illegal status transition: ${cur.status} -> ${to}`)
+  }
+  return cur
+}
+
+function checkDelegatedTo(to: string): void {
+  if (Array.from(to.trim()).length > MAX_DELEGATED_LEN) {
+    throw new Error(`delegated_to exceeds ${MAX_DELEGATED_LEN} characters`)
+  }
+}
+
+// finiteKey is the last-resort guard: a non-finite sort_key on the wire 400s the
+// whole POST /api/sync batch and wedges the ENTIRE outbox into permanent
+// retry-backoff. renumberProject is the escape hatch — callers renumber and
+// recompute rather than ever emitting NaN/Inf.
+function finiteKey(n: number): number {
+  if (!Number.isFinite(n)) {
+    throw new Error(`non-finite sort_key ${n} — refusing to wedge the outbox`)
+  }
+  return n
+}
+
+async function liveProjectItems(projectId: string): Promise<ItemRow[]> {
+  return db.items.where('[live+project_id]').equals([1, projectId]).toArray()
+}
+
+// orderActions returns a project's live next_action items in actionLess order.
+function orderActions(items: ItemRow[]): ItemRow[] {
+  return items
+    .filter((a) => a.status === 'next_action')
+    .slice()
+    .sort((a, b) => (actionLess(a, b) ? -1 : actionLess(b, a) ? 1 : 0))
+}
+
+// maxProjectSortKey is the largest finite sort_key over a project's live items.
+async function maxProjectSortKey(projectId: string): Promise<number> {
+  let max = 0
+  for (const it of await liveProjectItems(projectId)) {
+    if (Number.isFinite(it.sort_key) && it.sort_key > max) max = it.sort_key
+  }
+  return max
+}
+
+// renumberProject rewrites the project's ordered live next_action list to
+// 1.0 … N in ONE transaction. The escape hatch when midpoint keys collapse.
+async function renumberProject(projectId: string): Promise<void> {
+  const ordered = orderActions(await liveProjectItems(projectId))
+  if (ordered.length === 0) return
+  await applyLocal(
+    ordered.map((a, i) => ({
+      kind: 'item' as const,
+      id: a.id,
+      set: { sort_key: i + 1 },
+    })),
+  )
+}
+
+// --- status writes -------------------------------------------------------
+
+// setItemStatus is the ONE completion entry point. When the target is 'done' and
+// the row carries a recurrence rule, it also runs mintOps(cur, localToday()) and
+// includes those ops in the SAME applyLocal transaction — one write path, one
+// transaction. It returns the minted instance id (or null when the soft guard
+// suppressed the mint), so the caller that builds an UndoEntry knows whether the
+// undo should tombstone anything.
+export async function setItemStatus(
+  id: string,
+  status: string,
+): Promise<{ mintedId: string | null }> {
+  const cur = await assertTransition(id, status)
+  const ops: LocalOp[] = [statusOp(id, status)]
+  let mintedId: string | null = null
+  if (status === 'done') {
+    const minted = await mintOps(cur, localToday())
+    if (minted) {
+      ops.push(...minted.ops)
+      mintedId = minted.id
+    }
+  }
+  await applyLocal(ops)
+  return { mintedId }
+}
+
+interface MintResult {
+  id: string
+  ops: LocalOp[]
+}
+
+// mintOps builds the next-instance ops for a recurring item that is being
+// completed. `today` is localToday() — NEVER derived from completed_at, which is
+// an HLC (UTC ms) and is off by a day near midnight for anyone not on UTC.
+//
+// The soft guard: skip the mint when the series already has ANOTHER open
+// instance scheduled on or after today (reopen-and-recomplete, completing from
+// two screens, or a device that pulled a sibling's instance first — the normal
+// case). A stale OVERDUE open instance does NOT block. It cannot catch a true
+// simultaneous offline race and does not pretend to.
+async function mintOps(
+  cur: ItemRow,
+  today: string,
+): Promise<MintResult | null> {
+  if (!cur.rrule || !cur.occurrence_date || !cur.series_id) return null
+
+  const open = await openInstancesOfSeries(cur.series_id, today)
+  if (open.some((r) => r.id !== cur.id)) return null
+
+  const rule = parseRule(cur.rrule) // FREQ=… -> calendar, AFTER=… -> completion
+  const next = nextOccurrence(rule, cur.occurrence_date, today)
+  const nextId = uuidv7() // plain v7, both modes
+  const nextDate = dateOf(next)
+
+  const occDate = dateOf(cur.occurrence_date)
+  const dueOffset =
+    cur.due_date !== null ? diffDays(occDate, cur.due_date) : null
+  const deferOffset =
+    cur.defer_date !== null ? diffDays(occDate, cur.defer_date) : null
+
+  const ops: LocalOp[] = [
+    {
+      kind: 'item',
+      id: nextId,
+      set: {
+        title: cur.title, // VERBATIM
+        note: cur.note,
+        project_id: cur.project_id,
+        sort_key: cur.sort_key, // NEVER recomputed — keeps the slot
+        delegated_to: cur.delegated_to,
+        rrule: cur.rrule,
+        series_id: cur.series_id,
+        status: 'next_action', // always, both modes
+        occurrence_date: next,
+        due_date: dueOffset === null ? null : addDays(nextDate, -dueOffset),
+        defer_date: deferOffset === null ? null : addDays(nextDate, -deferOffset),
+        source_item_id: cur.id,
+        completed_at: null,
+      },
+    },
+  ]
+
+  const links = await db.item_contexts
+    .where('[live+item_id]')
+    .equals([1, cur.id])
+    .toArray()
+  for (const l of links) {
+    ops.push({
+      kind: 'item_context',
+      id: uuidv7(),
+      set: { item_id: nextId, context_id: l.context_id },
+    })
+  }
+
+  return { id: nextId, ops }
+}
+
+// --- dates & recurrence writes (§5.3) — still ONE write path -------------
+
+// setItemDates validates through the ported parseDate and THROWS before opening
+// the transaction — zero mirror writes, zero outbox entries. This mirrors
+// finiteKey(): a bad value on the wire is a per-row `invalid` that never clears
+// its outbox entry.
+export async function setItemDates(
+  id: string,
+  d: { deferDate?: string | null; dueDate?: string | null },
+): Promise<void> {
+  const set: Record<string, unknown> = {}
+  if (d.deferDate !== undefined) {
+    if (d.deferDate !== null) parseDate(d.deferDate)
+    set.defer_date = d.deferDate
+  }
+  if (d.dueDate !== undefined) {
+    if (d.dueDate !== null) parseDate(d.dueDate)
+    set.due_date = d.dueDate
+  }
+  if (Object.keys(set).length === 0) return
+  await applyLocal([{ kind: 'item', id, set }])
+}
+
+// setRecurrence sets or clears the rule. On first set, series_id defaults to the
+// item's OWN id — the first instance is the series root. `rrule` may be EITHER
+// grammar; occurrenceDate is always a full YYYY-MM-DDTHH:MM. setRecurrence(id,
+// null) clears rrule only; series_id and occurrence_date stay as provenance.
+export async function setRecurrence(
+  id: string,
+  r: { rrule: string; occurrenceDate: string } | null,
+): Promise<void> {
+  if (r === null) {
+    await applyLocal([{ kind: 'item', id, set: { rrule: null } }])
+    return
+  }
+  parseRule(r.rrule) // throws on malformed / mixed grammar; canonical-only
+  parseDateTime(r.occurrenceDate) // throws on a bare date
+  const cur = await db.items.get(id)
+  if (!cur) throw new Error(`setRecurrence: item ${id} not found`)
+  await applyLocal([
+    {
+      kind: 'item',
+      id,
+      set: {
+        rrule: r.rrule,
+        series_id: cur.series_id ?? id,
+        occurrence_date: r.occurrenceDate,
+      },
+    },
+  ])
+}
+
+// undoComplete is a NEW forward mutation, never a rollback — matching
+// undoClarify. It tombstones every id in entry.spawnedIds (the minted instance
+// and its links, present ONLY if the mint actually happened), restores
+// entry.priorStatus and clears completed_at, all in one transaction.
+export async function undoComplete(entry: UndoEntry): Promise<void> {
+  const ops: LocalOp[] = entry.spawnedIds.map((s) => ({
+    kind: s.kind,
+    id: s.id,
+    tombstone: true,
+  }))
+  const src = await db.items.get(entry.sourceId)
+  if (src && src.status === 'done' && entry.priorStatus !== 'next_action') {
+    ops.push(statusOp(entry.sourceId, 'next_action'))
+  }
+  ops.push(statusOp(entry.sourceId, entry.priorStatus))
+  await applyLocal(ops)
+}
+
+export async function updateItemText(
+  id: string,
+  t: { title?: string; note?: string },
+): Promise<void> {
+  const set: Record<string, unknown> = {}
+  if (t.title !== undefined) set.title = t.title
+  if (t.note !== undefined) set.note = t.note
+  if (Object.keys(set).length === 0) return
+  await applyLocal([{ kind: 'item', id, set }])
+}
+
+// delegated_to is provenance and is NEVER cleared by a later status change.
+export async function setDelegatedTo(id: string, to: string): Promise<void> {
+  checkDelegatedTo(to)
+  await applyLocal([{ kind: 'item', id, set: { delegated_to: to } }])
+}
+
+// updateItemDetail — the M4 detail fields. Only delegated_to for now (time and
+// energy were cut).
+export async function updateItemDetail(
+  id: string,
+  detail: { delegatedTo?: string },
+): Promise<void> {
+  if (detail.delegatedTo === undefined) return
+  checkDelegatedTo(detail.delegatedTo)
+  await applyLocal([{ kind: 'item', id, set: { delegated_to: detail.delegatedTo } }])
+}
+
+// attachToProject sets project_id and appends the item at sort_key = maxKey + 1.
+// Pass null to detach (project_id cleared, sort_key untouched).
+export async function attachToProject(
+  itemId: string,
+  projectId: string | null,
+): Promise<void> {
+  if (projectId === null) {
+    await applyLocal([{ kind: 'item', id: itemId, set: { project_id: null } }])
+    return
+  }
+  const sortKey = finiteKey((await maxProjectSortKey(projectId)) + 1.0)
+  await applyLocal([
+    { kind: 'item', id: itemId, set: { project_id: projectId, sort_key: sortKey } },
+  ])
+}
+
+// --- clarify: single-entity branches (re-status the source in place) ------
+
+export async function clarifyToSomeday(id: string): Promise<void> {
+  await setItemStatus(id, 'someday')
+}
+export async function clarifyToReference(id: string): Promise<void> {
+  await setItemStatus(id, 'reference')
+}
+export async function clarifyToTrash(id: string): Promise<void> {
+  await setItemStatus(id, 'trash')
+}
+// clarifyDoNow is a completion path: it funnels through setItemStatus so a
+// recurring item ticked off in Clarify still mints its next instance. It returns
+// the minted instance id (or null when the soft guard suppressed the mint) so
+// the caller's UndoEntry knows whether undo should tombstone anything.
+export async function clarifyDoNow(id: string): Promise<{ mintedId: string | null }> {
+  return setItemStatus(id, 'done')
+}
+
+export async function clarifyDelegate(id: string, to: string): Promise<void> {
+  checkDelegatedTo(to)
+  await assertTransition(id, 'waiting_for')
+  await applyLocal([statusOp(id, 'waiting_for', { delegated_to: to })])
+}
+
+export interface ClarifyOrganize {
+  contextIds?: string[]
+  projectId?: string
+  // M5: dates and recurrence set in the same transaction as the status change,
+  // so a malformed value throws with ZERO writes (§8.1). Validation is up front.
+  deferDate?: string | null
+  dueDate?: string | null
+  recurrence?: { rrule: string; occurrenceDate: string } | null
+}
+
+export async function clarifyToNextAction(
+  id: string,
+  organize?: ClarifyOrganize,
+): Promise<void> {
+  const cur = await assertTransition(id, 'next_action')
+  if (organize?.deferDate != null) parseDate(organize.deferDate)
+  if (organize?.dueDate != null) parseDate(organize.dueDate)
+  if (organize?.recurrence) {
+    parseRule(organize.recurrence.rrule)
+    parseDateTime(organize.recurrence.occurrenceDate)
+  }
+  const set: Record<string, unknown> = { status: 'next_action', completed_at: null }
+  if (organize?.deferDate !== undefined) set.defer_date = organize.deferDate
+  if (organize?.dueDate !== undefined) set.due_date = organize.dueDate
+  if (organize?.recurrence) {
+    set.rrule = organize.recurrence.rrule
+    set.series_id = cur.series_id ?? id // first instance is the series root
+    set.occurrence_date = organize.recurrence.occurrenceDate
+  }
+  if (organize?.projectId) {
+    set.project_id = organize.projectId
+    set.sort_key = finiteKey((await maxProjectSortKey(organize.projectId)) + 1.0)
+  }
+  const ops: LocalOp[] = [{ kind: 'item', id, set }]
+  for (const ctx of organize?.contextIds ?? []) {
+    const existing = await db.item_contexts
+      .where('[item_id+context_id]')
+      .equals([id, ctx])
+      .filter((l) => l.live === 1)
+      .first()
+    if (!existing) {
+      ops.push({
+        kind: 'item_context',
+        id: uuidv7(),
+        set: { item_id: id, context_id: ctx },
+      })
+    }
+  }
+  await applyLocal(ops)
+}
+
+// --- clarify: multi-entity branches (spawn, then trash the source) --------
+
+// clarifyToProject: ONE applyLocal of three ops — create project (source_item_id
+// = sourceId), create first next action (project_id, sort_key 1.0, source_item_id
+// = sourceId), source -> trash. All-or-nothing.
+export async function clarifyToProject(
+  sourceId: string,
+  p: { title: string; outcome: string; firstAction: string },
+): Promise<{ projectId: string; actionId: string }> {
+  const projectId = uuidv7()
+  const actionId = uuidv7()
+  await applyLocal([
+    {
+      kind: 'project',
+      id: projectId,
+      set: {
+        title: p.title,
+        outcome: p.outcome,
+        status: 'active',
+        source_item_id: sourceId,
+      },
+    },
+    {
+      kind: 'item',
+      id: actionId,
+      set: {
+        title: p.firstAction,
+        status: 'next_action',
+        project_id: projectId,
+        sort_key: 1.0,
+        source_item_id: sourceId,
+      },
+    },
+    statusOp(sourceId, 'trash'),
+  ])
+  return { projectId, actionId }
+}
+
+export interface DecomposeChild {
+  kind: 'item' | 'project'
+  title: string
+  status?: string // items only: next_action | waiting_for | someday | reference
+  firstAction?: string // projects only, optional
+  contextIds?: string[] // items only, optional
+}
+
+// clarifyDecompose: ONE applyLocal. Every spawned row carries source_item_id =
+// sourceId. A project child with no firstAction lands stalled (badged). The
+// source is trashed last.
+export async function clarifyDecompose(
+  sourceId: string,
+  children: DecomposeChild[],
+): Promise<string[]> {
+  const ops: LocalOp[] = []
+  const spawned: string[] = []
+  for (const child of children) {
+    if (child.kind === 'project') {
+      const projectId = uuidv7()
+      spawned.push(projectId)
+      ops.push({
+        kind: 'project',
+        id: projectId,
+        set: { title: child.title, status: 'active', source_item_id: sourceId },
+      })
+      if (child.firstAction && child.firstAction.trim() !== '') {
+        const firstActionId = uuidv7()
+        spawned.push(firstActionId)
+        ops.push({
+          kind: 'item',
+          id: firstActionId,
+          set: {
+            title: child.firstAction,
+            status: 'next_action',
+            project_id: projectId,
+            sort_key: 1.0,
+            source_item_id: sourceId,
+          },
+        })
+      }
+    } else {
+      const itemId = uuidv7()
+      spawned.push(itemId)
+      ops.push({
+        kind: 'item',
+        id: itemId,
+        set: {
+          title: child.title,
+          status: child.status ?? 'next_action',
+          source_item_id: sourceId,
+        },
+      })
+      for (const ctx of child.contextIds ?? []) {
+        ops.push({
+          kind: 'item_context',
+          id: uuidv7(),
+          set: { item_id: itemId, context_id: ctx },
+        })
+      }
+    }
+  }
+  ops.push(statusOp(sourceId, 'trash'))
+  await applyLocal(ops)
+  return spawned
+}
+
+export interface SpawnedRef {
+  kind: Kind
+  id: string
+}
+
+export interface UndoEntry {
+  sourceId: string
+  priorStatus: string
+  priorCompletedAt: string | null
+  spawnedIds: SpawnedRef[]
+}
+
+// undoClarify is a NEW forward transaction, never a rollback: tombstone every
+// spawned entity and restore the source to 'inbox'. If the source is currently
+// 'done', the restore is TWO ops in one tx (done -> next_action -> inbox), since
+// done -> inbox is not a legal transition. The intermediate never reaches the
+// wire — the outbox coalesces on [kind+id].
+export async function undoClarify(entry: UndoEntry): Promise<void> {
+  const ops: LocalOp[] = entry.spawnedIds.map((s) => ({
+    kind: s.kind,
+    id: s.id,
+    tombstone: true,
+  }))
+  const src = await db.items.get(entry.sourceId)
+  if (src && src.status === 'done') {
+    ops.push(statusOp(entry.sourceId, 'next_action'))
+  }
+  ops.push(statusOp(entry.sourceId, 'inbox'))
+  await applyLocal(ops)
+}
+
+// --- projects -----------------------------------------------------------
+
+export async function createProject(p: {
+  title: string
+  outcome?: string
+}): Promise<string> {
+  const id = uuidv7()
+  await applyLocal([
+    {
+      kind: 'project',
+      id,
+      set: { title: p.title, outcome: p.outcome ?? '', status: 'active' },
+    },
+  ])
+  return id
+}
+
+export async function updateProject(
+  id: string,
+  p: { title?: string; outcome?: string; status?: string },
+): Promise<void> {
+  const set: Record<string, unknown> = {}
+  if (p.title !== undefined) set.title = p.title
+  if (p.outcome !== undefined) set.outcome = p.outcome
+  if (p.status !== undefined) set.status = p.status
+  if (Object.keys(set).length === 0) return
+  await applyLocal([{ kind: 'project', id, set }])
+}
+
+// deleteProject cascades client-side: tombstone the project and set
+// project_id: null on every LIVE child (one op each, fresh HLC each).
+// Already-tombstoned children are left completely alone. Mirrors
+// ProjectStore.SoftDelete.
+export async function deleteProject(id: string): Promise<void> {
+  const kids = await liveProjectItems(id)
+  await applyLocal([
+    { kind: 'project', id, tombstone: true },
+    ...kids.map((k) => ({
+      kind: 'item' as const,
+      id: k.id,
+      set: { project_id: null },
+    })),
+  ])
+}
+
+export async function addProjectAction(
+  projectId: string,
+  title: string,
+): Promise<string> {
+  const id = uuidv7()
+  const sortKey = finiteKey((await maxProjectSortKey(projectId)) + 1.0)
+  await applyLocal([
+    {
+      kind: 'item',
+      id,
+      set: {
+        title,
+        status: 'next_action',
+        project_id: projectId,
+        sort_key: sortKey,
+      },
+    },
+  ])
+  return id
+}
+
+// promoteNextAction makes itemId the project's leading next action by writing a
+// sort_key below every peer's — ONE row, ONE outbox entry. The incumbent is NOT
+// written; it stops leading because the comparator says so.
+export async function promoteNextAction(itemId: string): Promise<void> {
+  const item = await db.items.get(itemId)
+  if (!item) throw new Error(`promoteNextAction: item ${itemId} not found`)
+  await assertTransition(itemId, 'next_action')
+
+  const computeKey = async (): Promise<number> => {
+    const peers = (
+      await liveProjectItems(item.project_id ?? '')
+    ).filter((p) => p.status === 'next_action' && p.id !== itemId)
+    if (peers.length === 0) {
+      return Number.isFinite(item.sort_key) ? item.sort_key : 1
+    }
+    return Math.min(...peers.map((p) => p.sort_key)) - 1.0
+  }
+
+  let newKey = await computeKey()
+  if (!Number.isFinite(newKey) && item.project_id) {
+    await renumberProject(item.project_id)
+    newKey = await computeKey()
+  }
+  finiteKey(newKey)
+
+  await applyLocal([
+    {
+      kind: 'item',
+      id: itemId,
+      set: { status: 'next_action', completed_at: null, sort_key: newKey },
+    },
+  ])
+}
+
+// moveAction nudges itemId one slot up or down among its project's next actions,
+// taking the midpoint between the two rows it moves between (neighbour ∓ 1.0 at
+// the ends). If the gap collapses below 1e-9 or the midpoint is non-finite,
+// renumberProject rewrites the list 1.0 … N in one transaction and the move
+// retries once.
+export async function moveAction(
+  itemId: string,
+  dir: 'up' | 'down',
+): Promise<void> {
+  const projectIdOf = async (): Promise<string> => {
+    const it = await db.items.get(itemId)
+    if (!it || !it.project_id) {
+      throw new Error(`moveAction: item ${itemId} is not in a project`)
+    }
+    return it.project_id
+  }
+
+  const attempt = async (projectId: string): Promise<boolean> => {
+    const ordered = orderActions(await liveProjectItems(projectId))
+    const idx = ordered.findIndex((a) => a.id === itemId)
+    if (idx === -1) return true // not an orderable action
+    const dest = dir === 'up' ? idx - 1 : idx + 1
+    if (dest < 0 || dest >= ordered.length) return true // already at the end
+
+    let lo: number | undefined
+    let hi: number | undefined
+    if (dir === 'up') {
+      lo = ordered[idx - 2]?.sort_key
+      hi = ordered[idx - 1].sort_key
+    } else {
+      lo = ordered[idx + 1].sort_key
+      hi = ordered[idx + 2]?.sort_key
+    }
+
+    let newKey: number
+    if (lo === undefined) newKey = (hi as number) - 1.0
+    else if (hi === undefined) newKey = lo + 1.0
+    else newKey = (lo + hi) / 2
+
+    const gap =
+      lo !== undefined && hi !== undefined ? Math.abs(hi - lo) : Infinity
+    if (!Number.isFinite(newKey) || gap < 1e-9) return false
+
+    await applyLocal([{ kind: 'item', id: itemId, set: { sort_key: newKey } }])
+    return true
+  }
+
+  const projectId = await projectIdOf()
+  if (await attempt(projectId)) return
+  await renumberProject(projectId)
+  if (await attempt(projectId)) return
+  throw new Error('moveAction: no finite sort_key available even after renumber')
+}
+
+// --- contexts ---------------------------------------------------------
+
+export async function createContext(name: string): Promise<string> {
+  const id = uuidv7()
+  await applyLocal([{ kind: 'context', id, set: { name: name.trim() } }])
+  return id
+}
+
+export async function renameContext(id: string, name: string): Promise<void> {
+  await applyLocal([{ kind: 'context', id, set: { name: name.trim() } }])
+}
+
+// deleteContext cascades client-side: tombstone the context AND every live
+// item_contexts row pointing at it, in ONE transaction. The server never
+// cascades on sync.
+export async function deleteContext(id: string): Promise<void> {
+  const links = await db.item_contexts
+    .where('[live+context_id]')
+    .equals([1, id])
+    .toArray()
+  await applyLocal([
+    { kind: 'context', id, tombstone: true },
+    ...links.map((l) => ({
+      kind: 'item_context' as const,
+      id: l.id,
+      tombstone: true,
+    })),
+  ])
+}
+
+// linkContext NEVER un-tombstones. If a live link exists it is a no-op;
+// otherwise it inserts a NEW row with a NEW UUIDv7, so a remove and a re-add
+// survive as separate changes (matching the store's rule).
+export async function linkContext(
+  itemId: string,
+  contextId: string,
+): Promise<void> {
+  const live = await db.item_contexts
+    .where('[item_id+context_id]')
+    .equals([itemId, contextId])
+    .filter((l) => l.live === 1)
+    .first()
+  if (live) return
+  await applyLocal([
+    {
+      kind: 'item_context',
+      id: uuidv7(),
+      set: { item_id: itemId, context_id: contextId },
+    },
+  ])
+}
+
+export async function unlinkContext(
+  itemId: string,
+  contextId: string,
+): Promise<void> {
+  const live = await db.item_contexts
+    .where('[item_id+context_id]')
+    .equals([itemId, contextId])
+    .filter((l) => l.live === 1)
+    .first()
+  if (!live) return
+  await applyLocal([{ kind: 'item_context', id: live.id, tombstone: true }])
+}

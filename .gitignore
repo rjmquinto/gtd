@@ -1,0 +1,13 @@
+# Local build + dev database
+/dist-local/
+
+# SQLite artifacts
+*.db
+*.db-wal
+*.db-shm
+
+# Test / coverage output
+*.out
+
+# Frontend (added in M2)
+/web/node_modules/

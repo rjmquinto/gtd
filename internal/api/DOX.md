@@ -1,0 +1,309 @@
+# internal/api
+
+## Purpose
+The HTTP surface for `gtdd`: JSON endpoints under `/api` and the embedded PWA
+served at `/`. Handlers are thin adapters — parse, authorise, call into
+domain/store, serialise. Every GTD rule they enforce comes from `../domain`;
+every row they touch comes from `../store`.
+
+## Ownership
+- `api.go` — `Handler(Config) http.Handler`: builds the router, owns `/healthz`
+  and the `/api/` catch-all, and holds the JSON/error writers
+  (`writeJSON`, `writeError`, `writeDomainError`, `decodeJSON`).
+- `static.go` — `newStaticHandler(fs.FS) *staticHandler`: serves the embedded
+  PWA at `/` with the cache rules, per-build ETags and the SPA fallback below.
+- `Config` — the dependency struct (`*store.DB`, `*auth.Store`,
+  `*auth.Limiter`, `fs.FS` for the PWA, build commit).
+- `auth.go` — `requireAuth` middleware, `clientIP`, and the login / logout /
+  token-listing / revoke handlers.
+- `items.go`, `projects.go`, `contexts.go` — the entity handlers.
+- `render.go` — the REST wire DTOs (`itemDTO`, `projectDTO`, `contextDTO`,
+  `contextRef`) and the domain-to-DTO mapping.
+- `sync.go` — `GET`/`POST /api/sync`, the four sync-row DTOs (distinct from the
+  REST ones — see below), the `{kind,row}` envelope, and the `maxSyncBatch`
+  cap.
+- Not owned: business rules (`../domain`), persistence (`../store`), the
+  credential primitives (`../auth`), process lifecycle (`../../cmd/gtdd`).
+
+## Local Contracts
+
+### Routing and shape
+- Router is stdlib `http.ServeMux` with method+pattern routes (Go 1.22+). No
+  third-party router.
+- JSON responses go through `writeJSON`; always set `Content-Type` before
+  `WriteHeader`.
+- **Every error body is `{"error": "<message>"}`** — one shape, no exceptions,
+  so the client has a single parse path.
+- Status codes:
+  - 400 — malformed JSON, a field of the wrong JSON type, or a required field
+    absent from the body (`title`, `name`).
+  - 401 — missing, malformed, unknown, or revoked bearer token; bad login
+    credentials.
+  - 404 — unknown or tombstoned entity (`domain.ErrNotFound`).
+  - 422 — semantically invalid input: `domain.ErrValidation` (blank or
+    over-length text, duplicate context name), an unrecognised status value, or
+    a rejected status transition.
+  - 413 — a `POST /api/sync` batch over `maxSyncBatch` (1000) changes; nothing
+    is applied.
+  - 429 — login rate-limited, always with a `Retry-After` header in seconds.
+  - 500 — anything else; the message is always the opaque `"internal error"`.
+  - Successful deletes, unlinks, logout, and revokes return 204 with no body.
+- **Unknown `/api` paths never fall through to the SPA shell.** A `GET`/`POST`/
+  `PUT`/`PATCH`/`DELETE` catch-all on `/api/` returns
+  `404 {"error":"not found"}`. It is registered **per method**: a bare `/api/`
+  pattern panics at registration against `GET /` under the Go 1.22 ServeMux
+  precedence rules ("GET / matches fewer methods than /api/, but has a more
+  general path pattern"). The real routes still win by specificity, so
+  `GET /api/items` reaches its handler.
+  - Consequence: an **unregistered method on a known `/api` path** (e.g.
+    `PUT /api/items`) now returns that 404 JSON rather than ServeMux's bare 405.
+    Deliberate — one error shape for every `/api` response.
+  - Residual: a method outside those five (in practice only `OPTIONS`) still
+    gets ServeMux's plain-text 405 with an `Allow` header. Nothing in this
+    system sends one — the client is same-origin with no CORS preflight — so it
+    is left alone rather than papered over.
+- `writeDomainError` is the single mapper from a `domain` sentinel to a status
+  code. New sentinels get a case there, not an ad-hoc `writeError` at a call
+  site.
+- List endpoints return `[]`, never `null`, for an empty result.
+- The **REST** DTOs deliberately **omit `deleted_at`**: a tombstoned row is a
+  404 over REST. `server_seq` **is** exposed on every REST entity DTO.
+- The **sync** DTOs (`sync.go`) are a separate set and carry `deleted_at` as an
+  explicit key (`null` when live) — a tombstone *is* the payload there. The sync
+  item row has **no** `contexts` field (links are their own feed entity).
+  Reusing `itemDTO` for the sync feed would silently drop every tombstone;
+  there is a test (`TestGetSyncItemRowIsNotTheRESTDTO`) guarding exactly that.
+  GET and POST use the identical row shape, so a row from a GET response POSTs
+  back cleanly as `duplicate`.
+- Both DTO sets carry the M4 fields: item rows add `delegated_to` (string),
+  `sort_key` (number) and `source_item_id`; project rows add `source_item_id`.
+  **`source_item_id` is always an explicit key, `null` when unset** — never
+  omitted — so the client never has to distinguish absent from null. There is
+  no `energy` or `time_minutes` field on either set and none is wanted.
+- Both DTO sets also carry the five M5 scheduling fields on **item rows only**:
+  `defer_date`, `due_date`, `rrule`, `series_id`, `occurrence_date`, every one a
+  `*string` and **always an explicit key, `null` when unset**. Project rows
+  carry none of them. There is **no `recurrence_mode` field** — the mode is the
+  `rrule` string's first token (`FREQ=` / `AFTER=`), and a separate field would
+  duplicate it with no rule for resolving a disagreement.
+- **Neither M4 nor M5 added a route, a status code or an error shape.** The
+  clarify, engage, project and date/recurrence screens are entirely client-side
+  Dexie reads over the mirror; the offline client reaches this data through
+  `/api/sync` only. `GET /api/items` gained no query parameter — an unknown one
+  (`?energy=`, `?due_before=`, `?overdue=`, `?mode=`) is ignored, as ever, not
+  an error.
+- **This layer is mode-agnostic and mints nothing.** It validates the shape of
+  five strings and hands them to `../store`. No recurrence is expanded server
+  side, ever.
+
+### Auth
+- Everything under `/api` except `POST /api/auth/login` is wrapped in
+  `requireAuth` — `GET`/`POST /api/sync` included, no exception. `/healthz` and
+  the static file server are unauthenticated.
+- `requireAuth` reads `Authorization: Bearer <token>`, looks up
+  `auth.HashToken(plaintext)`, refreshes `last_used_at` (throttled to once per
+  5 min per token, in `../auth`), and stashes the token id in the request
+  context (`tokenID(ctx)`). A revoked token is indistinguishable from an unknown
+  one — both 401. The throttle matters because the sync loop calls an
+  authenticated endpoint on a timer.
+- **Client IP comes from `CF-Connecting-IP` first**, falling back to
+  `RemoteAddr`. Behind a tunnel every request otherwise appears to come from one
+  address and per-IP rate limiting silently does nothing. Do not "simplify" this
+  to `RemoteAddr`.
+- Login records a failure against **both** the `user:` and `ip:` limiter keys and
+  clears both on success. A locked key returns 429 **before** the password is
+  checked, so a lockout survives a subsequent correct password — that is the
+  point, not a bug.
+- The login response is the only place a token plaintext is ever emitted.
+
+### Entity handling
+- `PATCH` decodes into `map[string]json.RawMessage` so "absent" is
+  distinguishable from "explicit null". `"project_id": null` clears the link;
+  omitting the key leaves it untouched. The same convention covers
+  `defer_date` / `due_date` / `rrule`; `series_id` and `occurrence_date` have no
+  clear path, so an explicit null on them is ignored.
+- **The M5 date fields are validated against the POST-PATCH combination, not the
+  incoming keys alone.** `patchItem` resolves each field's effective value
+  (clear wins, then an explicit set, then the current row) and calls
+  `domain.ValidateItemDates` on the result, so `PATCH {"rrule": "…"}` against an
+  item with no anchor is a 422 rather than a stored row that can never mint.
+  A malformed date, a bare-date `occurrence_date`, a non-canonical or **mixed**
+  rule, and a rule without an anchor are all **422**, never 400 and never 500.
+- A status change is validated with `domain.CanTransitionTo` **before** reaching
+  the store; the store enforces no transition rules.
+- Text fields are `strings.TrimSpace`d before validation and before storage.
+- A `project_id` that does not resolve to a live project returns
+  **422 `{"error":"unknown project_id"}`** rather than letting an FK violation
+  surface as a 500 — the request is the caller's mistake, and the status should
+  say so. The check is a separate `projects.Get` outside the write transaction,
+  so a project deleted between check and write could still produce an FK error;
+  with the store's single writer connection that is currently unreachable, and
+  it is not worth a fix until it is.
+
+### Sync endpoints (`sync.go`)
+- **`GET /api/sync?since=<int>&limit=<int>`** → `{changes:[{kind,row}], cursor,
+  has_more, reset, server_hlc}`. `since` defaults 0; non-numeric or negative →
+  400. `limit` defaults 500, clamps 1000. `changes` is ascending `server_seq`,
+  `[]` never `null`. `cursor` is the highest seq emitted (not the counter).
+  `reset` is `since > 0 && since > store MaxSeq` — the client's cursor is ahead
+  of the server (restored-from-backup), so it should drop to 0 and re-pull.
+  `server_hlc` feeds the client's `clock.Update`.
+- **`POST /api/sync`** `{changes:[{kind,row}]}` → `{applied:[…], rejected:[{kind,
+  id,reason,row}], server_hlc}`. Both arrays `[]` never `null`. `reason` is one
+  of `stale` / `duplicate` (adopt the returned authoritative row, clear the
+  outbox entry), `invalid` (client bug — log, keep), `missing_parent` (keep,
+  retry next cycle), `clock_drift` (stop pushing, warn the user). No cursor in
+  the response — advancing from a push would skip rows another device wrote
+  interleaved with the batch; re-downloading your own writes once is cheap.
+- Unknown `kind` → 200 with that entry `invalid` (forward-compat for M5), not a
+  400 for the whole request.
+- **A row whose JSON cannot be decoded is a 400 for the WHOLE batch**, not a
+  per-row `invalid` — including a non-finite `sort_key`. JSON has no `NaN` or
+  `Infinity` literal, and Go's decoder rejects an out-of-range float literal
+  (`1e400`) outright, so `json.Unmarshal` fails before any per-row path runs.
+  This matters because 400 is **not** one of the statuses the client's sync loop
+  handles: it falls into the catch-all retry branch, so the outbox is never
+  cleared and **the entire outbox wedges behind that one row**, not just the bad
+  row. That is tolerable only because the web client is the sole producer and
+  guards finiteness before pushing — `finiteKey()` and `renumberProject()` in
+  `../../web/src/db/mutate.ts`. **That guard is load-bearing; do not simplify it
+  away.** (A JS client cannot normally reach this: `JSON.stringify` emits `null`
+  for `NaN`/`Infinity`, which decodes to `0.0`. Reaching the 400 takes a
+  hand-crafted body.) Per-row rejection of a non-finite `sort_key` that *does*
+  decode is covered in `../store` by `validateChange`.
+- Unknown keys on a row are ignored by the decoder — a stale client sending
+  `energy`/`time_minutes` is applied normally, and nothing is stored.
+- Handlers stay thin: parse the envelope, hand `[]store.Change` to
+  `store.Changes` / `store.Apply`, map the result back. All conflict logic is in
+  `../store`.
+
+### Static PWA serving (`static.go`)
+Everything that is not `/healthz` and not `/api` is served by `staticHandler`
+from the embedded `web/dist` tree. `mime.AddExtensionType(".webmanifest",
+"application/manifest+json")` runs in `init()` — it is not in Go's built-in
+table, and without it Lighthouse flags the manifest.
+
+- **Two cache rules only**, so there is no allowlist to go stale:
+  - `assets/*` (Vite fingerprints those filenames) →
+    `public, max-age=31536000, immutable`.
+  - **everything else** → `no-cache`. That is *revalidate*, not *do not store*,
+    and it covers `index.html`, `sw.js`, `manifest.webmanifest`,
+    `workbox-<hash>.js` and the icons in one rule. A stale `sw.js` pins itself
+    on every client and is painful to dislodge; this is the origin layer of the
+    three that prevent it (see `docs/operations.md` and `../../web/DOX.md`).
+- **Per-build ETags.** `newStaticHandler` walks the FS once at construction,
+  hashing every file (sha256, first 16 bytes, base64url, RFC-quoted), and caches
+  `index.html` plus its ETag. `http.ServeContent` then answers `If-None-Match`
+  with a 304, so a `no-cache` revalidation costs one conditional request.
+- **SPA fallback:** an unknown path with **no file extension** (`/capture`,
+  `/share`, any deep link) serves `index.html` with **200** and `no-cache`.
+- **A missing file *with* an extension is a hard 404.** Serving the shell for a
+  missing `.js` produces `Unexpected token '<'` and can get the shell precached
+  under an asset URL. This distinction is the whole point of the branch.
+- **No directory listings** — a directory is treated as not found (which then
+  falls to the shell). `http.FileServerFS`, which this replaced, listed
+  `/assets/`.
+- Path traversal: `path.Clean` then `fs.ValidPath`; anything else is a 404.
+- A **nil `WebFS`** yields a handler that 404s everything rather than panicking,
+  which keeps `Handler(Config) http.Handler` signature-stable and the M0 test
+  rig alive.
+- The service worker's own `navigateFallback` covers the same routes offline.
+  Both layers are required: the SW handles an installed offline client, this
+  handles a first visit, a desktop browser, and a client mid-SW-update.
+
+### Test rigs
+- `newAPI(t)` (`api_domain_test.go`) is the real rig: a temp-file store, a
+  seeded account, a live token. `api_test.go`'s `TestHealthz` /
+  `TestServesEmbeddedIndex` now run on it (the old nil-`Auth`/`Limiter` build is
+  gone), and `TestM0RigServesAnAuthenticatedRoute` pins that an authenticated
+  route there reaches the store instead of nil-dereferencing.
+- `newTestServer(t)` still exists, **only** for `static_test.go` and
+  `embed_test.go` — it builds `Handler` with a real store but nil `Auth`, so it
+  may hit only unauthenticated routes (`/`, `/healthz`, `/sw.js`, and the `/api`
+  401 that `requireAuth` returns before touching the store). A comment on it
+  says so.
+
+## Verification
+- `go test ./internal/api/` — spins the real handler with a temp-file store and
+  a seeded account via `httptest`; the rig logs in and holds a real token.
+- Auth coverage must keep asserting: missing/garbage token 401, revoked token
+  401, revoke-all invalidates every device, and per-user and per-IP lockout each
+  returning 429 to a request carrying the **correct** password.
+- `clarify_test.go` guards the M4 wire surface: the sync item row carries the
+  three new fields and **no** `energy`/`time_minutes`; `source_item_id` is a
+  present `null` on both the sync row and the REST DTO; a GET row POSTs back as
+  `duplicate`; an over-long `delegated_to` is 422 on both create and patch;
+  `PATCH {"source_item_id": null}` clears while omitting the key does not;
+  `GET /api/items` ignores unknown query parameters; and a row carrying stray
+  `energy`/`time_minutes` keys applies cleanly with nothing stored.
+- `clarify_convergence_test.go` runs the M4 multi-client cases on the same
+  `fakeClient` rig as `sync_convergence_test.go`. The three that must never be
+  weakened: two devices promoting **different** next actions offline converge
+  with all parties computing the same leader **and no repair write** (asserted
+  by snapshotting every `server_seq` across a quiescent round); a concurrent
+  context delete and re-tag losing **no** link tombstone; and two devices
+  decomposing the same inbox item keeping **all** spawned entities (client-minted
+  UUIDv7s cannot collide — there is deliberately no server-side dedupe).
+- `dates_test.go` guards the M5 wire surface: item rows carry the five fields in
+  both DTO sets and as **explicit nulls** when unset; project rows carry none;
+  both rule grammars survive byte-identically and no `recurrence_mode` key
+  appears; a dated recurring row from `GET` POSTs back as `duplicate`; the 422s
+  above; `PATCH {"defer_date": null}` clearing while an omitted key does not;
+  a mode switch replacing the rule wholesale; and unknown date-ish query
+  parameters being ignored.
+- `recurrence_convergence_test.go` runs the M5 multi-client cases on the same
+  rig. Its `completeInstance` helper is the server-side mirror of the client's
+  `mintOps` and **must stay honest**: a plain `domain.NewID()` mint (the tests
+  assert the two devices' ids **differ**), the soft guard compared against
+  **today**, whole-day due/defer offsets, links re-minted with fresh ids, and
+  the real `domain.ParseRule`/`NextOccurrence` rather than a reimplementation.
+  The cases that must never be weakened: two devices completing the same
+  instance offline converge to **two** valid instances with no data loss and no
+  lost tombstone (the accepted degraded outcome, not a bug); deleting one twin
+  is a **one-action** fix that leaves the survivor's `server_seq` and
+  `updated_at` byte-identical; completing a twin mints **no third** instance;
+  a reopen-and-recomplete mints nothing in **either** mode; a stale **overdue**
+  open instance does **not** block the mint; and calendar catch-up and a late
+  completion-mode interval both survive the wire unchanged.
+- Static coverage must keep asserting: `no-cache` on `/`, `/sw.js` and
+  `/manifest.webmanifest` (with `application/manifest+json`); `immutable` on
+  `/assets/*` and **not** on `/icons/*`; `/capture` and `/share` byte-identical
+  to `GET /`; an unknown `/api` path 404 **JSON** and not the shell;
+  `GET /api/items` still 401 rather than 404; a missing file with an extension
+  404 and not the shell; no directory listing; `If-None-Match` -> 304; HEAD;
+  traversal; and a nil `WebFS` returning 404 without panicking.
+- `embed_test.go` is the committed-`dist` drift guard, and it fails loudly when
+  `make build-web` was skipped: the embed contains `sw.js`,
+  `manifest.webmanifest`, `icon.svg` and the three icons; **every URL the
+  manifest names** (`start_url`, `scope`, `share_target.action`, every shortcut
+  and every icon) returns 200 through the real handler; `sw.js` precaches
+  `index.html` and caches no `/api/` route; and `index.html` references only
+  files that are in the embed.
+
+## Feature Map
+- **Health endpoint** — liveness/readiness with DB ping and build revision.
+  Start: `api.go`.
+- **Auth perimeter (HTTP)** — login, bearer-token middleware, logout, device
+  token listing, per-device and revoke-all revocation, `CF-Connecting-IP`
+  extraction. Start: `auth.go`. Files: `../auth/`. Detail in ../auth.
+- **Sync endpoint** — the authenticated `GET`/`POST /api/sync` pair: paged pull
+  feed and batched last-writer-wins push, with the tombstone-carrying sync DTOs.
+  Start: `sync.go`. Files: `../store/sync.go`, `../store/sync_apply.go`. Detail
+  in ../store.
+- **Item REST API** — capture, list/filter, status transitions, the M4 detail
+  fields (`delegated_to`, `sort_key`, `source_item_id`), the M5 scheduling
+  fields (`defer_date`, `due_date`, `rrule`, `series_id`, `occurrence_date`)
+  with post-patch validation, soft delete, and context linking. Start:
+  `items.go`. Files: `render.go`.
+- **Project REST API** — project CRUD plus the child-items listing and
+  `source_item_id` provenance. Start: `projects.go`. Files: `render.go`.
+- **Context REST API** — context CRUD. Start: `contexts.go`. Files: `render.go`.
+- **Static PWA serving** — serves the embedded `web/dist` tree at `/`: two cache
+  rules, per-build ETags with 304 revalidation, the SPA fallback for
+  extensionless paths (`/capture`, `/share`), hard 404s for missing files with
+  an extension, no directory listings, and the `/api/` JSON 404 that keeps the
+  fallback off the API. Start: `static.go`. Files: `api.go`, `../../web/web.go`.
+  Detail in ../../web.
+
+## Child DOX Index
+- (none)

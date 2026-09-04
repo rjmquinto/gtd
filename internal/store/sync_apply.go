@@ -1,0 +1,649 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"gitea.internal.joshquinto.com/josh/gtd/internal/domain"
+)
+
+const itemContextCols = `id, item_id, context_id, created_at, updated_at, deleted_at, server_seq`
+
+func scanItemContext(r rowScanner) (domain.ItemContext, error) {
+	var ic domain.ItemContext
+	var deletedAt sql.NullString
+	err := r.Scan(&ic.Id, &ic.ItemID, &ic.ContextID, &ic.CreatedAt, &ic.UpdatedAt, &deletedAt, &ic.ServerSeq)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.ItemContext{}, fmt.Errorf("%w: item_context", domain.ErrNotFound)
+	}
+	if err != nil {
+		return domain.ItemContext{}, err
+	}
+	if deletedAt.Valid {
+		ic.DeletedAt = &deletedAt.String
+	}
+	return ic, nil
+}
+
+// applier carries the mutable state of one Apply transaction.
+type applier struct {
+	db  *DB
+	tx  *sql.Tx
+	res *ApplyResult
+
+	appliedItems    map[string]bool
+	appliedProjects map[string]bool
+	appliedContexts map[string]bool
+}
+
+func (ap *applier) reject(kind Kind, id, reason, detail string, row *Change) {
+	ap.res.Rejected = append(ap.res.Rejected, Rejection{
+		Kind: kind, ID: id, Reason: reason, Detail: detail, Row: row,
+	})
+}
+
+// rejectWithStored rejects a row, attaching the authoritative stored version if
+// one exists (tombstoned or not).
+func (ap *applier) rejectWithStored(ctx context.Context, c Change, reason, detail string) error {
+	stored, found, err := ap.getForSync(ctx, c.Kind, c.ID())
+	if err != nil {
+		return err
+	}
+	var row *Change
+	if found {
+		row = &stored
+	}
+	ap.reject(c.Kind, c.ID(), reason, detail, row)
+	return nil
+}
+
+// one processes a single incoming change.
+func (ap *applier) one(ctx context.Context, c Change) error {
+	switch c.Kind {
+	case KindItem, KindProject, KindContext, KindItemContext:
+	default:
+		ap.reject(c.Kind, c.ID(), "invalid", "unknown kind: "+string(c.Kind), nil)
+		return nil
+	}
+	if c.ID() == "" || c.UpdatedAt() == "" {
+		ap.reject(c.Kind, c.ID(), "invalid", "missing id or updated_at", nil)
+		return nil
+	}
+
+	remoteHLC, err := domain.ParseHLC(c.UpdatedAt())
+	if err != nil {
+		return ap.rejectWithStored(ctx, c, "invalid", "unparseable updated_at")
+	}
+	if detail := validateChange(c); detail != "" {
+		return ap.rejectWithStored(ctx, c, "invalid", detail)
+	}
+
+	if _, err := ap.db.clock.Update(remoteHLC); err != nil {
+		if errors.Is(err, domain.ErrClockDrift) {
+			return ap.rejectWithStored(ctx, c, "clock_drift", "remote HLC is too far ahead of the server clock")
+		}
+		return err
+	}
+
+	// checkParents deliberately does NOT validate source_item_id OR series_id:
+	// both are soft grouping keys, not foreign keys, and a missing one must
+	// never reject an otherwise-valid completion row with missing_parent.
+	if detail, err := ap.checkParents(ctx, c); err != nil {
+		return err
+	} else if detail != "" {
+		ap.reject(c.Kind, c.ID(), "missing_parent", detail, nil)
+		return nil
+	}
+
+	return ap.upsert(ctx, c)
+}
+
+// upsert performs the LWW decision and, when the incoming row wins, the write
+// plus any uniqueness-collision resolution.
+func (ap *applier) upsert(ctx context.Context, c Change) error {
+	stored, found, err := ap.getForSync(ctx, c.Kind, c.ID())
+	if err != nil {
+		return err
+	}
+	if found {
+		switch cmp := strings.Compare(c.UpdatedAt(), stored.UpdatedAt()); {
+		case cmp < 0:
+			s := stored
+			ap.reject(c.Kind, c.ID(), "stale", "", &s)
+			return nil
+		case cmp == 0:
+			s := stored
+			ap.reject(c.Kind, c.ID(), "duplicate", "", &s)
+			return nil
+		}
+	}
+
+	switch c.Kind {
+	case KindItem:
+		return ap.applyItem(ctx, *c.Item, found)
+	case KindProject:
+		return ap.applyProject(ctx, *c.Project, found)
+	case KindContext:
+		return ap.applyContext(ctx, *c.Context, found)
+	case KindItemContext:
+		return ap.applyItemContext(ctx, *c.ItemContext, found)
+	}
+	return nil
+}
+
+func (ap *applier) markAppliedChange(c Change) {
+	ap.res.Applied = append(ap.res.Applied, c)
+	switch c.Kind {
+	case KindItem:
+		ap.appliedItems[c.Item.Id] = true
+	case KindProject:
+		ap.appliedProjects[c.Project.Id] = true
+	case KindContext:
+		ap.appliedContexts[c.Context.Id] = true
+	}
+}
+
+// --- item -------------------------------------------------------------------
+
+func (ap *applier) applyItem(ctx context.Context, in domain.Item, update bool) error {
+	seq, err := nextSeq(ctx, ap.tx)
+	if err != nil {
+		return err
+	}
+	in.ServerSeq = seq
+	if update {
+		_, err = ap.tx.ExecContext(ctx,
+			`UPDATE items SET title=?, note=?, status=?, project_id=?, delegated_to=?, sort_key=?, source_item_id=?, defer_date=?, due_date=?, rrule=?, series_id=?, occurrence_date=?, completed_at=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
+			in.Title, in.Note, string(in.Status), in.ProjectID,
+			in.DelegatedTo, in.SortKey, in.SourceItemID,
+			in.DeferDate, in.DueDate, in.Rrule, in.SeriesID, in.OccurrenceDate,
+			in.CompletedAt, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq, in.Id)
+	} else {
+		_, err = ap.tx.ExecContext(ctx,
+			`INSERT INTO items (`+itemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			in.Id, in.Title, in.Note, string(in.Status), in.ProjectID,
+			in.DelegatedTo, in.SortKey, in.SourceItemID,
+			in.DeferDate, in.DueDate, in.Rrule, in.SeriesID, in.OccurrenceDate,
+			in.CompletedAt, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
+	}
+	if err != nil {
+		return err
+	}
+	item := in
+	ap.markAppliedChange(Change{Kind: KindItem, Item: &item})
+	return nil
+}
+
+// --- project --------------------------------------------------------------
+
+func (ap *applier) applyProject(ctx context.Context, in domain.Project, update bool) error {
+	seq, err := nextSeq(ctx, ap.tx)
+	if err != nil {
+		return err
+	}
+	in.ServerSeq = seq
+	if update {
+		_, err = ap.tx.ExecContext(ctx,
+			`UPDATE projects SET title=?, outcome=?, status=?, source_item_id=?, completed_at=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
+			in.Title, in.Outcome, string(in.Status), in.SourceItemID, in.CompletedAt,
+			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq, in.Id)
+	} else {
+		_, err = ap.tx.ExecContext(ctx,
+			`INSERT INTO projects (`+projectCols+`) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+			in.Id, in.Title, in.Outcome, string(in.Status), in.SourceItemID, in.CompletedAt,
+			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
+	}
+	if err != nil {
+		return err
+	}
+	p := in
+	ap.markAppliedChange(Change{Kind: KindProject, Project: &p})
+	return nil
+}
+
+// --- context ------------------------------------------------------------------
+
+func (ap *applier) applyContext(ctx context.Context, in domain.Context, update bool) error {
+	// Resolve a case-insensitive live-name collision with a different id before
+	// writing, so the partial unique index never fires.
+	forceTombstone := false
+	if in.DeletedAt == nil {
+		loserID, winnerID, other, collides, err := ap.contextNameCollision(ctx, in)
+		if err != nil {
+			return err
+		}
+		if collides {
+			if winnerID == in.Id {
+				// Incoming wins: tombstone the pre-existing loser and re-point
+				// its live links, then write incoming live.
+				if err := ap.tombstoneContext(ctx, other); err != nil {
+					return err
+				}
+				if err := ap.repointContextLinks(ctx, loserID, winnerID); err != nil {
+					return err
+				}
+			} else {
+				// Incoming loses: store it tombstoned and re-point any live
+				// links it already had onto the winner.
+				forceTombstone = true
+				if err := ap.repointContextLinks(ctx, in.Id, winnerID); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	seq, err := nextSeq(ctx, ap.tx)
+	if err != nil {
+		return err
+	}
+	in.ServerSeq = seq
+	if forceTombstone {
+		tomb := ap.db.clock.Now().String()
+		in.UpdatedAt = tomb
+		in.DeletedAt = &tomb
+	}
+	if update {
+		_, err = ap.tx.ExecContext(ctx,
+			`UPDATE contexts SET name=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
+			in.Name, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq, in.Id)
+	} else {
+		_, err = ap.tx.ExecContext(ctx,
+			`INSERT INTO contexts (`+contextCols+`) VALUES (?,?,?,?,?,?)`,
+			in.Id, in.Name, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
+	}
+	if err != nil {
+		return err
+	}
+	c := in
+	ap.markAppliedChange(Change{Kind: KindContext, Context: &c})
+	return nil
+}
+
+// contextNameCollision reports a live context, other than in.Id, sharing in.Name
+// case-insensitively. loserID/winnerID are decided by lexical id order.
+func (ap *applier) contextNameCollision(ctx context.Context, in domain.Context) (loserID, winnerID string, other domain.Context, collides bool, err error) {
+	row := ap.tx.QueryRowContext(ctx,
+		`SELECT `+contextCols+` FROM contexts
+		   WHERE lower(name) = lower(?) AND deleted_at IS NULL AND id <> ? LIMIT 1`,
+		strings.TrimSpace(in.Name), in.Id)
+	c, serr := scanContext(row)
+	if errors.Is(serr, domain.ErrNotFound) {
+		return "", "", domain.Context{}, false, nil
+	}
+	if serr != nil {
+		return "", "", domain.Context{}, false, serr
+	}
+	winnerID, loserID = in.Id, c.Id
+	if c.Id < in.Id {
+		winnerID, loserID = c.Id, in.Id
+	}
+	return loserID, winnerID, c, true, nil
+}
+
+func (ap *applier) tombstoneContext(ctx context.Context, c domain.Context) error {
+	seq, err := nextSeq(ctx, ap.tx)
+	if err != nil {
+		return err
+	}
+	now := ap.db.clock.Now().String()
+	if _, err := ap.tx.ExecContext(ctx,
+		`UPDATE contexts SET updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
+		now, now, seq, c.Id); err != nil {
+		return err
+	}
+	c.UpdatedAt, c.DeletedAt, c.ServerSeq = now, &now, seq
+	out := c
+	ap.res.Applied = append(ap.res.Applied, Change{Kind: KindContext, Context: &out})
+	return nil
+}
+
+// repointContextLinks moves every live link on loserID to winnerID, inserting a
+// live (item, winner) link where none exists and tombstoning the loser link.
+func (ap *applier) repointContextLinks(ctx context.Context, loserID, winnerID string) error {
+	rows, err := ap.tx.QueryContext(ctx,
+		`SELECT id, item_id FROM item_contexts WHERE context_id = ? AND deleted_at IS NULL`, loserID)
+	if err != nil {
+		return err
+	}
+	type link struct{ id, itemID string }
+	var links []link
+	for rows.Next() {
+		var l link
+		if err := rows.Scan(&l.id, &l.itemID); err != nil {
+			rows.Close()
+			return err
+		}
+		links = append(links, l)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	for _, l := range links {
+		var one int
+		err := ap.tx.QueryRowContext(ctx,
+			`SELECT 1 FROM item_contexts WHERE item_id = ? AND context_id = ? AND deleted_at IS NULL LIMIT 1`,
+			l.itemID, winnerID).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			seq, err := nextSeq(ctx, ap.tx)
+			if err != nil {
+				return err
+			}
+			now := ap.db.clock.Now().String()
+			newID := domain.NewID()
+			if _, err := ap.tx.ExecContext(ctx,
+				`INSERT INTO item_contexts (`+itemContextCols+`) VALUES (?,?,?,?,?,NULL,?)`,
+				newID, l.itemID, winnerID, now, now, seq); err != nil {
+				return err
+			}
+			nl := domain.ItemContext{Id: newID, ItemID: l.itemID, ContextID: winnerID,
+				CreatedAt: now, UpdatedAt: now, ServerSeq: seq}
+			ap.res.Applied = append(ap.res.Applied, Change{Kind: KindItemContext, ItemContext: &nl})
+		} else if err != nil {
+			return err
+		}
+
+		seq, err := nextSeq(ctx, ap.tx)
+		if err != nil {
+			return err
+		}
+		now := ap.db.clock.Now().String()
+		if _, err := ap.tx.ExecContext(ctx,
+			`UPDATE item_contexts SET updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
+			now, now, seq, l.id); err != nil {
+			return err
+		}
+		tl, err := scanItemContext(ap.tx.QueryRowContext(ctx,
+			`SELECT `+itemContextCols+` FROM item_contexts WHERE id = ?`, l.id))
+		if err != nil {
+			return err
+		}
+		out := tl
+		ap.res.Applied = append(ap.res.Applied, Change{Kind: KindItemContext, ItemContext: &out})
+	}
+	return nil
+}
+
+// --- item_context -----------------------------------------------------------
+
+func (ap *applier) applyItemContext(ctx context.Context, in domain.ItemContext, update bool) error {
+	forceTombstone := false
+	if in.DeletedAt == nil {
+		// If the target context lost a name collision to a live winner, follow
+		// the winner — a duplicate context name must never silently un-tag an
+		// item, whatever order the rows arrive in.
+		if winner, ok, err := ap.liveNameWinnerFor(ctx, in.ContextID); err != nil {
+			return err
+		} else if ok {
+			in.ContextID = winner
+		}
+
+		var otherID string
+		err := ap.tx.QueryRowContext(ctx,
+			`SELECT id FROM item_contexts
+			   WHERE item_id = ? AND context_id = ? AND deleted_at IS NULL AND id <> ? LIMIT 1`,
+			in.ItemID, in.ContextID, in.Id).Scan(&otherID)
+		if err == nil {
+			if in.Id < otherID {
+				// Incoming wins: tombstone the higher-id live row.
+				if err := ap.tombstoneLink(ctx, otherID); err != nil {
+					return err
+				}
+			} else {
+				forceTombstone = true
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+
+	seq, err := nextSeq(ctx, ap.tx)
+	if err != nil {
+		return err
+	}
+	in.ServerSeq = seq
+	if forceTombstone {
+		tomb := ap.db.clock.Now().String()
+		in.UpdatedAt = tomb
+		in.DeletedAt = &tomb
+	}
+	if update {
+		_, err = ap.tx.ExecContext(ctx,
+			`UPDATE item_contexts SET item_id=?, context_id=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
+			in.ItemID, in.ContextID, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq, in.Id)
+	} else {
+		_, err = ap.tx.ExecContext(ctx,
+			`INSERT INTO item_contexts (`+itemContextCols+`) VALUES (?,?,?,?,?,?,?)`,
+			in.Id, in.ItemID, in.ContextID, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
+	}
+	if err != nil {
+		return err
+	}
+	ic := in
+	ap.res.Applied = append(ap.res.Applied, Change{Kind: KindItemContext, ItemContext: &ic})
+	return nil
+}
+
+// liveNameWinnerFor reports the live context that shares a name with a
+// tombstoned context id — the survivor of a name-collision resolution.
+func (ap *applier) liveNameWinnerFor(ctx context.Context, contextID string) (string, bool, error) {
+	var name string
+	var deletedAt sql.NullString
+	err := ap.tx.QueryRowContext(ctx,
+		`SELECT name, deleted_at FROM contexts WHERE id = ?`, contextID).Scan(&name, &deletedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if !deletedAt.Valid {
+		return "", false, nil // target is live: no redirect
+	}
+	var winner string
+	err = ap.tx.QueryRowContext(ctx,
+		`SELECT id FROM contexts WHERE lower(name) = lower(?) AND deleted_at IS NULL LIMIT 1`, name).Scan(&winner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return winner, true, nil
+}
+
+func (ap *applier) tombstoneLink(ctx context.Context, id string) error {
+	seq, err := nextSeq(ctx, ap.tx)
+	if err != nil {
+		return err
+	}
+	now := ap.db.clock.Now().String()
+	if _, err := ap.tx.ExecContext(ctx,
+		`UPDATE item_contexts SET updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
+		now, now, seq, id); err != nil {
+		return err
+	}
+	tl, err := scanItemContext(ap.tx.QueryRowContext(ctx,
+		`SELECT `+itemContextCols+` FROM item_contexts WHERE id = ?`, id))
+	if err != nil {
+		return err
+	}
+	out := tl
+	ap.res.Applied = append(ap.res.Applied, Change{Kind: KindItemContext, ItemContext: &out})
+	return nil
+}
+
+// --- lookups & validation ---------------------------------------------------
+
+// getForSync returns the stored row for (kind, id) INCLUDING tombstones.
+func (ap *applier) getForSync(ctx context.Context, kind Kind, id string) (Change, bool, error) {
+	switch kind {
+	case KindItem:
+		it, err := scanItem(ap.tx.QueryRowContext(ctx,
+			`SELECT `+itemCols+` FROM items WHERE id = ?`, id))
+		return notFoundOK(Change{Kind: KindItem, Item: &it}, err)
+	case KindProject:
+		p, err := scanProject(ap.tx.QueryRowContext(ctx,
+			`SELECT `+projectCols+` FROM projects WHERE id = ?`, id))
+		return notFoundOK(Change{Kind: KindProject, Project: &p}, err)
+	case KindContext:
+		c, err := scanContext(ap.tx.QueryRowContext(ctx,
+			`SELECT `+contextCols+` FROM contexts WHERE id = ?`, id))
+		return notFoundOK(Change{Kind: KindContext, Context: &c}, err)
+	case KindItemContext:
+		ic, err := scanItemContext(ap.tx.QueryRowContext(ctx,
+			`SELECT `+itemContextCols+` FROM item_contexts WHERE id = ?`, id))
+		return notFoundOK(Change{Kind: KindItemContext, ItemContext: &ic}, err)
+	}
+	return Change{}, false, nil
+}
+
+func notFoundOK(c Change, err error) (Change, bool, error) {
+	if errors.Is(err, domain.ErrNotFound) {
+		return Change{}, false, nil
+	}
+	if err != nil {
+		return Change{}, false, err
+	}
+	return c, true, nil
+}
+
+// checkParents pre-validates a row's foreign keys against the batch's applied
+// rows and the database (a tombstoned parent still satisfies the FK).
+func (ap *applier) checkParents(ctx context.Context, c Change) (string, error) {
+	switch c.Kind {
+	case KindItem:
+		if c.Item.ProjectID != nil {
+			ok, err := ap.parentExists(ctx, "projects", *c.Item.ProjectID, ap.appliedProjects)
+			if err != nil {
+				return "", err
+			}
+			if !ok {
+				return "project_id " + *c.Item.ProjectID + " not found", nil
+			}
+		}
+	case KindItemContext:
+		ic := c.ItemContext
+		ok, err := ap.parentExists(ctx, "items", ic.ItemID, ap.appliedItems)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "item_id " + ic.ItemID + " not found", nil
+		}
+		ok, err = ap.parentExists(ctx, "contexts", ic.ContextID, ap.appliedContexts)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "context_id " + ic.ContextID + " not found", nil
+		}
+	}
+	return "", nil
+}
+
+func (ap *applier) parentExists(ctx context.Context, table, id string, applied map[string]bool) (bool, error) {
+	if applied[id] {
+		return true, nil
+	}
+	var one int
+	err := ap.tx.QueryRowContext(ctx,
+		`SELECT 1 FROM `+table+` WHERE id = ? LIMIT 1`, id).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// validateChange returns a non-empty detail string when the row's values are
+// not storable — independent of the table CHECK constraints, which must never
+// be the thing that catches a bad row.
+func validateChange(c Change) string {
+	switch c.Kind {
+	case KindItem:
+		if c.Item == nil {
+			return "missing item row"
+		}
+		if err := domain.ValidateItem(c.Item.Title, c.Item.Note); err != nil {
+			return err.Error()
+		}
+		if err := domain.ValidateItemDetail(c.Item.DelegatedTo, c.Item.SortKey); err != nil {
+			return err.Error()
+		}
+		// M5 date/datetime/rule shape — either grammar, including a mixed one —
+		// is a per-row invalid, never a CHECK constraint and never a batch 400.
+		if err := domain.ValidateItemDates(c.Item.DeferDate, c.Item.DueDate,
+			c.Item.Rrule, c.Item.SeriesID, c.Item.OccurrenceDate); err != nil {
+			return err.Error()
+		}
+		if !c.Item.Status.Valid() {
+			return "unknown status: " + string(c.Item.Status)
+		}
+	case KindProject:
+		if c.Project == nil {
+			return "missing project row"
+		}
+		if err := domain.ValidateProject(c.Project.Title, c.Project.Outcome); err != nil {
+			return err.Error()
+		}
+		if !c.Project.Status.Valid() {
+			return "unknown project status: " + string(c.Project.Status)
+		}
+	case KindContext:
+		if c.Context == nil {
+			return "missing context row"
+		}
+		if err := domain.ValidateContext(c.Context.Name); err != nil {
+			return err.Error()
+		}
+	case KindItemContext:
+		if c.ItemContext == nil {
+			return "missing item_context row"
+		}
+		if c.ItemContext.ItemID == "" || c.ItemContext.ContextID == "" {
+			return "item_context missing item_id or context_id"
+		}
+	}
+	if ca := createdAtOf(c); ca != "" {
+		if _, err := domain.ParseHLC(ca); err != nil {
+			return "unparseable created_at"
+		}
+	}
+	if da := c.DeletedAt(); da != nil {
+		if _, err := domain.ParseHLC(*da); err != nil {
+			return "unparseable deleted_at"
+		}
+	}
+	return ""
+}
+
+func createdAtOf(c Change) string {
+	switch c.Kind {
+	case KindItem:
+		if c.Item != nil {
+			return c.Item.CreatedAt
+		}
+	case KindProject:
+		if c.Project != nil {
+			return c.Project.CreatedAt
+		}
+	case KindContext:
+		if c.Context != nil {
+			return c.Context.CreatedAt
+		}
+	case KindItemContext:
+		if c.ItemContext != nil {
+			return c.ItemContext.CreatedAt
+		}
+	}
+	return ""
+}

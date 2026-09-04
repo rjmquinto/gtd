@@ -1,0 +1,33 @@
+services:
+  gtdd:
+    # The image published by .gitea/workflows/release.yml on every push to main,
+    # tagged with ./VERSION. Deploying a release is: set TAG (or leave it at
+    # `latest`) and `docker compose up -d` — CI never deploys.
+    # For a local build instead, uncomment `build: .` and set
+    # GTD_IMAGE=gtdd TAG=local.
+    image: ${GTD_IMAGE:-gitea.internal.joshquinto.com/josh/gtd}:${TAG:-latest}
+    # build: .
+    restart: unless-stopped
+    environment:
+      # GTD_DB defaults to /data/gtd.db (see Dockerfile).
+      GTD_ADDR: ":8080"
+    volumes:
+      - gtd-data:/data
+    networks:
+      - default
+      # Attach to the existing cloudflared network so the tunnel can reach
+      # gtdd:8080. Create the tunnel ingress rule:  gtd.<domain> -> http://gtdd:8080
+      # - tunnel
+    # No `ports:` — gtdd is never exposed to the host or the internet directly;
+    # only the tunnel fronts it. For local testing, uncomment:
+    # ports:
+    #   - "127.0.0.1:8080:8080"
+
+volumes:
+  gtd-data:
+
+networks:
+  default:
+  # tunnel:
+  #   external: true
+  #   name: <name of your cloudflared compose network>

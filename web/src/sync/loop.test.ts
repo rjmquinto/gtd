@@ -1,0 +1,459 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { db } from '../db/schema'
+import { getMeta, setMeta } from '../db/meta'
+import { mutate } from '../db/mutate'
+import { applyPage } from '../db/applyRemote'
+import { syncOnce } from './loop'
+import { HLC, parseHLC } from './hlc'
+import {
+  echoApplied,
+  emptyPull,
+  installFetch,
+  jsonResponse,
+  pullPage,
+  serverHlc,
+  signIn,
+  wireItem,
+} from '../test/helpers'
+import type { ChangeEnvelope } from './types'
+
+function paths(log: { method: string; url: string }[]): string[] {
+  return log.map((l) => {
+    const u = new URL(l.url, 'http://x')
+    return `${l.method} ${u.pathname}${u.search}`
+  })
+}
+function sinces(log: { method: string; url: string }[]): number[] {
+  return log
+    .filter((l) => l.method === 'GET')
+    .map((l) => Number(new URL(l.url, 'http://x').searchParams.get('since')))
+}
+
+describe('E8 loop.test.ts / push then pull then clear', () => {
+  it('POSTs the batch, then GETs since=0, then clears and adopts server_seq', async () => {
+    await signIn()
+    const id1 = await mutate('item', { title: 'one' })
+    const id2 = await mutate('item', { title: 'two' })
+
+    const log = installFetch({
+      POST: (l) => jsonResponse(echoApplied(l.body!, 1000)),
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+
+    const res = await syncOnce()
+    expect(res).toBe('ok')
+    expect(paths(log)).toEqual(['POST /api/sync', 'GET /api/sync?since=0'])
+
+    const body = JSON.parse(log[0].body!) as { changes: ChangeEnvelope[] }
+    expect(body.changes).toHaveLength(2)
+    for (const ch of body.changes) {
+      expect(ch.kind).toBe('item')
+      expect(ch.row).not.toHaveProperty('live')
+      expect(new Set(Object.keys(ch.row))).toEqual(
+        new Set([
+          'id', 'title', 'note', 'status', 'project_id', 'completed_at',
+          'created_at', 'updated_at', 'deleted_at', 'server_seq',
+          'delegated_to', 'sort_key', 'source_item_id',
+          'defer_date', 'due_date', 'rrule', 'series_id', 'occurrence_date',
+        ]),
+      )
+    }
+
+    expect(await db.outbox.count()).toBe(0)
+    const r1 = await db.items.get(id1)
+    const r2 = await db.items.get(id2)
+    expect([r1!.server_seq, r2!.server_seq].sort()).toEqual([1000, 1001])
+  })
+
+  it('a newer local edit made during the in-flight push is not clobbered', async () => {
+    await signIn()
+    const id = await mutate('item', { title: 'v1' })
+    const v1 = await db.items.get(id)
+
+    installFetch({
+      POST: async (l) => {
+        await mutate('item', { id, title: 'v2' }) // user edits mid-flight
+        const pushed = (JSON.parse(l.body!) as { changes: ChangeEnvelope[] }).changes[0].row
+        return jsonResponse({
+          applied: [{ kind: 'item', row: { ...pushed, server_seq: 500 } }],
+          rejected: [],
+          server_hlc: serverHlc(),
+        })
+      },
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+
+    await syncOnce()
+
+    const row = await db.items.get(id)
+    expect(row!.title).toBe('v2')
+    expect(row!.updated_at).not.toBe(v1!.updated_at)
+    expect(row!.server_seq).toBe(0) // server's stale row was NOT adopted
+
+    const entry = await db.outbox.where('[kind+id]').equals(['item', id]).first()
+    expect(entry).toBeDefined()
+    expect(entry!.updated_at).toBe(row!.updated_at)
+  })
+})
+
+describe('E9 loop.test.ts / pull does not clobber a newer local edit', () => {
+  async function seedLocal() {
+    const id = await mutate('item', { title: 'local' })
+    const row = await db.items.get(id)
+    return { id, h2: row!.updated_at }
+  }
+
+  it('(a) older remote: mirror unchanged, outbox entry retained', async () => {
+    const { id, h2 } = await seedLocal()
+    const p = parseHLC(h2)
+    const h1 = new HLC(p.physical - 5000, 0, p.node).toString()
+
+    await applyPage([{ kind: 'item', row: wireItem({ id, title: 'remote', updated_at: h1 }) }], 10)
+
+    const row = await db.items.get(id)
+    expect(row!.updated_at).toBe(h2)
+    expect(row!.title).toBe('local')
+    expect(await db.outbox.where('[kind+id]').equals(['item', id]).count()).toBe(1)
+  })
+
+  it('(b) newer remote: mirror adopts it and the outbox entry is deleted', async () => {
+    const { id, h2 } = await seedLocal()
+    const p = parseHLC(h2)
+    const h3 = new HLC(p.physical + 5000, 0, p.node).toString()
+
+    await applyPage(
+      [{ kind: 'item', row: wireItem({ id, title: 'remote', updated_at: h3, server_seq: 42 }) }],
+      10,
+    )
+
+    const row = await db.items.get(id)
+    expect(row!.updated_at).toBe(h3)
+    expect(row!.title).toBe('remote')
+    expect(row!.server_seq).toBe(42)
+    expect(await db.outbox.where('[kind+id]').equals(['item', id]).count()).toBe(0)
+  })
+
+  it('(c) equal remote: outbox entry deleted, row still at h2', async () => {
+    const { id, h2 } = await seedLocal()
+
+    await applyPage(
+      [{ kind: 'item', row: wireItem({ id, title: 'local', updated_at: h2, server_seq: 9 }) }],
+      10,
+    )
+
+    const row = await db.items.get(id)
+    expect(row!.updated_at).toBe(h2)
+    expect(await db.outbox.where('[kind+id]').equals(['item', id]).count()).toBe(0)
+  })
+})
+
+describe('E10 loop.test.ts / pull never enqueues', () => {
+  it('applies 10 pulled rows and leaves the outbox empty', async () => {
+    await signIn()
+    const changes: ChangeEnvelope[] = Array.from({ length: 10 }, (_, i) => ({
+      kind: 'item',
+      row: wireItem({ title: `r${i}` }),
+    }))
+    installFetch({ GET: () => jsonResponse(pullPage(changes, 100)) })
+
+    await syncOnce()
+
+    expect(await db.outbox.count()).toBe(0)
+    expect(await db.items.count()).toBe(10)
+  })
+})
+
+describe('E11 loop.test.ts / cursor and rows advance in one transaction', () => {
+  it('a mid-page failure rolls back every row and leaves the cursor untouched', async () => {
+    const changes: ChangeEnvelope[] = Array.from({ length: 10 }, (_, i) => ({
+      kind: 'item',
+      row: wireItem({ title: `r${i}` }),
+    }))
+    const realPut = db.items.put.bind(db.items)
+    let n = 0
+    vi.spyOn(db.items, 'put').mockImplementation(((row: never, key?: never) => {
+      n += 1
+      if (n === 5) return Promise.reject(new Error('boom'))
+      return realPut(row, key)
+    }) as typeof db.items.put)
+
+    await expect(applyPage(changes, 999)).rejects.toThrow()
+
+    expect(await db.items.count()).toBe(0)
+    expect(await getMeta('cursor')).toBeUndefined()
+  })
+})
+
+describe('E12 loop.test.ts / follows has_more', () => {
+  it('pages twice with the right since and lands every row', async () => {
+    await signIn()
+    const page1: ChangeEnvelope[] = Array.from({ length: 5 }, (_, i) => ({
+      kind: 'item', row: wireItem({ title: `a${i}` }),
+    }))
+    const page2: ChangeEnvelope[] = Array.from({ length: 5 }, (_, i) => ({
+      kind: 'item', row: wireItem({ title: `b${i}` }),
+    }))
+    const log = installFetch({
+      GET: (_l, since) => {
+        if (since === 0) return jsonResponse(pullPage(page1, 5, true))
+        if (since === 5) return jsonResponse(pullPage(page2, 10, false))
+        throw new Error(`unexpected since ${since}`)
+      },
+    })
+
+    await syncOnce()
+
+    expect(await db.items.count()).toBe(10)
+    expect(await getMeta('cursor')).toBe(10)
+    expect(sinces(log)).toEqual([0, 5])
+  })
+})
+
+describe('E13 loop.test.ts / handles reset', () => {
+  it('resets the cursor to 0 and re-pulls from the start', async () => {
+    await signIn()
+    await setMeta('cursor', 50)
+    const fresh: ChangeEnvelope[] = [{ kind: 'item', row: wireItem({ title: 'fresh' }) }]
+    const log = installFetch({
+      GET: (_l, since) => {
+        if (since === 50) {
+          return jsonResponse({
+            changes: [], cursor: 0, has_more: true, reset: true, server_hlc: serverHlc(),
+          })
+        }
+        return jsonResponse(pullPage(fresh, 7, false))
+      },
+    })
+
+    await syncOnce()
+
+    expect(sinces(log)).toEqual([50, 0])
+    expect(await getMeta('cursor')).toBe(7)
+    expect(await db.items.count()).toBe(1)
+  })
+})
+
+describe('E14 loop.test.ts / stale rejection adopts and clears', () => {
+  it('adopts the server row, clears the entry, and never re-stamps', async () => {
+    await signIn()
+    const id = await mutate('item', { title: 'mine' })
+    const local = await db.items.get(id)
+    const p = parseHLC(local!.updated_at)
+    const hServer = new HLC(p.physical + 10_000, 3, p.node).toString()
+    const serverRow = wireItem({ id, title: 'theirs', updated_at: hServer, server_seq: 77 })
+
+    installFetch({
+      POST: () =>
+        jsonResponse({
+          applied: [],
+          rejected: [{ kind: 'item', id, reason: 'stale', row: serverRow }],
+          server_hlc: serverHlc(),
+        }),
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+
+    await syncOnce()
+
+    const row = await db.items.get(id)
+    expect(row!.title).toBe('theirs')
+    expect(row!.updated_at).toBe(hServer)
+    expect(row!.server_seq).toBe(77)
+    expect(await db.outbox.count()).toBe(0)
+  })
+})
+
+describe('E15 loop.test.ts / missing_parent keeps the entry', () => {
+  it('keeps the entry with attempts=1 and retries next cycle', async () => {
+    await signIn()
+    const id = await mutate('item', { title: 'orphan' })
+    const log = installFetch({
+      POST: () =>
+        jsonResponse({
+          applied: [],
+          rejected: [{ kind: 'item', id, reason: 'missing_parent', row: null }],
+          server_hlc: serverHlc(),
+        }),
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+
+    await syncOnce()
+
+    const entry = await db.outbox.where('[kind+id]').equals(['item', id]).first()
+    expect(entry).toBeDefined()
+    expect(entry!.attempts).toBe(1)
+    expect(entry!.last_error).toBe('missing_parent')
+
+    const posts1 = log.filter((l) => l.method === 'POST').length
+    await syncOnce()
+    const posts2 = log.filter((l) => l.method === 'POST').length
+    expect(posts2).toBe(posts1 + 1)
+  })
+})
+
+describe('E16 loop.test.ts / clock_drift blocks pushes only', () => {
+  it('blocks the push phase, keeps pulling, and unblocks when the server catches up', async () => {
+    const { initClock, getClock } = await import('../db/meta')
+    await initClock(() => Date.now() + 24 * 60 * 60 * 1000) // 24h-fast device
+
+    await signIn()
+    const id = await mutate('item', { title: 'fast' })
+
+    let phase: 'drift' | 'recovered' = 'drift'
+    const log = installFetch({
+      POST: (l) =>
+        phase === 'drift'
+          ? jsonResponse({
+              applied: [],
+              rejected: [{ kind: 'item', id, reason: 'clock_drift', row: null }],
+              server_hlc: serverHlc(),
+            })
+          : jsonResponse(echoApplied(l.body!)),
+      GET: () =>
+        phase === 'drift'
+          ? jsonResponse(emptyPull(0))
+          : jsonResponse({
+              changes: [],
+              cursor: 0,
+              has_more: false,
+              reset: false,
+              // server's real time is now within the drift window of the device
+              server_hlc: new HLC(
+                getClock().get().physical - 60_000,
+                0,
+                'FFFFFFFFFFFFFFFF',
+              ).toString(),
+            }),
+    })
+
+    // Phase 1: the push trips clock_drift and the block goes up.
+    await syncOnce()
+    expect(await getMeta('sync_state')).toBe('clock_blocked')
+    expect(await db.outbox.where('[kind+id]').equals(['item', id]).count()).toBe(1)
+
+    // Phase 2: still blocked — a syncOnce issues the GET but not the POST.
+    const before = {
+      post: log.filter((l) => l.method === 'POST').length,
+      get: log.filter((l) => l.method === 'GET').length,
+    }
+    await syncOnce()
+    const after = {
+      post: log.filter((l) => l.method === 'POST').length,
+      get: log.filter((l) => l.method === 'GET').length,
+    }
+    expect(after.post).toBe(before.post)
+    expect(after.get).toBe(before.get + 1)
+
+    // Phase 3: the server catches up; the same syncOnce unblocks AND resumes push.
+    phase = 'recovered'
+    const postsBefore = log.filter((l) => l.method === 'POST').length
+    await syncOnce()
+    expect(await getMeta('sync_state')).toBe('ok')
+    expect(log.filter((l) => l.method === 'POST').length).toBe(postsBefore + 1)
+    expect(await db.outbox.where('[kind+id]').equals(['item', id]).count()).toBe(0)
+  })
+})
+
+describe('E17 loop.test.ts / 401 stops the loop and preserves the outbox', () => {
+  it('signs out, keeps the outbox, and issues nothing until a new token', async () => {
+    await signIn()
+    const id = await mutate('item', { title: 'keep' })
+    const entryBefore = await db.outbox.where('[kind+id]').equals(['item', id]).first()
+
+    const log = installFetch({
+      POST: () => jsonResponse({ error: 'nope' }, 401),
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+
+    expect(await syncOnce()).toBe('signed_out')
+    expect(await getMeta('auth_state')).toBe('signed_out')
+    expect(await db.outbox.where('[kind+id]').equals(['item', id]).first()).toEqual(entryBefore)
+
+    const calls = log.length
+    await syncOnce()
+    expect(log.length).toBe(calls)
+
+    await signIn('fresh-token')
+    await syncOnce()
+    expect(log.length).toBeGreaterThan(calls)
+  })
+})
+
+describe('E18 loop.test.ts / offline is a no-op', () => {
+  afterEach(() => {
+    if (Object.getOwnPropertyDescriptor(navigator, 'onLine')) {
+      delete (navigator as unknown as { onLine?: boolean }).onLine
+    }
+  })
+
+  it('returns skipped, issues zero fetches, and leaves the outbox alone', async () => {
+    await signIn()
+    await mutate('item', { title: 'x' })
+    const before = await db.outbox.toArray()
+
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false })
+    const log = installFetch({})
+
+    expect(await syncOnce()).toBe('skipped')
+    expect(log.length).toBe(0)
+    expect(await db.outbox.toArray()).toEqual(before)
+  })
+})
+
+describe('E19 loop.test.ts / single-flight', () => {
+  it('collapses three concurrent calls into one POST and one GET', async () => {
+    await signIn()
+    await mutate('item', { title: 'x' })
+    const log = installFetch({
+      POST: (l) => jsonResponse(echoApplied(l.body!)),
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+
+    await Promise.all([syncOnce(), syncOnce(), syncOnce()])
+
+    expect(log.filter((l) => l.method === 'POST')).toHaveLength(1)
+    expect(log.filter((l) => l.method === 'GET')).toHaveLength(1)
+  })
+})
+
+describe('E20 loop.test.ts / backoff on 5xx', () => {
+  it('retries at ~2s then ~4s and resets to the base after a success', async () => {
+    await signIn()
+    await mutate('item', { title: 'x' })
+
+    // Capture the retry-timer delays without actually scheduling them; drive the
+    // "retries" by calling syncOnce() directly. Sub-second timers (fake-indexeddb
+    // internals) pass through to the real setTimeout.
+    const delays: number[] = []
+    const realSetTimeout = globalThis.setTimeout
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: TimerHandler,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof ms === 'number' && ms >= 1000) {
+        delays.push(ms)
+        return 0 as unknown as ReturnType<typeof setTimeout>
+      }
+      return realSetTimeout(fn as () => void, ms, ...args)
+    }) as typeof globalThis.setTimeout)
+
+    let status = 500
+    installFetch({
+      POST: (l) =>
+        status === 200
+          ? jsonResponse(echoApplied(l.body!))
+          : jsonResponse({ error: 'boom' }, status),
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+
+    expect(await syncOnce()).toBe('error') // 500 -> retry @ base
+    expect(await syncOnce()).toBe('error') // 500 -> retry doubled
+    status = 200
+    expect(await syncOnce()).toBe('ok') // success -> backoff reset
+    status = 500
+    await mutate('item', { title: 'y' }) // re-fill the outbox
+    expect(await syncOnce()).toBe('error') // 500 -> retry back at base
+
+    expect(delays).toEqual([2000, 4000, 2000])
+  })
+})

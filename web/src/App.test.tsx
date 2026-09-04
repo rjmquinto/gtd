@@ -1,0 +1,269 @@
+import { Profiler, StrictMode, type ReactNode } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { App } from './App'
+import appSource from './App.tsx?raw'
+import captureSource from './ui/Capture.tsx?raw'
+import { db } from './db/schema'
+import { setMeta } from './db/meta'
+import { __resetShareTargetForTests } from './ui/ShareTarget'
+import type { BootState } from './boot'
+import type { Route } from './routes'
+
+const emptyBoot: BootState = { value: '', submitted: false, hadFocus: false }
+
+interface Commit {
+  capture: boolean
+  syncStatus: boolean
+  login: boolean
+}
+
+// Records the DOM state at each commit so a test can inspect the FIRST commit
+// (before App's useEffect flips it to the full layout).
+function withProfiler(node: ReactNode, sink: Commit[]): ReactNode {
+  const onRender = () => {
+    sink.push({
+      capture: !!document.querySelector('input[aria-label="Capture"]'),
+      syncStatus: !!document.querySelector('header'),
+      login: !!document.querySelector('input[aria-label="Password"]'),
+    })
+  }
+  return (
+    <Profiler id="app" onRender={onRender}>
+      {node}
+    </Profiler>
+  )
+}
+
+afterEach(() => {
+  __resetShareTargetForTests()
+  document.body.innerHTML = ''
+})
+
+// Wait until App's deferred children (SyncStatus, ItemList) have rendered and
+// their Dexie liveQueries have resolved to a stable value, so no state update
+// lands after the test returns (which React flags as "not wrapped in act").
+async function settleApp(hasItem: boolean, signedOut = true): Promise<void> {
+  await screen.findByRole('button', { name: 'Sync now' })
+  await screen.findByText(hasItem ? 'pending' : 'Nothing captured yet.')
+  // App's auth liveQuery is the last async update. When signed out, Login's
+  // Password field only mounts once it has resolved.
+  if (signedOut) await screen.findByLabelText('Password')
+}
+
+describe('E24 App.test.tsx / capture never awaits the network', () => {
+  it('persists the item and clears the input before any fetch settles', async () => {
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await setMeta('token', 'test-token')
+    await setMeta('auth_state', 'active')
+
+    const { unmount } = render(<App route={{ kind: 'app' }} boot={emptyBoot} />)
+
+    const input = await screen.findByLabelText('Capture')
+    await userEvent.type(input, 'buy milk')
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    expect(input).toHaveValue('')
+    await screen.findByText('buy milk')
+
+    const rows = await db.items.where('live').equals(1).toArray()
+    expect(rows).toHaveLength(1)
+    expect(rows[0].title).toBe('buy milk')
+    expect(fetchMock.mock.calls.length).toBe(0)
+
+    await settleApp(true, false)
+    unmount()
+  })
+})
+
+describe('App.test.tsx / cold start and ordering', () => {
+  it('TestCaptureInputIsInTheFirstCommit', async () => {
+    const commits: Commit[] = []
+    render(withProfiler(<App route={{ kind: 'app' }} boot={emptyBoot} />, commits))
+
+    expect(commits[0].capture).toBe(true)
+    expect(commits[0].syncStatus).toBe(false)
+
+    // after a flush, SyncStatus and ItemList are present
+    await settleApp(false)
+    expect(screen.getByLabelText('Capture')).toBeInTheDocument()
+  })
+
+  it('TestNoLoginFlashWhileTokenIsUnresolved', async () => {
+    const commits: Commit[] = []
+    render(withProfiler(<App route={{ kind: 'app' }} boot={emptyBoot} />, commits))
+
+    expect(commits[0].capture).toBe(true)
+    expect(commits[0].login).toBe(false)
+
+    // Once the token liveQuery resolves falsy, Login appears — below Capture.
+    await screen.findByLabelText('Password')
+    expect(screen.getByLabelText('Capture')).toBeInTheDocument()
+    await settleApp(false)
+
+    // In the commit where the full layout first appears (header/SyncStatus
+    // mounts), Login must already be absent — never a frame with a spurious
+    // login form while the auth liveQuery is still unresolved.
+    const firstFull = commits.find((c) => c.syncStatus)
+    expect(firstFull).toBeDefined()
+    expect(firstFull!.login).toBe(false)
+  })
+
+  it('TestCaptureWorksWhileSignedOut', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<App route={{ kind: 'app' }} boot={emptyBoot} />)
+
+    const input = await screen.findByLabelText('Capture')
+    await userEvent.type(input, 'signed out thought')
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    await screen.findByText('signed out thought')
+    expect(await db.items.count()).toBe(1)
+    expect(await db.outbox.count()).toBe(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+    await settleApp(true)
+  })
+
+  it('TestCaptureAdoptsBootShellValue', async () => {
+    const bootInput = document.createElement('input')
+    bootInput.id = 'gtd-boot-input'
+    bootInput.value = 'half typed'
+    const bootDiv = document.createElement('div')
+    bootDiv.id = 'boot'
+    bootDiv.appendChild(bootInput)
+    document.body.appendChild(bootDiv)
+    bootInput.focus()
+    expect(document.activeElement).toBe(bootInput)
+
+    render(
+      <App
+        route={{ kind: 'app' }}
+        boot={{ value: 'half typed', submitted: false, hadFocus: true }}
+      />,
+    )
+
+    const input = await screen.findByLabelText('Capture')
+    expect(input).toHaveValue('half typed')
+    expect(input).toHaveFocus()
+    expect(document.getElementById('boot')).toBeNull()
+    await settleApp(false)
+  })
+
+  it('TestBootSubmitFlagCapturesOnce', async () => {
+    render(
+      <StrictMode>
+        <App
+          route={{ kind: 'app' }}
+          boot={{ value: 'quick thought', submitted: true, hadFocus: false }}
+        />
+      </StrictMode>,
+    )
+
+    await screen.findByText('quick thought')
+    expect(await db.items.count()).toBe(1)
+    const rows = await db.items.toArray()
+    expect(rows[0].title).toBe('quick thought')
+
+    const input = await screen.findByLabelText('Capture')
+    await waitFor(() => expect(input).toHaveValue(''))
+    await settleApp(true)
+  })
+})
+
+describe('App.test.tsx / M4 boot budget — first commit and lazy screens', () => {
+  interface M4Commit {
+    capture: boolean
+    tabBar: boolean
+    syncStatus: boolean
+    engage: boolean
+  }
+
+  function m4Profiler(node: ReactNode, sink: M4Commit[]): ReactNode {
+    const onRender = () => {
+      sink.push({
+        capture: !!document.querySelector('input[aria-label="Capture"]'),
+        tabBar: !!document.querySelector('nav[aria-label="Primary"]'),
+        syncStatus: !!document.querySelector('header'),
+        engage: !!screen.queryByRole('heading', { name: 'Engage', level: 1 }),
+      })
+    }
+    return (
+      <Profiler id="app" onRender={onRender}>
+        {node}
+      </Profiler>
+    )
+  }
+
+  const engageRoute: Route = {
+    kind: 'engage',
+    filters: { list: 'next', contextIds: [] },
+  }
+
+  it('firstCommitIsCaptureAloneAtRoot', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+    const commits: M4Commit[] = []
+    render(m4Profiler(<App route={{ kind: 'app' }} boot={emptyBoot} />, commits))
+
+    expect(commits[0].capture).toBe(true)
+    expect(commits[0].tabBar).toBe(false)
+    expect(commits[0].syncStatus).toBe(false)
+    expect(commits[0].engage).toBe(false)
+
+    await settleApp(false)
+  })
+
+  it('tabBarNotInFirstCommit', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+    const commits: M4Commit[] = []
+    render(m4Profiler(<App route={{ kind: 'app' }} boot={emptyBoot} />, commits))
+
+    expect(commits[0].tabBar).toBe(false)
+    await screen.findByRole('navigation', { name: 'Primary' })
+    expect(commits.some((c) => c.tabBar)).toBe(true)
+
+    await settleApp(false)
+  })
+
+  it('firstCommitIsEmptyForDeepLink', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+    await setMeta('token', 'test-token')
+    await setMeta('auth_state', 'active')
+    const commits: M4Commit[] = []
+    render(m4Profiler(<App route={engageRoute} boot={emptyBoot} />, commits))
+
+    expect(commits[0]).toEqual({
+      capture: false,
+      tabBar: false,
+      syncStatus: false,
+      engage: false,
+    })
+
+    // the screen arrives on the `full` tick
+    await screen.findByRole('heading', { name: 'Engage', level: 1 })
+    await screen.findByRole('button', { name: 'Sync now' })
+  })
+
+  it('screensAreLazyLoaded', () => {
+    // App.tsx must not statically import any screen module.
+    expect(appSource).not.toMatch(
+      /^\s*import\s[^\n]*from\s+['"]\.\/ui\/(clarify|engage|project|inbox|more)\//m,
+    )
+    expect(appSource).toMatch(/lazy\(\(\)\s*=>\s*import\(/)
+  })
+
+  it('recurrenceNotOnTheCapturePath', () => {
+    // The M5 date/recurrence code must not reach the entry chunk — App.tsx and
+    // Capture.tsx statically import none of domain/recurrence, domain/dates or
+    // ui/dates/. Every consumer is inside an already-lazy screen.
+    for (const src of [appSource, captureSource]) {
+      expect(src).not.toMatch(
+        /^\s*import\s[^\n]*from\s+['"][^'"]*\/(domain\/(recurrence|dates)|ui\/dates)\//m,
+      )
+    }
+  })
+})

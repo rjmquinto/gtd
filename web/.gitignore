@@ -1,0 +1,8 @@
+node_modules
+coverage
+.vite
+node_modules/.tmp
+*.local
+
+# dist/ is deliberately tracked: committed build output so `go build ./...`
+# and the Docker image work with no node toolchain present.
