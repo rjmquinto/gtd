@@ -546,11 +546,17 @@ func TestSnapshotSkippedOnAFreshDatabase(t *testing.T) {
 func TestSnapshotFailureAbortsOpenAndTheMigration(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "gtd.db")
+
+	// Make the snapshot fail by putting a regular FILE where the snapshot
+	// directory should be: snapshotBeforeMigrate's os.MkdirAll then fails with
+	// ENOTDIR. Do not "simplify" this back to an unwritable directory
+	// (os.Mkdir(dir, 0o500)) — root ignores directory permissions, so under a
+	// root CI runner the snapshot would succeed, Open would succeed, and this
+	// test would fail while nothing is actually broken. ENOTDIR stops root too.
 	snapDir := filepath.Join(dir, "snaps")
-	if err := os.Mkdir(snapDir, 0o500); err != nil { // no write permission
+	if err := os.WriteFile(snapDir, []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(snapDir, 0o700) })
 
 	db := openAt(t, src)
 	downTo(t, db.DB, 3)
