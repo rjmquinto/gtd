@@ -1,7 +1,12 @@
 services:
   gtdd:
-    build: .
-    image: gtdd:local
+    # The image published by .gitea/workflows/release.yml on every push to main,
+    # tagged with ./VERSION. Deploying a release is: set TAG (or leave it at
+    # `latest`) and `docker compose up -d` — CI never deploys.
+    # For a local build instead, uncomment `build: .` and set
+    # GTD_IMAGE=gtdd TAG=local.
+    image: ${GTD_IMAGE:-gitea.internal.joshquinto.com/josh/gtd}:${TAG:-latest}
+    # build: .
     restart: unless-stopped
     environment:
       # GTD_DB defaults to /data/gtd.db (see Dockerfile).

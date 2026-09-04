@@ -82,6 +82,17 @@ gtdd help                   # usage
 prints the absolute path of the file it wrote on stdout. Run it as the user that
 owns the DB file — `docker exec gtdd gtdd backup`.
 
+## Release
+
+`./VERSION` (semver) is the single source of truth for image tags and release
+names, and **every PR must increment it** — CI enforces that. Pushing to `main`
+runs the full gate, then builds and pushes
+`gitea.internal.joshquinto.com/josh/gtd:<VERSION>` (and `:latest`) to the Gitea
+container registry and cuts a `v<VERSION>` release.
+
+CI never deploys. To roll a release out, bump `TAG` and
+`docker compose up -d` on the host.
+
 ## Deploy
 
 `docker compose up`. `gtdd` binds no host ports — put it on the same Docker
