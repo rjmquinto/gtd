@@ -367,6 +367,17 @@ strings outsort every HLC. Discard it; M1 was dev-only.
   (exit 2), never a fall-through to the server. See `cmd/gtdd/DOX.md` and
   `docs/operations.md`.
 
+### Release
+`./VERSION` (semver) is the single source of truth for image tags and release
+names. **Every PR must increment it** — `.gitea/workflows/pr.yml`'s
+`version-check` enforces it. Pushing to `main` runs the full gate, then builds
+and pushes `gitea.internal.joshquinto.com/josh/gtd` tagged with the version and
+`latest`, and cuts a `v<VERSION>` Gitea release. Nothing in CI deploys:
+`compose.yml` is pull-based, so a deploy is bumping the tag and
+`docker compose up -d` on the host. See `.gitea/DOX.md` — including the two
+prerequisites that are repo settings rather than code (the `PAT` Actions secret
+and branch protection requiring the four PR checks).
+
 ## Feature Map
 
 - **Server bootstrap** — single binary serves the JSON API and the embedded PWA
@@ -445,6 +456,12 @@ strings outsort every HLC. Discard it; M1 was dev-only.
   `make verify HOST=<origin>`, plus the M-1…M-13 manual checklist in
   `docs/operations.md` (M-7 capture latency and M-13 the restore drill need real
   hardware). Start: `scripts/verify.sh`. Files: `docs/operations.md`, `Makefile`.
+- **CI / release** — Gitea Actions: four required PR checks (version bump, Go
+  build/vet/test, web type-check/lint/test, and a committed-`web/dist` drift
+  guard) and, on push to main, the full gate followed by a Docker image push to
+  the Gitea registry plus a `v<VERSION>` release. Start:
+  `.gitea/workflows/pr.yml`. Files: `.gitea/workflows/release.yml`, `VERSION`,
+  `Dockerfile`, `Makefile`. Detail in ./.gitea.
 
 - **Instant capture** — the milestone that justifies the project: an installable
   Android PWA whose capture field is on screen and focused before any module
@@ -492,3 +509,4 @@ _Deliberately cut, not deferred: time-available and energy fields and filters._
   instant-capture/install path (manifest, service worker, share target, boot
   shell) — plus its Go embed bridge and committed `dist/` build output.
 - .claude/agents/ — project subagent definitions (architect / implementer).
+- .gitea/ — Gitea Actions CI/CD: the PR gate and the release/publish workflow.
