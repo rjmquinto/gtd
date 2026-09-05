@@ -12,7 +12,12 @@
 //   last_sync          ms epoch of the last successful sync
 //   auth_state         'active' | 'signed_out'
 //   sync_state         'ok' | 'clock_blocked'
-//   persist_requested  true once navigator.storage.persist() has been asked
+//   persist_requested  true once persist() has been asked in BROWSER mode
+//   persist_requested_installed
+//                      true once persist() has been asked while running as an
+//                      installed app. Two keys because the answer genuinely
+//                      differs: Chrome grants on heuristics that installation
+//                      satisfies, so the pre-install `false` must not be final.
 //   persist_granted    true | false | null (null = API absent / errored)
 //   last_share         { key, id, at } — the last shared payload ingested, for
 //                      the 60 s share-dedupe window (see mutate.captureShared)
@@ -34,6 +39,7 @@ export type MetaKey =
   | 'auth_state'
   | 'sync_state'
   | 'persist_requested'
+  | 'persist_requested_installed'
   | 'persist_granted'
   | 'last_share'
   | 'clarify_draft'
