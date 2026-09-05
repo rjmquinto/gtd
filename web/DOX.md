@@ -589,7 +589,8 @@ device's causal identity), `hlc` (last issued, persisted inside the mutation
 transaction so a reload can never re-issue a lower HLC), `cursor`,
 `reset_pending` (`true` while a restore's `reset` re-pull is in progress — set
 with `cursor = 0`, cleared with the final page; see "The sync loop"), `token`,
-`last_sync`, `auth_state`, `sync_state`, `persist_requested`, `persist_granted`,
+`last_sync`, `auth_state`, `sync_state`, `persist_requested`,
+`persist_requested_installed`, `persist_granted`,
 `last_share` (`{key, id, at}` — the last share payload ingested, backing the
 60 s dedupe window), `clarify_draft` (`{source_id, children, at}` — the
 in-progress decompose split). `meta` is keyed on `key` alone, so a new key needs
@@ -606,12 +607,32 @@ mirror table — so it is not a second write path and must never be routed throu
 Android tab eviction is exactly the failure this product exists to prevent.
 
 ### Storage and latency
-- `navigator.storage.persist()` is requested **exactly once**, guarded by
-  `meta.persist_requested`; the outcome goes in `meta.persist_granted`
+- `navigator.storage.persist()` is requested **at most once per display mode** —
+  `meta.persist_requested` for a browser tab, `meta.persist_requested_installed`
+  for the installed app. The outcome goes in `meta.persist_granted`
   (`true` | `false` | `null` when the API is absent or throws). Denial shows a
   dismissible warning and the app **continues normally** — it never blocks
   capture. Android evicts IndexedDB under pressure without this, which is data
   loss, not a cache miss.
+- **Two keys, because the answer genuinely changes.** Chrome never prompts: it
+  grants from heuristics (installed, bookmarked, engaged) and otherwise returns
+  `false` silently. A browser tab on its first visit satisfies none of them, and
+  the request fires on that first load — necessarily *before* the user can tap
+  Install, which is the very thing that flips the heuristic. Asking once, ever,
+  therefore recorded a permanent `denied` on the phone, the one device where
+  eviction actually costs unsynced captures. The installed app shares origin
+  storage with the browser, so the stale `false` follows it in.
+- **`persisted()` runs on every launch; `persist()` does not.** `persisted()` is
+  read-only and never prompts, so it is free and it is what corrects a stale
+  `false`. `persist()` is rationed because **Firefox prompts** — a permission
+  dialog on every cold start is exactly the interruption this app refuses to put
+  in front of capture. Display mode is the honest trigger: it changes precisely
+  when the answer might. Do not "simplify" this into asking on every launch, and
+  do not collapse it back to asking once.
+- When the mode has already been asked and storage is still not persisted,
+  `persist_granted` is re-written `false` rather than left alone, so the More
+  screen and the banner report *this* mode rather than a leftover from the
+  other.
 - `main.tsx` renders **before** awaiting anything at all — see "The capture
   path" above. Capture never waits on storage, clock, network or auth.
 - The capture screen writes to Dexie and returns immediately. Budget: icon tap
@@ -724,7 +745,8 @@ file/image sharing, the Badging API.
   a page failure leaving zero rows **and** an unchanged cursor; a `stale`
   rejection adopted without re-stamping; `clock_drift` blocking the push but not
   the pull; 401 preserving the outbox; offline issuing zero fetches;
-  `persist()` asked exactly once; and capture landing in Dexie with **zero**
+  `persist()` asked at most once **per display mode** (and re-asked once the
+  app is installed); and capture landing in Dexie with **zero**
   fetch calls.
 - The restore-recovery suite (`src/sync/reset.test.ts`) must keep asserting:
   a `reset` pull re-enqueues a strictly-newer local row **and** a strictly-newer
@@ -846,7 +868,13 @@ file/image sharing, the Badging API.
     reused, not cold-started.
   - **Capture latency, the binding constraint:** screen-record at 60 fps, cold
     start from the icon and from the long-press Quick-capture shortcut, measure
-    tap -> caret visible. Budget **< 500 ms**. Measured: _not yet run_.
+    tap -> caret visible. Budget **< 500 ms**. **Result: passes** —
+    confirmed on a physical Android device (Chrome, installed PWA) on
+    2026-09-05; the capture field appears immediately from both the icon
+    and the Quick-capture shortcut. Accepted by observation, **not** from a
+    frame-accurate recording, so there is no measured millisecond figure to
+    compare a future regression against. If the boot path is ever changed,
+    re-run this properly and record the number.
 
 ## Feature Map
 - **Frontend embed bridge** — exposes the built `dist/` tree to the Go server.

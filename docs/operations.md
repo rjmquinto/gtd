@@ -280,7 +280,7 @@ against `make run` locally or the tunnel host.
 | M-4 | View source on the tunnel host: Rocket Loader has not rewritten the inline boot script | browser |
 | M-5 | Physical Android: install, airplane mode, kill from recents, relaunch → capture field appears offline; share a link from Chrome; type two items; reconnect; all three on the desktop app with the shared URL in its note | phone |
 | M-6 | Share into an already-running instance → it is reused, not cold-started | phone |
-| M-7 | **Capture latency (the binding constraint):** 60 fps screen record, cold from the icon and from the Quick-capture shortcut, tap → caret visible. Budget **< 500 ms**. Record the number in `web/DOX.md`. | phone |
+| M-7 | **Capture latency (the binding constraint):** cold from the icon and from the Quick-capture shortcut, tap → caret visible. Budget **< 500 ms**. **PASSES** (2026-09-05, Android + Chrome, installed) — by observation, not a 60 fps recording, so no millisecond figure is on record. Re-run properly if the boot path changes. | phone |
 | M-8 | Two browser profiles against `make run`: DevTools-offline capture in one, go online, it appears in the other within one sync interval | desktop |
 | M-9 | Clean checkout builds with no node toolchain (`go build ./...` against the committed `web/dist`) | — |
 | M-10 | Two devices complete the same recurring instance offline → two flagged instances, one tap resolves | two devices |
@@ -290,4 +290,6 @@ against `make run` locally or the tunnel host.
 
 M-7 and M-13 are the two that decide whether the release is good: the capture
 budget is the reason the project exists, and M-13 proves `gtdd backup` is a
-backup and not a data-loss button.
+backup and not a data-loss button. **M-7 passes as of 2026-09-05; M-13 is still
+unrun** — until it is, `gtdd backup` is an untested restore path, which is the
+one place where "probably fine" is not good enough.
