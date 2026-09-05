@@ -3,7 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="color-scheme" content="light dark" />
+    <!-- light, not "light dark": there is no dark theme in this app. Claiming
+         one makes the UA paint form controls dark while every color we set is a
+         light-mode color, which renders #111111 text on a near-black input. -->
+    <meta name="color-scheme" content="light" />
     <meta name="theme-color" content="#111111" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
@@ -13,6 +16,9 @@
          <link> and must not gate first paint of the capture input. */
       * { box-sizing: border-box; }
       html, body { margin: 0; padding: 0; }
+      /* Also on html, not only the meta tag: this is what stops Chrome for
+         Android's "Auto dark theme" from force-darkening the page. */
+      html { color-scheme: light; }
       body {
         font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
         background: #ffffff;
@@ -25,9 +31,12 @@
         padding: 8px 12px;
         font-size: 16px;
         line-height: 1.5;
-        border: 1px solid #d1d5db;
+        border: 1px solid #6b7280;
         border-radius: 6px;
+        background: #ffffff;
+        color: #111111;
       }
+      #gtd-boot-input::placeholder { color: #6b7280; opacity: 1; }
       #gtd-boot-form { display: contents; }
       #boot button {
         padding: 8px 16px;

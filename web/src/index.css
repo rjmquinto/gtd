@@ -2,6 +2,38 @@
 @tailwind components;
 @tailwind utilities;
 
+/* This app is light-only — there is not one `dark:` variant in src/, so every
+   color here is a light-mode color. Declaring that is the whole fix for the
+   black-on-black form controls: without `color-scheme: light` the UA paints
+   <input>/<textarea>/<select> with a dark background in dark mode, while
+   Tailwind's preflight leaves them at `color: inherit` (#111111 from body).
+   Set the colors explicitly too, so the rendering does not depend on the UA
+   honouring the declaration. If a dark theme is ever added, this block is where
+   it starts — not by deleting the declaration and hoping. */
+@layer base {
+  html {
+    color-scheme: light;
+  }
+  body {
+    background-color: #ffffff;
+    color: #111111;
+  }
+  /* #6b7280 is 4.8:1 on white — passes AA for the placeholder as text and
+     WCAG 1.4.11 for the border as a control boundary. Tailwind's default border
+     (#e5e7eb, 1.2:1) is effectively invisible on a white field. */
+  input,
+  textarea,
+  select {
+    background-color: #ffffff;
+    color: #111111;
+    border-color: #6b7280;
+  }
+  ::placeholder {
+    color: #6b7280;
+    opacity: 1;
+  }
+}
+
 /* Boot shell — mirrors the inline critical CSS in index.html so the pre-React
    input stays visually consistent if Tailwind's stylesheet lands before Capture
    has adopted and removed it. Capture removes #boot in a useLayoutEffect. */
@@ -21,8 +53,10 @@
   padding: 8px 12px;
   font-size: 16px;
   line-height: 1.5;
-  border: 1px solid #d1d5db;
+  border: 1px solid #6b7280;
   border-radius: 6px;
+  background: #ffffff;
+  color: #111111;
 }
 #boot button {
   padding: 8px 16px;

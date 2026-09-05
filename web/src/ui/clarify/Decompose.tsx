@@ -106,7 +106,7 @@ export function Decompose({
           </li>
         ))}
         {children.length === 0 && (
-          <li className="py-1 text-gray-400">No pieces yet.</li>
+          <li className="py-1 text-gray-500">No pieces yet.</li>
         )}
       </ul>
 
