@@ -1,7 +1,6 @@
 import { Suspense, lazy, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { getMeta, setMeta } from '../../db/meta'
-import { SyncStatus } from '../SyncStatus'
 import { ContextManager } from './ContextManager'
 
 // The `?` overlay is normally opened from the keyboard, which a phone does not
@@ -9,7 +8,11 @@ import { ContextManager } from './ContextManager'
 const ShortcutHelp = lazy(() => import('../ShortcutHelp'))
 
 // More holds everything that is neither capture nor a GTD list: context
-// management, sync status, storage-persistence state, and logout.
+// management, the keyboard-help entry point, storage-persistence state, and
+// logout.
+//
+// It does NOT render <SyncStatus />. App renders that once for every route,
+// above the screen, so a copy here appeared twice on this tab and nowhere else.
 export function More() {
   const [helpOpen, setHelpOpen] = useState(false)
   const persistGranted = useLiveQuery(
@@ -27,8 +30,6 @@ export function More() {
   return (
     <section className="space-y-6">
       <h1 className="text-lg font-semibold">More</h1>
-
-      <SyncStatus />
 
       <ContextManager />
 
