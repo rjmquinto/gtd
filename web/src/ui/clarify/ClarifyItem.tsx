@@ -48,7 +48,7 @@ export function ClarifyItem({ item, level, canUndo, onVerb }: ClarifyItemProps) 
             {item.note}
           </p>
         )}
-        <p className="text-xs uppercase tracking-wide text-gray-400">
+        <p className="text-xs uppercase tracking-wide text-gray-500">
           {level === 'l1' ? 'Is it actionable?' : 'One step, or more than one?'}
         </p>
       </div>

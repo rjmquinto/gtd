@@ -2,6 +2,33 @@ import { useState } from 'react'
 import { setMeta } from '../db/meta'
 import { syncOnce } from '../sync/loop'
 
+// Why these messages are specific: this app is offline-first and installs as a
+// PWA, so the whole shell loads from the service worker cache with the backend
+// completely dead. A stopped container therefore looks exactly like a login
+// screen — and a single "Login failed." for every status made a crash-looping
+// server indistinguishable from a typo, which is precisely how a real
+// deployment lost an afternoon. The status code is the only signal the user
+// has; spend it.
+function failureMessage(res: Response): string {
+  if (res.status === 401) {
+    return 'Incorrect username or password.'
+  }
+  if (res.status === 429) {
+    const secs = Number(res.headers.get('Retry-After'))
+    const wait = Number.isFinite(secs) && secs > 0 ? ` Try again in ${secs}s.` : ''
+    // The lockout is per-account AND per-IP, and every attempt while locked
+    // extends the backoff — so "keep trying" is the one thing not to do.
+    return `Too many attempts — the account is temporarily locked.${wait}`
+  }
+  if (res.status === 400) {
+    return 'Username and password are both required.'
+  }
+  if (res.status >= 500) {
+    return `The gtd server is not answering (HTTP ${res.status}). It may be down, restarting, or failing to start.`
+  }
+  return `Login failed (HTTP ${res.status}).`
+}
+
 // Login exists only because /api/sync needs a bearer token. The token lives in
 // the Dexie meta table.
 export function Login() {
@@ -25,15 +52,25 @@ export function Login() {
         }),
       })
       if (!res.ok) {
-        setError('Login failed.')
+        setError(failureMessage(res))
         return
       }
-      const body = (await res.json()) as { token: string }
+      // A 200 that is not the login payload means something other than gtdd
+      // answered — a proxy interstitial, or the SPA fallback if the API route
+      // ever stopped matching. Storing `undefined` as the token would leave the
+      // app "active" but signed out, with no error shown, forever.
+      const body = (await res.json().catch(() => null)) as { token?: string } | null
+      if (!body || typeof body.token !== 'string' || body.token === '') {
+        setError('The server did not return a session token. Check that gtd is what answered.')
+        return
+      }
       await setMeta('token', body.token)
       await setMeta('auth_state', 'active')
       void syncOnce()
     } catch {
-      setError('Network error.')
+      // fetch() only rejects on a transport failure: offline, DNS, TLS, or
+      // nothing listening at all.
+      setError('Cannot reach the gtd server. It may be offline or not running.')
     } finally {
       setBusy(false)
     }

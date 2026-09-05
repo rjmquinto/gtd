@@ -190,6 +190,57 @@ field under 500 ms, cold, offline). The order is the contract:
    the mitigation is a large top-of-screen target at `font-size: 16px` (no
    zoom). Do not chase it further.
 
+### Login must name the failure
+- **A dead backend is indistinguishable from a wrong password unless the client
+  says so.** This app is offline-first and installs as a PWA, so the entire
+  shell loads from the service worker cache with the server stopped: a
+  crash-looping container renders a completely normal login screen, served from
+  the phone. One generic "Login failed." for every status is therefore not a
+  cosmetic shortcoming — it is the difference between "check the container" and
+  "retype your password", and a real deployment lost time to exactly that.
+- `failureMessage(res)` in `Login.tsx` maps status to cause: **401** wrong
+  credentials · **429** lockout, with the `Retry-After` seconds, and worded so
+  the user stops retrying (every attempt while locked extends the backoff) ·
+  **400** missing field · **5xx** the server is not answering · anything else
+  reports its status number. A rejected `fetch()` is a transport failure and
+  says so separately. Never collapse these back into one string.
+- **A 200 must still carry a token.** A proxy interstitial or the SPA fallback
+  answering `200 text/html` used to store `undefined` as the token with
+  `auth_state: 'active'` — no error, no session, stuck on the login screen
+  permanently. The response is now rejected unless `token` is a non-empty
+  string.
+- `Login.tsx` had **no test at all** through v1.0.0. `Login.test.tsx` covers the
+  submitted payload, the token write, Enter-to-submit, and each failure mode
+  above.
+
+### Colour scheme and contrast
+- **The app is light-only, and it must say so.** `index.html` declares
+  `<meta name="color-scheme" content="light">` and both stylesheets set
+  `html { color-scheme: light }`. This is not cosmetic: `color-scheme` chooses
+  the UA's form-control palette, so declaring `light dark` while shipping only
+  light colours makes the browser paint `<input>`/`<textarea>`/`<select>` with a
+  dark background while Tailwind's preflight leaves them at `color: inherit`
+  (`#111111` from `body`) — **black text on a black box**, on the login screen
+  and in every text field. The CSS property is also what opts the page out of
+  Chrome for Android's "Auto dark theme" force-darkening; the meta tag alone
+  does not.
+- **Form controls carry explicit colours in `@layer base`**, not per component.
+  ~30 controls across the app have no `bg-`/`text-` class of their own; one base
+  rule fixes all of them and cannot be forgotten at the next call site. Do not
+  "tidy" this into utility classes on each `<input>`.
+- **`#gtd-boot-input` states its own `background` and `color` in *both* copies of
+  the critical CSS** (`index.html` and `src/index.css`). It paints before
+  Tailwind's stylesheet lands, so it cannot inherit the base layer — and it is
+  the field on the 500 ms path, so it is the worst one to lose.
+- **Contrast floor: 4.5:1 for text, 3:1 for control boundaries.** `#6b7280` on
+  white (4.8:1) is the darkest-permitted "muted" tone and is what placeholders
+  and form-control borders use; Tailwind's default border `#e5e7eb` is 1.2:1 and
+  is invisible on a white field. **`text-gray-400` (#9ca3af, 2.5:1) is banned** —
+  a source scan fails on it.
+- Adding a dark theme means changing the declaration and the palette **together**
+  and rewriting `theme.test.ts`, which pins all of the above and fails on a
+  stray `dark:` variant precisely so a half-finished dark theme cannot ship.
+
 ### Share target
 - `share_target` is **GET**, `action: /share`. A plain navigation works with
   zero custom service-worker code and degrades to the Go SPA fallback if the SW
@@ -757,6 +808,20 @@ file/image sharing, the Badging API.
   scalars with the full text preserved in the note; a blank `/share` writing
   nothing; `register()` called exactly once with `updateViaCache: 'none'`; and
   **no `controllerchange` subscription**.
+- The login suite (`src/ui/Login.test.tsx`) must keep asserting: the exact JSON
+  payload posted to `/api/auth/login`; the token and `auth_state` writes;
+  Enter-to-submit from the password field; and **a distinct message per failure
+  cause** — 401, 429 (naming the `Retry-After` wait), 5xx, a rejected `fetch`,
+  and a 200 with no token, the last two storing nothing at all.
+- The theme suite (`src/theme.test.ts`) must keep asserting: `index.html`
+  declaring `color-scheme` **exactly** `light`; `color-scheme: light` present in
+  both copies of the critical CSS; `#gtd-boot-input` painting its own background
+  and colour in both; the base-layer rule giving form controls an explicit
+  background and colour; **no `text-gray-400`** anywhere in `src/`; and no
+  `dark:` variant while the scheme is light-only. It reads `index.css` with
+  `readFileSync`, **not** an import — Vitest's `css` option defaults to false, so
+  a `.css` import (`?raw` included) resolves to an empty stub and every
+  assertion would pass vacuously.
 - Manifest validity is asserted from the source file (`manifest.test.ts`):
   required members, `id`/`start_url`/`scope` = `/`, a maskable 512 icon,
   `share_target` GET -> `/share`, the Quick-capture shortcut,
@@ -828,6 +893,11 @@ file/image sharing, the Badging API.
   static screen-adjacent imports (`TabBar`, `GlobalKeys`) inside the `full`
   gate, wrapped in `PrimaryInputProvider`. Start: `src/App.tsx`. Files:
   `src/ui/`, `src/main.tsx`. Detail in ./src/ui.
+- **Colour scheme and contrast** — the light-only `color-scheme` declaration
+  (the fix for UA-darkened, black-on-black form controls), the base-layer rule
+  that gives every `<input>`/`<textarea>`/`<select>` an explicit background and
+  colour, and the 4.5:1 / 3:1 contrast floor the muted tones are held to.
+  Start: `src/index.css`. Files: `index.html`, `src/theme.test.ts`.
 - **Global keyboard layer** — one capture-phase `document` keydown listener
   above the screens: `g`-chord tab navigation, the `?` overlay (rendered from a
   pure `KEYMAP` that is also the source of the per-screen verb docs), `/` to

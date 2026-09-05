@@ -202,7 +202,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
       )}
 
       <div className="space-y-1">
-        <h2 className="text-xs uppercase tracking-wide text-gray-400">
+        <h2 className="text-xs uppercase tracking-wide text-gray-500">
           Next action
         </h2>
         {leader ? (
@@ -255,7 +255,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
 
       {completed.length > 0 && (
         <details>
-          <summary className="cursor-pointer text-xs text-gray-400">
+          <summary className="cursor-pointer text-xs text-gray-500">
             {completed.length} completed
           </summary>
           <ul className="divide-y opacity-60">

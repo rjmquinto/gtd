@@ -573,7 +573,7 @@ function AnchorRow({ label, helper, date, time, onDate, onTime }: AnchorRowProps
           </>
         )}
       </div>
-      <p className="text-xs text-gray-400">{helper}</p>
+      <p className="text-xs text-gray-500">{helper}</p>
     </div>
   )
 }

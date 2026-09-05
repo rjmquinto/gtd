@@ -90,7 +90,7 @@ export function ProjectList() {
 
       {sections.map(({ key, label, rows }) => (
         <div key={key} className="space-y-1">
-          <h2 className="text-xs uppercase tracking-wide text-gray-400">
+          <h2 className="text-xs uppercase tracking-wide text-gray-500">
             {label}
           </h2>
           <ul className="divide-y">
@@ -113,7 +113,7 @@ export function ProjectList() {
                       </span>
                     )
                   )}
-                  <span className="text-xs text-gray-400">{s.openCount} open</span>
+                  <span className="text-xs text-gray-500">{s.openCount} open</span>
                 </button>
               </li>
             ))}

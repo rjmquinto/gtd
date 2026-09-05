@@ -25,7 +25,7 @@ function Section({ title, rows }: { title: string; rows: KeyHelp[] }) {
   if (rows.length === 0) return null
   return (
     <div className="mt-4">
-      <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-400">
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500">
         {title}
       </h3>
       <ul className="mt-1 space-y-1">

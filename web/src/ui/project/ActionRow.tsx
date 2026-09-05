@@ -44,7 +44,7 @@ export function ActionRow({
       onMouseEnter={onFocus}
     >
       <span
-        className={'flex-1 text-base ' + (done ? 'text-gray-400 line-through' : '')}
+        className={'flex-1 text-base ' + (done ? 'text-gray-500 line-through' : '')}
       >
         {item.title}
       </span>
