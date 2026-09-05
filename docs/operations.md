@@ -32,11 +32,65 @@ Once the account exists, both variables are ignored on every later start, so it
 is safe to leave them in a compose file — though removing them after first run
 is tidier. They are **not** a password-change mechanism.
 
+> **"First run" means "empty database", not "first deploy".** Destroying the
+> volume — `docker compose down -v`, `docker volume rm`, moving to a new host —
+> makes the next start a first run again. Bringing the stack back up *without*
+> the two variables then fails `EnsureAccount`, and the container exits 1 in a
+> restart loop. Keep them available to the shell for any `up` that follows a
+> volume wipe.
+
+This failure is deceptive on a device that has the PWA installed, and it is
+worth knowing before it happens: the app is offline-first, so the whole shell
+loads from the service worker cache with the backend completely dead. You get a
+normal-looking login screen served entirely from the phone, and the sign-in
+fails. **A crash-looping server presents as a rejected password.** Since v1.0.1
+the login screen names the HTTP status, so a 502 no longer reads as a typo — but
+the first thing to check is always whether the container is up.
+
 Locally the same applies:
 
 ```sh
 GTD_INITIAL_USER=me GTD_INITIAL_PASSWORD=dev make run
 ```
+
+## Cannot log in
+
+Work down this list; it is ordered by how often each is the answer.
+
+```sh
+docker compose ps                 # is it Up, or restarting?
+docker compose logs --tail=50 gtdd
+```
+
+| What the log says | What happened |
+| --- | --- |
+| `no account exists: set GTD_INITIAL_USER…` | The database is empty and the credentials were not supplied. This is a **volume wipe**, not a password problem — see "First run". |
+| Nothing; container `Restarting` | Same thing, mid-crash-loop. `restart: unless-stopped` hides the exit. |
+| `database ready` then serving | The server is fine; the credentials really are wrong. |
+
+The login screen distinguishes the cases from the client side too: *"Incorrect
+username or password"* is a genuine 401; *"not answering (HTTP 5xx)"* or
+*"Cannot reach the gtd server"* means the backend, the tunnel, or the network —
+not the password.
+
+If the server is up and you are certain of the password, check for a **lockout**
+rather than retrying: five consecutive failures lock the account *and* the
+client IP with exponential backoff to five minutes, every further attempt
+extends it, and the login screen reports it as *"Too many attempts"*. Restarting
+the container clears every lockout, because the limiter is in-memory.
+
+There is no password-reset path and no recovery mode — deliberately, since the
+app is on the public internet with no Access layer. If the password is genuinely
+lost: take a backup, stop the container, `DELETE FROM account`, and restart with
+`GTD_INITIAL_USER`/`GTD_INITIAL_PASSWORD` set. Your items survive — `account` is
+standalone and no sync table references it.
+
+**Then revoke every token.** `tokens` has no foreign key to `account` either, so
+replacing the account row does **not** invalidate a single existing device
+session: every device that was already signed in stays signed in with the old
+password's tokens. If you are resetting because the password may have leaked,
+`DELETE FROM tokens` in the same maintenance window, or call
+`POST /api/auth/tokens/revoke-all` once you are back in.
 
 ## Devices and tokens
 

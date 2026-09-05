@@ -11,6 +11,20 @@ services:
     environment:
       # GTD_DB defaults to /data/gtd.db (see Dockerfile).
       GTD_ADDR: ":8080"
+      # Passed through from the shell so the password never lands in this file
+      # or in `docker inspect`:
+      #   GTD_INITIAL_USER=me GTD_INITIAL_PASSWORD='...' docker compose up -d
+      #
+      # Needed on any start against an EMPTY database — which means after a
+      # `down -v` or a volume removal, not just the very first deploy. Without
+      # them gtdd exits 1 ("no account exists") and `restart: unless-stopped`
+      # turns that into a silent crash loop. On a device with the PWA installed
+      # this looks like a rejected password, because the shell loads from the
+      # service worker with the backend dead. See docs/operations.md.
+      #
+      # Ignored once the account row exists; not a password-change mechanism.
+      GTD_INITIAL_USER: ${GTD_INITIAL_USER:-}
+      GTD_INITIAL_PASSWORD: ${GTD_INITIAL_PASSWORD:-}
     volumes:
       - gtd-data:/data
     networks:

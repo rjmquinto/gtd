@@ -190,6 +190,29 @@ field under 500 ms, cold, offline). The order is the contract:
    the mitigation is a large top-of-screen target at `font-size: 16px` (no
    zoom). Do not chase it further.
 
+### Login must name the failure
+- **A dead backend is indistinguishable from a wrong password unless the client
+  says so.** This app is offline-first and installs as a PWA, so the entire
+  shell loads from the service worker cache with the server stopped: a
+  crash-looping container renders a completely normal login screen, served from
+  the phone. One generic "Login failed." for every status is therefore not a
+  cosmetic shortcoming — it is the difference between "check the container" and
+  "retype your password", and a real deployment lost time to exactly that.
+- `failureMessage(res)` in `Login.tsx` maps status to cause: **401** wrong
+  credentials · **429** lockout, with the `Retry-After` seconds, and worded so
+  the user stops retrying (every attempt while locked extends the backoff) ·
+  **400** missing field · **5xx** the server is not answering · anything else
+  reports its status number. A rejected `fetch()` is a transport failure and
+  says so separately. Never collapse these back into one string.
+- **A 200 must still carry a token.** A proxy interstitial or the SPA fallback
+  answering `200 text/html` used to store `undefined` as the token with
+  `auth_state: 'active'` — no error, no session, stuck on the login screen
+  permanently. The response is now rejected unless `token` is a non-empty
+  string.
+- `Login.tsx` had **no test at all** through v1.0.0. `Login.test.tsx` covers the
+  submitted payload, the token write, Enter-to-submit, and each failure mode
+  above.
+
 ### Colour scheme and contrast
 - **The app is light-only, and it must say so.** `index.html` declares
   `<meta name="color-scheme" content="light">` and both stylesheets set
@@ -785,6 +808,11 @@ file/image sharing, the Badging API.
   scalars with the full text preserved in the note; a blank `/share` writing
   nothing; `register()` called exactly once with `updateViaCache: 'none'`; and
   **no `controllerchange` subscription**.
+- The login suite (`src/ui/Login.test.tsx`) must keep asserting: the exact JSON
+  payload posted to `/api/auth/login`; the token and `auth_state` writes;
+  Enter-to-submit from the password field; and **a distinct message per failure
+  cause** — 401, 429 (naming the `Retry-After` wait), 5xx, a rejected `fetch`,
+  and a 200 with no token, the last two storing nothing at all.
 - The theme suite (`src/theme.test.ts`) must keep asserting: `index.html`
   declaring `color-scheme` **exactly** `light`; `color-scheme: light` present in
   both copies of the critical CSS; `#gtd-boot-input` painting its own background
