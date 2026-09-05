@@ -256,6 +256,22 @@ describe('App.test.tsx / M4 boot budget — first commit and lazy screens', () =
     expect(appSource).toMatch(/lazy\(\(\)\s*=>\s*import\(/)
   })
 
+  it('syncStatusRendersExactlyOncePerScreen', async () => {
+    // App renders <SyncStatus /> once for every route. A screen that also
+    // rendered its own got two of them stacked on that tab and nowhere else —
+    // which is exactly what More did. Assert the count, not the presence: a
+    // duplicate still satisfies every findBy* in this file.
+    await setMeta('token', 'test-token')
+    await setMeta('auth_state', 'active')
+    render(<App route={{ kind: 'more' }} boot={emptyBoot} />)
+
+    await screen.findByRole('heading', { name: 'More', level: 1 })
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Sync now' })).toHaveLength(1)
+    })
+    expect(document.querySelectorAll('header')).toHaveLength(1)
+  })
+
   it('recurrenceNotOnTheCapturePath', () => {
     // The M5 date/recurrence code must not reach the entry chunk — App.tsx and
     // Capture.tsx statically import none of domain/recurrence, domain/dates or
