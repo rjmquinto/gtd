@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -161,4 +162,67 @@ func TestEnsureAccountIgnoresArgsWhenExists(t *testing.T) {
 	if ok, _ := Verify(acct.PasswordHash, "first pass"); !ok {
 		t.Error("password should remain the original")
 	}
+}
+
+// A real deployment could not log in with a generated password containing `$`
+// and `!`. The mangling happened upstream — docker compose expands `$VAR`
+// inside .env values, and a double-quoted shell string does the same — but the
+// symptom (a 401 from a password the operator is certain of) points squarely at
+// this package. These cases pin that it is not: whatever bytes arrive are the
+// bytes stored and the bytes verified, so a mismatch is always upstream.
+func TestPasswordsWithShellMetacharactersRoundTripExactly(t *testing.T) {
+	passwords := []string{
+		`aB$Cd!3F&gh%Ij4K`,        // the shape that broke: $-run plus !
+		`$$double`,                // compose's own escape sequence, literally
+		`${BRACED}`,               // looks like an interpolation
+		`back\slash and "quotes"`, //nolint:gocritic // exercised as-is
+		`trailing space `,         // a shell would trim this unquoted
+		`unicode: pässwörd ✓ 日本語`, // argon2 hashes bytes, not runes
+		`a`,                       // degenerate but legal
+	}
+	for _, pw := range passwords {
+		t.Run(pw, func(t *testing.T) {
+			db := testAuthStore(t)
+			ctx := context.Background()
+			if err := EnsureAccount(ctx, db.DB, "josh", pw); err != nil {
+				t.Fatalf("EnsureAccount: %v", err)
+			}
+			acct, err := NewStore(db.DB).GetAccount(ctx)
+			if err != nil {
+				t.Fatalf("GetAccount: %v", err)
+			}
+			ok, err := Verify(acct.PasswordHash, pw)
+			if err != nil || !ok {
+				t.Fatalf("exact password does not verify: ok=%v err=%v", ok, err)
+			}
+			// And the interpolated form must NOT verify: that is the whole
+			// reason the operator sees "invalid credentials".
+			if mangled := stripDollarRuns(pw); mangled != pw {
+				if ok, _ := Verify(acct.PasswordHash, mangled); ok {
+					t.Errorf("mangled password %q verified against %q", mangled, pw)
+				}
+			}
+		})
+	}
+}
+
+// stripDollarRuns imitates what a shell or a compose .env file does to an
+// unescaped `$NAME`: it removes it. Only used to prove the two differ.
+func stripDollarRuns(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] != '$' {
+			b.WriteByte(s[i])
+			continue
+		}
+		i++
+		for i < len(s) && (s[i] == '_' ||
+			('a' <= s[i] && s[i] <= 'z') ||
+			('A' <= s[i] && s[i] <= 'Z') ||
+			('0' <= s[i] && s[i] <= '9')) {
+			i++
+		}
+		i--
+	}
+	return b.String()
 }

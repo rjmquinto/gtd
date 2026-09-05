@@ -32,6 +32,27 @@ Once the account exists, both variables are ignored on every later start, so it
 is safe to leave them in a compose file — though removing them after first run
 is tidier. They are **not** a password-change mechanism.
 
+> **A `$` or a `!` in the password will be eaten before it reaches gtdd, and
+> nothing will tell you.** Two separate layers interpolate:
+>
+> - **A compose `.env` file.** Docker Compose expands `$VAR` in `.env` **values**.
+>   `iV$Yu!9F…` becomes `iV!9F…` and Compose says only
+>   `The "Yu" variable is not set. Defaulting to a blank string.` — a warning on
+>   `up`, not an error. Escape `$` as `$$`, or keep the password out of `.env`.
+> - **Double quotes in a shell.** `"iV$Yu!9F…"` loses `$Yu` the same way (and in
+>   an interactive shell `!9F` is history expansion). **Single-quote it.**
+>
+> Compose does *not* re-interpolate a value it read from the environment, so
+> single quotes in the shell are safe — that is why the documented form uses
+> them. The failure is silent and permanent: the account is created with a
+> password you have never seen, the hash is one-way so nothing can recover it,
+> and the login screen reports it as a wrong password.
+>
+> **The safe move is to keep `$` out of the password entirely.** Excluding it
+> costs almost no entropy and removes the whole class of failure; `gtdd`
+> deliberately logs nothing about the password, not even its length, so there is
+> no diagnostic on the server side if this happens.
+
 > **"First run" means "empty database", not "first deploy".** Destroying the
 > volume — `docker compose down -v`, `docker volume rm`, moving to a new host —
 > makes the next start a first run again. Bringing the stack back up *without*
@@ -67,6 +88,12 @@ docker compose logs --tail=50 gtdd
 | `no account exists: set GTD_INITIAL_USER…` | The database is empty and the credentials were not supplied. This is a **volume wipe**, not a password problem — see "First run". |
 | Nothing; container `Restarting` | Same thing, mid-crash-loop. `restart: unless-stopped` hides the exit. |
 | `database ready` then serving | The server is fine; the credentials really are wrong. |
+
+If the server is up and the password contains a `$`, suspect interpolation
+before you suspect yourself — see the warning under "First run", and try the
+password with each `$NAME`-looking run deleted. Nothing on the server can
+confirm this for you: the password is hashed on arrival and `gtdd` logs nothing
+about it, by design.
 
 The login screen distinguishes the cases from the client side too: *"Incorrect
 username or password"* is a genuine 401; *"not answering (HTTP 5xx)"* or

@@ -38,6 +38,23 @@ rate limiting, and first-run account bootstrap.
   non-empty; otherwise it returns `ErrNeedInitialCredentials` and the process
   refuses to start. When an account already exists it is a no-op and ignores its
   arguments — changing the password is not a startup-env operation.
+- **This package is byte-exact about passwords, and that fact is load-bearing
+  when diagnosing a login failure.** Whatever bytes reach `EnsureAccount` are
+  the bytes hashed, and `Verify` accepts only those bytes back — no trimming, no
+  normalisation, no case folding. So a "correct password rejected" report is
+  **always** upstream of here. In practice it is interpolation: docker compose
+  expands `$VAR` inside `.env` values, and a double-quoted shell string does the
+  same, either of which creates the account with a secret the operator never
+  saw. `TestPasswordsWithShellMetacharactersRoundTripExactly` pins the guarantee
+  and asserts the interpolated form does *not* verify.
+- **Nothing about a password is ever logged — not the value, not its length, not
+  a prefix or a digest.** Logging the length at account creation was proposed as
+  a diagnostic for exactly the failure above and **rejected**: a length is
+  derived from the secret, it lands in container logs that outlive the incident,
+  and the same failure is prevented for free by keeping `$` out of the password.
+  Accepted consequence: when interpolation does mangle a password, the server
+  offers **no** evidence at all and the diagnosis is entirely client-side. That
+  is the intended trade — do not re-add the log line.
 - **Tokens never expire on a schedule.** A session that times out puts a login
   screen between the user and a thought they are capturing, which kills the
   habit the product exists to serve. Revocation — per-device or all-devices — is
@@ -63,6 +80,9 @@ rate limiting, and first-run account bootstrap.
 - `go test ./internal/auth/` — password round-trip, wrong-password and
   malformed-hash rejection, token uniqueness and hash determinism, the limiter
   lockout/clear/key-independence, and the three `EnsureAccount` outcomes.
+- The round-trip must keep covering **shell- and compose-hostile passwords**:
+  `$`-runs, `$$`, `${BRACED}`, backslashes and quotes, a trailing space, and
+  non-ASCII — each verifying exactly and each rejecting its interpolated form.
 - The lockout-survives-a-correct-password behaviour is asserted end-to-end in
   `../api` (`TestLoginRateLimitPerUser`, `TestLoginRateLimitPerIP`).
 
