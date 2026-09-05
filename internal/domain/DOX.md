@@ -91,10 +91,24 @@ hard — everything here is pure and deterministic.
   promote different actions offline converge with no repair write: the leader is
   a `min()` over a set, so every party computes the same answer. Promotion
   writes one row's `SortKey`; the incumbent is never touched.
+  - **`IsStalled` is deliberately blind to `waiting_for` and `someday`**, so a
+    project whose remaining actions are all delegated — or all parked — **is
+    stalled** and gets pinned in the client's "Needs a next action (N)" section.
+    That is correct GTD: a project blocked on someone else still needs a next
+    action *from you*, usually a deferred "follow up" action. Do not "fix" it —
+    the change would touch this file, its TypeScript port and **both** fixture
+    tables, in order to weaken the one signal that pinned section carries. The
+    client softens the wording in the project detail view only; see
+    `../../web/src/ui/DOX.md`.
 - Validation: title/name required after `strings.TrimSpace`; title max 500
   runes, context name max 100 runes, free text (note, outcome) max 100k runes,
-  `delegated_to` max 200 runes (empty allowed). `ValidateItemDetail` additionally
-  rejects a **non-finite `SortKey`** (`NaN`, `±Inf`): a NaN makes `ActionLess`
+  `delegated_to` max 200 runes (empty allowed) — counted with
+  `utf8.RuneCountInString`, which the client's pre-flight guard must match
+  scalar-for-scalar (`Array.from(...).length`), because a value the client
+  accepts and the server rejects comes back `invalid` and **wedges that client's
+  outbox forever**. Known untested boundary: both sides' 201-length cases use BMP
+  ASCII, so agreement on an astral scalar has never been proven.
+  `ValidateItemDetail` additionally rejects a **non-finite `SortKey`** (`NaN`, `±Inf`): a NaN makes `ActionLess`
   non-total and the derived next action nondeterministic across devices. Every
   failure wraps `ErrValidation` so callers use `errors.Is`.
 - `ValidateItemDates` checks the five M5 fields: each non-nil date parses under

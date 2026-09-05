@@ -72,10 +72,11 @@ describe('ProjectDetail — M5 dates & recurrence', () => {
       ).toHaveLength(2),
     )
 
-    // one tap: delete the non-leader instance
+    // delete the non-leader instance via its row menu
     await userEvent.click(
-      screen.getAllByRole('button', { name: 'Delete water plants' })[1],
+      screen.getAllByRole('button', { name: 'Actions for water plants' })[1],
     )
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
 
     await waitFor(() =>
       expect(screen.queryByText('Repeating: 2 open — keep one')).toBeNull(),

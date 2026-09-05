@@ -1113,6 +1113,452 @@ func TestConvergeCursorNeverSkips(t *testing.T) {
 	}
 }
 
+// --- M7 §8.3: action kinds inside a project -------------------------------
+
+// SetItemFields patches one mirror row (fresh HLC, enqueued) — the generic M7
+// form of EditItemTitle for a status + delegate change.
+func (c *fakeClient) SetItemFields(id string, fields map[string]any) {
+	k := "item|" + id
+	row := cloneRow(c.mirror[k])
+	ts := c.now()
+	for f, v := range fields {
+		row[f] = v
+	}
+	row["updated_at"] = ts
+	c.mirror[k] = row
+	c.outbox[k] = ts
+}
+
+func delegateFields(who string) map[string]any {
+	return map[string]any{"status": "waiting_for", "delegated_to": who, "completed_at": nil}
+}
+
+// mirrorIsStalled runs the real domain.IsStalled over a mirror snapshot.
+func mirrorIsStalled(mirror map[string]map[string]any, projectID string) bool {
+	var items []domain.Item
+	for k, r := range mirror {
+		if !strings.HasPrefix(k, "item|") || fmt.Sprint(r["project_id"]) != projectID {
+			continue
+		}
+		it := domain.Item{
+			Id:        r["id"].(string),
+			Status:    domain.Status(fmt.Sprint(r["status"])),
+			SortKey:   r["sort_key"].(float64),
+			CreatedAt: fmt.Sprint(r["created_at"]),
+		}
+		if r["deleted_at"] != nil {
+			s := fmt.Sprint(r["deleted_at"])
+			it.DeletedAt = &s
+		}
+		items = append(items, it)
+	}
+	pr := mirror["project|"+projectID]
+	p := domain.Project{Id: projectID, Status: domain.ProjectStatus(fmt.Sprint(pr["status"]))}
+	return domain.IsStalled(p, items)
+}
+
+func itemsLive(t *testing.T, h http.Handler, tok string) map[string]bool {
+	t.Helper()
+	rec := httptest.NewRequest(http.MethodGet, "/api/items", nil)
+	rec.Header.Set("Authorization", "Bearer "+tok)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, rec)
+	var items []map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &items); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for _, it := range items {
+		out[it["id"].(string)] = true
+	}
+	return out
+}
+
+func TestConvergeDelegateVersusCompleteSameAction(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateProject("P", "P")
+	a.createAction("X", "X", "P", 1.0)
+	a.createAction("Y", "Y", "P", 2.0)
+	a.Sync()
+	b.Sync()
+	ySeq := serverState(t, h, tok)["item|Y"]["server_seq"]
+
+	a.GoOffline()
+	b.GoOffline()
+	a.SetItemFields("X", delegateFields("Alex"))
+	b.advanceWall(time.Minute)
+	b.setItemStatus("X", "done") // later HLC
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["status"] != "done" {
+		t.Fatalf("X status = %v, want done (later writer)", srv["item|X"]["status"])
+	}
+	if srv["item|X"]["delegated_to"] != "" {
+		t.Fatalf("delegated_to = %v, want \"\" — the whole row is LWW, B's row wins verbatim", srv["item|X"]["delegated_to"])
+	}
+	for _, m := range []map[string]map[string]any{srv, a.mirror, b.mirror} {
+		if got := leaderOf(m, "P"); got != "Y" {
+			t.Fatalf("leader = %q, want Y", got)
+		}
+	}
+	if a.outboxLen() != 0 || b.outboxLen() != 0 {
+		t.Fatalf("outboxes not empty: A=%d B=%d", a.outboxLen(), b.outboxLen())
+	}
+	if fmt.Sprint(srv["item|Y"]["server_seq"]) != fmt.Sprint(ySeq) {
+		t.Fatalf("Y server_seq moved: %v -> %v (a repair write happened)", ySeq, srv["item|Y"]["server_seq"])
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+}
+
+func TestConvergeDelegateVersusCompleteEarlierWriterLoses(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateProject("P", "P")
+	a.createAction("X", "X", "P", 1.0)
+	a.createAction("Y", "Y", "P", 2.0)
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	b.setItemStatus("X", "done")
+	a.advanceWall(time.Minute)
+	a.SetItemFields("X", delegateFields("Alex")) // later HLC
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["status"] != "waiting_for" {
+		t.Fatalf("X status = %v, want waiting_for", srv["item|X"]["status"])
+	}
+	if srv["item|X"]["delegated_to"] != "Alex" {
+		t.Fatalf("delegated_to = %v, want Alex", srv["item|X"]["delegated_to"])
+	}
+	for _, m := range []map[string]map[string]any{srv, a.mirror, b.mirror} {
+		if got := leaderOf(m, "P"); got != "Y" {
+			t.Fatalf("leader = %q, want Y", got)
+		}
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+}
+
+func TestConvergeTwoDevicesDelegateSameActionToDifferentPeople(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateProject("P", "P")
+	a.createAction("X", "X", "P", 1.0)
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.SetItemFields("X", delegateFields("Alex"))
+	b.advanceWall(time.Minute)
+	b.SetItemFields("X", delegateFields("Bo")) // later HLC
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["delegated_to"] != "Bo" {
+		t.Fatalf("delegated_to = %v, want Bo (higher HLC)", srv["item|X"]["delegated_to"])
+	}
+	itemRows := 0
+	for k := range srv {
+		if strings.HasPrefix(k, "item|") {
+			itemRows++
+		}
+	}
+	if itemRows != 1 {
+		t.Fatalf("item rows = %d, want 1 (no duplicate)", itemRows)
+	}
+	if a.get("item", "X")["delegated_to"] != "Bo" || b.get("item", "X")["delegated_to"] != "Bo" {
+		t.Fatalf("clients disagree: A=%v B=%v", a.get("item", "X")["delegated_to"], b.get("item", "X")["delegated_to"])
+	}
+	if a.outboxLen() != 0 || b.outboxLen() != 0 {
+		t.Fatalf("outboxes not empty: A=%d B=%d", a.outboxLen(), b.outboxLen())
+	}
+}
+
+func TestConvergeDelegateLeaderWhileOtherPromotesAnother(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateProject("P", "P")
+	a.createAction("X", "X", "P", 1.0)
+	a.createAction("Y", "Y", "P", 2.0)
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.SetItemFields("X", delegateFields("Alex"))
+	xAfterDelegate := a.get("item", "X")["updated_at"]
+	b.promoteAction("Y", 0.0)
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["status"] != "waiting_for" {
+		t.Fatalf("X status = %v, want waiting_for", srv["item|X"]["status"])
+	}
+	if srv["item|Y"]["sort_key"].(float64) != 0.0 {
+		t.Fatalf("Y sort_key = %v, want 0", srv["item|Y"]["sort_key"])
+	}
+	for _, m := range []map[string]map[string]any{srv, a.mirror, b.mirror} {
+		if got := leaderOf(m, "P"); got != "Y" {
+			t.Fatalf("leader = %q, want Y", got)
+		}
+	}
+	// X's row carries ONLY A's delegate write — the leader recalculation caused
+	// by B promoting Y writes no repair row for X on the server or either client.
+	if srv["item|X"]["updated_at"] != xAfterDelegate {
+		t.Fatalf("X updated_at = %v, want %v (a repair write rewrote X)", srv["item|X"]["updated_at"], xAfterDelegate)
+	}
+	if a.get("item", "X")["updated_at"] != xAfterDelegate || b.get("item", "X")["updated_at"] != xAfterDelegate {
+		t.Fatalf("a client rewrote X: A=%v B=%v want %v", a.get("item", "X")["updated_at"], b.get("item", "X")["updated_at"], xAfterDelegate)
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+}
+
+func TestNoLostTombstoneWhenTheOtherDeviceDelegates(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateProject("P", "P")
+	a.createAction("X", "X", "P", 1.0)
+	a.createAction("Y", "Y", "P", 2.0)
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	b.SetItemFields("X", delegateFields("Alex"))
+	a.advanceWall(2 * time.Minute)
+	a.DeleteItem("X") // later HLC
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["deleted_at"] == nil {
+		t.Fatalf("X not tombstoned: %v", srv["item|X"])
+	}
+	if a.get("item", "X")["deleted_at"] == nil || b.get("item", "X")["deleted_at"] == nil {
+		t.Fatal("a client did not adopt the tombstone")
+	}
+	if itemsLive(t, h, tok)["X"] {
+		t.Fatal("GET /api/items still lists the tombstoned X")
+	}
+	for _, m := range []map[string]map[string]any{srv, a.mirror, b.mirror} {
+		if got := leaderOf(m, "P"); got != "Y" {
+			t.Fatalf("leader = %q, want Y", got)
+		}
+	}
+	if b.outboxLen() != 0 {
+		t.Fatalf("B outbox = %d — B kept retrying its lost delegate", b.outboxLen())
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+}
+
+func TestConvergeDelegateBeatsAnEarlierTombstone(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateProject("P", "P")
+	a.createAction("X", "X", "P", 1.0)
+	a.createAction("Y", "Y", "P", 2.0)
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.DeleteItem("X")
+	b.advanceWall(2 * time.Minute)
+	b.SetItemFields("X", delegateFields("Alex")) // later HLC
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["deleted_at"] != nil {
+		t.Fatalf("X should be live: %v", srv["item|X"])
+	}
+	if srv["item|X"]["status"] != "waiting_for" {
+		t.Fatalf("X status = %v, want waiting_for", srv["item|X"]["status"])
+	}
+	for _, m := range []map[string]map[string]any{srv, a.mirror, b.mirror} {
+		if got := leaderOf(m, "P"); got != "Y" {
+			t.Fatalf("leader = %q, want Y", got)
+		}
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+}
+
+func TestConvergeStalledAgreesAcrossDevices(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateProject("P", "P")
+	a.createAction("X", "X", "P", 1.0)
+	a.Sync()
+	b.Sync()
+
+	// Negative control: while X is still next_action the adapter must see it and
+	// report NOT stalled — otherwise a project_id filter that matched nothing
+	// would also make the true-direction assertion below pass vacuously.
+	if mirrorIsStalled(a.mirror, "P") {
+		t.Fatal("mirrorIsStalled(P) == true while X is still a next_action — the adapter is not measuring the action set")
+	}
+
+	a.GoOffline()
+	b.GoOffline()
+	a.SetItemFields("X", delegateFields("Alex"))
+	b.touch("project", "P", func(r map[string]any, ts string) { r["title"] = "P (renamed)" })
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["status"] != "waiting_for" {
+		t.Fatalf("X status = %v, want waiting_for", srv["item|X"]["status"])
+	}
+	if srv["project|P"]["title"] != "P (renamed)" {
+		t.Fatalf("project title = %v, want renamed", srv["project|P"]["title"])
+	}
+	if !mirrorIsStalled(a.mirror, "P") || !mirrorIsStalled(b.mirror, "P") {
+		t.Fatalf("IsStalled disagreement: A=%v B=%v", mirrorIsStalled(a.mirror, "P"), mirrorIsStalled(b.mirror, "P"))
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+}
+
+func TestConvergeRecurringProjectActionDelegatedWhileCompleted(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateProject("P", "P")
+	a.createRecurringInstance("X", "weekly chore", "S",
+		"FREQ=WEEKLY;INTERVAL=1;BYDAY=MO", "2026-03-02T14:00",
+		map[string]any{"project_id": "P"})
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.SetItemFields("X", delegateFields("Alex"))
+	b.advanceWall(time.Minute)
+	xprime := b.completeInstance("X", "2026-03-02") // later HLC: B's done wins; mints X'
+	if xprime == "" {
+		t.Fatal("B's completion should have minted a successor")
+	}
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	series := 0
+	for k, r := range srv {
+		if strings.HasPrefix(k, "item|") && r["series_id"] == seriesUUID("S") && r["deleted_at"] == nil {
+			series++
+		}
+	}
+	if series != 2 {
+		t.Fatalf("series rows = %d, want exactly 2 (X + X')", series)
+	}
+	if !rowsEqual(a.get("item", xprime), b.get("item", xprime)) {
+		t.Fatalf("X' differs across clients: A=%v B=%v", a.get("item", xprime), b.get("item", xprime))
+	}
+	for _, m := range []map[string]map[string]any{srv, a.mirror, b.mirror} {
+		if got := leaderOf(m, "P"); got != xprime {
+			t.Fatalf("leader = %q, want the minted X' %q", got, xprime)
+		}
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+}
+
+func TestSyncAcceptsWaitingForWithAProjectId(t *testing.T) {
+	a := newAPI(t)
+	ua := clientHLC(-time.Second, 0)
+	ua2 := clientHLC(-time.Second, 1)
+	out := postSync(t, a,
+		envelope{Kind: "project", Row: map[string]any{"id": "P", "title": "P", "outcome": "", "status": "active", "completed_at": nil, "created_at": ua, "updated_at": ua, "deleted_at": nil, "server_seq": 0}},
+		envelope{Kind: "item", Row: map[string]any{"id": "W", "title": "chase alex", "note": "", "status": "waiting_for", "project_id": "P", "delegated_to": "Alex", "completed_at": nil, "sort_key": 0, "created_at": ua2, "updated_at": ua2, "deleted_at": nil, "server_seq": 0}},
+	)
+	if len(out["applied"].([]any)) != 2 || len(out["rejected"].([]any)) != 0 {
+		t.Fatalf("applied=%v rejected=%v, want 2/0", out["applied"], out["rejected"])
+	}
+	for _, r := range changeRows(getSync(t, a, "?since=0")) {
+		if r["id"] == "W" {
+			if r["status"] != "waiting_for" || fmt.Sprint(r["project_id"]) != "P" || r["delegated_to"] != "Alex" {
+				t.Fatalf("round-tripped row = %v", r)
+			}
+			return
+		}
+	}
+	t.Fatal("W not in the change feed")
+}
+
+func TestSyncAcceptsSomedayWithAProjectId(t *testing.T) {
+	a := newAPI(t)
+	ua := clientHLC(-time.Second, 0)
+	ua2 := clientHLC(-time.Second, 1)
+	out := postSync(t, a,
+		envelope{Kind: "project", Row: map[string]any{"id": "P", "title": "P", "outcome": "", "status": "active", "completed_at": nil, "created_at": ua, "updated_at": ua, "deleted_at": nil, "server_seq": 0}},
+		envelope{Kind: "item", Row: map[string]any{"id": "S", "title": "maybe later", "note": "", "status": "someday", "project_id": "P", "delegated_to": "", "completed_at": nil, "sort_key": 0, "created_at": ua2, "updated_at": ua2, "deleted_at": nil, "server_seq": 0}},
+	)
+	if len(out["applied"].([]any)) != 2 || len(out["rejected"].([]any)) != 0 {
+		t.Fatalf("applied=%v rejected=%v, want 2/0", out["applied"], out["rejected"])
+	}
+	for _, r := range changeRows(getSync(t, a, "?since=0")) {
+		if r["id"] == "S" {
+			if r["status"] != "someday" || fmt.Sprint(r["project_id"]) != "P" {
+				t.Fatalf("round-tripped row = %v", r)
+			}
+			return
+		}
+	}
+	t.Fatal("S not in the change feed")
+}
+
+func TestSyncAcceptsAnIllegalTransitionBecauseApplyDoesNotCheck(t *testing.T) {
+	a := newAPI(t)
+	base := map[string]any{
+		"id": "I", "title": "t", "note": "", "status": "done", "project_id": nil,
+		"delegated_to": "", "completed_at": clientHLC(-2*time.Second, 0), "sort_key": 0,
+		"created_at": clientHLC(-2*time.Second, 0), "updated_at": clientHLC(-2*time.Second, 0),
+		"deleted_at": nil, "server_seq": 0,
+	}
+	if n := len(postSync(t, a, envelope{Kind: "item", Row: base})["applied"].([]any)); n != 1 {
+		t.Fatalf("initial insert applied = %d, want 1", n)
+	}
+
+	illegal := cloneRow(base)
+	illegal["status"] = "waiting_for" // done -> waiting_for is illegal in domain, but Apply does not check
+	illegal["completed_at"] = nil
+	illegal["updated_at"] = clientHLC(-time.Second, 0)
+	out := postSync(t, a, envelope{Kind: "item", Row: illegal})
+	if len(out["applied"].([]any)) != 1 || len(out["rejected"].([]any)) != 0 {
+		t.Fatalf("illegal transition applied=%v rejected=%v, want 1/0 — the client is the only gate", out["applied"], out["rejected"])
+	}
+}
+
 func TestSyncNeverResurrectsViaCascade(t *testing.T) {
 	h, tok := convergeRig(t)
 	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)

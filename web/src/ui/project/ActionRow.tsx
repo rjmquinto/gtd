@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { ItemRow } from '../../db/schema'
 import {
+  delegateItem,
   deleteItem,
   moveAction,
   promoteNextAction,
@@ -8,6 +9,9 @@ import {
 } from '../../db/mutate'
 import { DateBadges } from '../dates/DateBadges'
 import { InlineDateEditor } from '../dates/InlineDateEditor'
+import { StatusBadge } from '../StatusBadge'
+
+export type RowPanel = 'menu' | 'dates' | 'waiting'
 
 interface ActionRowProps {
   item: ItemRow
@@ -15,24 +19,39 @@ interface ActionRowProps {
   isLeader: boolean
   today: string
   duplicateCount?: number
+  panel: RowPanel | null
+  onPanel: (p: RowPanel | null) => void
   onFocus: () => void
 }
 
-// ActionRow renders one action plus its controls. Keyboard verbs (a / [ / ] /
-// Enter / space / #) are handled by ProjectDetail's one document handler; the
-// buttons here are the touch equivalents. The "dates" button opens the inline
-// Defer / Due / Repeat editor. A deferred leader still leads — its "Deferred
-// until …" badge is shown here, not hidden.
+// ActionRow renders one action. Two always-visible controls — `done` and `⋯` —
+// and everything else lives in the `⋯` menu (§4.2), a vertical list of full-width
+// ≥48 px labelled rows. The keyboard verbs (a / [ / ] / j / k / Enter / Space /
+// # / w / s) are ProjectDetail's; the buttons here are the touch equivalents.
+//
+// Panel state is OWNED BY ProjectDetail (`panel` / `onPanel`) so `w` can target a
+// specific row and at most one panel is ever open list-wide. The who form takes
+// focus, so keys.ts::isTyping is true and every screen key handler goes quiet on
+// its own — no handler needs to know the panel exists.
 export function ActionRow({
   item,
   focused,
   isLeader,
   today,
   duplicateCount,
+  panel,
+  onPanel,
   onFocus,
 }: ActionRowProps) {
   const done = item.status === 'done'
-  const [editing, setEditing] = useState(false)
+  const isNext = item.status === 'next_action'
+  const canWait =
+    item.status === 'next_action' ||
+    item.status === 'waiting_for' ||
+    item.status === 'someday'
+  const canSomeday =
+    item.status === 'next_action' || item.status === 'waiting_for'
+
   return (
     <li
       aria-current={focused ? 'true' : undefined}
@@ -48,71 +67,164 @@ export function ActionRow({
       >
         {item.title}
       </span>
-      {item.status === 'waiting_for' && (
-        <span className="rounded bg-gray-200 px-1 text-xs">waiting</span>
-      )}
+      <StatusBadge item={item} />
       <DateBadges row={item} today={today} duplicateCount={duplicateCount} />
       {!done && (
-        <>
-          <button
-            type="button"
-            aria-label={`Move ${item.title} up`}
-            className="text-xs underline"
-            onClick={() => void moveAction(item.id, 'up')}
-          >
-            [
-          </button>
-          <button
-            type="button"
-            aria-label={`Move ${item.title} down`}
-            className="text-xs underline"
-            onClick={() => void moveAction(item.id, 'down')}
-          >
-            ]
-          </button>
-          {!isLeader && (
-            <button
-              type="button"
-              aria-label={`Promote ${item.title}`}
-              className="text-xs underline"
-              onClick={() => void promoteNextAction(item.id)}
-            >
-              promote
-            </button>
-          )}
-          <button
-            type="button"
-            aria-label={`Complete ${item.title}`}
-            className="text-xs underline"
-            onClick={() => void setItemStatus(item.id, 'done')}
-          >
-            done
-          </button>
-          <button
-            type="button"
-            aria-label={`Edit dates for ${item.title}`}
-            className="text-xs underline"
-            onClick={() => setEditing((e) => !e)}
-          >
-            dates
-          </button>
-        </>
+        <button
+          type="button"
+          aria-label={`Complete ${item.title}`}
+          className="text-xs underline"
+          onClick={() => void setItemStatus(item.id, 'done')}
+        >
+          done
+        </button>
       )}
       <button
         type="button"
-        aria-label={`Delete ${item.title}`}
-        className="text-xs underline"
-        onClick={() => void deleteItem(item.id)}
+        aria-label={`Actions for ${item.title}`}
+        className="min-h-[2rem] min-w-[2rem] rounded border px-2 text-xs"
+        onClick={() => onPanel(panel === 'menu' ? null : 'menu')}
       >
-        #
+        ⋯
       </button>
-      {editing && (
+
+      {panel === 'menu' && (
+        <div
+          role="group"
+          aria-label={`Action menu for ${item.title}`}
+          className="flex w-full flex-col gap-1 rounded border p-2"
+        >
+          {isNext && (
+            <>
+              <MenuButton onClick={() => void moveAction(item.id, 'up')}>
+                Move up
+              </MenuButton>
+              <MenuButton onClick={() => void moveAction(item.id, 'down')}>
+                Move down
+              </MenuButton>
+            </>
+          )}
+          {done ? (
+            <MenuButton onClick={() => void promoteNextAction(item.id)}>
+              Reopen as next action
+            </MenuButton>
+          ) : (
+            !isLeader && (
+              <MenuButton onClick={() => void promoteNextAction(item.id)}>
+                Make it the next action
+              </MenuButton>
+            )
+          )}
+          {canWait && (
+            <MenuButton onClick={() => onPanel('waiting')}>Waiting for…</MenuButton>
+          )}
+          {canSomeday && (
+            <MenuButton onClick={() => void setItemStatus(item.id, 'someday')}>
+              Someday
+            </MenuButton>
+          )}
+          {!done && (
+            <MenuButton onClick={() => onPanel('dates')}>
+              Dates: defer, due, repeat…
+            </MenuButton>
+          )}
+          <MenuButton onClick={() => void deleteItem(item.id)}>Delete</MenuButton>
+        </div>
+      )}
+
+      {panel === 'waiting' && (
+        <WaitingPanel
+          item={item}
+          onClose={() => onPanel('menu')}
+        />
+      )}
+
+      {panel === 'dates' && (
         <InlineDateEditor
           item={item}
           today={today}
-          onClose={() => setEditing(false)}
+          onClose={() => onPanel('menu')}
         />
       )}
     </li>
+  )
+}
+
+function MenuButton({
+  onClick,
+  children,
+}: {
+  onClick: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      className="min-h-[2.5rem] w-full rounded border px-2 text-left text-sm"
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  )
+}
+
+// WaitingPanel — the exact shape of InlineDateEditor: an inline, row-local form.
+// The input takes focus (autoFocus), so isTyping() is true and the screen key
+// handlers go quiet. The "who" is optional — Save with an empty field writes
+// delegated_to: ''. On throw (over 200 scalars) the message renders inline and
+// the panel stays open.
+function WaitingPanel({
+  item,
+  onClose,
+}: {
+  item: ItemRow
+  onClose: () => void
+}) {
+  const [who, setWho] = useState(item.delegated_to)
+  const [error, setError] = useState<string | null>(null)
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault()
+    try {
+      await delegateItem(item.id, who.trim())
+      onClose()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <form
+      aria-label="Waiting for"
+      className="w-full space-y-2 rounded border p-3"
+      onSubmit={(e) => void submit(e)}
+    >
+      <label className="block text-xs text-gray-500">
+        Waiting for who?
+        <input
+          aria-label="Waiting for who"
+          className="mt-1 w-full rounded border px-2 py-1 text-base"
+          value={who}
+          onChange={(e) => setWho(e.target.value)}
+          autoFocus
+        />
+      </label>
+      {error && <p className="text-xs text-red-700">{error}</p>}
+      <div className="flex gap-2">
+        <button
+          type="submit"
+          className="rounded bg-black px-3 py-2 text-sm text-white"
+        >
+          Save
+        </button>
+        <button
+          type="button"
+          className="rounded border px-3 py-2 text-sm"
+          onClick={onClose}
+        >
+          Cancel
+        </button>
+      </div>
+    </form>
   )
 }

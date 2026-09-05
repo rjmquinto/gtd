@@ -24,11 +24,17 @@ no doc of its own** — they add no contract this doc does not already state:
   TypeScript-only `describeRule` wording, and the `useToday` render trigger.
 
 Loose files at this level: the pre-M4 components `Capture.tsx`, `ItemList.tsx`,
-`Login.tsx`, `ShareTarget.tsx`, `SyncStatus.tsx`; and the M6 global keyboard
+`Login.tsx`, `ShareTarget.tsx`, `SyncStatus.tsx`; the M6 global keyboard
 layer `keys.ts` (pure `KEYMAP` + `isTyping` + chord constants, zero imports),
 `GlobalKeys.tsx` (the capture-phase listener), `ShortcutHelp.tsx` (the lazy `?`
-overlay) and `PrimaryInputContext.tsx` (the `/`-target registry). These four are
-**not** a new boundary — they add no contract this doc does not state.
+overlay) and `PrimaryInputContext.tsx` (the `/`-target registry); and
+`StatusBadge.tsx`, the shared `waiting · <who>` / `someday` chip. None of these
+is a new boundary — they add no contract this doc does not state.
+`StatusBadge.tsx` in particular is **purely presentational** (one prop, no
+Dexie, no `mutate`, no `fetch`, no hooks) and has no contract beyond its
+parents'; it sits at this level rather than in `dates/` because it is not a date
+control, and it is shared by `project/ActionRow.tsx` and `engage/ActionList.tsx`
+so it belongs to neither.
 
 Not owned: the Dexie schema, the write path and the read path (`../db/`), the
 sync loop and the HLC (`../sync/`), the route table and `pushState`
@@ -124,7 +130,10 @@ disabled while `isTyping()`:
 | Organize | `c` / `j` | contexts / attach to project |
 | | `d` / `u` / `r` | defer until / due / repeat |
 | | `Enter` / `Esc` | commit / skip organize |
-| Project detail | `a` `[` `]` `Enter` `space` `#` | add / move up / move down / promote / complete / delete |
+| Project detail | `a` `[` `]` `j` `k` | add / move up / move down / focus down / focus up |
+| | `Enter` | make the focused row the next action — **also un-waits, un-parks and reopens** |
+| | `w` / `s` | waiting for someone (opens the row's inline who panel) / park as someday |
+| | `space` `#` | complete / delete the focused row |
 | Engage | `j` `k` `Enter` `1`–`9` (+ global `/`) | down / up / complete / toggle context 1–9; `/` focuses the filter bar |
 
 - **Clarify's `?` is deleted** — its `level === 'help'` state and inline "Key
@@ -179,9 +188,58 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   rollback.
 - **Project detail.** The next action is **derived**, never a stored flag: it is
   whatever `queries.leadingNextActionId` returns. Promoting writes one row's
-  `sort_key`; the incumbent is not written and must not be. Completing the
-  leader re-derives the slot with no extra write. An active project with no
-  leader shows the stalled badge and a focused "add the next action" input.
+  `sort_key`; the incumbent is not written and must not be. Completing,
+  delegating or parking the leader re-derives the slot with **no** extra write —
+  that is the whole point of the derived design. An active project with no leader
+  shows the stalled block and a focused "add the next action" input.
+  - **Four groups, in DOM order, each omitted entirely when empty**: Next action
+    (the leader, or the stalled block), Other actions, Waiting for, Someday (a
+    collapsed `<details>` — parked means out of the way), then the existing
+    "N completed" block. There is deliberately **no Scheduled group**: a deferred
+    `next_action` still leads and still belongs in the Next action slot, and a
+    separate group would visually repeal the date-blind leader rule.
+  - **Three open statuses are settable from a row, and only three** —
+    `next_action` (`Enter`), `waiting_for` (`w`) and `someday` (`s`) — plus `done`
+    and delete. **`reference` and `inbox` are never offered.** No screen lists
+    `reference` items anywhere in this app, so a write side with no read side
+    would lose the row; `inbox` would silently strip the row out of the project
+    view (`Inbox` reads `[live+status]`, project-blind) and create a second,
+    competing inbox path. Do not add `reference` until a reference surface
+    exists.
+  - **`Enter` is the single inverse verb**: it un-waits, un-parks and reopens,
+    always landing the row in the leader slot (`next_action`, `completed_at`
+    cleared, `sort_key` below every peer). `delegated_to` is **provenance and is
+    never cleared** by a later status change — which is why the who panel
+    prefills, and why the inverse is not perfectly lossless.
+  - **The row carries two always-visible controls, `done` and `⋯`**; every other
+    verb is a full-width ≥48 px labelled row inside the `⋯` menu. The six
+    `text-xs underline` micro-links this replaced were unreachable with a thumb
+    and were the reason the existing `dates` verb went undiscovered. **Move up /
+    Move down are absent on a non-`next_action` row**: `orderActions` filters to
+    `next_action`, so `moveAction` would find `idx === -1` and write nothing, and
+    a control that provably does nothing is worse than no control.
+  - **The waiting-for panel is inline and row-local — no modal, no focus trap, no
+    new `Escape` semantics.** It works because its input takes focus, so
+    `keys.ts::isTyping()` is true and **both** this screen's handler and the
+    global layer go quiet on their own; no handler needs to know the panel
+    exists. Do **not** add a `KEYMAP.screen.project` `Esc` entry: fired with no
+    panel open it does nothing, and `documentedScreenKeysAllHaveAnEffect` would
+    fail — that test is the design telling you not to. Cancel is a visible ≥48 px
+    button. An empty "who" is legal (you wait for parts as well as for people)
+    and writes `delegated_to: ''`; the input is trimmed at the call site.
+  - **Panel state is owned by `ProjectDetail`, not by `ActionRow`** (`openRow:
+    { id, panel }`), so `w` can open a *specific* row's panel and at most one
+    panel is open list-wide.
+  - **Focus is by row id, never by index.** A status change reorders the list
+    under the cursor, so with an index `s` followed by `#` deletes a *different*
+    row than the highlighted one. `focusId: string | null`, index derived,
+    nearest remaining index as the fallback when the focused row leaves the list.
+    This is load-bearing, not a refactor.
+  - **"Complete all" completes `next_action` and `waiting_for` rows only.**
+    Someday rows are left alone and named in the dialog under "Left as someday"
+    (the completed ones under "Will be completed"). `done` stamps `completed_at`,
+    and stamping it on something that was never started is a false record that
+    then sorts into the completed list.
 - **Project list.** Stalled projects (active, no derived leader) are **moved**
   into a pinned "Needs a next action (N)" section at the top — never duplicated
   into their normal group — and the section is **absent** when N = 0. Every
@@ -190,8 +248,20 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   order. This is **purely presentational**: `ProjectList.tsx` only, reading the
   `stalled` flag `projectSummaries()` already returns. No new query, no schema
   change, no domain change. `isStalled` stays date-blind and active-only (a
-  deferred-leader project is not stalled). The count renders in that header
-  **only** — never on the `TabBar` (a count there forces a Dexie import into the
+  deferred-leader project is not stalled).
+  **A project whose remaining actions are all `waiting_for` — or all `someday` —
+  IS stalled, and is pinned.** That is deliberate and correct GTD: a project
+  blocked on someone else still needs a next action *from you*, usually "follow
+  up with Alex" expressed as a deferred next action. Teaching `isStalled` about
+  `waiting_for` would be a change to `../domain/actions.ts`, its Go original
+  `actions.go` and **both** fixture tables, in order to weaken the one signal
+  this pinned section carries — rejected, not overlooked. The softening is
+  presentational and lives in `ProjectDetail` only (`STALLED — no next action`
+  plus an `N waiting on someone else` line). `ProjectList` carries **no** waiting
+  count: that needs a new `ProjectSummary` field and a `queries.ts` change, and
+  the shape if the pin ever proves noisy is `waitingCount` computed from the
+  `items` array `projectSummaries` already loads — no new index, no new query.
+  The count renders in that header **only** — never on the `TabBar` (a count there forces a Dexie import into the
   first commit) and never in the Engage header. This pinned section plus the
   per-row badge is the whole stalled feature; the review workflow is v2.
 - **Project -> done** never silently completes the open actions. It offers an
@@ -200,7 +270,12 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   Dexie. Two dimensions only: list and contexts — the list now has a fourth
   value, `scheduled` (the tickler). Tapping a row's **title** still completes it;
   the `⋯` expander opens the inline date/repeat editor and must never steal the
-  primary tap.
+  primary tap. An Engage row renders `StatusBadge` beside its project chip, which
+  is the only place `delegated_to` is visible outside the project view.
+  **Known inconsistency, recorded not fixed:** `⋯` opens an *action menu* on a
+  project row and a *date editor* on an Engage row. Unifying them means putting
+  the status verbs into Engage too, which is a wider surface than M7 asked for;
+  it is the natural v2 cleanup.
 - **Dates and repeat controls.** The same three components mount in exactly
   three places — the clarify organize panel, a project action row, and the
   Engage `⋯` expander — via `dates/InlineDateEditor.tsx` outside clarify. They
@@ -228,8 +303,9 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `nav/TabBar.test.tsx`, `ShareTarget.test.tsx`, the M5 files
   `clarify/OrganizeDates.test.tsx`, `clarify/RecurrenceUndo.test.tsx`,
   `engage/EngageDates.test.tsx`, `project/ProjectDates.test.tsx`,
-  `inbox/InboxDates.test.tsx`, `dates/useToday.test.ts`, and the M4/M5 blocks in
-  `../App.test.tsx`.
+  `inbox/InboxDates.test.tsx`, `dates/useToday.test.ts`, the M7 files
+  `project/ProjectActionKinds.test.tsx` and `StatusBadge.test.tsx`, and the
+  M4/M5/M7 blocks in `../App.test.tsx`.
 - Tests that must keep asserting, because each maps to a way a screen silently
   breaks the contracts above: every clarify branch writing exactly the entity and
   status in the table above; a skip writing **nothing**; the skip set not
@@ -259,6 +335,32 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   leader still filling the project slot with a badge and **no** stalled badge;
   and completing a recurring leader re-deriving the slot to the minted instance
   with exactly two rows written and **no** promote write.
+- The M7 action-kind tests that must keep asserting, because each maps to a way
+  the project view silently breaks: the `⋯` menu listing exactly the verbs legal
+  for that row's status (no Move on a non-`next_action` row; **only** Reopen and
+  Delete on a `done` row); the who panel writing status **and** who in one
+  transaction, prefilling an existing delegate, accepting an empty who, trimming
+  a whitespace-only one, and on an over-long one **rendering the error, staying
+  open, and writing nothing at all** (zero mirror writes, zero outbox entries);
+  `w` opening the panel on the **focused** row with its input focused; keyboard
+  verbs typed into that field doing nothing but type; delegating the leader
+  stalling the project with **exactly one row written and no project write**;
+  delegating the leader with a peer re-deriving the slot with the peer's
+  `updated_at` **unchanged**; `Enter` un-waiting into the leader slot without
+  touching the incumbent; `focusFollowsTheRowAcrossAStatusChange` (the wrong-row
+  deletion guard — `s` then `#` must delete the row that was highlighted); one
+  panel open at a time; the four groups in DOM order with empty ones **absent**;
+  a deferred leader still in the Next action slot with **no** Scheduled group;
+  "complete all" leaving the someday row byte-identical; the whole screen issuing
+  **zero** fetches; and `AddAction` still creating a `next_action` with **no**
+  status control (asserted by absence). `StatusBadge.test.tsx` pins
+  `waiting · <who>` / bare `waiting` / `someday` / `null` for every other status,
+  and `statusBadgeIsNotOnTheCapturePath` pins that neither `App.tsx` nor
+  `Capture.tsx` imports it.
+  - **Known gap, accepted:** `completeAllSkipsSomedayRows` asserts the dialog
+    contains "Left as someday" and the parked row's title, but not that the title
+    sits *under* that heading. The behavioural assertion (the row is untouched)
+    is exact; the residual risk is cosmetic only.
 - **React `act(...)` warnings: the baseline is zero and the suite fails on one**
   (the `console.error` collector in `src/test/setup.ts`; mechanism in
   `../../DOX.md`). A new warning is a real defect, not noise to absorb.
@@ -300,6 +402,17 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   view with the derived next-action slot, reordering and completion. Start:
   `project/ProjectDetail.tsx`. Files: `project/ProjectList.tsx`
   (`byTitleThenId`), `project/ActionRow.tsx`, `project/AddAction.tsx`.
+- **Action kinds inside a project** — delegating (`w`, with an inline row-local
+  "waiting for who" panel) and parking (`s`) an action without leaving the
+  project view, `Enter` as the single un-wait / un-park / reopen inverse, the
+  per-row `⋯` menu that replaced six micro-links, the four status groups, and
+  id-based row focus so a status change cannot move the cursor onto a different
+  row. Client-only: no server endpoint, no query change, no schema change.
+  Start: `project/ActionRow.tsx`. Files: `project/ProjectDetail.tsx`,
+  `StatusBadge.tsx`, `keys.ts`, `../db/mutate.ts` (`delegateItem`).
+- **Status badge** — the shared `waiting · <who>` / `someday` chip, and the only
+  place `delegated_to` is ever rendered. Start: `StatusBadge.tsx`. Files:
+  `project/ActionRow.tsx`, `engage/ActionList.tsx`.
 - **Global keyboard layer** — the capture-phase keydown listener, the `KEYMAP`
   source of truth, the lazy `?` overlay, and the `/`-target registry. Start:
   `GlobalKeys.tsx`. Files: `keys.ts`, `ShortcutHelp.tsx`,

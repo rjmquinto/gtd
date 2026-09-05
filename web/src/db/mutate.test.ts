@@ -9,6 +9,7 @@ import {
   clarifyDecompose,
   clarifyDelegate,
   clarifyDoNow,
+  delegateItem,
   clarifyToProject,
   completeItem,
   createContext,
@@ -964,5 +965,222 @@ describe('mutate.test.ts / M5 recurrence mint on completion', () => {
     expect(mutateSource.match(/clock\.now\(\)/g) ?? []).toHaveLength(1)
     expect(mutateSource.match(/key: 'hlc'/g) ?? []).toHaveLength(2)
     expect(mutateSource.match(/upsertOutboxEntry\(/g) ?? []).toHaveLength(1)
+  })
+})
+
+// ===========================================================================
+// M7 — action kinds inside a project (§8.4 "the write path")
+// ===========================================================================
+
+describe('mutate.test.ts / M7 delegate, someday, promote', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('delegateItemWritesStatusAndWhoInOneTransaction', async () => {
+    await db.projects.add(projRow({ id: 'P' }))
+    await db.items.add(
+      itemRow({ id: 'X', status: 'next_action', project_id: 'P', sort_key: 1 }),
+    )
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}))
+    vi.stubGlobal('fetch', fetchMock)
+    const txSpy = vi.spyOn(db, 'transaction')
+
+    await delegateItem('X', 'Alex')
+
+    const row = await db.items.get('X')
+    expect(row!.status).toBe('waiting_for')
+    expect(row!.delegated_to).toBe('Alex')
+    expect(row!.completed_at).toBeNull()
+    const entries = await db.outbox.where('[kind+id]').equals(['item', 'X']).toArray()
+    expect(entries).toHaveLength(1)
+    expect(txSpy).toHaveBeenCalledTimes(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('delegateItemAcceptsAnEmptyWho', async () => {
+    await db.items.add(itemRow({ id: 'X', status: 'next_action' }))
+
+    await delegateItem('X', '')
+
+    const row = await db.items.get('X')
+    expect(row!.status).toBe('waiting_for')
+    expect(row!.delegated_to).toBe('')
+    expect(await db.outbox.count()).toBe(1)
+  })
+
+  it('delegateItemRejectsAnOverlongWho', async () => {
+    await db.items.add(itemRow({ id: 'X', status: 'next_action' }))
+    const before = await db.items.get('X')
+    const hlcBefore = await db.meta.get('hlc')
+    const who = 'y'.repeat(201)
+
+    await expect(delegateItem('X', who)).rejects.toThrow()
+
+    expect(await db.items.get('X')).toEqual(before)
+    expect(await db.outbox.count()).toBe(0)
+    expect(await db.meta.get('hlc')).toEqual(hlcBefore)
+  })
+
+  it('delegateItemRejectsAnIllegalTransition', async () => {
+    await db.items.add(
+      itemRow({ id: 'X', status: 'done', completed_at: T0 }),
+    )
+
+    await expect(delegateItem('X', 'Alex')).rejects.toThrow(
+      'illegal status transition: done -> waiting_for',
+    )
+
+    expect(await db.outbox.count()).toBe(0)
+    expect((await db.items.get('X'))!.status).toBe('done')
+    expect((await db.items.get('X'))!.updated_at).toBe(T0)
+  })
+
+  it('clarifyDelegateStillDelegates', async () => {
+    await db.items.add(itemRow({ id: 'X', status: 'next_action' }))
+    await db.items.add(itemRow({ id: 'Y', status: 'next_action' }))
+
+    await delegateItem('X', 'Alex')
+    await clarifyDelegate('Y', 'Alex')
+
+    const strip = (r: ItemRow): Partial<ItemRow> => {
+      const rest: Record<string, unknown> = { ...r }
+      delete rest.id
+      delete rest.created_at
+      delete rest.updated_at
+      return rest as Partial<ItemRow>
+    }
+    // Nothing but id/created_at/updated_at may differ between the two paths.
+    expect(strip((await db.items.get('Y'))!)).toEqual(strip((await db.items.get('X'))!))
+    expect(await db.outbox.where('[kind+id]').equals(['item', 'Y']).count()).toBe(1)
+  })
+
+  it('somedayFromAProjectKeepsProjectIdAndSortKey', async () => {
+    await db.projects.add(projRow({ id: 'P' }))
+    await db.items.add(
+      itemRow({ id: 'X', status: 'next_action', project_id: 'P', sort_key: 3 }),
+    )
+
+    await setItemStatus('X', 'someday')
+
+    const row = await db.items.get('X')
+    expect(row!.status).toBe('someday')
+    expect(row!.project_id).toBe('P')
+    expect(row!.sort_key).toBe(3)
+    expect(row!.completed_at).toBeNull()
+    expect(await db.outbox.where('[kind+id]').equals(['item', 'X']).count()).toBe(1)
+  })
+
+  it('delegateThenSomedayCoalescesToOneOutboxEntry', async () => {
+    await db.items.add(itemRow({ id: 'X', status: 'next_action' }))
+
+    await delegateItem('X', 'Alex')
+    await setItemStatus('X', 'someday')
+
+    const row = await db.items.get('X')
+    const entries = await db.outbox.where('[kind+id]').equals(['item', 'X']).toArray()
+    expect(entries).toHaveLength(1)
+    expect(entries[0].updated_at).toBe(row!.updated_at)
+    expect(row!.status).toBe('someday')
+    expect(row!.delegated_to).toBe('Alex')
+  })
+
+  it('promoteFromWaitingClearsNothingButStatus', async () => {
+    await db.projects.add(projRow({ id: 'P' }))
+    await db.items.add(
+      itemRow({ id: 'A', status: 'next_action', project_id: 'P', sort_key: 1 }),
+    )
+    await db.items.add(
+      itemRow({
+        id: 'W',
+        status: 'waiting_for',
+        project_id: 'P',
+        sort_key: 9,
+        delegated_to: 'Alex',
+      }),
+    )
+
+    await promoteNextAction('W')
+
+    const w = await db.items.get('W')
+    expect(w!.status).toBe('next_action')
+    expect(w!.completed_at).toBeNull()
+    expect(w!.sort_key).toBeLessThan(1)
+    expect(w!.delegated_to).toBe('Alex')
+  })
+
+  it('promoteFromSomedayMakesItTheLeader', async () => {
+    await db.projects.add(projRow({ id: 'P' }))
+    await db.items.add(
+      itemRow({ id: 'A', status: 'next_action', project_id: 'P', sort_key: 1 }),
+    )
+    await db.items.add(
+      itemRow({ id: 'B', status: 'next_action', project_id: 'P', sort_key: 2 }),
+    )
+    await db.items.add(
+      itemRow({ id: 'S', status: 'someday', project_id: 'P', sort_key: 7 }),
+    )
+    const aBefore = await db.items.get('A')
+    const bBefore = await db.items.get('B')
+
+    await promoteNextAction('S')
+
+    expect((await db.items.get('S'))!.sort_key).toBe(0)
+    expect(await leadingNextActionId('P')).toBe('S')
+    expect((await db.items.get('A'))!.updated_at).toBe(aBefore!.updated_at)
+    expect((await db.items.get('B'))!.updated_at).toBe(bBefore!.updated_at)
+  })
+
+  it('promoteReopensADoneAction', async () => {
+    await db.projects.add(projRow({ id: 'P' }))
+    await db.items.add(
+      itemRow({
+        id: 'X',
+        status: 'done',
+        project_id: 'P',
+        sort_key: 3,
+        completed_at: T0,
+      }),
+    )
+
+    await promoteNextAction('X')
+
+    const x = await db.items.get('X')
+    expect(x!.status).toBe('next_action')
+    expect(x!.completed_at).toBeNull()
+    expect(await db.outbox.where('[kind+id]').equals(['item', 'X']).count()).toBe(1)
+  })
+
+  it('moveActionOnAWaitingRowWritesNothing', async () => {
+    await db.projects.add(projRow({ id: 'P' }))
+    await db.items.add(
+      itemRow({ id: 'A', status: 'next_action', project_id: 'P', sort_key: 1 }),
+    )
+    await db.items.add(
+      itemRow({ id: 'W', status: 'waiting_for', project_id: 'P', sort_key: 2 }),
+    )
+    const wBefore = await db.items.get('W')
+
+    await expect(moveAction('W', 'up')).resolves.toBeUndefined()
+
+    expect(await db.items.get('W')).toEqual(wBefore)
+    expect(await db.outbox.count()).toBe(0)
+  })
+
+  it('delegatingTheLeaderWritesExactlyOneRow', async () => {
+    await db.projects.add(projRow({ id: 'P' }))
+    await db.items.add(
+      itemRow({ id: 'X', status: 'next_action', project_id: 'P', sort_key: 1 }),
+    )
+    await db.items.add(
+      itemRow({ id: 'Y', status: 'next_action', project_id: 'P', sort_key: 2 }),
+    )
+    const yBefore = await db.items.get('Y')
+
+    await delegateItem('X', 'Alex')
+
+    const y = await db.items.get('Y')
+    expect(y!.updated_at).toBe(yBefore!.updated_at)
+    expect(y!.server_seq).toBe(yBefore!.server_seq)
+    expect(await db.outbox.count()).toBe(1)
+    expect((await db.outbox.toArray())[0].id).toBe('X')
   })
 })

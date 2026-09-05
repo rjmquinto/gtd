@@ -11,6 +11,7 @@ import { setItemStatus } from '../../db/mutate'
 import type { EngageFilters } from '../../routes'
 import { DateBadges } from '../dates/DateBadges'
 import { InlineDateEditor } from '../dates/InlineDateEditor'
+import { StatusBadge } from '../StatusBadge'
 import { isTyping } from '../keys'
 
 interface ActionListProps {
@@ -126,6 +127,7 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
                 {projectTitle.get(r.project_id) ?? 'project'}
               </span>
             )}
+            <StatusBadge item={r} />
             {(contexts.get(r.id) ?? []).map((c) => (
               <span key={c.id} className="rounded bg-gray-200 px-1 text-xs">
                 {c.name}

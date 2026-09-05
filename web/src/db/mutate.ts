@@ -506,10 +506,22 @@ export async function clarifyDoNow(id: string): Promise<{ mintedId: string | nul
   return setItemStatus(id, 'done')
 }
 
-export async function clarifyDelegate(id: string, to: string): Promise<void> {
+// delegateItem is the general "hand this to someone" entry point — used by the
+// project row's Waiting for… panel and by Clarify's `w` branch alike. It moves
+// the row to waiting_for and records `delegated_to` in ONE transaction. An empty
+// `to` is legal (you wait for parts as well as people). `delegated_to` is
+// provenance: a later status change never clears it, which is why the panel
+// prefills.
+export async function delegateItem(id: string, to: string): Promise<void> {
   checkDelegatedTo(to)
   await assertTransition(id, 'waiting_for')
   await applyLocal([statusOp(id, 'waiting_for', { delegated_to: to })])
+}
+
+// clarifyDelegate is the clarify-vocabulary alias for delegateItem — one
+// implementation, so the two paths can never diverge.
+export async function clarifyDelegate(id: string, to: string): Promise<void> {
+  await delegateItem(id, to)
 }
 
 export interface ClarifyOrganize {

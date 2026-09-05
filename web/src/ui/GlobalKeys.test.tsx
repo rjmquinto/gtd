@@ -270,6 +270,27 @@ describe('GlobalKeys — the shortcut overlay', () => {
     await settle()
   })
 
+  it('helpOverlayShowsTheProjectVerbs', async () => {
+    await seedProject({ id: 'P', title: 'Proj' })
+    await seedItem({ id: 'x', status: 'next_action', project_id: 'P', sort_key: 1 })
+
+    renderAppAt('/projects/P')
+    await waitForFull()
+    await screen.findByLabelText('Current next action')
+
+    fireKey('?')
+    const dialog = await screen.findByRole('dialog')
+    for (const k of ['a', '[', ']', 'j', 'k', 'Enter', 'Space', '#', 'w', 's']) {
+      expect(
+        within(dialog).getAllByText(k).length,
+        `project help missing "${k}"`,
+      ).toBeGreaterThan(0)
+    }
+    fireKey('?')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await settle()
+  })
+
   it('escapeClosesTheOverlayAndDoesNotReachTheScreen', async () => {
     await seedItem({ id: 'a', title: 'one', created_at: '00000000000001-0000-00000000000000AA' })
     await seedItem({ id: 'b', title: 'two', created_at: '00000000000002-0000-00000000000000AA' })

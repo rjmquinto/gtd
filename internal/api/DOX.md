@@ -86,12 +86,21 @@ every row they touch comes from `../store`.
   carry none of them. There is **no `recurrence_mode` field** — the mode is the
   `rrule` string's first token (`FREQ=` / `AFTER=`), and a separate field would
   duplicate it with no rule for resolving a disagreement.
-- **Neither M4 nor M5 added a route, a status code or an error shape.** The
-  clarify, engage, project and date/recurrence screens are entirely client-side
-  Dexie reads over the mirror; the offline client reaches this data through
-  `/api/sync` only. `GET /api/items` gained no query parameter — an unknown one
-  (`?energy=`, `?due_before=`, `?overdue=`, `?mode=`) is ignored, as ever, not
-  an error.
+- **None of M4, M5 or M7 added a route, a status code, a field or an error
+  shape.** The clarify, engage, project, date/recurrence and action-kind screens
+  are entirely client-side Dexie reads over the mirror; the offline client
+  reaches this data through `/api/sync` only. `GET /api/items` gained no query
+  parameter — an unknown one (`?energy=`, `?due_before=`, `?overdue=`, `?mode=`)
+  is ignored, as ever, not an error.
+- **`status='waiting_for'` or `'someday'` together with a `project_id` needed no
+  server change and never did.** `store.Apply` copies a client item row verbatim
+  and shape-validates only (`ValidateItem`, `ValidateItemDetail`,
+  `ValidateItemDates`, `Status.Valid()`); there is no cross-field check and no
+  `CHECK` constraint tying `status` to `project_id`. A delegated row is one
+  changed row with one new `server_seq` — no new kind, no new column, no new page
+  shape, so `server_seq` cursoring and restore recovery are untouched.
+  `TestSyncAcceptsWaitingForWithAProjectId` and `TestSyncAcceptsSomedayWithAProjectId`
+  pin it so nobody "adds support" for something that already works.
 - **This layer is mode-agnostic and mints nothing.** It validates the shape of
   five strings and hands them to `../store`. No recurrence is expanded server
   side, ever.
@@ -243,7 +252,28 @@ table, and without it Lighthouse flags the manifest.
   by snapshotting every `server_seq` across a quiescent round); a concurrent
   context delete and re-tag losing **no** link tombstone; and two devices
   decomposing the same inbox item keeping **all** spawned entities (client-minted
-  UUIDv7s cannot collide — there is deliberately no server-side dedupe).
+  UUIDv7s cannot collide — there is deliberately no server-side dedupe). Its
+  `leaderOf(mirror, projectID)` helper is a **test-code twin** of
+  `domain.LeadingNextAction` — same rule, but over raw `map[string]any` wire rows
+  rather than `[]domain.Item` — and is shared by `sync_convergence_test.go`.
+- `sync_convergence_test.go` carries the M7 action-kind cases on the same rig,
+  using the test-only helpers `(*fakeClient).SetItemFields` (patch the mirror,
+  stamp a fresh HLC, enqueue), `delegateFields`, `mirrorIsStalled` and
+  `itemsLive`. The cases that must never be weakened: delegate versus complete on
+  the same action converging to **one** row that is whole-row LWW (asserted in
+  **both** HLC orders) with both devices computing the **same** leader and
+  **no repair write** to the peer; two devices delegating the same row to
+  different people converging to one `delegated_to` and one row; delegate-leader
+  versus promote-another leaving **both** writes standing; a lost tombstone in
+  both directions — `TestNoLostTombstoneWhenTheOtherDeviceDelegates` (higher HLC
+  wins, no resurrection) and its mirror `…DelegateBeatsAnEarlierTombstone`, which
+  proves a tombstone is ordered, not privileged; both
+  devices agreeing on `IsStalled` after a delegate; and
+  `TestConvergeRecurringProjectActionDelegatedWhileCompleted` — one device
+  delegates the recurring leader while the other completes and mints — landing
+  **exactly two** rows in the series, identical on both, with the same leader.
+  `TestSyncAcceptsAnIllegalTransitionBecauseApplyDoesNotCheck` documents that the
+  **client** is the only transition gate, which is why `mutate.ts` must throw.
 - `dates_test.go` guards the M5 wire surface: item rows carry the five fields in
   both DTO sets and as **explicit nulls** when unset; project rows carry none;
   both rule grammars survive byte-identically and no `recurrence_mode` key
