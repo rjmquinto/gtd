@@ -14,6 +14,7 @@ import {
   projectActions,
   projectSummaries,
 } from './queries'
+import { delegateItem } from './mutate'
 
 let seq = 0
 
@@ -392,5 +393,110 @@ describe('db/queries — M5 dates', () => {
 
     const flagged = await duplicateSeriesIds()
     expect([...flagged].sort()).toEqual(['A', 'B']) // date-blind; C has one open
+  })
+})
+
+// M7 §8.5 — behaviour pins. queries.ts does NOT change; these prove the read
+// path already handles waiting_for and someday rows inside a project.
+describe('db/queries — M7 action kinds', () => {
+  it('projectActionsReturnsEveryOpenStatus', async () => {
+    await addProject({ id: 'P' })
+    await addItem({ id: 'n', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await addItem({ id: 'w', status: 'waiting_for', project_id: 'P', sort_key: 2 })
+    await addItem({ id: 's', status: 'someday', project_id: 'P', sort_key: 3 })
+    await addItem({ id: 'd', status: 'done', project_id: 'P', sort_key: 4 })
+    await addItem({
+      id: 'gone',
+      status: 'next_action',
+      project_id: 'P',
+      sort_key: 5,
+      deleted_at: ts(99),
+    })
+
+    const rows = await projectActions('P')
+    expect(rows.map((r) => r.id)).toEqual(['n', 'w', 's', 'd'])
+  })
+
+  it('leaderIgnoresWaitingAndSomedayRows', async () => {
+    await addProject({ id: 'P' })
+    await addItem({ id: 'w', status: 'waiting_for', project_id: 'P', sort_key: 0 })
+    await addItem({ id: 's', status: 'someday', project_id: 'P', sort_key: 1 })
+    await addItem({ id: 'n', status: 'next_action', project_id: 'P', sort_key: 2 })
+
+    expect(await leadingNextActionId('P')).toBe('n')
+  })
+
+  it('projectOfOnlyWaitingRowsIsStalled', async () => {
+    await addProject({ id: 'P', status: 'active' })
+    await addItem({ id: 'w1', status: 'waiting_for', project_id: 'P', sort_key: 1 })
+    await addItem({ id: 'w2', status: 'waiting_for', project_id: 'P', sort_key: 2 })
+
+    const p = (await projectSummaries()).find((s) => s.id === 'P')!
+    expect(p.stalled).toBe(true)
+    expect(p.nextActionId).toBeNull()
+    expect(p.openCount).toBe(2)
+  })
+
+  it('projectOfOnlySomedayRowsIsStalled', async () => {
+    await addProject({ id: 'P', status: 'active' })
+    await addItem({ id: 's1', status: 'someday', project_id: 'P', sort_key: 1 })
+    await addItem({ id: 's2', status: 'someday', project_id: 'P', sort_key: 2 })
+
+    const p = (await projectSummaries()).find((s) => s.id === 'P')!
+    expect(p.stalled).toBe(true)
+    expect(p.openCount).toBe(2)
+  })
+
+  it('waitingProjectRowAppearsInEngageWaiting', async () => {
+    await addProject({ id: 'P' })
+    await addItem({
+      id: 'w',
+      status: 'waiting_for',
+      project_id: 'P',
+      delegated_to: 'Alex',
+    })
+
+    const waiting = await engageList({ list: 'waiting', contextIds: [] }, TODAY)
+    expect(waiting.map((r) => r.id)).toEqual(['w'])
+    const next = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    expect(next.map((r) => r.id)).not.toContain('w')
+  })
+
+  it('deferredWaitingRowIsInScheduledNotWaiting', async () => {
+    await addItem({
+      id: 'w',
+      status: 'waiting_for',
+      defer_date: TOMORROW,
+    })
+
+    const waiting = await engageList({ list: 'waiting', contextIds: [] }, TODAY)
+    expect(waiting.map((r) => r.id)).not.toContain('w')
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    expect(scheduled.map((r) => r.id)).toContain('w')
+  })
+
+  it('somedayProjectRowKeepsShowingWhenDeferred', async () => {
+    await addProject({ id: 'P' })
+    await addItem({
+      id: 's',
+      status: 'someday',
+      project_id: 'P',
+      defer_date: TOMORROW,
+    })
+
+    const someday = await engageList({ list: 'someday', contextIds: [] }, TODAY)
+    expect(someday.map((r) => r.id)).toContain('s')
+  })
+
+  it('delegatingTheLeaderDoesNotChangeTheProjectRow', async () => {
+    await addProject({ id: 'P', status: 'active' })
+    await addItem({ id: 'X', status: 'next_action', project_id: 'P', sort_key: 1 })
+    const pBefore = await db.projects.get('P')
+
+    await delegateItem('X', 'Alex')
+
+    expect(await db.projects.get('P')).toEqual(pBefore) // byte-identical
+    const summary = (await projectSummaries()).find((s) => s.id === 'P')!
+    expect(summary.stalled).toBe(true)
   })
 })

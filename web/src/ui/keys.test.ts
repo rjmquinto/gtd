@@ -92,6 +92,14 @@ describe('keys — the keymap', () => {
     expect(isTyping(null)).toBe(false)
   })
 
+  it('projectKeymapIncludesWaitingAndSomeday', () => {
+    const project = KEYMAP.screen.project
+    const w = project.find((e) => e.keys === 'w')
+    const s = project.find((e) => e.keys === 's')
+    expect(w?.action).toBe('classify')
+    expect(s?.action).toBe('classify')
+  })
+
   it('noKeymapScopeBindsAKeyTwice', () => {
     const scopes: [string, { keys: string }[]][] = [
       ['global', KEYMAP.global],

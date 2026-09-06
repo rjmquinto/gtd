@@ -293,6 +293,11 @@ which no test would catch.
   **throws** on an illegal move. `done -> inbox` stays rejected: the clarify undo
   writes `done -> next_action -> inbox` as two ops in one transaction, and the
   outbox coalesces so the intermediate never reaches the wire.
+  `next_action`, `waiting_for` and `someday` are mutually reachable (active ->
+  active) and `done -> next_action` is the reopen edge, which is what the project
+  view's `w` / `s` / `Enter` verbs rest on; `done -> waiting_for` and
+  `done -> someday` stay rejected, which is why the project row menu renders
+  neither entry on a completed row.
 - **actions**: `actionLess` / `leadingNextActionId` / `isStalled`. The single
   next action is **derived, never stored** — see `src/db/queries.ts`.
 - **dates / recurrence**: the civil `Date` and `DateTime` string types and all
@@ -330,7 +335,28 @@ which no test would catch.
   into the one write path, **not a second write path** — never duplicate the
   HLC/outbox/`meta.hlc` logic to add a third. M5's `setItemDates`,
   `setRecurrence`, `undoComplete` and the recurrence mint all build a
-  `LocalOp[]` and go through `applyLocal` like everything else.
+  `LocalOp[]` and go through `applyLocal` like everything else, and so does M7's
+  `delegateItem(id, to)`.
+- **`delegateItem(id, to)` is the one general delegate entry point**; the
+  clarify-vocabulary `clarifyDelegate` is a one-line alias over it, so there is
+  exactly one implementation of "set `waiting_for` and record the who". M7 added
+  **no** new op shape, no new transaction site and no new
+  `writeOp` / `ensureClock` / `meta.hlc` call site; parking a row is the existing
+  `setItemStatus(id, 'someday')`, called directly, exactly as Engage calls
+  `setItemStatus(id, 'done')`.
+- **`delegated_to` is provenance and is never cleared by a later status change.**
+  Un-waiting a row keeps the name, which is why the project view's who panel
+  prefills — and is why the inverse verb is not perfectly lossless.
+- **`delegated_to` is bounded at 200 Unicode scalars, counted with
+  `Array.from(...).length`** to match the server's `utf8.RuneCountInString` in
+  `../internal/domain/validate.go`. Same stakes as the share-target truncation
+  rule below: a value the client accepts but the server rejects comes back
+  `invalid`, and the loop's `invalid` branch bumps `attempts` and **never clears
+  the outbox entry**, so one over-long row wedges the whole outbox forever.
+  **Known untested boundary:** every 201-length test on both sides uses BMP
+  ASCII, so the two counts have never been proven to agree on an astral scalar
+  (a surrogate pair). If either side is ever changed to count UTF-16 code units
+  or bytes, this is where it breaks.
 
 ### Recurrence: the mint lives inside `setItemStatus`
 - **The mint is part of the completion, not a separate call.** Every completion
@@ -407,8 +433,14 @@ which no test would catch.
 ### Screen reads: one path only
 - **`src/db/queries.ts` is the only path a screen reads the mirror through, and
   it never writes.** Screens call it inside `useLiveQuery`; they do not build
-  Dexie queries themselves. Everything is client-side — neither M4 nor M5 added
-  a server endpoint.
+  Dexie queries themselves. Everything is client-side — none of M4, M5 or M7
+  added a server endpoint.
+- **`projectActions` already returns every live row of a project, with no status
+  filter.** The project view's Next action / Other actions / Waiting for /
+  Someday grouping is therefore derived in the component from `item.status`:
+  M7 changed `queries.ts` by **zero lines** and needed no new query, no new index
+  and no new `ProjectSummary` field. Keep it that way — grouping is presentation,
+  and a per-group query would have to re-derive the leader per group.
 - Every read filters the indexed `live` flag; a tombstoned row and a `trash`-
   status row are two different exclusions and both are asserted.
 - The surface is `localToday`, the `isDeferred` / `isOverdue` / `isDueToday`
@@ -546,6 +578,10 @@ item_contexts: 'id, live, item_id, context_id, [item_id+context_id],
 outbox:        '++seq, kind, id, [kind+id]'
 meta:          'key'
 ```
+**Still version 3 after M7** — that milestone stores no new field (`delegated_to`
+has been a column since v2) and adds no index, so there is no `db.version(4)` and
+no fourth upgrade function.
+
 Mirror rows are the wire row plus `live`. Any schema change needs a new
 `db.version(n)` with an upgrade function — never edit an earlier version in
 place, or existing installs fail to open. Removing a key from a version
@@ -664,10 +700,20 @@ There is still **no router library** — the whole thing is `src/routes.ts` plus
 ### Current scope
 The client is now the full GTD loop: capture, an inbox list, the one-item-at-a-
 time clarify flow, engage lists filtered by context, projects with a derived
-single next action, context management, and **dates and recurrence** — defer and
-due dates, a four-tab Engage list including the `scheduled` tickler, and
-two-mode repeating tasks that mint their own next instance on completion. The
-weekly review is v2.
+single next action **whose actions can be delegated (`waiting_for`, with a who)
+or parked (`someday`) in place**, context management, and **dates and
+recurrence** — defer and due dates, a four-tab Engage list including the
+`scheduled` tickler, and two-mode repeating tasks that mint their own next
+instance on completion. The weekly review is v2.
+
+**M7 (action kinds inside a project) is client-only and is entirely inside
+`src/ui/` plus one new `mutate.ts` export.** No Go production file, no
+migration, no `internal/domain` rule, no wire-format change, no `db.version()`
+bump, no new query, no new index, no server endpoint — the Go↔TS port count
+stays at **five pairs**. `store.Apply` already copies a client item row verbatim
+and shape-validates only, so `status='waiting_for'` with a `project_id` has
+round-tripped since M2; `internal/api/sync_convergence_test.go` pins that. A `.go`
+or `.sql` edit in that milestone's name means the design drifted.
 
 There is **no scheduler, no cron, no server job, no notification and no
 reminder** anywhere in this. Defer and due are query-time filters; the mint runs
@@ -810,6 +856,26 @@ file/image sharing, the Badging API.
   still **shown** in the project slot and **not** stalled; and
   `completingRecurringLeaderRederivesSlotToTheNewInstance` writing exactly two
   rows (the completion and the mint) with **no promote write**.
+- The M7 suite must keep asserting, because each maps to a way the project view
+  or the outbox silently breaks: `delegateItem` writing status **and** who in one
+  transaction with **one** outbox entry and **zero** fetches; an over-long who
+  and an illegal transition each throwing with the mirror row byte-identical,
+  **zero** outbox entries and `meta.hlc` unmoved; `clarifyDelegate` producing a
+  byte-identical result to `delegateItem` (the alias refactor changed nothing);
+  parking a project row keeping its `project_id` and `sort_key`; delegate-then-
+  park coalescing to **one** outbox entry at the later HLC; promote from
+  `waiting_for` / `someday` / `done` writing only that row and leaving
+  `delegated_to` intact; `moveAction` on a non-`next_action` row writing
+  **nothing**; and delegating the leader writing **exactly one** row with the
+  peer's `updated_at`/`server_seq` untouched. On the read side these are
+  behaviour pins on unchanged code and must not be deleted as redundant:
+  `projectActions` returning every open status in `actionLess` order,
+  `leadingNextActionId` ignoring a lower-`sort_key` `waiting_for`/`someday` row,
+  an all-`waiting_for` and an all-`someday` project both reporting
+  `stalled === true`, a deferred `waiting_for` row moving from `waiting` to
+  `scheduled`, a deferred `someday` row staying in `someday`, and delegating a
+  project's only next action flipping `stalled` with the **project row
+  byte-identical**.
 - The capture-path suite must keep asserting, because each maps to a way the
   500 ms budget or the share path silently breaks: all four startup steps at
   **zero** calls at the moment `render()` returns — **on `/` and on a deep
@@ -852,6 +918,18 @@ file/image sharing, the Badging API.
 - Not automated (run by hand): two browser profiles against `make run` — capture
   in one with DevTools offline, go online, confirm it appears in the other within
   one sync interval; and a clean checkout building with no node toolchain.
+- Not automated, M7 (filed as **M-14** and **M-15** in `docs/operations.md`):
+  - Physical Android, airplane mode: open a project, `⋯` -> Waiting for… -> type
+    a name -> Save. Confirm the `waiting · <name>` badge, the project moving into
+    "Needs a next action", and the caret landing in the add-action field.
+    Reconnect and confirm the row on the desktop client within one sync interval.
+  - Two browser profiles against `make run`, both offline: A delegates project
+    action X, B completes X. Both go online. Confirm both settle on the **same**
+    status and the **same** next action, with no duplicate row and an empty
+    outbox on each.
+  - Capture latency is **not** re-run for M7: nothing on the boot path changed
+    (`App.tsx`, `Capture.tsx` and `main.tsx` are untouched, and `StatusBadge` is
+    imported only from already-lazy screens).
 - **Not automated, and the checks that actually decide the milestone** — run on
   the real tunnel hostname, not localhost, and record the latency number here:
   - Lighthouse PWA audit: installable, offline `start_url` 200, no
@@ -883,7 +961,8 @@ file/image sharing, the Badging API.
   flag, and the one transaction (`writeOp`) that writes a row plus its outbox
   reference, entered from `applyLocal` and `captureShared`; plus the M4 entry
   points (clarify verbs, decomposition, undo, promote/move, project and context
-  cascades) and the M5 ones (`setItemDates`, `setRecurrence`, `undoComplete`).
+  cascades), the M5 ones (`setItemDates`, `setRecurrence`, `undoComplete`) and
+  M7's `delegateItem` (which `clarifyDelegate` now aliases).
   Start: `src/db/mutate.ts`. Files: `src/db/schema.ts`, `src/db/meta.ts`.
 - **Recurrence mint** — completing a repeating item spawns its next instance in
   the **same transaction** as the completion: roll forward (calendar) or
@@ -941,6 +1020,16 @@ file/image sharing, the Badging API.
   `src/ui/clarify/Clarify.tsx`. Files: `src/ui/engage/`, `src/ui/project/`,
   `src/ui/inbox/`, `src/ui/more/`, `src/db/queries.ts`, `src/db/mutate.ts`.
   Detail in ./src/ui.
+- **Action kinds inside a project** — delegate (`w`, with an inline row-local
+  "waiting for who" panel) and park (`s`) a project action in place, `Enter` as
+  the single un-wait / un-park / reopen inverse, the per-row `⋯` menu that
+  replaced six micro-links, the four status groups, id-based row focus, and the
+  `waiting · <who>` / `someday` chip that finally renders `delegated_to`.
+  Entirely client-side: one new `mutate.ts` export, **zero** lines of
+  `queries.ts`, no schema bump, no server change. Start:
+  `src/ui/project/ActionRow.tsx`. Files: `src/ui/project/ProjectDetail.tsx`,
+  `src/ui/StatusBadge.tsx`, `src/ui/keys.ts`, `src/ui/engage/ActionList.tsx`,
+  `src/db/mutate.ts` (`delegateItem`). Detail in ./src/ui.
 - **Dates and recurrence (client surface)** — the defer/due date fields with
   their one-tap chips, the two-mode Repeat control that serialises a canonical
   rule string, the overdue / due-today / deferred / repeats / duplicate-series

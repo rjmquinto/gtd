@@ -5,6 +5,8 @@ import userEvent from '@testing-library/user-event'
 import { App } from './App'
 import appSource from './App.tsx?raw'
 import captureSource from './ui/Capture.tsx?raw'
+import actionRowSource from './ui/project/ActionRow.tsx?raw'
+import actionListSource from './ui/engage/ActionList.tsx?raw'
 import { db } from './db/schema'
 import { setMeta } from './db/meta'
 import { __resetShareTargetForTests } from './ui/ShareTarget'
@@ -281,5 +283,18 @@ describe('App.test.tsx / M4 boot budget — first commit and lazy screens', () =
         /^\s*import\s[^\n]*from\s+['"][^'"]*\/(domain\/(recurrence|dates)|ui\/dates)\//m,
       )
     }
+  })
+
+  it('statusBadgeIsNotOnTheCapturePath', () => {
+    // M7 §8.9 — the StatusBadge chip must not reach the entry chunk. Neither
+    // App.tsx nor Capture.tsx imports ui/StatusBadge; its two consumers
+    // (project/ActionRow, engage/ActionList) sit inside already-lazy screens.
+    for (const src of [appSource, captureSource]) {
+      expect(src).not.toMatch(
+        /^\s*import\s[^\n]*from\s+['"][^'"]*StatusBadge['"]/m,
+      )
+    }
+    expect(actionRowSource).toMatch(/from '\.\.\/StatusBadge'/)
+    expect(actionListSource).toMatch(/from '\.\.\/StatusBadge'/)
   })
 })

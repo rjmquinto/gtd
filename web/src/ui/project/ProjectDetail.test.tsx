@@ -35,7 +35,10 @@ describe('ProjectDetail — derived next action', () => {
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
 
-    await userEvent.click(screen.getByRole('button', { name: 'Promote third' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for third' }))
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Make it the next action' }),
+    )
 
     await waitFor(() => {
       const slot = screen.getByLabelText('Current next action')

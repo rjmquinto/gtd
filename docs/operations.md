@@ -287,6 +287,8 @@ against `make run` locally or the tunnel host.
 | M-11 | App left open across local midnight → a deferred item surfaces with no reload | any device |
 | M-12 | `gtdd backup` on the live deployment while capturing from the phone; the output file opens and contains the item captured just before it | real deploy |
 | M-13 | **Restore drill (acceptance test for restore recovery):** restore a backup, relaunch a device that had synced past it, confirm the `reset` re-pull happens **and** the device's post-snapshot rows reappear on the server | real deploy |
+| M-14 | **Delegate offline (M7):** physical Android in airplane mode — open a project, `⋯` → *Waiting for…* → type a name → Save. Confirm the `waiting · <name>` badge, the project moving into "Needs a next action", and the caret landing in the add-action field. Reconnect; the row appears on the desktop client within one sync interval. | phone |
+| M-15 | **Delegate versus complete (M7):** two browser profiles against `make run`, both offline — A delegates project action X, B completes X. Both go online. Both settle on the **same** status and the **same** next action, with no duplicate row and an empty outbox on each. | desktop |
 
 M-7 and M-13 are the two that decide whether the release is good: the capture
 budget is the reason the project exists, and M-13 proves `gtdd backup` is a

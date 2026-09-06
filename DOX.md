@@ -256,9 +256,10 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M6 complete — **v1 is reached**. M0 (skeleton), M1 (domain + CRUD),
-M2 (sync engine), M3 (instant capture), M4 (clarify & engage),
-M5 (dates & recurrence) and M6 (polish) are all in. The server has
+M0–M7 complete — **v1 was reached at M6; M7 is the first increment on top of
+it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant capture),
+M4 (clarify & engage), M5 (dates & recurrence), M6 (polish) and M7 (action kinds
+inside a project) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -316,6 +317,27 @@ row (or tombstone) **at its existing HLC**, so post-snapshot work is pushed back
 rather than silently lost or resurrected. The per-milestone build loop runs
 through the `gtd-architect` / `gtd-implementer` subagents (see
 `.claude/agents/DOX.md`).
+
+M7 answered "can I create waiting and scheduled tasks under a project?" and is
+**client-only** — that is the useful finding, recorded so nobody re-derives it.
+No Go production file, no migration, no `internal/domain` rule, no wire-format
+change, no Dexie `db.version()` bump, no new query, no new index, no server
+endpoint; the Go↔TypeScript port count stays **five pairs**. `store.Apply`
+copies a client item row verbatim and shape-validates only, so `waiting_for` or
+`someday` with a `project_id` has round-tripped since M2 — the eleven new
+`internal/api/sync_convergence_test.go` cases pin it. What M7 added lives
+entirely in `web/src/ui/` plus one `mutate.ts` export: delegate (`w`, with an
+inline row-local "waiting for who" panel) and park (`s`) a project action in
+place, `Enter` as the single un-wait / un-park / reopen inverse, a per-row `⋯`
+menu replacing six unreachable micro-links, four status groups, id-based row
+focus (with an index, `s` then `#` deletes the wrong row), and the
+`waiting · <who>` chip that finally renders `delegated_to` — which no screen had
+shown since M4. **The deliberate consequence:** an all-`waiting_for` project
+**is** stalled and stays pinned to "Needs a next action (N)"; `IsStalled` is
+unchanged and the softening is copy in the project detail view only.
+`reference` and `inbox` are **not** settable from a project row — a write side
+with no read side loses data, and `inbox` would silently strip the row out of
+the project view.
 
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
@@ -443,6 +465,16 @@ and branch protection requiring the four PR checks).
   `web/src/ui/clarify/Clarify.tsx`. Files: `web/src/ui/`, `web/src/db/queries.ts`,
   `web/src/db/mutate.ts`, `web/src/routes.ts`, `web/src/nav.ts`. Detail in
   ./web, ./web/src/ui.
+- **Action kinds inside a project** — delegate (`waiting_for`, with the "who")
+  and park (`someday`) a project action without leaving the project view, one
+  `Enter` verb that un-waits, un-parks and reopens, a per-row `⋯` menu, four
+  status groups, and the `waiting · <who>` chip that renders `delegated_to`.
+  Client-only: one new `mutate.ts` export, zero lines of `queries.ts`, no
+  server, schema or domain change — an all-`waiting_for` project is still
+  stalled, by design. Start: `web/src/ui/project/ActionRow.tsx`. Files:
+  `web/src/ui/project/ProjectDetail.tsx`, `web/src/ui/StatusBadge.tsx`,
+  `web/src/ui/keys.ts`, `web/src/db/mutate.ts`,
+  `internal/api/sync_convergence_test.go`. Detail in ./web/src/ui, ./internal/api.
 - **Global keyboard layer** — a single capture-phase `keydown` listener above
   the screens: `g`-chord tab navigation, a `?` shortcut overlay rendered from a
   pure `KEYMAP` (also the source of the per-screen verb docs), `/` to focus the
@@ -486,8 +518,13 @@ and branch protection requiring the four PR checks).
   `web/src/domain/`, `web/src/db/mutate.ts`, `web/src/db/queries.ts`,
   `web/src/ui/dates/`. Detail in ./internal/domain, ./internal/store, ./web.
 
-_v1 is complete (M0–M6). Next: the weekly review workflow — v2._
-_Deliberately cut, not deferred: time-available and energy fields and filters._
+_v1 is complete (M0–M6); M7 is the first increment on top of it. Next: the
+weekly review workflow — v2, along with unifying the two meanings of `⋯` (an
+action menu on a project row, a date editor on an Engage row)._
+_Deliberately cut, not deferred: time-available and energy fields and filters;
+`reference` and `inbox` as settable statuses from a project row; a status
+picker on the add-action field; bulk operations; and any reminder or follow-up
+nag on a waiting item — there is still no scheduler, cron or server job._
 
 ## Child DOX Index
 

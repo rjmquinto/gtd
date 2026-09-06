@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../../db/schema'
 import { navigate } from '../../nav'
@@ -15,13 +15,14 @@ import {
   setItemStatus,
   updateProject,
 } from '../../db/mutate'
-import { ActionRow } from './ActionRow'
+import { ActionRow, type RowPanel } from './ActionRow'
 import { AddAction } from './AddAction'
 import { useToday } from '../dates/useToday'
 import { isTyping } from '../keys'
 import { useRegisterPrimaryInput } from '../PrimaryInputContext'
 
 const STATUSES = ['active', 'someday', 'done', 'dropped']
+const H2 = 'text-xs uppercase tracking-wide text-gray-500'
 
 export function ProjectDetail({ projectId }: { projectId: string }) {
   const project = useLiveQuery(() => db.projects.get(projectId), [projectId])
@@ -43,7 +44,14 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   const [title, setTitle] = useState('')
   const [outcome, setOutcome] = useState('')
   const [confirmDone, setConfirmDone] = useState(false)
-  const [focus, setFocus] = useState(0)
+  // Focus is id-based, not index-based (§4.4): a status change reorders the list
+  // under the cursor, so an index would delete/park the wrong row.
+  const [focusId, setFocusId] = useState<string | null>(null)
+  // At most one row panel is open list-wide (the same single-id discipline as
+  // Engage's `expanded`).
+  const [openRow, setOpenRow] = useState<{ id: string; panel: RowPanel } | null>(
+    null,
+  )
   const addRef = useRef<HTMLInputElement>(null)
   useRegisterPrimaryInput(() => addRef.current)
 
@@ -54,22 +62,68 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
     if (pOutcome !== undefined) setOutcome(pOutcome)
   }, [pTitle, pOutcome])
 
-  const open = actions.filter(
-    (a) => a.status !== 'done' && a.status !== 'trash',
-  )
-  const completed = actions.filter((a) => a.status === 'done')
-  const leader = leadingId ? open.find((a) => a.id === leadingId) ?? null : null
-  const rest = open.filter((a) => a.id !== leader?.id)
-  const ordered = leader ? [leader, ...rest] : rest
-
+  // Route change (a different project) clears the transient view state.
   useEffect(() => {
-    if (focus > ordered.length - 1) setFocus(Math.max(0, ordered.length - 1))
-  }, [ordered.length, focus])
+    setFocusId(null)
+    setOpenRow(null)
+  }, [projectId])
+
+  const { completed, leader, otherNext, waiting, someday, open, ordered } =
+    useMemo(() => {
+      const open = actions.filter(
+        (a) => a.status !== 'done' && a.status !== 'trash',
+      )
+      const completed = actions.filter((a) => a.status === 'done')
+      const leader = leadingId
+        ? open.find((a) => a.id === leadingId) ?? null
+        : null
+      const otherNext = open.filter(
+        (a) => a.status === 'next_action' && a.id !== leader?.id,
+      )
+      const waiting = open.filter((a) => a.status === 'waiting_for')
+      const someday = open.filter((a) => a.status === 'someday')
+      // The focus ring: completed rows stay out of it, exactly as before.
+      const ordered = [
+        ...(leader ? [leader] : []),
+        ...otherNext,
+        ...waiting,
+        ...someday,
+      ]
+      return { completed, leader, otherNext, waiting, someday, open, ordered }
+    }, [actions, leadingId])
+
+  const rawIdx =
+    focusId === null ? 0 : ordered.findIndex((o) => o.id === focusId)
+  const lastIdxRef = useRef(0)
+  useEffect(() => {
+    if (rawIdx >= 0) lastIdxRef.current = rawIdx
+  })
+  const effIdx =
+    rawIdx >= 0
+      ? rawIdx
+      : Math.min(lastIdxRef.current, Math.max(0, ordered.length - 1))
+  const focusedId = ordered[effIdx]?.id ?? null
+
+  // When the focused row leaves `ordered` (completed, deleted, parked past the
+  // end), fall focus back to the nearest remaining row.
+  useEffect(() => {
+    if (ordered.length === 0) {
+      if (focusId !== null) setFocusId(null)
+      return
+    }
+    if (focusId !== null && !ordered.some((o) => o.id === focusId)) {
+      setFocusId(ordered[Math.min(lastIdxRef.current, ordered.length - 1)].id)
+    }
+  }, [ordered, focusId])
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (isTyping(document.activeElement)) return
-      const target = ordered[focus]
+      const idx =
+        rawIdx >= 0
+          ? rawIdx
+          : Math.min(lastIdxRef.current, Math.max(0, ordered.length - 1))
+      const target = ordered[idx]
       switch (e.key) {
         case 'a':
           e.preventDefault()
@@ -77,11 +131,15 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
           break
         case 'j':
           e.preventDefault()
-          setFocus((f) => Math.min(f + 1, ordered.length - 1))
+          setOpenRow(null)
+          setFocusId(
+            ordered[Math.min(idx + 1, ordered.length - 1)]?.id ?? null,
+          )
           break
         case 'k':
           e.preventDefault()
-          setFocus((f) => Math.max(f - 1, 0))
+          setOpenRow(null)
+          setFocusId(ordered[Math.max(idx - 1, 0)]?.id ?? null)
           break
         case '[':
           if (target) void moveAction(target.id, 'up')
@@ -98,6 +156,24 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
           break
         case '#':
           if (target) void deleteItem(target.id)
+          break
+        case 'w':
+          e.preventDefault()
+          if (target) {
+            setFocusId(target.id)
+            setOpenRow({ id: target.id, panel: 'waiting' })
+          }
+          break
+        case 's':
+          e.preventDefault()
+          if (
+            target &&
+            (target.status === 'next_action' ||
+              target.status === 'waiting_for')
+          ) {
+            setFocusId(target.id)
+            void setItemStatus(target.id, 'someday')
+          }
           break
       }
     }
@@ -117,10 +193,23 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
     void updateProject(projectId, { status: next })
   }
 
+  // completeAll completes only next_action and waiting_for rows — `done` stamps
+  // completed_at, and stamping it on a parked idea is a false record. Someday
+  // rows are left alone and are named in the dialog (§4.5).
+  const willComplete = open.filter(
+    (a) => a.status === 'next_action' || a.status === 'waiting_for',
+  )
   async function completeAll() {
-    for (const a of open) await setItemStatus(a.id, 'done')
+    for (const a of willComplete) await setItemStatus(a.id, 'done')
     await updateProject(projectId, { status: 'done' })
     setConfirmDone(false)
+  }
+
+  function rowPanel(id: string): RowPanel | null {
+    return openRow?.id === id ? openRow.panel : null
+  }
+  function onRowPanel(id: string): (p: RowPanel | null) => void {
+    return (p) => setOpenRow(p === null ? null : { id, panel: p })
   }
 
   return (
@@ -172,13 +261,31 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
       </div>
 
       {confirmDone && (
-        <div className="space-y-2 rounded border border-amber-400 p-3" role="dialog" aria-label="Complete project">
-          <p className="text-sm">This project has open actions:</p>
-          <ul className="list-disc pl-5 text-sm">
-            {open.map((a) => (
-              <li key={a.id}>{a.title}</li>
-            ))}
-          </ul>
+        <div
+          className="space-y-2 rounded border border-amber-400 p-3"
+          role="dialog"
+          aria-label="Complete project"
+        >
+          {willComplete.length > 0 && (
+            <>
+              <p className="text-sm font-semibold">Will be completed:</p>
+              <ul className="list-disc pl-5 text-sm">
+                {willComplete.map((a) => (
+                  <li key={a.id}>{a.title}</li>
+                ))}
+              </ul>
+            </>
+          )}
+          {someday.length > 0 && (
+            <>
+              <p className="text-sm font-semibold">Left as someday:</p>
+              <ul className="list-disc pl-5 text-sm">
+                {someday.map((a) => (
+                  <li key={a.id}>{a.title}</li>
+                ))}
+              </ul>
+            </>
+          )}
           <div className="flex gap-2">
             <button
               type="button"
@@ -202,24 +309,33 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
       )}
 
       <div className="space-y-1">
-        <h2 className="text-xs uppercase tracking-wide text-gray-500">
-          Next action
-        </h2>
+        <h2 className={H2}>Next action</h2>
         {leader ? (
           <ul aria-label="Current next action" className="rounded bg-gray-50">
             <ActionRow
               item={leader}
-              focused={ordered[focus]?.id === leader.id}
+              focused={focusedId === leader.id}
               isLeader
               today={today}
               duplicateCount={dupCount(leader)}
-              onFocus={() => setFocus(0)}
+              panel={rowPanel(leader.id)}
+              onPanel={onRowPanel(leader.id)}
+              onFocus={() => setFocusId(leader.id)}
             />
           </ul>
         ) : (
           <div className="space-y-1">
             {project.status === 'active' && (
-              <p className="text-xs font-semibold text-amber-700">STALLED</p>
+              <>
+                <p className="text-xs font-semibold text-amber-700">
+                  STALLED — no next action
+                </p>
+                {waiting.length > 0 && (
+                  <p className="text-xs text-amber-700">
+                    {`${waiting.length} waiting on someone else`}
+                  </p>
+                )}
+              </>
             )}
             <AddAction
               projectId={projectId}
@@ -231,20 +347,69 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
         )}
       </div>
 
-      {ordered.length > (leader ? 1 : 0) && (
-        <ul className="divide-y">
-          {rest.map((a) => (
-            <ActionRow
-              key={a.id}
-              item={a}
-              focused={ordered[focus]?.id === a.id}
-              isLeader={false}
-              today={today}
-              duplicateCount={dupCount(a)}
-              onFocus={() => setFocus(ordered.findIndex((o) => o.id === a.id))}
-            />
-          ))}
-        </ul>
+      {otherNext.length > 0 && (
+        <div className="space-y-1">
+          <h2 className={H2}>Other actions</h2>
+          <ul className="divide-y">
+            {otherNext.map((a) => (
+              <ActionRow
+                key={a.id}
+                item={a}
+                focused={focusedId === a.id}
+                isLeader={false}
+                today={today}
+                duplicateCount={dupCount(a)}
+                panel={rowPanel(a.id)}
+                onPanel={onRowPanel(a.id)}
+                onFocus={() => setFocusId(a.id)}
+              />
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {waiting.length > 0 && (
+        <div className="space-y-1">
+          <h2 className={H2}>Waiting for</h2>
+          <ul className="divide-y">
+            {waiting.map((a) => (
+              <ActionRow
+                key={a.id}
+                item={a}
+                focused={focusedId === a.id}
+                isLeader={false}
+                today={today}
+                duplicateCount={dupCount(a)}
+                panel={rowPanel(a.id)}
+                onPanel={onRowPanel(a.id)}
+                onFocus={() => setFocusId(a.id)}
+              />
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {someday.length > 0 && (
+        <details>
+          <summary className="cursor-pointer text-xs uppercase tracking-wide text-gray-500">
+            Someday
+          </summary>
+          <ul className="divide-y">
+            {someday.map((a) => (
+              <ActionRow
+                key={a.id}
+                item={a}
+                focused={focusedId === a.id}
+                isLeader={false}
+                today={today}
+                duplicateCount={dupCount(a)}
+                panel={rowPanel(a.id)}
+                onPanel={onRowPanel(a.id)}
+                onFocus={() => setFocusId(a.id)}
+              />
+            ))}
+          </ul>
+        </details>
       )}
 
       {leader && (
@@ -266,6 +431,8 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                 focused={false}
                 isLeader={false}
                 today={today}
+                panel={rowPanel(a.id)}
+                onPanel={onRowPanel(a.id)}
                 onFocus={() => {}}
               />
             ))}

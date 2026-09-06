@@ -118,7 +118,10 @@ func (c *fakeClient) repushEntireMirror(t *testing.T) map[string]any {
 	return out
 }
 
-// leaderOf recomputes domain.LeadingNextAction over a mirror snapshot.
+// leaderOf reimplements the leader rule (ActionLess over live next_action rows
+// of one project) directly against a raw mirror snapshot — a test-code twin of
+// domain.LeadingNextAction, kept separate because it consumes map[string]any
+// wire rows rather than []domain.Item.
 func leaderOf(mirror map[string]map[string]any, projectID string) string {
 	var lead map[string]any
 	for k, r := range mirror {

@@ -112,9 +112,15 @@ export const KEYMAP: {
       { keys: ']', label: 'Move the focused action down', action: 'move' },
       { keys: 'j', label: 'Move focus down', action: 'move' },
       { keys: 'k', label: 'Move focus up', action: 'move' },
-      { keys: 'Enter', label: 'Promote to next action', action: 'promote' },
+      {
+        keys: 'Enter',
+        label: 'Make it the next action (also un-waits, un-parks, reopens)',
+        action: 'promote',
+      },
       { keys: 'Space', label: 'Complete the focused action', action: 'complete' },
       { keys: '#', label: 'Delete the focused action', action: 'delete' },
+      { keys: 'w', label: 'Waiting for someone', action: 'classify' },
+      { keys: 's', label: 'Park as someday', action: 'classify' },
     ],
   },
 }
