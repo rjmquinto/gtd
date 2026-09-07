@@ -245,6 +245,14 @@ real constraint failure does).
   fresh insert (PK violation) and silently drop the tombstone.
 - A tombstone is **not special** — `deleted_at` is just another column under
   LWW. Newer edit resurrects; newer delete tombstones; both directions.
+  **This is load-bearing, not incidental.** `applyItem` copies the incoming
+  `DeletedAt` verbatim on both the `INSERT` and the `UPDATE` path, and `upsert`
+  is a pure lexical compare, so a row arriving live at a higher HLC resurrects.
+  The client's undo-delete is built directly on it (`undoDelete` in
+  `../../web/src/db/mutate.ts`), and `checkParents` accepting a **tombstoned**
+  parent is what lets a restored link land before its item does. Do not add a
+  "once deleted, always deleted" rule anywhere in `Apply`.
+  `../api/sync_convergence_test.go` pins all three.
 - **`Apply` never cascades.** A pushed item-tombstone does not touch the item's
   links — the client already tombstoned them locally and pushes them in the
   same batch. A server cascade would broadcast rows nobody asked for.

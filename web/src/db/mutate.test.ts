@@ -25,7 +25,9 @@ import {
   setRecurrence,
   undoClarify,
   undoComplete,
+  undoDelete,
   unlinkContext,
+  type SpawnedRef,
   type UndoEntry,
 } from './mutate'
 
@@ -1182,5 +1184,319 @@ describe('mutate.test.ts / M7 delegate, someday, promote', () => {
     expect(y!.server_seq).toBe(yBefore!.server_seq)
     expect(await db.outbox.count()).toBe(1)
     expect((await db.outbox.toArray())[0].id).toBe('X')
+  })
+})
+
+// ===========================================================================
+// M8 — safe completion and undo (§8.4 "the write path")
+// ===========================================================================
+
+describe('mutate.test.ts / M8 delete + undo', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  async function seedDeletableItem(): Promise<void> {
+    // X live, two live links, one link already tombstoned by an earlier action.
+    await db.items.add(itemRow({ id: 'X', status: 'next_action', created_at: T0 }))
+    await db.item_contexts.bulkAdd([
+      { id: 'l1', item_id: 'X', context_id: 'c1', created_at: T0, updated_at: T0, deleted_at: null, server_seq: 0, live: 1 },
+      { id: 'l2', item_id: 'X', context_id: 'c2', created_at: T0, updated_at: T0, deleted_at: null, server_seq: 0, live: 1 },
+      { id: 'l3', item_id: 'X', context_id: 'c3', created_at: T0, updated_at: T0, deleted_at: T0, server_seq: 0, live: 0 },
+    ] as never)
+  }
+
+  it('deleteItemReportsWhatItTombstoned', async () => {
+    await seedDeletableItem()
+
+    const refs = await deleteItem('X')
+
+    expect(refs).toHaveLength(3)
+    expect(refs[0]).toEqual({ kind: 'item', id: 'X' })
+    expect(refs.slice(1).map((r) => r.id).sort()).toEqual(['l1', 'l2'])
+    expect(refs.some((r) => r.id === 'l3')).toBe(false)
+  })
+
+  it('undoDeleteRestoresExactlyThoseRefs', async () => {
+    await seedDeletableItem()
+    const l3Before = await db.item_contexts.get('l3')
+
+    const refs = await deleteItem('X')
+    await undoDelete(refs)
+
+    for (const id of ['l1', 'l2']) {
+      const l = await db.item_contexts.get(id)
+      expect(l!.live).toBe(1)
+      expect(l!.deleted_at).toBeNull()
+    }
+    const x = await db.items.get('X')
+    expect(x!.live).toBe(1)
+    expect(x!.deleted_at).toBeNull()
+    // the link tombstoned earlier is byte-identical — updated_at unmoved
+    expect(await db.item_contexts.get('l3')).toEqual(l3Before)
+  })
+
+  it('undoDeleteStampsFreshHlcsAndNeverRewinds', async () => {
+    await seedDeletableItem()
+    const refs = await deleteItem('X')
+    const tomb = {
+      X: (await db.items.get('X'))!.updated_at,
+      l1: (await db.item_contexts.get('l1'))!.updated_at,
+      l2: (await db.item_contexts.get('l2'))!.updated_at,
+    }
+    const hlcBefore = (await getMeta<string>('hlc'))!
+
+    await undoDelete(refs)
+
+    const after = {
+      X: (await db.items.get('X'))!.updated_at,
+      l1: (await db.item_contexts.get('l1'))!.updated_at,
+      l2: (await db.item_contexts.get('l2'))!.updated_at,
+    }
+    for (const k of ['X', 'l1', 'l2'] as const) {
+      expect(after[k] > tomb[k]).toBe(true) // strictly greater than its tombstone
+      expect(after[k] > hlcBefore).toBe(true) // and than meta.hlc before the call
+    }
+    expect((await getMeta<string>('hlc'))! > hlcBefore).toBe(true)
+  })
+
+  it('undoDeletePreservesCreatedAt', async () => {
+    await seedDeletableItem()
+    const refs = await deleteItem('X')
+
+    await undoDelete(refs)
+
+    expect((await db.items.get('X'))!.created_at).toBe(T0)
+    expect((await db.item_contexts.get('l1'))!.created_at).toBe(T0)
+    expect((await db.item_contexts.get('l2'))!.created_at).toBe(T0)
+  })
+
+  it('deleteThenUndoLeavesOneLiveOutboxEntryPerRow', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    await seedDeletableItem()
+
+    const refs = await deleteItem('X')
+    await undoDelete(refs)
+
+    expect(await db.outbox.count()).toBe(3)
+    for (const ref of refs) {
+      const e = await db.outbox
+        .where('[kind+id]')
+        .equals([ref.kind, ref.id])
+        .toArray()
+      expect(e).toHaveLength(1)
+      const row =
+        ref.kind === 'item'
+          ? await db.items.get(ref.id)
+          : await db.item_contexts.get(ref.id)
+      expect(e[0].updated_at).toBe(row!.updated_at)
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('undoDeleteIsIdempotentOnAlreadyLiveRows', async () => {
+    await seedDeletableItem()
+    const refs = await deleteItem('X')
+    await undoDelete(refs)
+    const firstHlc = (await db.items.get('X'))!.updated_at
+
+    await expect(undoDelete(refs)).resolves.toBeUndefined()
+
+    expect((await db.items.get('X'))!.live).toBe(1)
+    for (const id of ['l1', 'l2']) {
+      expect((await db.item_contexts.get(id))!.live).toBe(1)
+    }
+    expect(await db.outbox.count()).toBe(3)
+    expect((await db.items.get('X'))!.updated_at > firstHlc).toBe(true)
+  })
+
+  it('restoreOpFlagIsTheOnlyWayToClearDeletedAt', () => {
+    // EXCLUSIVITY: every reference to `deleted_at` in the source (after stripping
+    // line comments) falls inside writeOp's span — set by op.tombstone, cleared
+    // by op.restore, read for the `live` recompute and the row cast. No entry
+    // point clears it through a `set:` literal or anywhere else.
+    const code = mutateSource.replace(/\/\/[^\n]*/g, '')
+    const wStart = code.indexOf('async function writeOp')
+    const wEnd = code.indexOf('\n}\n', wStart)
+    expect(wStart).toBeGreaterThan(-1)
+    expect(wEnd).toBeGreaterThan(wStart)
+    const hits = [...code.matchAll(/deleted_at/g)].map((m) => m.index ?? -1)
+    expect(hits.length).toBeGreaterThan(0)
+    for (const i of hits) {
+      expect(
+        i > wStart && i < wEnd,
+        `deleted_at reference at index ${i} is outside writeOp`,
+      ).toBe(true)
+    }
+    // and the restore flag is the clear path, living in writeOp
+    expect(code).toMatch(/if \(op\.restore\) row\.deleted_at = null/)
+  })
+
+  it('undoIsNeverARollback', () => {
+    for (const fn of ['undoComplete', 'undoClarify', 'undoDelete']) {
+      const from = mutateSource.indexOf(`export async function ${fn}`)
+      expect(from).toBeGreaterThan(-1)
+      const body = mutateSource.slice(from, mutateSource.indexOf('\n}\n', from))
+      expect(body).toContain('applyLocal(')
+    }
+    // updated_at is written from clock.now() (as `hlc`) in exactly one place.
+    expect(mutateSource.match(/updated_at:/g) ?? []).toHaveLength(1)
+    expect(mutateSource).toMatch(/updated_at: hlc/)
+  })
+})
+
+describe('mutate.test.ts / M8 setItemStatus reports every minted row', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('setItemStatusReportsEveryMintedRow', async () => {
+    freezeToday(2026, 3, 2)
+    await seedRecurring({ id: 'i1' })
+    await db.item_contexts.bulkAdd([
+      { id: 'k1', item_id: 'i1', context_id: 'ctx-a', created_at: T0, updated_at: T0, deleted_at: null, server_seq: 0, live: 1 },
+      { id: 'k2', item_id: 'i1', context_id: 'ctx-b', created_at: T0, updated_at: T0, deleted_at: null, server_seq: 0, live: 1 },
+    ] as never)
+
+    const { mintedId, spawned } = await setItemStatus('i1', 'done')
+
+    expect(mintedId).not.toBeNull()
+    expect(spawned).toHaveLength(3)
+    expect(spawned[0]).toEqual({ kind: 'item', id: mintedId })
+    const links = spawned.slice(1)
+    expect(links.every((s) => s.kind === 'item_context')).toBe(true)
+    expect(links).toHaveLength(2)
+  })
+
+  it('setItemStatusReportsNoSpawnWhenTheGuardSuppressedTheMint', async () => {
+    freezeToday(2026, 3, 2)
+    await seedRecurring({ id: 'i1' })
+    await db.items.add(
+      itemRow({
+        id: 'sib',
+        series_id: 'i1',
+        status: 'next_action',
+        rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+        occurrence_date: '2999-01-01T00:00',
+      }),
+    )
+
+    const { mintedId, spawned } = await setItemStatus('i1', 'done')
+
+    expect(mintedId).toBeNull()
+    expect(spawned).toEqual([])
+  })
+
+  it('setItemStatusReportsNoSpawnForANonRecurringRow', async () => {
+    await db.items.add(itemRow({ id: 'plain', status: 'next_action' }))
+
+    const { mintedId, spawned } = await setItemStatus('plain', 'done')
+
+    expect(mintedId).toBeNull()
+    expect(spawned).toEqual([])
+    expect(await db.items.count()).toBe(1)
+  })
+
+  it('undoCompleteTombstonesTheMintedLinksToo', async () => {
+    freezeToday(2026, 3, 2)
+    await seedRecurring({ id: 'r1' })
+    await db.item_contexts.bulkAdd([
+      { id: 'own1', item_id: 'r1', context_id: 'ctx-a', created_at: T0, updated_at: T0, deleted_at: null, server_seq: 0, live: 1 },
+      { id: 'own2', item_id: 'r1', context_id: 'ctx-b', created_at: T0, updated_at: T0, deleted_at: null, server_seq: 0, live: 1 },
+    ] as never)
+    const { mintedId, spawned } = await setItemStatus('r1', 'done')
+    const own1Before = await db.item_contexts.get('own1')
+    const own2Before = await db.item_contexts.get('own2')
+
+    // The thing under test: two re-minted links must be in `spawned`. Without
+    // this line the loop below is vacuous if `spawned` regresses to item-only.
+    const mintedLinks = spawned.filter((x) => x.kind === 'item_context')
+    expect(mintedLinks).toHaveLength(2)
+
+    await undoComplete({
+      sourceId: 'r1',
+      priorStatus: 'next_action',
+      priorCompletedAt: null,
+      spawnedIds: spawned,
+    })
+
+    expect((await db.items.get(mintedId!))!.live).toBe(0)
+    for (const s of mintedLinks) {
+      expect((await db.item_contexts.get(s.id))!.live).toBe(0)
+    }
+    // the source's own links are untouched
+    expect(await db.item_contexts.get('own1')).toEqual(own1Before)
+    expect(await db.item_contexts.get('own2')).toEqual(own2Before)
+    expect((await db.items.get('r1'))!.status).toBe('next_action')
+  })
+
+  it('undoCompleteFromWaitingForWritesTwoOpsAndOneOutboxEntry', async () => {
+    await db.items.add(
+      itemRow({ id: 'w', status: 'waiting_for', delegated_to: 'Alex' }),
+    )
+    await setItemStatus('w', 'done')
+
+    await undoComplete({
+      sourceId: 'w',
+      priorStatus: 'waiting_for',
+      priorCompletedAt: null,
+      spawnedIds: [],
+    })
+
+    const w = await db.items.get('w')
+    expect(w!.status).toBe('waiting_for')
+    expect(w!.completed_at).toBeNull()
+    expect(w!.delegated_to).toBe('Alex')
+    expect(
+      await db.outbox.where('[kind+id]').equals(['item', 'w']).count(),
+    ).toBe(1)
+  })
+
+  it('undoCompleteAfterAPushStampsAStrictlyGreaterHlc', async () => {
+    await db.items.add(itemRow({ id: 'x', status: 'next_action' }))
+    await db.items.add(itemRow({ id: 'other', status: 'next_action' }))
+    const otherBefore = await db.items.get('other')
+    await setItemStatus('x', 'done')
+    const completedAt = (await db.items.get('x'))!.updated_at
+    await db.outbox.clear() // simulate a successful push clearing the entry
+
+    await undoComplete({
+      sourceId: 'x',
+      priorStatus: 'next_action',
+      priorCompletedAt: null,
+      spawnedIds: [] as SpawnedRef[],
+    })
+
+    expect((await db.items.get('x'))!.updated_at > completedAt).toBe(true)
+    expect(
+      await db.outbox.where('[kind+id]').equals(['item', 'x']).count(),
+    ).toBe(1)
+    expect(await db.items.get('other')).toEqual(otherBefore)
+  })
+
+  it('undoCompleteRunsWhenTheRowWasTombstonedUnderneath', async () => {
+    // Edge case 13: another device tombstoned the source between the completion
+    // and the undo. The UndoEntry is id-based, so undoComplete still writes by
+    // id — and it does NOT resurrect the row (edge case 26): writeOp leaves
+    // deleted_at set, so LWW still decides liveness on the wire.
+    await db.items.add(itemRow({ id: 'x', status: 'next_action' }))
+    await setItemStatus('x', 'done')
+    const completedAt = (await db.items.get('x'))!.updated_at
+    // simulate a tombstone for the source arriving from another device
+    const pulledTombstone = '999999999999-0000-00000000000000BB'
+    await db.items.update('x', { deleted_at: pulledTombstone, live: 0 })
+
+    await expect(
+      undoComplete({
+        sourceId: 'x',
+        priorStatus: 'next_action',
+        priorCompletedAt: null,
+        spawnedIds: [] as SpawnedRef[],
+      }),
+    ).resolves.toBeUndefined()
+
+    const x = await db.items.get('x')
+    expect(x!.status).toBe('next_action') // the status write ran, by id
+    expect(x!.completed_at).toBeNull()
+    expect(x!.updated_at > completedAt).toBe(true) // fresh HLC
+    expect(x!.deleted_at).toBe(pulledTombstone) // NOT resurrected
+    expect(x!.live).toBe(0)
   })
 })

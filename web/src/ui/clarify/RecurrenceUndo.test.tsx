@@ -7,7 +7,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Clarify } from './Clarify'
 import { db } from '../../db/schema'
-import { seedItem, settle, ts } from '../../test/seed'
+import { seedContext, seedItem, seedLink, settle, ts } from '../../test/seed'
 
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn())
@@ -96,6 +96,79 @@ describe('Clarify — recurring completion undo', () => {
     expect(sib!.deleted_at).toBeNull()
     expect(sib!.updated_at).toBe(sibBefore!.updated_at)
     expect(sib!.status).toBe('next_action')
+    await settle()
+  })
+
+  // --- M8 §8.9 -----------------------------------------------------------
+
+  it('clarifyDoNowUndoTombstonesTheMintedLinks', async () => {
+    await seedItem({
+      id: 'x',
+      title: 'recurring chore',
+      status: 'inbox',
+      created_at: ts(1),
+      series_id: 'S',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrence_date: '2026-03-02T00:00',
+    })
+    await seedContext('c1', '@home')
+    await seedContext('c2', '@errands')
+    await seedLink('lx1', 'x', 'c1')
+    await seedLink('lx2', 'x', 'c2')
+    await seedItem({ id: 'keep', title: 'still here', status: 'inbox', created_at: ts(2) })
+
+    render(<Clarify />)
+    await screen.findByText('recurring chore')
+    await userEvent.keyboard('a')
+    await screen.findByText('Do it now')
+    await userEvent.keyboard('d')
+
+    await waitFor(async () =>
+      expect(await db.items.where('series_id').equals('S').count()).toBe(2),
+    )
+    await screen.findByText('still here')
+    const minted = (await db.items.where('series_id').equals('S').toArray()).find(
+      (i) => i.id !== 'x',
+    )!
+    const mintedLinks = await db.item_contexts
+      .where('[live+item_id]')
+      .equals([1, minted.id])
+      .toArray()
+    expect(mintedLinks).toHaveLength(2)
+
+    await userEvent.keyboard('u')
+
+    await waitFor(async () =>
+      expect((await db.items.get(minted.id))!.deleted_at).not.toBeNull(),
+    )
+    for (const l of mintedLinks) {
+      expect((await db.item_contexts.get(l.id))!.live).toBe(0)
+    }
+    // the source's OWN links are untouched
+    expect((await db.item_contexts.get('lx1'))!.live).toBe(1)
+    expect((await db.item_contexts.get('lx2'))!.live).toBe(1)
+    expect((await db.items.get('x'))!.status).toBe('inbox')
+    await settle()
+  })
+
+  it('clarifyUndoIsUnchangedOtherwise', async () => {
+    // A non-recurring single-entity decision: undo restores the source to inbox.
+    // M8 changes exactly one line of Clarify.tsx — this must be unaffected.
+    await seedItem({ id: 'x', title: 'just a thought', status: 'inbox', created_at: ts(1) })
+    await seedItem({ id: 'keep', title: 'still here', status: 'inbox', created_at: ts(2) })
+
+    render(<Clarify />)
+    await screen.findByText('just a thought')
+    await userEvent.keyboard('s') // -> someday
+    await waitFor(async () =>
+      expect((await db.items.get('x'))!.status).toBe('someday'),
+    )
+    await screen.findByText('still here')
+
+    await userEvent.keyboard('u')
+    await waitFor(async () =>
+      expect((await db.items.get('x'))!.status).toBe('inbox'),
+    )
     await settle()
   })
 })

@@ -50,6 +50,11 @@ interface LocalOp {
   id: string
   set?: Record<string, unknown>
   tombstone?: boolean
+  // restore is the exact inverse of tombstone: clears deleted_at at a fresh HLC.
+  // It is the only way to un-tombstone a row through this write path, and only
+  // undoDelete uses it. writeOp handles it in one line — no new transaction
+  // site, no new HLC stamp, no new outbox call, so the source-scan counts hold.
+  restore?: boolean
   complete?: boolean
 }
 
@@ -79,6 +84,7 @@ async function writeOp(clock: Clock, op: LocalOp): Promise<string> {
   } as MirrorRow & { deleted_at: string | null; completed_at?: string | null }
   if (!existing) row.created_at = hlc
   if (op.tombstone) row.deleted_at = hlc
+  if (op.restore) row.deleted_at = null
   if (op.complete) row.completed_at = hlc
   row.live = row.deleted_at ? 0 : 1
   await table.put(row as MirrorRow)
@@ -171,22 +177,37 @@ export async function captureShared(f: SharedItemFields): Promise<ShareResult> {
 
 // completeItem funnels through setItemStatus so the recurrence mint (§5.3) can
 // never be forgotten by a completion site.
-export async function completeItem(id: string): Promise<{ mintedId: string | null }> {
+export async function completeItem(
+  id: string,
+): Promise<{ mintedId: string | null; spawned: SpawnedRef[] }> {
   return setItemStatus(id, 'done')
 }
 
 // deleteItem tombstones the item AND every live link on it, and enqueues them
 // all, in ONE transaction. The server never cascades — the client does, here.
-export async function deleteItem(id: string): Promise<void> {
+// It reports exactly what it tombstoned — the item first, then each live link,
+// in that order — so undoDelete can restore exactly that set and nothing else.
+export async function deleteItem(id: string): Promise<SpawnedRef[]> {
   const links = await db.item_contexts
     .where('item_id')
     .equals(id)
     .filter((l) => l.live === 1)
     .toArray()
-  await applyLocal([
-    { kind: 'item', id, tombstone: true },
-    ...links.map((l) => ({ kind: 'item_context' as const, id: l.id, tombstone: true })),
-  ])
+  const refs: SpawnedRef[] = [
+    { kind: 'item', id },
+    ...links.map((l) => ({ kind: 'item_context' as const, id: l.id })),
+  ]
+  await applyLocal(refs.map((r) => ({ kind: r.kind, id: r.id, tombstone: true })))
+  return refs
+}
+
+// undoDelete is the forward inverse of deleteItem — a NEW mutation, never a
+// rollback: one applyLocal, one op per ref, each with `restore: true` and its
+// own fresh HLC. It restores exactly the rows deleteItem tombstoned (the refs it
+// returned) and nothing else — never "every link on the item", which would
+// resurrect a link the user had removed separately, before the delete.
+export async function undoDelete(refs: SpawnedRef[]): Promise<void> {
+  await applyLocal(refs.map((r) => ({ kind: r.kind, id: r.id, restore: true })))
 }
 
 // ===========================================================================
@@ -287,19 +308,24 @@ async function renumberProject(projectId: string): Promise<void> {
 export async function setItemStatus(
   id: string,
   status: string,
-): Promise<{ mintedId: string | null }> {
+): Promise<{ mintedId: string | null; spawned: SpawnedRef[] }> {
   const cur = await assertTransition(id, status)
   const ops: LocalOp[] = [statusOp(id, status)]
   let mintedId: string | null = null
+  let spawned: SpawnedRef[] = []
   if (status === 'done') {
     const minted = await mintOps(cur, localToday())
     if (minted) {
       ops.push(...minted.ops)
       mintedId = minted.id
+      // Every row the mint created — the minted item AND its re-minted context
+      // links — so an undo tombstones all of them. Empty exactly when the soft
+      // guard suppressed the mint.
+      spawned = minted.ops.map((o) => ({ kind: o.kind, id: o.id }))
     }
   }
   await applyLocal(ops)
-  return { mintedId }
+  return { mintedId, spawned }
 }
 
 interface MintResult {
@@ -502,7 +528,9 @@ export async function clarifyToTrash(id: string): Promise<void> {
 // recurring item ticked off in Clarify still mints its next instance. It returns
 // the minted instance id (or null when the soft guard suppressed the mint) so
 // the caller's UndoEntry knows whether undo should tombstone anything.
-export async function clarifyDoNow(id: string): Promise<{ mintedId: string | null }> {
+export async function clarifyDoNow(
+  id: string,
+): Promise<{ mintedId: string | null; spawned: SpawnedRef[] }> {
   return setItemStatus(id, 'done')
 }
 

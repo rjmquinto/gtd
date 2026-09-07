@@ -1596,3 +1596,334 @@ func TestSyncNeverResurrectsViaCascade(t *testing.T) {
 		t.Fatal("link L resurrected via cascade")
 	}
 }
+
+// --- M8 §8.3: safe completion and undo (un-tombstoning, now load-bearing) ----
+
+// RestoreItem is the undoDelete inverse of DeleteItem for the item row: clear
+// deleted_at, stamp a fresh HLC into updated_at, enqueue. It restores ONLY the
+// item (never "every link on it"); a test restores individual links explicitly,
+// matching undoDelete restoring exactly the refs deleteItem returned.
+func (c *fakeClient) RestoreItem(id string) {
+	ik := "item|" + id
+	ts := c.now()
+	row := cloneRow(c.mirror[ik])
+	row["deleted_at"] = nil
+	row["updated_at"] = ts
+	c.mirror[ik] = row
+	c.outbox[ik] = ts
+}
+
+func TestSyncResurrectsATombstonedItem(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+
+	a.CreateItem("X", "X")
+	a.Push()
+	if a.outboxLen() != 0 {
+		t.Fatal("create not applied")
+	}
+	a.advanceWall(time.Minute)
+	a.DeleteItem("X")
+	a.Push()
+	if a.outboxLen() != 0 {
+		t.Fatal("tombstone not applied")
+	}
+	deletedSeq := serverState(t, h, tok)["item|X"]["server_seq"]
+
+	a.advanceWall(time.Minute)
+	a.RestoreItem("X")
+	a.Push()
+	if a.outboxLen() != 0 {
+		t.Fatal("un-delete not applied — the server rejected a resurrecting row")
+	}
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["deleted_at"] != nil {
+		t.Fatalf("X still tombstoned after un-delete: %v", srv["item|X"])
+	}
+	if fmt.Sprint(srv["item|X"]["server_seq"]) == fmt.Sprint(deletedSeq) {
+		t.Fatalf("server_seq did not advance on the un-delete: still %v", deletedSeq)
+	}
+}
+
+func TestSyncAcceptsAnInsertAsTombstone(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+
+	// Captured offline, deleted, undone — all before a push. The two local ops
+	// coalesce to ONE outbox entry carrying the already-tombstoned row for an id
+	// the server has never seen.
+	a.CreateItem("X", "X")
+	a.advanceWall(time.Minute)
+	a.DeleteItem("X")
+	if a.outboxLen() != 1 {
+		t.Fatalf("outbox = %d, want 1 coalesced entry", a.outboxLen())
+	}
+	a.Push()
+
+	if a.outboxLen() != 0 {
+		t.Fatal("insert-as-tombstone not applied (invalid or missing_parent)")
+	}
+	srv := serverState(t, h, tok)
+	if srv["item|X"] == nil || srv["item|X"]["deleted_at"] == nil {
+		t.Fatalf("feed does not carry X tombstoned: %v", srv["item|X"])
+	}
+}
+
+func TestSyncAcceptsARestoredLinkForATombstonedItem(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+
+	a.CreateItem("X", "X")
+	a.CreateContext("C", "@c")
+	a.Push()
+	a.advanceWall(time.Minute)
+	a.DeleteItem("X") // X tombstoned, no links yet
+	a.Push()
+
+	a.advanceWall(time.Minute)
+	a.CreateLink("L", "X", "C") // a live link whose item parent is tombstoned
+	a.Push()
+
+	if a.outboxLen() != 0 {
+		t.Fatal("restored link rejected — checkParents did not accept a tombstoned parent")
+	}
+	srv := serverState(t, h, tok)
+	if srv["item_context|L"] == nil || srv["item_context|L"]["deleted_at"] != nil {
+		t.Fatalf("link L not applied live: %v", srv["item_context|L"])
+	}
+}
+
+func TestConvergeUndoDeleteVersusReDelete(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", "X")
+	a.Sync()
+	b.Sync()
+	a.advanceWall(time.Minute)
+	a.DeleteItem("X")
+	a.Sync()
+	b.Sync() // X tombstoned on both
+
+	a.GoOffline()
+	b.GoOffline()
+	b.DeleteItem("X") // re-delete, earlier HLC
+	a.advanceWall(2 * time.Minute)
+	a.RestoreItem("X") // undo-delete, later HLC
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["deleted_at"] != nil {
+		t.Fatalf("X should be live (undo won): %v", srv["item|X"])
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	if a.outboxLen() != 0 || b.outboxLen() != 0 {
+		t.Fatalf("outboxes not empty: A=%d B=%d", a.outboxLen(), b.outboxLen())
+	}
+}
+
+func TestConvergeReDeleteBeatsAnEarlierUndoDelete(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", "X")
+	a.Sync()
+	b.Sync()
+	a.advanceWall(time.Minute)
+	a.DeleteItem("X")
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.RestoreItem("X") // undo-delete, earlier HLC
+	b.advanceWall(2 * time.Minute)
+	b.DeleteItem("X") // re-delete, later HLC — the lost tombstone must NOT lose
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["deleted_at"] == nil {
+		t.Fatalf("X resurrected by a losing undo: %v", srv["item|X"])
+	}
+	if itemsLive(t, h, tok)["X"] {
+		t.Fatal("GET /api/items lists the re-deleted X")
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	if a.outboxLen() != 0 || b.outboxLen() != 0 {
+		t.Fatalf("outboxes not empty: A=%d B=%d", a.outboxLen(), b.outboxLen())
+	}
+}
+
+func TestConvergeUndoCompleteVersusCompleteSameAction(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateProject("P", "P")
+	a.createAction("X", "X", "P", 1.0)
+	a.createAction("Y", "Y", "P", 2.0)
+	a.Sync()
+	b.Sync()
+	ySeq := serverState(t, h, tok)["item|Y"]["server_seq"]
+
+	a.GoOffline()
+	b.GoOffline()
+	b.setItemStatus("X", "done") // earlier HLC
+	a.setItemStatus("X", "done")
+	a.advanceWall(time.Minute)
+	a.setItemStatus("X", "next_action") // A's undoComplete — later HLC
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["status"] != "next_action" || srv["item|X"]["completed_at"] != nil {
+		t.Fatalf("X = %v, want next_action / completed_at nil", srv["item|X"])
+	}
+	for _, m := range []map[string]map[string]any{srv, a.mirror, b.mirror} {
+		if got := leaderOf(m, "P"); got != "X" {
+			t.Fatalf("leader = %q, want X", got)
+		}
+	}
+	if fmt.Sprint(srv["item|Y"]["server_seq"]) != fmt.Sprint(ySeq) {
+		t.Fatalf("Y server_seq moved %v -> %v (a repair write happened)", ySeq, srv["item|Y"]["server_seq"])
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	if a.outboxLen() != 0 || b.outboxLen() != 0 {
+		t.Fatalf("outboxes not empty: A=%d B=%d", a.outboxLen(), b.outboxLen())
+	}
+}
+
+func TestConvergeUndoCompleteLosesToALaterCompletion(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateProject("P", "P")
+	a.createAction("X", "X", "P", 1.0)
+	a.createAction("Y", "Y", "P", 2.0)
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.setItemStatus("X", "done")
+	a.setItemStatus("X", "next_action") // A's undoComplete — earlier HLC
+	b.advanceWall(time.Minute)
+	b.setItemStatus("X", "done") // later HLC
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["status"] != "done" || srv["item|X"]["completed_at"] == nil {
+		t.Fatalf("X = %v, want done with completed_at set", srv["item|X"])
+	}
+	for _, m := range []map[string]map[string]any{srv, a.mirror, b.mirror} {
+		if got := leaderOf(m, "P"); got != "Y" {
+			t.Fatalf("leader = %q, want Y", got)
+		}
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+}
+
+func TestConvergeTwoDevicesCompleteARecurringTaskAndOneUndoes(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateProject("P", "P")
+	a.createRecurringInstance("X", "weekly chore", "S",
+		"FREQ=WEEKLY;INTERVAL=1;BYDAY=MO", "2026-03-02T14:00",
+		map[string]any{"project_id": "P"})
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	xprime := a.completeInstance("X", "2026-03-02")  // A mints X'
+	xdouble := b.completeInstance("X", "2026-03-02") // B mints X''
+	if xprime == "" || xdouble == "" || xprime == xdouble {
+		t.Fatalf("expected two distinct minted successors, got %q / %q", xprime, xdouble)
+	}
+	a.advanceWall(time.Minute)
+	a.DeleteItem(xprime)                // A's undo tombstones the instance it minted
+	a.setItemStatus("X", "next_action") // and restores the source
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	series := map[string]bool{}
+	for k, r := range srv {
+		if strings.HasPrefix(k, "item|") && r["series_id"] == seriesUUID("S") {
+			series[r["id"].(string)] = r["deleted_at"] == nil
+		}
+	}
+	if len(series) != 3 {
+		t.Fatalf("series has %d rows, want exactly 3 (X, X', X'')", len(series))
+	}
+	if !series["X"] || series[xprime] || !series[xdouble] {
+		t.Fatalf("series liveness wrong: X=%v X'=%v X''=%v (want live/tombstoned/live)",
+			series["X"], series[xprime], series[xdouble])
+	}
+	if srv["item|X"]["status"] != "next_action" {
+		t.Fatalf("X status = %v, want next_action", srv["item|X"]["status"])
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	if a.outboxLen() != 0 || b.outboxLen() != 0 {
+		t.Fatalf("outboxes not empty: A=%d B=%d", a.outboxLen(), b.outboxLen())
+	}
+}
+
+func TestConvergeUndoDeleteRestoresTheLinkSet(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", "X")
+	a.CreateContext("C1", "@c1")
+	a.CreateContext("C2", "@c2")
+	a.CreateLink("L1", "X", "C1")
+	a.CreateLink("L2", "X", "C2")
+	a.Sync()
+	b.Sync()
+
+	// The user removes L2 earlier, as a separate change, and it syncs.
+	a.advanceWall(time.Minute)
+	a.touch("item_context", "L2", func(r map[string]any, ts string) { r["deleted_at"] = ts })
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.DeleteItem("X") // tombstones X and its one live link L1
+	a.advanceWall(time.Minute)
+	a.RestoreItem("X") // undo: restore exactly what the delete took —
+	a.touch("item_context", "L1", func(r map[string]any, _ string) { r["deleted_at"] = nil })
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["deleted_at"] != nil {
+		t.Fatalf("X not restored: %v", srv["item|X"])
+	}
+	if srv["item_context|L1"]["deleted_at"] != nil {
+		t.Fatalf("L1 not restored: %v", srv["item_context|L1"])
+	}
+	if srv["item_context|L2"]["deleted_at"] == nil {
+		t.Fatalf("L2 resurrected — undo restored more than the delete took: %v", srv["item_context|L2"])
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	if a.outboxLen() != 0 || b.outboxLen() != 0 {
+		t.Fatalf("outboxes not empty: A=%d B=%d", a.outboxLen(), b.outboxLen())
+	}
+}

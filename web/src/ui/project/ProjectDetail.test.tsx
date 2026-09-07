@@ -62,7 +62,7 @@ describe('ProjectDetail — derived next action', () => {
     const slot = await screen.findByLabelText('Current next action')
     expect(within(slot).getByText('lead')).toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Complete lead' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Complete lead' }))
 
     await waitFor(() => {
       const s = screen.getByLabelText('Current next action')

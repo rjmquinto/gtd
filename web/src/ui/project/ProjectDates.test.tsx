@@ -111,7 +111,7 @@ describe('ProjectDetail — M5 dates & recurrence', () => {
     expect(within(slot).getByText('take out bins')).toBeInTheDocument()
 
     await userEvent.click(
-      screen.getByRole('button', { name: 'Complete take out bins' }),
+      screen.getByRole('checkbox', { name: 'Complete take out bins' }),
     )
 
     // the completed leader leaves the leader set; the minted instance carries

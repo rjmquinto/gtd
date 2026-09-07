@@ -1,7 +1,11 @@
 # M8 — Safe completion and undo (design + test plan)
 
-Status: **awaiting user review** (milestone review gate, root `DOX.md`). Nothing
-is implemented. Branch `m8-safe-completion`, off `main` at `770dffe` (v1.1.0).
+Status: **built, tested and closed out.** Branch `m8-safe-completion`, off `main`
+at `770dffe` (v1.1.0); shipped as `VERSION` 1.2.0. The durable contracts from this
+document now live in `web/src/ui/DOX.md` (the row contract, the undo contract),
+`web/DOX.md` (`undoDelete` / the `restore` flag / `spawned`), `internal/api/DOX.md`
+and `internal/store/DOX.md` (un-tombstoning, now load-bearing) and the root
+`DOX.md`. This file is the design record; the DOX chain is the contract.
 
 The user's report, on the real deployment, in Engage → Next: *"Whenever I click
 on a task body, it just disappears."*
@@ -742,7 +746,7 @@ existing `DeleteItem` helper.)
 | `projectRowMenuStillOffersReopen` | `done` row → `⋯` | `Reopen as next action` and `Delete` present; **no** Waiting for…, Someday, Dates or Move. M7 pin, unchanged |
 | `spaceCompletesAndRaisesTheUndoBar` | Focus a row, press `Space` | Row `done`; the bar reads `Completed “<title>”`; Undo restores it |
 | `hashDeletesAndRaisesTheUndoBar` | Focus a row, press `#` | Row tombstoned and gone from every group; the bar reads `Deleted “<title>”` |
-| `undoRestoresADeletedActionAndItsLinks` | Row with two context links; delete via the menu; Undo | Row `live === 1` back in its group with its original `status` and `sort_key`; **both** links `live === 1`; the chips render again |
+| `undoRestoresADeletedActionAndItsLinks` | Row with two context links; delete via the menu; Undo | Row `live === 1` back in its group with its original `status` and `sort_key`; **both** links `live === 1` in the mirror. **Correction:** the original "and the chips render again" was wrong — `ActionRow` renders no context chips (they are an Engage-row feature), so the assertion is on the mirror rows only |
 | `undoOfADeleteLeavesOneOutboxEntryPerRow` | Same, no push between | Exactly three outbox entries (row + two links), each at the restore's HLC; no duplicate `[kind+id]` |
 | `deletingTheLeaderAndUndoingRestoresTheSlot` | P with leader X and peer Y; delete X; Undo | Stalled/leader flips to Y then back to X; **Y is never written** (`updated_at`, `server_seq` byte-identical); exactly two writes to X |
 | `completeAllRaisesNoUndoBar` | P with three open rows; project status → done → **Complete all** | Every `next_action`/`waiting_for` row `done`, the someday row byte-identical, **and no `status` region / Undo button appears**. §3.4, asserted by absence |

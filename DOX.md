@@ -256,10 +256,10 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M7 complete — **v1 was reached at M6; M7 is the first increment on top of
+M0–M8 complete — **v1 was reached at M6; M7 and M8 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant capture),
-M4 (clarify & engage), M5 (dates & recurrence), M6 (polish) and M7 (action kinds
-inside a project) are all in. The server has
+M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7 (action kinds
+inside a project) and M8 (safe completion and undo) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -338,6 +338,29 @@ unchanged and the softening is copy in the project detail view only.
 `reference` and `inbox` are **not** settable from a project row — a write side
 with no read side loses data, and `inbox` would silently strip the row out of
 the project view.
+
+M8 answered a bug report from the real deployment — *"whenever I click on a task
+body, it just disappears"* — and is **client-only** on the same terms as M7: no
+Go production file, no migration, no `internal/domain` rule, no wire change, no
+Dexie `db.version()` bump, **zero lines of `queries.ts`**, no server endpoint and
+no new keyboard verb; the port count stays **five pairs**. It establishes the
+durable **row contract**: *a row body is never a control, and a destructive verb
+is a named control of at least 44 px.* Engage's title was a full-width button
+wired to `setItemStatus(done)`; it is now an inert `<span>` with a leading
+completion checkbox, the same checkbox replaced the project row's `done`
+micro-link (checked = reopen), `ItemList`'s buttons got names, and Engage's
+expander says `dates` — so `⋯` now has exactly one meaning app-wide. Behind it
+sits a screen-local, single-level, **timer-free** undo bar over completion and
+item deletion, and a two-step "Delete project" confirm where undo is infeasible.
+**Undo is always a new forward mutation** stamping a strictly-greater HLC, never
+a rollback. The one previously-incidental behaviour it makes load-bearing is
+**un-tombstoning** — `deleted_at` is an ordinary LWW column, so a restore at a
+higher HLC resurrects a row on the server and on every other device; nine
+test-only cases in `internal/api/sync_convergence_test.go` pin it. It also fixed
+a latent orphan-link bug: `setItemStatus` now reports **every** row the
+recurrence mint created, not just the minted item, so undoing a do-now on a
+recurring item with contexts no longer leaves live links pointing at a
+tombstoned item.
 
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
@@ -475,6 +498,17 @@ and branch protection requiring the four PR checks).
   `web/src/ui/project/ProjectDetail.tsx`, `web/src/ui/StatusBadge.tsx`,
   `web/src/ui/keys.ts`, `web/src/db/mutate.ts`,
   `internal/api/sync_convergence_test.go`. Detail in ./web/src/ui, ./internal/api.
+- **Safe completion and undo** — the row contract (an inert title, a named
+  ≥44 px leading checkbox that completes and reopens, labelled row buttons) plus
+  a screen-local, single-level, timer-free undo bar over completion and item
+  deletion on Engage, the project view and the recent-captures list, and a
+  two-step "Delete project" confirm. Undo is always a fresh forward write, so
+  un-deleting works through ordinary last-writer-wins with no server change.
+  Client-only: one new `mutate.ts` export, zero lines of `queries.ts`, no schema
+  or wire change. Start: `web/src/ui/UndoBar.tsx`. Files:
+  `web/src/ui/useUndo.ts`, `web/src/ui/engage/ActionList.tsx`,
+  `web/src/ui/project/`, `web/src/ui/ItemList.tsx`, `web/src/db/mutate.ts`,
+  `internal/api/sync_convergence_test.go`. Detail in ./web/src/ui, ./internal/api.
 - **Global keyboard layer** — a single capture-phase `keydown` listener above
   the screens: `g`-chord tab navigation, a `?` shortcut overlay rendered from a
   pure `KEYMAP` (also the source of the per-screen verb docs), `/` to focus the
@@ -485,9 +519,9 @@ and branch protection requiring the four PR checks).
   ./web/src/ui.
 - **Manual verification** — the curl/Lighthouse end-to-end checks that are not
   in the automated gate (they need a live origin and Chrome), run with
-  `make verify HOST=<origin>`, plus the M-1…M-13 manual checklist in
+  `make verify HOST=<origin>`, plus the M-1…M-17 manual checklist in
   `docs/operations.md` (M-7 capture latency and M-13 the restore drill need real
-  hardware). Start: `scripts/verify.sh`. Files: `docs/operations.md`, `Makefile`.
+  hardware; M-14 and M-16 need a phone). Start: `scripts/verify.sh`. Files: `docs/operations.md`, `Makefile`.
 - **CI / release** — Gitea Actions: four required PR checks (version bump, Go
   build/vet/test, web type-check/lint/test, and a committed-`web/dist` drift
   guard) and, on push to main, the full gate followed by a Docker image push to
@@ -518,13 +552,19 @@ and branch protection requiring the four PR checks).
   `web/src/domain/`, `web/src/db/mutate.ts`, `web/src/db/queries.ts`,
   `web/src/ui/dates/`. Detail in ./internal/domain, ./internal/store, ./web.
 
-_v1 is complete (M0–M6); M7 is the first increment on top of it. Next: the
-weekly review workflow — v2, along with unifying the two meanings of `⋯` (an
-action menu on a project row, a date editor on an Engage row)._
+_v1 is complete (M0–M6); M7 and M8 are increments on top of it. Next: the weekly
+review workflow — v2, which is where a "recently completed" list belongs, along
+with putting the status verbs (`w` / `s` / Move) into Engage's expander. M8
+already removed the `⋯` ambiguity: it is an action menu on a project row and
+nothing else, because Engage's expander now says `dates`._
 _Deliberately cut, not deferred: time-available and energy fields and filters;
 `reference` and `inbox` as settable statuses from a project row; a status
-picker on the add-action field; bulk operations; and any reminder or follow-up
-nag on a waiting item — there is still no scheduler, cron or server job._
+picker on the add-action field; bulk operations; a "recently completed" / `done`
+list; a timed undo toast, an app-level undo stack, a redo and a `u` keyboard
+verb; undo for delegate/park, "Complete all", `deleteProject` and
+`deleteContext` (the last three are confirm-guarded instead); and any reminder or
+follow-up nag on a waiting item — there is still no scheduler, cron or server
+job._
 
 ## Child DOX Index
 
@@ -542,8 +582,9 @@ nag on a waiting item — there is still no scheduler, cron or server job._
   shape, and embedded-PWA serving (cache rules, ETags, SPA fallback).
 - web/ — sub-root: the React + Dexie PWA — mirror, outbox, the five
   `internal/domain` ports, sync loop, client-side routing, the read-only query
-  layer, the clarify/engage/project/dates screens, the recurrence mint, and the
-  instant-capture/install path (manifest, service worker, share target, boot
-  shell) — plus its Go embed bridge and committed `dist/` build output.
+  layer, the clarify/engage/project/dates screens, the recurrence mint, the row
+  contract and the undo path, and the instant-capture/install path (manifest,
+  service worker, share target, boot shell) — plus its Go embed bridge and
+  committed `dist/` build output.
 - .claude/agents/ — project subagent definitions (architect / implementer).
 - .gitea/ — Gitea Actions CI/CD: the PR gate and the release/publish workflow.

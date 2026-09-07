@@ -113,16 +113,15 @@ export function Clarify() {
     [makeEntry],
   )
 
-  // Do-it-now is a completion: if the item was recurring, setItemStatus minted
-  // the next instance, and undo must tombstone it. If the soft guard suppressed
-  // the mint, mintedId is null and undo tombstones nothing this action did not
-  // create.
+  // Do-it-now is a completion: if the item was recurring, clarifyDoNow minted
+  // the next instance. `spawned` is EVERY row the mint created — the minted
+  // instance AND its re-minted context links — so undo tombstones all of them,
+  // not just the item. It is [] when the soft guard suppressed the mint, so undo
+  // then tombstones nothing this action did not create.
   const doNowDecision = useCallback(
     async (item: ItemRow) => {
-      const { mintedId } = await clarifyDoNow(item.id)
-      setUndoEntry(
-        makeEntry(item, mintedId ? [{ kind: 'item', id: mintedId }] : []),
-      )
+      const { spawned } = await clarifyDoNow(item.id)
+      setUndoEntry(makeEntry(item, spawned))
     },
     [makeEntry],
   )
