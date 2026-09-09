@@ -520,8 +520,8 @@ and branch protection requiring the four PR checks).
 - **Manual verification** — the curl/Lighthouse end-to-end checks that are not
   in the automated gate (they need a live origin and Chrome), run with
   `make verify HOST=<origin>`, plus the M-1…M-17 manual checklist in
-  `docs/operations.md` (M-7 capture latency and M-13 the restore drill need real
-  hardware; M-14 and M-16 need a phone). Start: `scripts/verify.sh`. Files: `docs/operations.md`, `Makefile`.
+  `docs/operations.md` (M-7 capture latency and M-13 the restore drill both now
+  **pass** — 2026-09-05 and 2026-09-09; M-14 and M-16 need a phone). Start: `scripts/verify.sh`. Files: `docs/operations.md`, `Makefile`.
 - **CI / release** — Gitea Actions: four required PR checks (version bump, Go
   build/vet/test, web type-check/lint/test, and a committed-`web/dist` drift
   guard) and, on push to main, the full gate followed by a Docker image push to
