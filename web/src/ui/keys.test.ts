@@ -112,4 +112,20 @@ describe('keys — the keymap', () => {
       )
     }
   })
+
+  it('keymapIsUnchangedByM8', () => {
+    // M8 adds no keyboard verb — not even `u`. The reported bug is a thumb bug;
+    // the fix must be reachable by tapping (design §5.8).
+    for (const kind of ['engage', 'project'] as const) {
+      expect(KEYMAP.screen[kind].some((e) => e.keys === 'u')).toBe(false)
+    }
+    // No scope gained a key — the engage and project binding sets are exactly
+    // what M7 left them.
+    expect(KEYMAP.screen.engage.map((e) => e.keys).sort()).toEqual(
+      ['/', '1–9', 'Enter', 'j', 'k'].sort(),
+    )
+    expect(KEYMAP.screen.project.map((e) => e.keys).sort()).toEqual(
+      ['#', '[', ']', 'Enter', 'Space', 'a', 'j', 'k', 's', 'w'].sort(),
+    )
+  })
 })

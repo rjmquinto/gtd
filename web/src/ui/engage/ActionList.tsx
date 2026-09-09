@@ -8,10 +8,13 @@ import {
   seriesOpenCounts,
 } from '../../db/queries'
 import { setItemStatus } from '../../db/mutate'
+import type { ItemRow } from '../../db/schema'
 import type { EngageFilters } from '../../routes'
 import { DateBadges } from '../dates/DateBadges'
 import { InlineDateEditor } from '../dates/InlineDateEditor'
 import { StatusBadge } from '../StatusBadge'
+import { UndoBar } from '../UndoBar'
+import { useUndo } from '../useUndo'
 import { isTyping } from '../keys'
 
 interface ActionListProps {
@@ -20,16 +23,32 @@ interface ActionListProps {
   onClearFilters: () => void
 }
 
-// ActionList renders queries.engageList(filters, today). Each row: title, project
-// chip, context chips, the M5 date badges (incl. the duplicate-series flag),
-// pending/synced badge, and a "⋯" expander for the inline date/repeat editor.
-// Tapping the title still COMPLETES the row — the expander must not steal the
-// primary tap. Overdue rows sort to the top (queries does that) and the header
-// shows an overdue count.
+// ActionList renders queries.engageList(filters, today). Each row: a leading
+// completion checkbox, an INERT title, the project chip, context chips, the M5
+// date badges (incl. the duplicate-series flag), the pending/synced badge, and a
+// "dates" expander for the inline date/repeat editor. The title is not a control
+// — completion is the checkbox (and `Enter` on the focused row), both through
+// one `completeRow` helper. Completing raises the screen-local UndoBar. Overdue
+// rows sort to the top (queries does that) and the header shows an overdue count.
 export function ActionList({ filters, today, onClearFilters }: ActionListProps) {
   const key = JSON.stringify(filters)
   const rows = useLiveQuery(() => engageList(filters, today), [key, today], [])
   const ids = rows.map((r) => r.id)
+  const undo = useUndo()
+
+  async function completeRow(row: ItemRow) {
+    const { spawned } = await setItemStatus(row.id, 'done')
+    undo.record({
+      kind: 'complete',
+      label: `Completed “${row.title}”`,
+      entry: {
+        sourceId: row.id,
+        priorStatus: row.status,
+        priorCompletedAt: row.completed_at ?? null,
+        spawnedIds: spawned,
+      },
+    })
+  }
 
   const overdue = useLiveQuery(() => overdueCount(today), [today], 0)
 
@@ -75,7 +94,7 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
       } else if (e.key === 'Enter') {
         e.preventDefault()
         const row = rows[focus]
-        if (row) void setItemStatus(row.id, 'done')
+        if (row) void completeRow(row)
       }
     }
     document.addEventListener('keydown', onKey)
@@ -87,6 +106,13 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
       <div className="space-y-2 text-sm text-gray-600">
         {overdue > 0 && (
           <p className="font-medium text-red-700">{`${overdue} overdue`}</p>
+        )}
+        {undo.pending && (
+          <UndoBar
+            label={undo.pending.label}
+            onUndo={undo.run}
+            onDismiss={undo.clear}
+          />
         )}
         <p>Nothing matches. Loosen a filter.</p>
         <button
@@ -105,6 +131,13 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
       {overdue > 0 && (
         <p className="text-sm font-medium text-red-700">{`${overdue} overdue`}</p>
       )}
+      {undo.pending && (
+        <UndoBar
+          label={undo.pending.label}
+          onUndo={undo.run}
+          onDismiss={undo.clear}
+        />
+      )}
       <ul className="divide-y">
         {rows.map((r, i) => (
           <li
@@ -115,13 +148,16 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
               (i === focus ? 'bg-gray-100' : '')
             }
           >
-            <button
-              type="button"
-              className="flex-1 text-left text-base"
-              onClick={() => void setItemStatus(r.id, 'done')}
-            >
-              {r.title}
-            </button>
+            <span className="flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center">
+              <input
+                type="checkbox"
+                className="h-6 w-6"
+                aria-label={`Complete ${r.title}`}
+                checked={false}
+                onChange={() => void completeRow(r)}
+              />
+            </span>
+            <span className="flex-1 text-base">{r.title}</span>
             {r.project_id && (
               <span className="rounded bg-blue-100 px-1 text-xs">
                 {projectTitle.get(r.project_id) ?? 'project'}
@@ -157,7 +193,7 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
                 setExpanded((cur) => (cur === r.id ? null : r.id))
               }
             >
-              ⋯
+              dates
             </button>
             {expanded === r.id && (
               <InlineDateEditor

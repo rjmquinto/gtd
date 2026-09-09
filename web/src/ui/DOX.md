@@ -27,9 +27,13 @@ Loose files at this level: the pre-M4 components `Capture.tsx`, `ItemList.tsx`,
 `Login.tsx`, `ShareTarget.tsx`, `SyncStatus.tsx`; the M6 global keyboard
 layer `keys.ts` (pure `KEYMAP` + `isTyping` + chord constants, zero imports),
 `GlobalKeys.tsx` (the capture-phase listener), `ShortcutHelp.tsx` (the lazy `?`
-overlay) and `PrimaryInputContext.tsx` (the `/`-target registry); and
-`StatusBadge.tsx`, the shared `waiting · <who>` / `someday` chip. None of these
-is a new boundary — they add no contract this doc does not state.
+overlay) and `PrimaryInputContext.tsx` (the `/`-target registry);
+`StatusBadge.tsx`, the shared `waiting · <who>` / `someday` chip; and the M8
+undo pair `UndoBar.tsx` (presentational, **zero imports** — JSX only) and
+`useUndo.ts` (the shared one-entry state; imports React and `../db/mutate`
+only). None of these is a new boundary — they add no contract this doc does not
+state, and the undo pair in particular is two leaf modules shared by three
+screens, not a subsystem: **do not give them a folder or a DOX.md.**
 `StatusBadge.tsx` in particular is **purely presentational** (one prop, no
 Dexie, no `mutate`, no `fetch`, no hooks) and has no contract beyond its
 parents'; it sits at this level rather than in `dates/` because it is not a date
@@ -62,6 +66,66 @@ from `internal/domain`). Everything above this folder is the sub-root
   Dexie — the position is not state, which is why a reload legitimately
   re-shows skipped items.
 
+### The row contract — read this before building or rebuilding a list row
+**A row body is never a control. A destructive verb is a named control of at
+least 44 CSS px.** Both halves are non-negotiable, and both were learned from a
+real report: Engage's row title was a full-width `<button>` wired straight to
+`setItemStatus(id,'done')`, so the most likely tap on the most-used screen
+silently completed the task, removed it from every list the app has, and — on a
+repeating row — advanced the series. "Whenever I click on a task body, it just
+disappears."
+
+Concretely, for every row component in this folder:
+
+- The title is an inert `<span>`. No `onClick`, no `role`, no tab stop. The
+  largest region of a row is allowed to do nothing; that is the price of it
+  being safe.
+- Completion is a **leading checkbox** in a `min-h-[2.75rem] min-w-[2.75rem]`
+  wrapper, with an accessible name — `Complete <title>` on an open row,
+  `Reopen <title>` on a `done` row (unchecking runs `promoteNextAction`). This
+  is the one control on both Engage and the project view; a `text-xs underline`
+  micro-link is not a thumb target and is not an acceptable substitute.
+- Every button carries an `aria-label` naming its verb **and its row**. An
+  unlabelled icon button is a defect, not a style choice.
+- A destructive action that cannot be undone gets an explicit two-step confirm
+  instead (`deleteProject`, "Complete all", `deleteContext`). Undo where undo is
+  feasible; confirm where it is not; never neither.
+- Rejected, so it is not re-proposed: giving the big inert region a *safe* use
+  (tap the title, open the date editor). The same title does nothing in the
+  project view, and "tap the words, get a picker" is its own surprise.
+
+### The undo contract
+- **Undo is a new forward mutation, never a rollback.** Both inverses
+  (`undoComplete`, `undoDelete`) go through `applyLocal` and stamp a **fresh,
+  strictly greater** HLC. Nothing in this folder may rewind or re-stamp an
+  `updated_at`; that would turn last-writer-wins into last-syncer-wins. See
+  `../../DOX.md`.
+- **Screen-local, single level, no timer.** `useUndo()` holds one entry in plain
+  React state, owned by the screen that performed the mutation. It dies when the
+  user undoes it, dismisses it, performs the next undoable mutation on that
+  screen (`record()` replaces it), or navigates away (unmount). There is no
+  redo and no stack.
+- **A timed toast was rejected, with reasons — do not add a snackbar.** This app
+  has no timer-driven state anywhere except `useToday`'s midnight `setTimeout`
+  (which writes nothing) and the sync loop's debounce; a timer that mutates
+  React state is a fire-after-unmount hazard against a suite that fails on one
+  `act()` warning. And a 5-second window loses exactly the user who needs it —
+  the mis-tap is noticed when you look back and the row is not there, which is
+  not reliably within five seconds. "Until the next mutation" is strictly more
+  forgiving and strictly less machinery. Accepted cost: a stale bar can sit on
+  screen; it names its item and has a Dismiss.
+- **A filter change does not clear it.** The entry is id-based and stays valid,
+  and `ActionList` is not remounted by a filter change, so switching Engage tabs
+  keeps the bar. Deliberate.
+- **Scope: completion and item deletion, from row-level sites only.** Out, each
+  with a reason: the M7 status verbs `w`/`s` (their inverse is one visible
+  keystroke and the row stays on screen), reopen (non-destructive, same control
+  again), "Complete all" and `deleteProject` (dialog-guarded, and the cascade
+  makes an inverse a different and larger transaction), `deleteContext` (same,
+  and it loses tags, never items).
+- `UndoBar` takes a string and two callbacks. Giving it any knowledge of Dexie,
+  `mutate` or the item shape breaks the entry-chunk rule below.
+
 ### First commit and the capture budget
 The 500 ms icon-tap-to-caret budget is the binding constraint of the whole
 product, and this folder is where it gets broken. The rules from
@@ -82,6 +146,13 @@ product, and this folder is where it gets broken. The rules from
   React-only — no listener, no Dexie — so it is free on the boot path.
 - A component may not import a screen module statically to reach a helper — move
   the helper instead.
+- **`UndoBar.tsx` and `useUndo.ts` are in the entry chunk**, because `ItemList`
+  is a static import in `App.tsx`. That is free only because they are leaves:
+  `UndoBar` imports nothing at all (JSX only) and `useUndo` imports React plus
+  `../db/mutate`, which `ItemList` already pulls in — **no new dependency edge
+  reaches the entry chunk**. Measured cost: **+1,862 B (+0.64%)**, with no new
+  Dexie, fetch or timer. Adding an import to `UndoBar` spends that budget; adding
+  a Dexie or `queries.ts` import to `useUndo` breaks the rule outright.
 
 ### Keyboard verbs (desktop)
 
@@ -157,6 +228,15 @@ disabled while `isTyping()`:
   omits (the clarify `Esc`-fallthrough is one — it works via the global layer,
   so it is not a `KEYMAP.screen.clarify` entry). There is deliberately **no
   `docs/keyboard.md`** — a third copy would rot.
+- **There is no `u` verb outside Clarify, deliberately.** Undo is reached by
+  tapping the bar's Undo button (a normal focusable button, so Tab reaches it).
+  The bug undo exists for is a *thumb* bug; a keyboard verb does not address it.
+  And `documentedScreenKeysAllHaveAnEffect` fires every documented key at a
+  mounted screen and requires an observable effect — a documented `u` on Engage
+  with nothing pending would fail, and the only way to satisfy it would be to
+  give `u` an effect when there is nothing to undo. Clarify's `u` is documented
+  because an undo entry is always reachable in that flow; the precedent does not
+  transfer. `keymapIsUnchangedByM8` pins that no scope gained a key.
 - Known edge, recorded not fixed: pressing `?` while the overlay is already open
   *via the More button* (so `GlobalKeys`'s own `helpOpen` is false) also opens
   `GlobalKeys`'s copy — both are capture-phase `document` listeners. This can put
@@ -185,7 +265,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `meta.clarify_draft` on a 500 ms debounce, restored only if the source is
   still a live `inbox` item, and cleared inside the commit transaction. Undo is
   single-level and session-only, and is a **new forward mutation**, never a
-  rollback.
+  rollback. **A do-now undo entry takes `spawned` straight from `clarifyDoNow`**
+  — never `mintedId` alone. Building it by hand from `mintedId` left the minted
+  *context links* out of `spawnedIds`, so undoing a do-now on a recurring item
+  with contexts left live `item_contexts` rows pointing at a tombstoned item.
+  Any future caller of a completion entry point inherits the same rule.
 - **Project detail.** The next action is **derived**, never a stored flag: it is
   whatever `queries.leadingNextActionId` returns. Promoting writes one row's
   `sort_key`; the incumbent is not written and must not be. Completing,
@@ -211,13 +295,43 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     cleared, `sort_key` below every peer). `delegated_to` is **provenance and is
     never cleared** by a later status change — which is why the who panel
     prefills, and why the inverse is not perfectly lossless.
-  - **The row carries two always-visible controls, `done` and `⋯`**; every other
-    verb is a full-width ≥48 px labelled row inside the `⋯` menu. The six
-    `text-xs underline` micro-links this replaced were unreachable with a thumb
-    and were the reason the existing `dates` verb went undiscovered. **Move up /
-    Move down are absent on a non-`next_action` row**: `orderActions` filters to
-    `next_action`, so `moveAction` would find `idx === -1` and write nothing, and
-    a control that provably does nothing is worse than no control.
+  - **The row carries two always-visible controls, a leading completion checkbox
+    and `⋯`**; every other verb is a full-width ≥48 px labelled row inside the
+    `⋯` menu. The checkbox replaced the `text-xs underline` `done` micro-link —
+    M7 removed six such micro-links for being unreachable with a thumb and then
+    left `done` as one; the row contract above finished the job. On a `done` row
+    the box renders **checked** and named `Reopen <title>`, and unchecking calls
+    `promoteNextAction`: one control, both directions, at both ends of the item's
+    life. The menu's `Reopen as next action` stays — redundant on purpose,
+    because it *names* the effect (the row becomes the leader) where a checkbox
+    cannot. **Move up / Move down are absent on a non-`next_action` row**:
+    `orderActions` filters to `next_action`, so `moveAction` would find
+    `idx === -1` and write nothing, and a control that provably does nothing is
+    worse than no control.
+  - **A project action row renders no context chips** — by design; context chips
+    are an Engage-row feature. So a project-view test may assert that a restored
+    action's *links* came back live in the mirror, but never that "the chips
+    render again": there are none to render.
+  - **`ActionRow` performs no completion and no deletion itself.** It takes
+    `onComplete` / `onDelete` props; `ProjectDetail` owns `completeRow` /
+    `deleteRow`, which are also what `Space` and `#` call, so there is exactly
+    one completion path and one deletion path on the screen and the undo entry
+    cannot be recorded at one of them and forgotten at the other. `moveAction`,
+    `promoteNextAction`, `setItemStatus(id,'someday')` and the waiting panel stay
+    in-row — none is in undo scope.
+  - **"Delete project" is two-step.** It sets `confirmDeleteProject`, which
+    renders a `role="dialog" aria-label="Delete project"` block — the same shape
+    as the `confirmDone` block above it — and only the confirm calls
+    `deleteProject` and navigates. It is correctly labelled, so it broke no
+    audit rule, but it is a one-tap unrecoverable cascade (`project_id: null`
+    onto every live child) on a screen the user is on constantly. Undoing it
+    would mean re-attaching N rows in a different, much larger transaction;
+    where undo is infeasible, confirmation is the honest substitute.
+  - **"Complete all" records no undo entry** and must not grow one: it is
+    already behind a dialog naming every affected row, and an inverse would need
+    a per-row `priorStatus` and a per-row mint set — a different `UndoEntry`
+    shape for one dialog-guarded button. `completeAllRaisesNoUndoBar` asserts
+    the absence.
   - **The waiting-for panel is inline and row-local — no modal, no focus trap, no
     new `Escape` semantics.** It works because its input takes focus, so
     `keys.ts::isTyping()` is true and **both** this screen's handler and the
@@ -268,17 +382,28 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   explicit "complete all" that writes N ops in one transaction.
 - **Engage.** Filter state lives in the URL, not in component state and not in
   Dexie. Two dimensions only: list and contexts — the list now has a fourth
-  value, `scheduled` (the tickler). Tapping a row's **title** still completes it;
-  the `⋯` expander opens the inline date/repeat editor and must never steal the
-  primary tap. An Engage row renders `StatusBadge` beside its project chip, which
-  is the only place `delegated_to` is visible outside the project view.
-  **Known inconsistency, recorded not fixed:** `⋯` opens an *action menu* on a
-  project row and a *date editor* on an Engage row. Unifying them means putting
-  the status verbs into Engage too, which is a wider surface than M7 asked for;
-  it is the natural v2 cleanup.
+  value, `scheduled` (the tickler). The row follows the row contract above: an
+  **inert title**, a leading completion checkbox, and one `completeRow` helper
+  shared by the checkbox and the `Enter` key so the two can never diverge. An
+  Engage row renders `StatusBadge` beside its project chip, which is the only
+  place `delegated_to` is visible outside the project view.
+  - **The expander's glyph is the word `dates`, not `⋯`.** Its `aria-label`
+    stays `Edit dates for <title>`. `⋯` now has exactly one meaning app-wide —
+    the project row's action menu — and Engage's control says what it does,
+    matching the menu's spelled-out `Dates: defer, due, repeat…`.
+  - The expander still contains **only** the date/repeat editor: no `w`, no `s`,
+    no Move, no Delete. Putting the status verbs into Engage is a much wider
+    surface and is still the natural v2 unification;
+    `engageEllipsisStillOpensOnlyTheDateEditor` pins the scope line.
+  - **A completed item with no project is still unreachable** — no screen lists
+    `done` items. That is why completion is undoable rather than merely
+    confirmed. A "recently completed" list is **cut, not deferred**: it belongs
+    to the v2 weekly review. Its shape when it lands: `EngageList` gains
+    `'done'`, `statusForList` maps it, and the sort is `(completed_at desc, id)`
+    — the `[live+status]` key already serves it, so no new index.
 - **Dates and repeat controls.** The same three components mount in exactly
   three places — the clarify organize panel, a project action row, and the
-  Engage `⋯` expander — via `dates/InlineDateEditor.tsx` outside clarify. They
+  Engage `dates` expander — via `dates/InlineDateEditor.tsx` outside clarify. They
   write through `mutate.ts` (`setItemDates`, `setRecurrence`) like every other
   screen and open no transaction of their own. The Repeat control **serialises
   through the port**, never by hand: pick a shape, get a canonical
@@ -304,8 +429,10 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `clarify/OrganizeDates.test.tsx`, `clarify/RecurrenceUndo.test.tsx`,
   `engage/EngageDates.test.tsx`, `project/ProjectDates.test.tsx`,
   `inbox/InboxDates.test.tsx`, `dates/useToday.test.ts`, the M7 files
-  `project/ProjectActionKinds.test.tsx` and `StatusBadge.test.tsx`, and the
-  M4/M5/M7 blocks in `../App.test.tsx`.
+  `project/ProjectActionKinds.test.tsx` and `StatusBadge.test.tsx`, the M8 files
+  `engage/EngageSafeCompletion.test.tsx`, `project/ProjectSafeCompletion.test.tsx`
+  and `ItemList.test.tsx` (that component had **no** test file at all from M0 to
+  M8), and the M4/M5/M7/M8 blocks in `../App.test.tsx`.
 - Tests that must keep asserting, because each maps to a way a screen silently
   breaks the contracts above: every clarify branch writing exactly the entity and
   status in the table above; a skip writing **nothing**; the skip set not
@@ -357,6 +484,38 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `waiting · <who>` / bare `waiting` / `someday` / `null` for every other status,
   and `statusBadgeIsNotOnTheCapturePath` pins that neither `App.tsx` nor
   `Capture.tsx` imports it.
+- The M8 safe-completion tests that must keep asserting, because each maps to a
+  way a row goes back to losing data silently: `engageTitleIsNotAButton` and
+  `clickingTheEngageTitleWritesNothing` (**the reported bug, pinned** — the
+  title resolves to a `SPAN` with no `button` role, and clicking it leaves the
+  mirror row byte-identical with zero outbox entries, `meta.hlc` unmoved and
+  zero fetches); `engageRowHasACompletionCheckbox` and
+  `projectRowUsesACheckboxNotADoneLink` (one checkbox named `Complete <title>`,
+  and **no** control named `done` anywhere in the project row);
+  `engageEnterStillCompletesTheFocusedRow` and `spaceCompletesAndRaisesTheUndoBar`
+  (the keyboard path goes through the same helper);
+  `completedRowShowsACheckedReopenBox` / `uncheckingAReopensTheRowAsTheLeader`
+  (checked, named `Reopen <title>`, and the previous leader **not written**);
+  `engageEllipsisIsNowLabelledDates` (visible text `dates`, `⋯` absent from the
+  Engage DOM, accessible name unchanged); `itemListButtonsAreNamed`;
+  `undoRestoresTheRowToTheList`; `undoFromTheWaitingTabRestoresWaitingFor`
+  (`delegated_to` preserved, **one** outbox entry — the `next_action`
+  intermediate never reaches the wire);
+  `undoOfARecurringCompletionRemovesTheMintedInstance` (the minted item **and
+  its minted link** tombstoned, the source's own link untouched);
+  `undoOfAGuardSuppressedCompletionTombstonesNothing` (the pre-existing instance
+  byte-identical); `undoRestoresADeletedActionAndItsLinks`;
+  `deletingTheLeaderAndUndoingRestoresTheSlot` (the peer is **never written**);
+  `undoLeavesNoOrphanOutboxEntries` / `undoOfADeleteLeavesOneOutboxEntryPerRow`
+  (one entry per touched id, none for an id the undo did not write);
+  `undoAfterAPushWinsOnHlc`; the lifetime set — `undoBarIsReplacedByTheNextCompletion`
+  (the expiry rule: undoing restores only the second row), `undoBarIsClearedByDismiss`,
+  `undoBarDoesNotSurviveLeavingTheScreen`, `undoBarSurvivesAFilterChange` (the
+  deliberate one), `undoBarUsesNoTimer` and `undoBarIsALiveRegion`;
+  `completeAllRaisesNoUndoBar` (asserted by absence); the confirm trio
+  `deleteProjectAsksFirst` / `…CancelWritesNothing` / `…ConfirmDeletesAndNavigates`;
+  `undoBarImportsOnlyReact` and `useUndoImportsOnlyMutate` (the entry-chunk
+  condition); and `engageIssuesZeroFetches` / `projectViewIssuesZeroFetches`.
   - **Known gap, accepted:** `completeAllSkipsSomedayRows` asserts the dialog
     contains "Left as someday" and the parked row's title, but not that the title
     sits *under* that heading. The behavioural assertion (the row is untouched)
@@ -380,7 +539,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
 - **Share target** — ingests an Android share into the inbox, deduped three
   ways. Start: `ShareTarget.tsx`. Files: `../routes.ts`, `../db/mutate.ts`.
 - **Recent captures** — the ten newest live inbox items under the capture field,
-  as landing confirmation. Start: `ItemList.tsx`.
+  as landing confirmation, each with named Complete / Delete buttons and the
+  undo bar. Start: `ItemList.tsx`.
 - **Sync status and banners** — online state, pending count, last sync, "Sync
   now", the persistence and clock-drift warnings. Start: `SyncStatus.tsx`.
 - **Login** — renders below capture, only once auth resolves falsy. Start:
@@ -410,6 +570,15 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   row. Client-only: no server endpoint, no query change, no schema change.
   Start: `project/ActionRow.tsx`. Files: `project/ProjectDetail.tsx`,
   `StatusBadge.tsx`, `keys.ts`, `../db/mutate.ts` (`delegateItem`).
+- **Safe completion and undo** — the row contract made real: inert titles, a
+  ≥44 px leading completion checkbox on Engage and project rows (checked =
+  reopen), named buttons in `ItemList`, the `dates` relabel that leaves `⋯` one
+  meaning, a two-step "Delete project" confirm, and a screen-local single-level
+  undo bar (no timer) over completion and item deletion on all three screens.
+  Start: `UndoBar.tsx`. Files: `useUndo.ts`, `engage/ActionList.tsx`,
+  `project/ActionRow.tsx`, `project/ProjectDetail.tsx`, `ItemList.tsx`,
+  `clarify/Clarify.tsx`, `../db/mutate.ts` (`undoDelete`, the `restore` op flag,
+  the `spawned` reports).
 - **Status badge** — the shared `waiting · <who>` / `someday` chip, and the only
   place `delegated_to` is ever rendered. Start: `StatusBadge.tsx`. Files:
   `project/ActionRow.tsx`, `engage/ActionList.tsx`.

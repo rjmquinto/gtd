@@ -336,7 +336,37 @@ which no test would catch.
   HLC/outbox/`meta.hlc` logic to add a third. M5's `setItemDates`,
   `setRecurrence`, `undoComplete` and the recurrence mint all build a
   `LocalOp[]` and go through `applyLocal` like everything else, and so does M7's
-  `delegateItem(id, to)`.
+  `delegateItem(id, to)` and M8's `undoDelete(refs)`.
+- **`restore` is the exact inverse of `tombstone`, and the only way to clear
+  `deleted_at`.** `writeOp` handles it in one line (`if (op.restore)
+  row.deleted_at = null`, before the existing `live` recompute); no entry point
+  may smuggle a raw `deleted_at` through a `set:` literal. It added **no** new
+  transaction site, no new `clock.now()`, no new `meta.hlc` write and no new
+  `upsertOutboxEntry` call — `everyDateMutationGoesThroughWriteOp`'s three
+  source-scan counts (1 / 2 / 1) are unchanged, and
+  `restoreOpFlagIsTheOnlyWayToClearDeletedAt` pins the other half.
+- **`undoDelete(refs)` restores exactly the rows `deleteItem` reported, and
+  nothing else.** `deleteItem` now returns `SpawnedRef[]` — the item first, then
+  each link it actually tombstoned — and `undoDelete` writes one `restore` op
+  per ref, each at its own fresh HLC, in one `applyLocal`. Restoring "every link
+  on the item" instead would resurrect a link the user removed separately,
+  *before* the delete.
+- **`undoDelete` restoring the original row id does not contradict "`linkContext`
+  never un-tombstones" — the two answer different questions.** `linkContext` is
+  the user asking for that tag *again*, so the remove and the re-add must both
+  survive as changes and it mints a **new** id. `undoDelete` says *that deletion
+  did not happen*, and restoring the original id is the only honest expression of
+  it: minting new ids would leave both a tombstone and a new live row, which is
+  more rows on the wire and a worse two-device story. Even a collision converges
+  — `applyItemContext` resolves a duplicate live `(item, context)` pair by lower
+  id. Keep both rules; do not "unify" them.
+- **A restored link whose context has since been deleted is accepted, not
+  guarded.** `deleteContext` only tombstones *live* links, so a link tombstoned
+  earlier by `deleteItem` survives and can be restored against a tombstoned
+  context; `contextsForItems` filters `c.live === 1`, so the dangling link
+  renders nothing. A parent-liveness check inside undo would be more logic than
+  the symptom. `undoDelete` on rows that are already live is likewise idempotent
+  and deliberately unguarded — it rewrites them at a fresh HLC.
 - **`delegateItem(id, to)` is the one general delegate entry point**; the
   clarify-vocabulary `clarifyDelegate` is a one-line alias over it, so there is
   exactly one implementation of "set `waiting_for` and record the who". M7 added
@@ -361,8 +391,10 @@ which no test would catch.
 ### Recurrence: the mint lives inside `setItemStatus`
 - **The mint is part of the completion, not a separate call.** Every completion
   site — the Engage row, the project row, clarify's do-now, `ItemList` — routes
-  through `setItemStatus(id, 'done')`, which returns `{ mintedId }`. Putting the
-  mint anywhere else guarantees one site forgets it.
+  through `setItemStatus(id, 'done')`, which returns
+  `{ mintedId, spawned: SpawnedRef[] }`. Putting the mint anywhere else
+  guarantees one site forgets it. `completeItem` and `clarifyDoNow` are aliases
+  over it and return the same pair.
 - **The completion and the mint are ONE `applyLocal` transaction.** Two
   transactions with a crash between them loses the series.
 - **The soft guard**: skip the mint when the series already has *another* open
@@ -385,10 +417,15 @@ which no test would catch.
   completed instance; `due_date` and `defer_date` keep their whole-day offsets
   from the occurrence. The id is a plain `uuidv7()`, and so is each re-minted
   context link.
-- **Undo tombstones only what the mint actually wrote.** `setItemStatus` reports
-  `mintedId`; when the guard suppressed the mint it is `null`, the `UndoEntry`'s
-  `spawnedIds` is empty, and `undoComplete` must not tombstone the pre-existing
-  instance it did not create.
+- **Undo tombstones only what the mint actually wrote — and a caller must build
+  `spawnedIds` from `spawned`, never from `mintedId`.** `setItemStatus` reports
+  **every** row the mint created: the minted item *and* its re-minted context
+  links. Reporting only `mintedId` was a real bug — clarify's do-now built its
+  entry as `mintedId ? [{kind:'item', id:mintedId}] : []`, so undoing a do-now on
+  a recurring item with contexts left live `item_contexts` rows pointing at a
+  tombstoned item. When the guard suppressed the mint, `mintedId` is `null` **and
+  `spawned` is `[]`**, so `undoComplete` tombstones nothing and the pre-existing
+  instance is untouched.
 - **The duplicate-series flag is a different predicate from the guard, on
   purpose.** The guard asks "is there already a **future** open instance, so I
   need not mint?"; the flag (`duplicateSeriesIds`) asks "does this series have
@@ -401,6 +438,16 @@ which no test would catch.
 - The outbox stores a **reference** (`kind`, `id`, `updated_at`, `attempts`,
   `last_error`), never a payload. Repeated edits to one row coalesce into one
   entry; the push reads the current mirror row at push time.
+- **`upsertOutboxEntry` preserves an existing entry's `seq`**, so a row's push
+  position is fixed by its *first* enqueue. That is what keeps a minted item
+  ahead of its minted links when a mint is later tombstoned by an undo — the
+  tombstone updates the entries in place rather than re-ordering them — so
+  `checkParents` is satisfied in one batch. It is **not** directly asserted by an
+  M8 test: it is pre-existing behaviour covered by the M2 push-ordering tests and,
+  from the server side, by `TestSyncAcceptsARestoredLinkForATombstonedItem`, which
+  proves a link arriving *before* its parent is accepted anyway. Known and
+  deliberate; if the upsert is ever changed to re-`seq`, both halves of that
+  safety net must be re-examined.
 - Deleting an item tombstones the item **and every live link on it** in that same
   transaction, enqueuing all of them. The server never cascades on sync — the
   client does, here. The same rule applies to the two M4 cascades:
@@ -578,9 +625,9 @@ item_contexts: 'id, live, item_id, context_id, [item_id+context_id],
 outbox:        '++seq, kind, id, [kind+id]'
 meta:          'key'
 ```
-**Still version 3 after M7** — that milestone stores no new field (`delegated_to`
-has been a column since v2) and adds no index, so there is no `db.version(4)` and
-no fourth upgrade function.
+**Still version 3 after M7 and M8** — neither milestone stores a new field
+(`delegated_to` has been a column since v2; M8 stores nothing at all) and neither
+adds an index, so there is no `db.version(4)` and no fourth upgrade function.
 
 Mirror rows are the wire row plus `live`. Any schema change needs a new
 `db.version(n)` with an upgrade function — never edit an earlier version in
@@ -715,6 +762,18 @@ and shape-validates only, so `status='waiting_for'` with a `project_id` has
 round-tripped since M2; `internal/api/sync_convergence_test.go` pins that. A `.go`
 or `.sql` edit in that milestone's name means the design drifted.
 
+**M8 (safe completion and undo) is client-only on the same terms**, and lives in
+`src/ui/` plus one new `mutate.ts` export (`undoDelete`), one op flag
+(`restore`) and three additive return types. **`src/db/queries.ts` changed by
+zero lines**, the schema is still v3, and there is no new server endpoint, wire
+change, keyboard verb or Dexie index; the port count stays at **five pairs**.
+What it leans on that nothing leaned on before is **un-tombstoning**, which has
+always worked — `applyItem` copies `deleted_at` verbatim, `upsert` is a pure
+lexical LWW compare, `toMirrorRow` derives `live` from `deleted_at`, and
+`writeOp` already recomputed `live` after every op — so an undo is just a
+forward write at a higher HLC. That was incidental before M8 and is load-bearing
+after it; the M8 block in `internal/api/sync_convergence_test.go` pins it.
+
 There is **no scheduler, no cron, no server job, no notification and no
 reminder** anywhere in this. Defer and due are query-time filters; the mint runs
 on a completion tap, which is a user action, not a timer. `useToday` is a render
@@ -722,6 +781,8 @@ trigger — one `setTimeout` to the next local midnight plus a `visibilitychange
 listener — that writes nothing, stamps no HLC, touches no Dexie table and issues
 no fetch. It lives in `src/ui/dates/` rather than `src/db/` because it is a React
 hook: `src/db/` owns the mirror and its read/write paths, not component state.
+**The undo bar has no timer either** — it is not a toast; it expires on the next
+undoable mutation, on Dismiss, on Undo or on unmount. See `src/ui/DOX.md`.
 
 Explicitly **not** built in the recurrence grammar: `COUNT`, `UNTIL`,
 `BYSETPOS`, `EXDATE`, `BYWEEKNO`, `BYYEARDAY`, `WKST`, hourly/minutely
@@ -771,6 +832,16 @@ file/image sharing, the Badging API.
   hygiene rules in that file: settle after the assertions or as an awaited
   action, never as the assertion, never replacing a `findBy*`, never in
   try/catch, never on a failing test.
+- **Test hazard: `src/test/seed.ts`'s `seq` counter is module-level and is never
+  reset between tests or files.** `seedItem`/`seedProject` stamp
+  `created_at`/`updated_at` as `ts(seq)` after incrementing it, so the value a
+  given row gets depends on how many rows were seeded before it in that module.
+  An assertion of the form `expect(row.updated_at).toBe(ts(N))` with a hard-coded
+  `N` is therefore fragile, and if `N` never matches it passes **vacuously** —
+  which is exactly what happened once and was fixed in M8. The whole suite was
+  swept and there is **exactly one** such assertion pattern left, correct as
+  written. To assert "unmoved", capture the row's `updated_at` before the action
+  and compare against that; never re-derive it from `ts()`.
 
 ## Verification
 - **`npm --prefix web run test`** — vitest + jsdom + `fake-indexeddb`, with
@@ -876,6 +947,31 @@ file/image sharing, the Badging API.
   `scheduled`, a deferred `someday` row staying in `someday`, and delegating a
   project's only next action flipping `stalled` with the **project row
   byte-identical**.
+- The M8 suite must keep asserting, because each maps to a way undo silently
+  becomes data loss. On the write path (`src/db/mutate.test.ts`):
+  `deleteItemReportsWhatItTombstoned` (the item first, then only the **live**
+  links — an already-tombstoned link is absent);
+  `undoDeleteRestoresExactlyThoseRefs` (that link stays tombstoned and
+  byte-identical); `undoDeleteStampsFreshHlcsAndNeverRewinds` (every restored
+  row's `updated_at` strictly greater than its tombstone's and than the prior
+  `meta.hlc`; no row's ever decreases); `undoDeletePreservesCreatedAt`;
+  `deleteThenUndoLeavesOneLiveOutboxEntryPerRow` (one entry per row on
+  `[kind+id]`, zero fetches); `undoDeleteIsIdempotentOnAlreadyLiveRows`;
+  `restoreOpFlagIsTheOnlyWayToClearDeletedAt` and `undoIsNeverARollback` (source
+  scans — `updated_at` is written from `clock.now()` in exactly **one** place in
+  the whole file); the three `setItemStatusReports…` cases (every minted row
+  including the re-minted links; `[]` when the guard suppressed the mint; `[]`
+  for a non-recurring row); `undoCompleteTombstonesOnlyWhatItMinted` (the
+  standing M5 pin, unchanged); `undoCompleteTombstonesTheMintedLinksToo`;
+  `undoCompleteFromWaitingForWritesTwoOpsAndOneOutboxEntry`;
+  `undoCompleteAfterAPushStampsAStrictlyGreaterHlc`; and
+  `undoCompleteRunsWhenTheRowWasTombstonedUnderneath`. On the read path
+  (`queries.test.ts`, behaviour pins on **unchanged** code — do not delete them
+  as redundant): `restoredItemReappearsInEveryList`,
+  `undoneCompletionReappearsInNext`, `aRestoredLinkToATombstonedContextRendersNoChip`,
+  and `undoneCompletionOfALeaderReturnsItToTheSlot` (the peer byte-identical).
+  Plus `clarifyDoNowUndoTombstonesTheMintedLinks` (the orphan-link fix) and
+  `keymapIsUnchangedByM8` / `captureFirstCommitIsUnchanged`.
 - The capture-path suite must keep asserting, because each maps to a way the
   500 ms budget or the share path silently breaks: all four startup steps at
   **zero** calls at the moment `render()` returns — **on `/` and on a deep
@@ -930,6 +1026,19 @@ file/image sharing, the Badging API.
   - Capture latency is **not** re-run for M7: nothing on the boot path changed
     (`App.tsx`, `Capture.tsx` and `main.tsx` are untouched, and `StatusBadge` is
     imported only from already-lazy screens).
+- Not automated, M8 (filed as **M-16** and **M-17** in `docs/operations.md`):
+  - Physical Android, installed PWA, airplane mode: Engage → Next, tap the middle
+    of a task's text **ten times** — the list unchanged, the pending count
+    unmoved. Then the checkbox: the row leaves and the undo bar appears. Undo:
+    the row returns with its original status. Reconnect and confirm the desktop
+    client shows it open within one sync interval.
+  - Two browser profiles against `make run`, both offline: A completes recurring
+    action X (minting X′) then undoes; B completes X (minting X″). Both go
+    online. Both settle on X open, X′ tombstoned, X″ live — one open instance, no
+    duplicate-series badge, and an **empty outbox on both**.
+  - Capture latency is **not** re-run for M8 either: `App.tsx`, `Capture.tsx` and
+    `main.tsx` are untouched, and the two new modules are leaves that add no
+    dependency edge to the entry chunk (+1,862 B, +0.64%).
 - **Not automated, and the checks that actually decide the milestone** — run on
   the real tunnel hostname, not localhost, and record the latency number here:
   - Lighthouse PWA audit: installable, offline `start_url` 200, no
@@ -961,8 +1070,9 @@ file/image sharing, the Badging API.
   flag, and the one transaction (`writeOp`) that writes a row plus its outbox
   reference, entered from `applyLocal` and `captureShared`; plus the M4 entry
   points (clarify verbs, decomposition, undo, promote/move, project and context
-  cascades), the M5 ones (`setItemDates`, `setRecurrence`, `undoComplete`) and
-  M7's `delegateItem` (which `clarifyDelegate` now aliases).
+  cascades), the M5 ones (`setItemDates`, `setRecurrence`, `undoComplete`), M7's
+  `delegateItem` (which `clarifyDelegate` now aliases) and M8's `undoDelete`
+  plus the `restore` op flag — the one way a row is ever un-tombstoned.
   Start: `src/db/mutate.ts`. Files: `src/db/schema.ts`, `src/db/meta.ts`.
 - **Recurrence mint** — completing a repeating item spawns its next instance in
   the **same transaction** as the completion: roll forward (calendar) or
@@ -1030,6 +1140,18 @@ file/image sharing, the Badging API.
   `src/ui/project/ActionRow.tsx`. Files: `src/ui/project/ProjectDetail.tsx`,
   `src/ui/StatusBadge.tsx`, `src/ui/keys.ts`, `src/ui/engage/ActionList.tsx`,
   `src/db/mutate.ts` (`delegateItem`). Detail in ./src/ui.
+- **Safe completion and undo** — the row contract (an inert title, a named
+  ≥44 px leading checkbox for completion and reopen, labelled row buttons) plus a
+  screen-local, single-level, **timer-free** undo bar over completion and item
+  deletion on Engage, the project view and the recent-captures list, and a
+  two-step "Delete project" confirm. Both inverses are new forward mutations at a
+  fresh HLC; un-deleting rests on `deleted_at` being an ordinary LWW column
+  server-side. Client-only: **zero** lines of `queries.ts`, no schema bump, no
+  server change, no keyboard verb. Start: `src/ui/UndoBar.tsx`. Files:
+  `src/ui/useUndo.ts`, `src/ui/engage/ActionList.tsx`,
+  `src/ui/project/ActionRow.tsx`, `src/ui/project/ProjectDetail.tsx`,
+  `src/ui/ItemList.tsx`, `src/db/mutate.ts` (`undoDelete`, `restore`),
+  `internal/api/sync_convergence_test.go`. Detail in ./src/ui, ../internal/api.
 - **Dates and recurrence (client surface)** — the defer/due date fields with
   their one-tap chips, the two-mode Repeat control that serialises a canonical
   rule string, the overdue / due-today / deferred / repeats / duplicate-series

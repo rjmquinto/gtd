@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db } from '../../db/schema'
+import { db, type ItemRow } from '../../db/schema'
 import { navigate } from '../../nav'
 import {
   leadingNextActionId,
@@ -17,6 +17,8 @@ import {
 } from '../../db/mutate'
 import { ActionRow, type RowPanel } from './ActionRow'
 import { AddAction } from './AddAction'
+import { UndoBar } from '../UndoBar'
+import { useUndo } from '../useUndo'
 import { useToday } from '../dates/useToday'
 import { isTyping } from '../keys'
 import { useRegisterPrimaryInput } from '../PrimaryInputContext'
@@ -41,9 +43,36 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   const dupCount = (row: { series_id: string | null }): number | undefined =>
     row.series_id !== null ? seriesCounts.get(row.series_id) : undefined
 
+  const {
+    pending: pendingUndo,
+    record: recordUndo,
+    clear: clearUndo,
+    run: runUndo,
+  } = useUndo()
+
   const [title, setTitle] = useState('')
   const [outcome, setOutcome] = useState('')
   const [confirmDone, setConfirmDone] = useState(false)
+  const [confirmDeleteProject, setConfirmDeleteProject] = useState(false)
+
+  async function completeRow(item: ItemRow) {
+    const { spawned } = await setItemStatus(item.id, 'done')
+    recordUndo({
+      kind: 'complete',
+      label: `Completed “${item.title}”`,
+      entry: {
+        sourceId: item.id,
+        priorStatus: item.status,
+        priorCompletedAt: item.completed_at ?? null,
+        spawnedIds: spawned,
+      },
+    })
+  }
+
+  async function deleteRow(item: ItemRow) {
+    const refs = await deleteItem(item.id)
+    recordUndo({ kind: 'delete', label: `Deleted “${item.title}”`, refs })
+  }
   // Focus is id-based, not index-based (§4.4): a status change reorders the list
   // under the cursor, so an index would delete/park the wrong row.
   const [focusId, setFocusId] = useState<string | null>(null)
@@ -66,7 +95,9 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   useEffect(() => {
     setFocusId(null)
     setOpenRow(null)
-  }, [projectId])
+    setConfirmDeleteProject(false)
+    clearUndo()
+  }, [projectId, clearUndo])
 
   const { completed, leader, otherNext, waiting, someday, open, ordered } =
     useMemo(() => {
@@ -152,10 +183,10 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
           break
         case ' ':
           e.preventDefault()
-          if (target) void setItemStatus(target.id, 'done')
+          if (target) void completeRow(target)
           break
         case '#':
-          if (target) void deleteItem(target.id)
+          if (target) void deleteRow(target)
           break
         case 'w':
           e.preventDefault()
@@ -251,14 +282,50 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
         <button
           type="button"
           className="ml-2 rounded border px-2 py-1 text-sm text-red-700"
-          onClick={() => {
-            void deleteProject(projectId)
-            navigate('/projects')
-          }}
+          onClick={() => setConfirmDeleteProject(true)}
         >
           Delete project
         </button>
       </div>
+
+      {confirmDeleteProject && (
+        <div
+          className="space-y-2 rounded border border-red-400 p-3"
+          role="dialog"
+          aria-label="Delete project"
+        >
+          <p className="text-sm">
+            Delete this project? Its actions stay, detached from any project.
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="rounded bg-red-700 px-3 py-2 text-sm text-white"
+              onClick={() => {
+                void deleteProject(projectId)
+                navigate('/projects')
+              }}
+            >
+              Delete project
+            </button>
+            <button
+              type="button"
+              className="rounded border px-3 py-2 text-sm"
+              onClick={() => setConfirmDeleteProject(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {pendingUndo && (
+        <UndoBar
+          label={pendingUndo.label}
+          onUndo={runUndo}
+          onDismiss={clearUndo}
+        />
+      )}
 
       {confirmDone && (
         <div
@@ -321,6 +388,8 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
               panel={rowPanel(leader.id)}
               onPanel={onRowPanel(leader.id)}
               onFocus={() => setFocusId(leader.id)}
+              onComplete={() => void completeRow(leader)}
+              onDelete={() => void deleteRow(leader)}
             />
           </ul>
         ) : (
@@ -362,6 +431,8 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                 panel={rowPanel(a.id)}
                 onPanel={onRowPanel(a.id)}
                 onFocus={() => setFocusId(a.id)}
+                onComplete={() => void completeRow(a)}
+                onDelete={() => void deleteRow(a)}
               />
             ))}
           </ul>
@@ -383,6 +454,8 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                 panel={rowPanel(a.id)}
                 onPanel={onRowPanel(a.id)}
                 onFocus={() => setFocusId(a.id)}
+                onComplete={() => void completeRow(a)}
+                onDelete={() => void deleteRow(a)}
               />
             ))}
           </ul>
@@ -406,6 +479,8 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                 panel={rowPanel(a.id)}
                 onPanel={onRowPanel(a.id)}
                 onFocus={() => setFocusId(a.id)}
+                onComplete={() => void completeRow(a)}
+                onDelete={() => void deleteRow(a)}
               />
             ))}
           </ul>
@@ -434,6 +509,8 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                 panel={rowPanel(a.id)}
                 onPanel={onRowPanel(a.id)}
                 onFocus={() => {}}
+                onComplete={() => void completeRow(a)}
+                onDelete={() => void deleteRow(a)}
               />
             ))}
           </ul>

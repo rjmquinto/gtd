@@ -86,12 +86,24 @@ every row they touch comes from `../store`.
   carry none of them. There is **no `recurrence_mode` field** — the mode is the
   `rrule` string's first token (`FREQ=` / `AFTER=`), and a separate field would
   duplicate it with no rule for resolving a disagreement.
-- **None of M4, M5 or M7 added a route, a status code, a field or an error
-  shape.** The clarify, engage, project, date/recurrence and action-kind screens
-  are entirely client-side Dexie reads over the mirror; the offline client
-  reaches this data through `/api/sync` only. `GET /api/items` gained no query
-  parameter — an unknown one (`?energy=`, `?due_before=`, `?overdue=`, `?mode=`)
-  is ignored, as ever, not an error.
+- **None of M4, M5, M7 or M8 added a route, a status code, a field or an error
+  shape.** The clarify, engage, project, date/recurrence, action-kind and
+  safe-completion/undo screens are entirely client-side Dexie reads over the
+  mirror; the offline client reaches this data through `/api/sync` only.
+  `GET /api/items` gained no query parameter — an unknown one (`?energy=`,
+  `?due_before=`, `?overdue=`, `?mode=`) is ignored, as ever, not an error.
+- **Un-delete needed no server change, and is now depended upon.** An undo is an
+  ordinary forward write at a **fresh, strictly greater** HLC — the client never
+  rewinds one — so it arrives here as one changed row per affected id with one
+  new `server_seq` each. `store.Apply` copies `deleted_at` verbatim on both the
+  insert and the update path and `upsert` is a pure lexical LWW compare, so a
+  row arriving live at a higher HLC resurrects; an id the server has never seen
+  arriving already-tombstoned is a plain insert; and `checkParents` accepts a
+  **tombstoned** parent, so a restored `item_context` for a tombstoned item
+  applies rather than being rejected `missing_parent`. No new kind, no new
+  column, no new page shape — `server_seq` cursoring and restore recovery are
+  untouched. This behaviour was incidental before M8 and is load-bearing after
+  it; the M8 block in `sync_convergence_test.go` pins it.
 - **`status='waiting_for'` or `'someday'` together with a `project_id` needed no
   server change and never did.** `store.Apply` copies a client item row verbatim
   and shape-validates only (`ValidateItem`, `ValidateItemDetail`,
@@ -274,6 +286,26 @@ table, and without it Lighthouse flags the manifest.
   **exactly two** rows in the series, identical on both, with the same leader.
   `TestSyncAcceptsAnIllegalTransitionBecauseApplyDoesNotCheck` documents that the
   **client** is the only transition gate, which is why `mutate.ts` must throw.
+  The same file carries the M8 un-delete block, added because the client's undo
+  now leans on behaviour that used to be incidental. Its test-only helper
+  `(*fakeClient).RestoreItem` is the inverse of `DeleteItem` and restores **only
+  the item row** — a test restores each link explicitly, mirroring `undoDelete`
+  restoring exactly the refs `deleteItem` returned. The cases that must never be
+  weakened: `TestSyncResurrectsATombstonedItem` (live row at a higher HLC clears
+  `deleted_at` and the feed says so), `TestSyncAcceptsAnInsertAsTombstone` (an
+  unseen id pushed already-tombstoned is `applied`, not `invalid` — the coalesced
+  mint-then-undo case), `TestSyncAcceptsARestoredLinkForATombstonedItem`
+  (`checkParents` accepts a tombstoned parent), the lost-tombstone pair
+  `TestConvergeUndoDeleteVersusReDelete` /
+  `TestConvergeReDeleteBeatsAnEarlierUndoDelete` (asserted in **both** HLC
+  orders, so a tombstone is ordered and not privileged), the completion pair
+  `TestConvergeUndoCompleteVersusCompleteSameAction` /
+  `…LosesToALaterCompletion` (both devices compute the same leader with **no
+  repair write** to the peer), `TestConvergeUndoDeleteRestoresTheLinkSet` (a link
+  the user tombstoned *before* the delete stays tombstoned), and
+  `TestConvergeTwoDevicesCompleteARecurringTaskAndOneUndoes` — the mandatory
+  case: exactly **three** rows in the series (source live, the undoer's mint
+  tombstoned, the other device's mint live), identical on both mirrors.
 - `dates_test.go` guards the M5 wire surface: item rows carry the five fields in
   both DTO sets and as **explicit nulls** when unset; project rows carry none;
   both rule grammars survive byte-identically and no `recurrence_mode` key

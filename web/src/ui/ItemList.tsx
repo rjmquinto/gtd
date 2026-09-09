@@ -1,12 +1,17 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type ItemRow } from '../db/schema'
 import { completeItem, deleteItem } from '../db/mutate'
+import { UndoBar } from './UndoBar'
+import { useUndo } from './useUndo'
 
 // ItemList is the Capture tab's "recently captured" confirmation strip — the 10
 // newest live inbox items, newest first. It is NOT the Inbox screen. The mirror
 // keeps tombstones; the UI filters them. Each row carries a pending/synced badge
-// derived from the outbox.
+// derived from the outbox, an inert title, and two NAMED controls — Complete and
+// Delete — both undoable through the screen-local UndoBar.
 export function ItemList() {
+  const undo = useUndo()
+
   const items = useLiveQuery<ItemRow[], ItemRow[]>(
     async () => {
       const rows = await db.items
@@ -28,40 +33,77 @@ export function ItemList() {
     new Set<string>(),
   )
 
+  async function completeRow(it: ItemRow) {
+    const { spawned } = await completeItem(it.id)
+    undo.record({
+      kind: 'complete',
+      label: `Completed “${it.title}”`,
+      entry: {
+        sourceId: it.id,
+        priorStatus: it.status,
+        priorCompletedAt: it.completed_at ?? null,
+        spawnedIds: spawned,
+      },
+    })
+  }
+
+  async function deleteRow(it: ItemRow) {
+    const refs = await deleteItem(it.id)
+    undo.record({ kind: 'delete', label: `Deleted “${it.title}”`, refs })
+  }
+
+  const bar = undo.pending && (
+    <UndoBar
+      label={undo.pending.label}
+      onUndo={undo.run}
+      onDismiss={undo.clear}
+    />
+  )
+
   if (items.length === 0) {
-    return <p className="text-sm text-gray-500">Nothing captured yet.</p>
+    return (
+      <div className="space-y-2">
+        {bar}
+        <p className="text-sm text-gray-500">Nothing captured yet.</p>
+      </div>
+    )
   }
 
   return (
-    <ul className="divide-y">
-      {items.map((it) => (
-        <li key={it.id} className="flex items-center gap-3 py-2">
-          <span className="flex-1">{it.title}</span>
-          <span className="text-xs uppercase text-gray-500">{it.status}</span>
-          <span
-            className={
-              pending.has(it.id)
-                ? 'text-xs text-amber-600'
-                : 'text-xs text-green-600'
-            }
-          >
-            {pending.has(it.id) ? 'pending' : 'synced'}
-          </span>
-          <button
-            className="text-xs underline"
-            onClick={() => void completeItem(it.id)}
-            disabled={it.status === 'done'}
-          >
-            done
-          </button>
-          <button
-            className="text-xs underline"
-            onClick={() => void deleteItem(it.id)}
-          >
-            delete
-          </button>
-        </li>
-      ))}
-    </ul>
+    <div className="space-y-2">
+      {bar}
+      <ul className="divide-y">
+        {items.map((it) => (
+          <li key={it.id} className="flex items-center gap-3 py-2">
+            <span className="flex-1">{it.title}</span>
+            <span className="text-xs uppercase text-gray-500">{it.status}</span>
+            <span
+              className={
+                pending.has(it.id)
+                  ? 'text-xs text-amber-600'
+                  : 'text-xs text-green-600'
+              }
+            >
+              {pending.has(it.id) ? 'pending' : 'synced'}
+            </span>
+            <button
+              className="text-xs underline"
+              aria-label={`Complete ${it.title}`}
+              onClick={() => void completeRow(it)}
+              disabled={it.status === 'done'}
+            >
+              done
+            </button>
+            <button
+              className="text-xs underline"
+              aria-label={`Delete ${it.title}`}
+              onClick={() => void deleteRow(it)}
+            >
+              delete
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
   )
 }

@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { db, type ItemContextRow, type ItemRow, type ProjectRow } from './schema'
 import {
+  db,
+  type ContextRow,
+  type ItemContextRow,
+  type ItemRow,
+  type ProjectRow,
+} from './schema'
+import {
+  contextsForItems,
   duplicateSeriesIds,
   engageList,
   inboxDeferred,
@@ -14,7 +21,14 @@ import {
   projectActions,
   projectSummaries,
 } from './queries'
-import { delegateItem } from './mutate'
+import {
+  delegateItem,
+  deleteContext,
+  deleteItem,
+  setItemStatus,
+  undoComplete,
+  undoDelete,
+} from './mutate'
 
 let seq = 0
 
@@ -498,5 +512,84 @@ describe('db/queries — M7 action kinds', () => {
     expect(await db.projects.get('P')).toEqual(pBefore) // byte-identical
     const summary = (await projectSummaries()).find((s) => s.id === 'P')!
     expect(summary.stalled).toBe(true)
+  })
+
+  // --- M8 §8.5: the read path after an undo (behaviour pins) ---------------
+
+  it('restoredItemReappearsInEveryList', async () => {
+    await addItem({ id: 'a', status: 'next_action', created_at: ts(10) })
+    await addItem({ id: 'b', status: 'next_action', created_at: ts(20) })
+    const list = () =>
+      engageList({ list: 'next', contextIds: [] }, TODAY).then((r) =>
+        r.map((x) => x.id),
+      )
+    expect(await list()).toEqual(['a', 'b'])
+
+    const refs = await deleteItem('a')
+    expect(await list()).toEqual(['b']) // absent while tombstoned
+
+    await undoDelete(refs)
+    expect(await list()).toEqual(['a', 'b']) // back, in its original sort slot
+  })
+
+  it('undoneCompletionReappearsInNext', async () => {
+    await addItem({ id: 'x', status: 'next_action', created_at: ts(10) })
+    const list = () =>
+      engageList({ list: 'next', contextIds: [] }, TODAY).then((r) =>
+        r.map((y) => y.id),
+      )
+
+    const { spawned } = await setItemStatus('x', 'done')
+    expect(await list()).toEqual([]) // absent while done
+
+    await undoComplete({
+      sourceId: 'x',
+      priorStatus: 'next_action',
+      priorCompletedAt: null,
+      spawnedIds: spawned,
+    })
+    expect(await list()).toEqual(['x'])
+  })
+
+  it('aRestoredLinkToATombstonedContextRendersNoChip', async () => {
+    await addItem({ id: 'X', status: 'next_action' })
+    await db.contexts.add({
+      id: 'C',
+      name: '@c',
+      created_at: ts(++seq),
+      updated_at: ts(seq),
+      deleted_at: null,
+      server_seq: 0,
+      live: 1,
+    } as ContextRow)
+    await addLink('L', 'X', 'C')
+
+    const refs = await deleteItem('X') // tombstones X and link L
+    await deleteContext('C') // only tombstones LIVE links — L is already dead
+    await undoDelete(refs) // restores X and L; C stays tombstoned
+
+    const map = await contextsForItems(['X'])
+    expect(map.get('X') ?? []).toEqual([]) // dangling link filtered by c.live === 1
+  })
+
+  it('undoneCompletionOfALeaderReturnsItToTheSlot', async () => {
+    await addProject({ id: 'P' })
+    await addItem({ id: 'X', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await addItem({ id: 'Y', status: 'next_action', project_id: 'P', sort_key: 2 })
+    const yBefore = await db.items.get('Y')
+    expect(await leadingNextActionId('P')).toBe('X')
+
+    const { spawned } = await setItemStatus('X', 'done')
+    expect(await leadingNextActionId('P')).toBe('Y')
+
+    await undoComplete({
+      sourceId: 'X',
+      priorStatus: 'next_action',
+      priorCompletedAt: null,
+      spawnedIds: spawned,
+    })
+
+    expect(await leadingNextActionId('P')).toBe('X')
+    expect(await db.items.get('Y')).toEqual(yBefore) // Y was never written
   })
 })

@@ -1,0 +1,380 @@
+// M8 §8.7 — project detail safe completion: the leading checkbox (Complete /
+// Reopen) replacing the `done` micro-link, the screen-local UndoBar for
+// completion and deletion, and the two-step "Delete project" confirm.
+
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { ProjectDetail } from './ProjectDetail'
+import { db } from '../../db/schema'
+import { seedContext, seedItem, seedLink, seedProject, settle } from '../../test/seed'
+
+let fetchMock: ReturnType<typeof vi.fn>
+
+beforeEach(() => {
+  fetchMock = vi.fn(() => new Promise<Response>(() => {}))
+  vi.stubGlobal('fetch', fetchMock)
+  window.history.replaceState(null, '', '/projects/P')
+})
+
+function key(k: string) {
+  fireEvent.keyDown(document.body, { key: k, bubbles: true, cancelable: true })
+}
+
+const DONE_AT = '000000000009-0000-00000000000000AA'
+
+describe('ProjectDetail — the completion checkbox', () => {
+  it('projectRowUsesACheckboxNotADoneLink', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'L', title: 'the lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+
+    render(<ProjectDetail projectId="P" />)
+    const slot = await screen.findByLabelText('Current next action')
+
+    const boxes = within(slot).getAllByRole('checkbox')
+    expect(boxes).toHaveLength(1)
+    expect(boxes[0]).toHaveAccessibleName('Complete the lead')
+    expect(boxes[0]).not.toBeChecked()
+    // the M7 `done` micro-link rendered the visible word "done" in the row — it
+    // must be gone (the project-status <select> also has a "done" option, hence
+    // the row scope)
+    expect(within(slot).queryByText('done')).toBeNull()
+    await settle()
+  })
+
+  it('projectRowTitleIsStillInert', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'L', title: 'the lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+
+    render(<ProjectDetail projectId="P" />)
+    const title = await screen.findByText('the lead')
+
+    expect(title.tagName).toBe('SPAN')
+    expect(screen.queryByRole('button', { name: 'the lead' })).toBeNull()
+    await settle()
+  })
+
+  it('checkingTheProjectRowBoxCompletesIt', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await seedItem({ id: 'X', title: 'other action', status: 'next_action', project_id: 'P', sort_key: 2 })
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Complete other action' }))
+
+    await waitFor(async () => {
+      const r = await db.items.get('X')
+      expect(r!.status).toBe('done')
+      expect(r!.completed_at).not.toBeNull()
+    })
+    await screen.findByText('1 completed')
+    expect(await db.outbox.toArray()).toHaveLength(1)
+    expect((await db.outbox.toArray())[0].id).toBe('X')
+    await settle()
+  })
+
+  it('completedRowShowsACheckedReopenBox', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await seedItem({ id: 'D', title: 'finished', status: 'done', project_id: 'P', sort_key: 2, completed_at: DONE_AT })
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    await userEvent.click(screen.getByText('1 completed'))
+
+    const box = screen.getByRole('checkbox', { name: 'Reopen finished' })
+    expect(box).toBeChecked()
+    await settle()
+  })
+
+  it('uncheckingAReopensTheRowAsTheLeader', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await seedItem({ id: 'D', title: 'finished', status: 'done', project_id: 'P', sort_key: 5, completed_at: DONE_AT })
+    const lBefore = await db.items.get('L')
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    await userEvent.click(screen.getByText('1 completed'))
+
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Reopen finished' }))
+
+    await waitFor(async () => {
+      const r = await db.items.get('D')
+      expect(r!.status).toBe('next_action')
+      expect(r!.completed_at).toBeNull()
+    })
+    const d = await db.items.get('D')
+    expect(d!.sort_key).toBeLessThan(1) // below every peer
+    await waitFor(() => {
+      const slot = screen.getByLabelText('Current next action')
+      expect(within(slot).getByText('finished')).toBeInTheDocument()
+    })
+    expect((await db.items.get('L'))!.updated_at).toBe(lBefore!.updated_at)
+    await settle()
+  })
+
+  it('projectRowMenuStillOffersReopen', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await seedItem({ id: 'D', title: 'finished', status: 'done', project_id: 'P', sort_key: 2, completed_at: DONE_AT })
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    await userEvent.click(screen.getByText('1 completed'))
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for finished' }))
+
+    const menu = screen.getByRole('group', { name: 'Action menu for finished' })
+    expect(within(menu).getByRole('button', { name: 'Reopen as next action' })).toBeInTheDocument()
+    expect(within(menu).getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+    expect(within(menu).queryByRole('button', { name: 'Waiting for…' })).toBeNull()
+    expect(within(menu).queryByRole('button', { name: 'Someday' })).toBeNull()
+    expect(within(menu).queryByRole('button', { name: 'Dates: defer, due, repeat…' })).toBeNull()
+    expect(within(menu).queryByRole('button', { name: 'Move up' })).toBeNull()
+    await settle()
+  })
+})
+
+describe('ProjectDetail — the UndoBar', () => {
+  it('spaceCompletesAndRaisesTheUndoBar', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await seedItem({ id: 'X', title: 'second action', status: 'next_action', project_id: 'P', sort_key: 2 })
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    key('j') // focus X (ordered = [L, X])
+    key(' ')
+
+    await waitFor(async () => expect((await db.items.get('X'))!.status).toBe('done'))
+    const bar = await screen.findByRole('status')
+    expect(bar).toHaveTextContent('Completed “second action”')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(async () => expect((await db.items.get('X'))!.status).toBe('next_action'))
+    await settle()
+  })
+
+  it('hashDeletesAndRaisesTheUndoBar', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await seedItem({ id: 'X', title: 'second action', status: 'next_action', project_id: 'P', sort_key: 2 })
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    key('j')
+    key('#')
+
+    await waitFor(async () => expect((await db.items.get('X'))!.deleted_at).not.toBeNull())
+    expect(screen.queryByText('second action')).toBeNull() // gone from every group
+    const bar = await screen.findByRole('status')
+    expect(bar).toHaveTextContent('Deleted “second action”')
+    await settle()
+  })
+
+  it('undoRestoresADeletedActionAndItsLinks', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await seedItem({ id: 'X', title: 'row x', status: 'next_action', project_id: 'P', sort_key: 2 })
+    await seedContext('c1', '@home')
+    await seedContext('c2', '@errands')
+    await seedLink('l1', 'X', 'c1')
+    await seedLink('l2', 'X', 'c2')
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for row x' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(async () => expect((await db.items.get('X'))!.deleted_at).not.toBeNull())
+
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+
+    await waitFor(async () => expect((await db.items.get('X'))!.live).toBe(1))
+    const x = await db.items.get('X')
+    expect(x!.status).toBe('next_action')
+    expect(x!.sort_key).toBe(2) // original sort_key
+    expect((await db.item_contexts.get('l1'))!.live).toBe(1)
+    expect((await db.item_contexts.get('l2'))!.live).toBe(1)
+    await screen.findByText('row x') // back in its group
+    await settle()
+  })
+
+  it('undoOfADeleteLeavesOneOutboxEntryPerRow', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await seedItem({ id: 'X', title: 'row x', status: 'next_action', project_id: 'P', sort_key: 2 })
+    await seedContext('c1', '@home')
+    await seedContext('c2', '@errands')
+    await seedLink('l1', 'X', 'c1')
+    await seedLink('l2', 'X', 'c2')
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for row x' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(async () => expect((await db.items.get('X'))!.deleted_at).not.toBeNull())
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(async () => expect((await db.items.get('X'))!.live).toBe(1))
+
+    const entries = await db.outbox.toArray()
+    const keys = entries.map((e) => `${e.kind}|${e.id}`)
+    expect(keys.sort()).toEqual(['item_context|l1', 'item_context|l2', 'item|X'])
+    for (const e of entries) {
+      const row =
+        e.kind === 'item'
+          ? await db.items.get(e.id)
+          : await db.item_contexts.get(e.id)
+      expect(e.updated_at).toBe(row!.updated_at)
+    }
+    await settle()
+  })
+
+  it('deletingTheLeaderAndUndoingRestoresTheSlot', async () => {
+    await seedProject({ id: 'P', status: 'active' })
+    await seedItem({ id: 'X', title: 'do X', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await seedItem({ id: 'Y', title: 'do Y', status: 'next_action', project_id: 'P', sort_key: 2 })
+    const yBefore = await db.items.get('Y')
+
+    render(<ProjectDetail projectId="P" />)
+    const slot = await screen.findByLabelText('Current next action')
+    expect(within(slot).getByText('do X')).toBeInTheDocument()
+
+    key('#') // delete the focused leader X
+    await waitFor(async () => expect((await db.items.get('X'))!.deleted_at).not.toBeNull())
+    await waitFor(() => {
+      const s = screen.getByLabelText('Current next action')
+      expect(within(s).getByText('do Y')).toBeInTheDocument() // slot flips to Y
+    })
+    const xAfterDelete = (await db.items.get('X'))!.updated_at
+
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+
+    await waitFor(async () => expect((await db.items.get('X'))!.live).toBe(1))
+    await waitFor(() => {
+      const s = screen.getByLabelText('Current next action')
+      expect(within(s).getByText('do X')).toBeInTheDocument() // slot back to X
+    })
+    expect((await db.items.get('X'))!.updated_at > xAfterDelete).toBe(true) // 2nd write
+    expect(await db.items.get('Y')).toEqual(yBefore) // Y never written
+    await settle()
+  })
+
+  it('completeAllRaisesNoUndoBar', async () => {
+    await seedProject({ id: 'P', status: 'active' })
+    await seedItem({ id: 'n', title: 'do it', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await seedItem({ id: 'w', title: 'wait on it', status: 'waiting_for', project_id: 'P', sort_key: 2 })
+    await seedItem({ id: 's', title: 'maybe later', status: 'someday', project_id: 'P', sort_key: 3 })
+    const sBefore = await db.items.get('s')
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    await userEvent.selectOptions(screen.getByLabelText('Project status'), 'done')
+    await userEvent.click(screen.getByRole('button', { name: 'Complete all' }))
+
+    await waitFor(async () => expect((await db.projects.get('P'))!.status).toBe('done'))
+    expect((await db.items.get('n'))!.status).toBe('done')
+    expect((await db.items.get('w'))!.status).toBe('done')
+    expect(await db.items.get('s')).toEqual(sBefore)
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    await settle()
+  })
+})
+
+describe('ProjectDetail — Delete project confirm', () => {
+  it('deleteProjectAsksFirst', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+    const pBefore = await db.projects.get('P')
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Delete project' }))
+
+    expect(screen.getByRole('dialog', { name: 'Delete project' })).toBeInTheDocument()
+    expect(await db.projects.get('P')).toEqual(pBefore) // byte-identical, live
+    expect(await db.outbox.count()).toBe(0)
+    expect(window.location.pathname).toBe('/projects/P') // no navigation
+    await settle()
+  })
+
+  it('deleteProjectCancelWritesNothing', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+    const pBefore = await db.projects.get('P')
+    const lBefore = await db.items.get('L')
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Delete project' }))
+    const dialog = screen.getByRole('dialog', { name: 'Delete project' })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+    expect(screen.queryByRole('dialog', { name: 'Delete project' })).toBeNull()
+    expect(await db.projects.get('P')).toEqual(pBefore)
+    expect(await db.items.get('L')).toEqual(lBefore)
+    expect(await db.outbox.count()).toBe(0)
+    await settle()
+  })
+
+  it('deleteProjectConfirmDeletesAndNavigates', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Delete project' }))
+    const dialog = screen.getByRole('dialog', { name: 'Delete project' })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete project' }))
+
+    await waitFor(async () =>
+      expect((await db.projects.get('P'))!.deleted_at).not.toBeNull(),
+    )
+    expect((await db.items.get('L'))!.project_id).toBeNull()
+    expect(window.location.pathname).toBe('/projects')
+    await settle()
+  })
+
+  it('projectViewIssuesZeroFetches', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await seedItem({ id: 'X', title: 'row x', status: 'next_action', project_id: 'P', sort_key: 2 })
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    // complete, undo
+    key('j')
+    key(' ')
+    await waitFor(async () => expect((await db.items.get('X'))!.status).toBe('done'))
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(async () => expect((await db.items.get('X'))!.status).toBe('next_action'))
+    // delete, undo
+    await screen.findByText('row x')
+    fireEvent.mouseEnter(screen.getByText('row x').closest('li')!)
+    key('#')
+    await waitFor(async () => expect((await db.items.get('X'))!.deleted_at).not.toBeNull())
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(async () => expect((await db.items.get('X'))!.live).toBe(1))
+    // reopen a done row
+    await screen.findByText('row x')
+    fireEvent.mouseEnter(screen.getByText('row x').closest('li')!)
+    key(' ')
+    await waitFor(async () => expect((await db.items.get('X'))!.status).toBe('done'))
+    await userEvent.click(screen.getByText('1 completed'))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Reopen row x' }))
+    await waitFor(async () => expect((await db.items.get('X'))!.status).toBe('next_action'))
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    await settle()
+  })
+})

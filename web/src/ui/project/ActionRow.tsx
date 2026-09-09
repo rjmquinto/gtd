@@ -2,7 +2,6 @@ import { useState } from 'react'
 import type { ItemRow } from '../../db/schema'
 import {
   delegateItem,
-  deleteItem,
   moveAction,
   promoteNextAction,
   setItemStatus,
@@ -22,12 +21,19 @@ interface ActionRowProps {
   panel: RowPanel | null
   onPanel: (p: RowPanel | null) => void
   onFocus: () => void
+  // ProjectDetail owns completion and deletion so it can raise the screen-local
+  // UndoBar; ActionRow no longer calls setItemStatus(done) or deleteItem itself.
+  onComplete: () => void
+  onDelete: () => void
 }
 
-// ActionRow renders one action. Two always-visible controls — `done` and `⋯` —
-// and everything else lives in the `⋯` menu (§4.2), a vertical list of full-width
-// ≥48 px labelled rows. The keyboard verbs (a / [ / ] / j / k / Enter / Space /
-// # / w / s) are ProjectDetail's; the buttons here are the touch equivalents.
+// ActionRow renders one action. A leading completion checkbox and a `⋯` menu are
+// the always-visible controls; every other verb lives in the `⋯` menu (§4.2), a
+// vertical list of full-width ≥48 px labelled rows. On an open row the checkbox
+// is unchecked and completes; on a `done` row it is CHECKED and named
+// `Reopen <title>` — unchecking runs promoteNextAction (the row becomes the
+// leader). The keyboard verbs (a / [ / ] / j / k / Enter / Space / # / w / s)
+// are ProjectDetail's; the buttons here are the touch equivalents.
 //
 // Panel state is OWNED BY ProjectDetail (`panel` / `onPanel`) so `w` can target a
 // specific row and at most one panel is ever open list-wide. The who form takes
@@ -42,6 +48,8 @@ export function ActionRow({
   panel,
   onPanel,
   onFocus,
+  onComplete,
+  onDelete,
 }: ActionRowProps) {
   const done = item.status === 'done'
   const isNext = item.status === 'next_action'
@@ -62,6 +70,15 @@ export function ActionRow({
       }
       onMouseEnter={onFocus}
     >
+      <span className="flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center">
+        <input
+          type="checkbox"
+          className="h-6 w-6"
+          aria-label={`${done ? 'Reopen' : 'Complete'} ${item.title}`}
+          checked={done}
+          onChange={() => (done ? void promoteNextAction(item.id) : onComplete())}
+        />
+      </span>
       <span
         className={'flex-1 text-base ' + (done ? 'text-gray-500 line-through' : '')}
       >
@@ -69,16 +86,6 @@ export function ActionRow({
       </span>
       <StatusBadge item={item} />
       <DateBadges row={item} today={today} duplicateCount={duplicateCount} />
-      {!done && (
-        <button
-          type="button"
-          aria-label={`Complete ${item.title}`}
-          className="text-xs underline"
-          onClick={() => void setItemStatus(item.id, 'done')}
-        >
-          done
-        </button>
-      )}
       <button
         type="button"
         aria-label={`Actions for ${item.title}`}
@@ -128,7 +135,7 @@ export function ActionRow({
               Dates: defer, due, repeat…
             </MenuButton>
           )}
-          <MenuButton onClick={() => void deleteItem(item.id)}>Delete</MenuButton>
+          <MenuButton onClick={onDelete}>Delete</MenuButton>
         </div>
       )}
 

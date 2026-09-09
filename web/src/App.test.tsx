@@ -285,6 +285,27 @@ describe('App.test.tsx / M4 boot budget — first commit and lazy screens', () =
     }
   })
 
+  it('captureFirstCommitIsUnchanged', async () => {
+    // M8's two new modules (UndoBar, useUndo) reach the entry chunk only through
+    // ItemList (already static). App.tsx and Capture.tsx gain NO import, and the
+    // first commit at `/` is still <Capture> alone.
+    for (const src of [appSource, captureSource]) {
+      expect(src).not.toMatch(/from\s+['"][^'"]*\/(UndoBar|useUndo)['"]/)
+    }
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+    const commits: M4Commit[] = []
+    render(m4Profiler(<App route={{ kind: 'app' }} boot={emptyBoot} />, commits))
+
+    expect(commits[0]).toEqual({
+      capture: true,
+      tabBar: false,
+      syncStatus: false,
+      engage: false,
+    })
+
+    await settleApp(false)
+  })
+
   it('statusBadgeIsNotOnTheCapturePath', () => {
     // M7 §8.9 — the StatusBadge chip must not reach the entry chunk. Neither
     // App.tsx nor Capture.tsx imports ui/StatusBadge; its two consumers
