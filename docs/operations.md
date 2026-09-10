@@ -232,7 +232,9 @@ device converge in **one** cycle, with no manual repair.
 
 Checklist item **M-13** is the acceptance test: restore a backup, relaunch a
 device that had synced past it, and confirm both the `reset` re-pull *and* the
-reappearance of that device's post-snapshot rows on the server.
+reappearance of that device's post-snapshot rows on the server. **It has been
+run against the live deployment (2026-09-09) and passes** — the behaviour
+described above is observed, not merely intended.
 
 Deleted rows are tombstones, not removals, so the live file grows slowly and
 never loses history another device might still need.
@@ -286,7 +288,7 @@ against `make run` locally or the tunnel host.
 | M-10 | Two devices complete the same recurring instance offline → two flagged instances, one tap resolves | two devices |
 | M-11 | App left open across local midnight → a deferred item surfaces with no reload | any device |
 | M-12 | `gtdd backup` on the live deployment while capturing from the phone; the output file opens and contains the item captured just before it | real deploy |
-| M-13 | **Restore drill (acceptance test for restore recovery):** restore a backup, relaunch a device that had synced past it, confirm the `reset` re-pull happens **and** the device's post-snapshot rows reappear on the server | real deploy |
+| M-13 | **Restore drill (acceptance test for restore recovery):** restore a backup, relaunch a device that had synced past it, confirm the `reset` re-pull happens **and** the device's post-snapshot rows reappear on the server. **PASSES** (2026-09-09, live deployment) — accepted by observation of the drill, not from a recorded per-assertion transcript. | real deploy |
 | M-14 | **Delegate offline (M7):** physical Android in airplane mode — open a project, `⋯` → *Waiting for…* → type a name → Save. Confirm the `waiting · <name>` badge, the project moving into "Needs a next action", and the caret landing in the add-action field. Reconnect; the row appears on the desktop client within one sync interval. | phone |
 | M-15 | **Delegate versus complete (M7):** two browser profiles against `make run`, both offline — A delegates project action X, B completes X. Both go online. Both settle on the **same** status and the **same** next action, with no duplicate row and an empty outbox on each. | desktop |
 | M-16 | **The reported bug, on the real device (M8):** physical Android, installed PWA, airplane mode. Engage → Next. Tap the middle of a task's text **ten times** — the list is unchanged and the pending count does not move. Then tap the checkbox: the row leaves the list and the undo bar appears. Tap **Undo**: the row returns with its original status. Reconnect; the desktop client shows it open within one sync interval. | phone |
@@ -294,6 +296,11 @@ against `make run` locally or the tunnel host.
 
 M-7 and M-13 are the two that decide whether the release is good: the capture
 budget is the reason the project exists, and M-13 proves `gtdd backup` is a
-backup and not a data-loss button. **M-7 passes as of 2026-09-05; M-13 is still
-unrun** — until it is, `gtdd backup` is an untested restore path, which is the
-one place where "probably fine" is not good enough.
+backup and not a data-loss button. **Both now pass** — M-7 on 2026-09-05, M-13
+on 2026-09-09. `gtdd backup` is a proven restore path rather than an assumed
+one, and M6's restore recovery has run against a real rewound server rather than
+only against unit tests.
+
+Re-run M-13 after any change to the sync loop's pull phase, to `applyRemote`, or
+to `meta.reset_pending` — those three are what make a restore recoverable rather
+than lossy, and no automated test exercises a real `VACUUM INTO` restore.
