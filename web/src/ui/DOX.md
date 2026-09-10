@@ -114,6 +114,25 @@ Concretely, for every row component in this folder:
   project view, and "tap the words, get a picker" is its own surprise.
 
 ### The undo contract
+- **The bar's height is a contract, not styling.** It appears in place of a row
+  that has just left the list, so if its box is not exactly a row's, completing
+  the first item shifts everything below it — which makes ticking several rows
+  in a row genuinely hard on a phone. The arithmetic: a row is `py-2` (16px)
+  around a 44px control = **60px**; every screen renders the bar in a
+  `space-y-2` container directly above the list, so the 8px gap leaves the bar
+  exactly **52px** = `h-[3.25rem]`, which is `py-1` around the same 44px
+  control. Two consequences, both pinned by tests in `ItemList.test.tsx`:
+  - **No border on the container.** 1px top and bottom is +2px of height for
+    decoration; the background and rounding carry the affordance instead.
+  - **The label never wraps** (`truncate` + `min-w-0`, which a flex child needs
+    for truncation to work at all). A long title would otherwise take a second
+    line and change the bar's height *per task*, so the list would shift by a
+    different amount on every completion.
+  The buttons keep their >=44px minimum — the row contract above outranks the
+  height arithmetic, and 44 + `py-1` = 52, so the two agree exactly rather than
+  competing. **Use an arbitrary value, not a scale step:** `h-13` does not exist
+  in Tailwind's default spacing scale (it jumps 12 -> 14) and would silently
+  compile to nothing.
 - **Undo is a new forward mutation, never a rollback.** Both inverses
   (`undoComplete`, `undoDelete`) go through `applyLocal` and stamp a **fresh,
   strictly greater** HLC. Nothing in this folder may rewind or re-stamp an
