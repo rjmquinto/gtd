@@ -48,9 +48,10 @@ package mirrors it), the merge semantics of `POST /api/sync`
     `queries.ts`, the only path that reads it for a screen.
   - `src/sync/` — the HLC port, the wire types, the fetch client, the loop.
     **Untouched by M5** — the loop, the client and the HLC did not change.
-  - `src/domain/` — the `transitions`, `actions`, `dates` and `recurrence` ports
-    of `internal/domain`. Pure: no Dexie, no React, no fetch, and (for the two
-    M5 files) **no `Date` at all**.
+  - `src/domain/` — the `transitions`, `actions`, `dates`, `recurrence` and
+    `validate` ports of `internal/domain`. Pure: no Dexie, no React, no fetch,
+    no imports at all in `validate.ts`, and (for the two M5 files) **no `Date`
+    at all**.
   - `src/ui/` — presentational components and the screens. **Its own DOX
     boundary** — see `src/ui/DOX.md`. `src/ui/dates/` (the date and repeat
     controls, the badges, and `useToday`) is a grouping folder inside it with no
@@ -252,12 +253,19 @@ field under 500 ms, cold, offline). The order is the contract:
   no `url` param); title is the first non-empty of `title`, the URL-stripped
   text, the URL; whitespace collapsed. **Invariant: a found URL always appears
   in the note**, so nothing is lost to truncation.
-- **Truncate by Unicode scalar** (`Array.from`, never `String.slice`): title to
-  500, note to 100 000, matching `../internal/domain/validate.go`. This is not
-  cosmetic — an over-long row is rejected `invalid` by the server, and the
-  loop's `invalid` branch bumps `attempts` and **never clears the outbox
-  entry**, so the row would wedge the outbox forever. A blank `/share` must
-  write nothing for exactly the same reason.
+- **Bounding is `../domain/validate.ts`'s job, not `routes.ts`'s.**
+  `sharedItemFields` calls `ellipsize(title, MAX_TITLE_LEN)` and
+  `truncateRunes(note, MAX_TEXT_LEN)` — the same functions every capture path
+  uses. There is no local `truncateScalars` any more; one implementation, so the
+  share path cannot drift from the typed path.
+- **A share that is blank by the *canonical* rule writes nothing.**
+  `sharedItemFields` returns `null` under `isBlank`, not under
+  `String.prototype.trim`. `readRoute`'s JS `.trim()` passes a lone `U+0085`
+  and `collapseWhitespace`'s `/\s+/` does not match it, so before M9 a
+  whitespace-only share reached the wire as a row the server rejects.
+- **Keep `collapseWhitespace` separate from the canonical trim.** Its `/\s+/`
+  is a *presentation* rule that flattens a multi-line share into a one-line
+  title; the canonical trim runs after it. Do not "simplify" the two into one.
 - A double-fire (StrictMode, Android delivering the intent twice, back/forward)
   is defended **three times**: the module-scope `ingestedKey` guard in
   `ShareTarget.tsx`, the `meta.last_share` 60 s window checked **inside**
@@ -267,12 +275,12 @@ field under 500 ms, cold, offline). The order is the contract:
   instance — that is what avoids the cold start. Accepted cost: sharing into an
   already-open app performs a real navigation and discards in-progress text.
 
-### The Go ports — five files, one rule
-Five TypeScript files are behaviour-identical ports of a Go original in
+### The Go ports — six files, one rule
+Six TypeScript files are behaviour-identical ports of a Go original in
 `../internal/domain`. **Each asserts the same fixture table as its Go test.**
 Change a fixture on both sides or on neither — a silent divergence means two
-devices disagree about ordering, legality or *when the next occurrence falls*,
-which no test would catch.
+devices disagree about ordering, legality, *when the next occurrence falls*, or
+*whether a row can be stored*, which no test would catch.
 
 | TypeScript | Go original | Shared fixture |
 | --- | --- | --- |
@@ -281,6 +289,7 @@ which no test would catch.
 | `src/domain/actions.ts` | `actions.go` | the action-order fixture + expected sequence |
 | `src/domain/dates.ts` | `dates.go` | the date/datetime parse + arithmetic tables |
 | `src/domain/recurrence.ts` | `recurrence.go` | both grammar tables + `mode1Fixture` (29 rows) + `mode2Fixture` (7 rows) |
+| `src/domain/validate.ts` | `validate.go` | `textFixture` (40 rows: `field`, `raw`, `accept`, `stored`) |
 
 - **HLC**: the same `<12 hex physical ms>-<4 hex logical>-<16 hex node id>`
   encoding, the same 34-character fixed width, the same `now()` / `update()`
@@ -310,11 +319,46 @@ which no test would catch.
   at j = 0, daily at k = 1), matching Go exactly; the shared fixtures do **not**
   currently distinguish k = 0 from k = 1, so this is a code-level obligation
   when either side is edited.
+- **validate**: the only **one-directional** pair. The invariant is *the client
+  must never accept what the server will reject*; the reverse is at worst a
+  spurious UI error, never a stuck row and never a lost tombstone. So the shared
+  `textFixture` is asserted both ways (`raw` in, `stored` out on accept rows;
+  a throw on reject rows), but the TypeScript side legitimately does **more**
+  than Go — it truncates, it strips `U+0000`, and every `check*` **returns the
+  canonical value to store**, so a caller physically cannot store something
+  other than what it validated. Go returns only an error.
+  - `trimSpace` carries Go's 25-member `unicode.IsSpace` set **verbatim**, as
+    `\u` escapes at module scope. It is not `String.prototype.trim`: Go trims
+    `U+0085` and `U+00A0` and JS does not; JS trims `U+FEFF` and Go does not.
+    Neither a superset nor an intersection trim is safe in both directions —
+    that is why the set is copied rather than approximated.
+  - `countRunes` is `Array.from(s).length`, matching
+    `utf8.RuneCountInString` **including on astral scalars** — measured on both
+    sides, no longer an assumption.
+  - `stripNul` runs at the **head** of the canonical pipeline for **required
+    text only** (`requireText`, `checkContextName`, `captureText`) — the three
+    columns that carry a SQL CHECK. SQLite's `length()` truncates at the first
+    NUL, so a title of one `U+0000` is one rune to Go and **zero-length** to the
+    CHECK. It is deliberately **not** applied to `boundOptionalText` (`note`,
+    `outcome`): those columns carry no CHECK, and those fields are bound but
+    never trimmed. The server half is `storableText` in
+    `../internal/store/sync_apply.go`.
+  - `validate.ts` is on the capture path, so it stays small and cheap:
+    **zero imports**, no `Intl.`, no `normalize(`, no `RegExp`, the space set
+    built once at module scope, `withinRunes` short-circuiting on
+    `s.length <= max` (UTF-16 length is always ≥ the scalar count, so the cheap
+    check is conclusive for a typed title) and `stripNul` returning the input
+    unchanged when `indexOf` finds no NUL.
+    `validateIsSmallEnoughForTheCapturePath` is the guard.
+  - **No Unicode normalisation, on either side.** `normalize('NFC')` changes the
+    scalar count, so adding it to one side would *be* this bug again; and it
+    changes stored bytes, which under per-entity LWW lets two devices flap
+    between visually identical strings.
 - `src/sync/hlc.ts` must stay **free of Dexie imports**. The clock singleton and
   its persistence live in `src/db/meta.ts`; this keeps the port comparable to the
   Go original and avoids a `db` ↔ `sync` import cycle. `src/domain/` is pure for
   the same reason and imports nothing but `src/sync/hlc` types.
-- `src/domain/` gets **no DOX.md of its own**: four pure files whose only real
+- `src/domain/` gets **no DOX.md of its own**: five pure files whose only real
   contract is the port-parity rule stated here, alongside the identical rule for
   the HLC port. Splitting it across two docs would fragment one rule. Revisit
   only if `src/domain/` ever gains a **non-port** module.
@@ -328,6 +372,66 @@ which no test would catch.
   `meta.hlc`, writes the mirror row (maintaining `live`), and upserts one outbox
   entry on `[kind+id]`. The row and its outbox entry are two halves of one write;
   if either fails, both roll back.
+- **`assertStorable(kind, set)` is `writeOp`'s first statement — and its last
+  line of defence.** The one local write path is also the one local validation
+  point. It **asserts, it does not repair**: it checks only the text fields
+  actually *present* in `op.set` (ops are partial patches) and throws if one is
+  not already canonical. An entry point that forgets to trim, truncate or
+  overflow therefore fails loudly in test rather than minting a row that wedges
+  on the wire — which is exactly how the pre-M9 holes got in. Because
+  `applyLocal` wraps its ops in one transaction, a throw aborts the whole
+  transaction, so a multi-entity clarify write stays all-or-nothing.
+  `captureShared` calls `writeOp` directly and gets the guard for free.
+  - Cost on the capture path is O(edges), not O(n): `trimSpace` walks in from
+    both ends and allocates nothing, and the rune count runs only when
+    `s.length > max`. No `Array.from` runs for a typed title.
+  - **The recurrence mint must pass `ellipsize(cur.title, MAX_TITLE_LEN)`, not
+    `cur.title` verbatim.** On a legacy row with an over-long title the
+    assertion would otherwise turn a completion into a thrown error. Identity
+    for every valid row, self-healing for a legacy one.
+  - `applyRemote.ts` is **not** validated. A server row is authoritative even if
+    a future client rule would reject it; validating it would silently diverge
+    the mirror from the server.
+  - The generic `mutate(kind, input)` entry point stays **unvalidated** at the
+    entry level (tests construct raw rows through it) but still passes through
+    `writeOp`, so the assertion applies anyway. It is safe because no UI
+    component calls it, and `genericMutateIsNotReachableFromTheUi` pins that
+    with a source scan rather than leaving it to habit.
+- **Capture truncates. Field edits throw. Blank always throws.** The rule is
+  chosen by what the *call site* can no longer recover, not by taste.
+  - **Capture paths truncate, mechanically.** `Capture.tsx`, `AddAction.tsx` and
+    `ContextManager.tsx` clear the field **synchronously, before the promise
+    settles** (`void captureItem(t); setTitle('')`). A throw there does not
+    surface an error, it deletes the user's text — and awaiting on the capture
+    path is what the latency budget forbids. Losing a thought is the one failure
+    this product exists to prevent. `captureText` returns
+    `{ value, overflow }`.
+  - **Field edits throw** — `updateItemText`, `updateProject`, `createContext`,
+    `renameContext`, `setDelegatedTo`, `updateItemDetail`, `delegateItem`. The
+    user is looking at the field with the text still in it, so an error they can
+    act on beats silently rewriting what they can see. See `src/ui/DOX.md` for
+    the surfacing obligation.
+  - **Blank throws everywhere, capture included.** A value that is whitespace by
+    the server's definition carries no thought, so refusing it loses nothing.
+    The UI guards use `isBlank`, not `.trim()`, so the throw is practically
+    unreachable; `mutate.ts` throws anyway, so it can never again depend on
+    caller discipline.
+- **Truncation is visible, and it costs zero UI code.** `ellipsize` keeps the
+  first `max - 1` scalars and appends `U+2026`, for a total of exactly `max`.
+  The ellipsis is the signal, it is inside the bound, it survives sync, and it
+  needs no component state on the 500 ms path. A banner or toast is **rejected**
+  for that reason. At exactly `max` scalars the value is untouched — no
+  ellipsis, no overflow.
+- **Overflow goes to the row's own free-text field, so nothing typed is lost.**
+  A truncated item `title` overflows into that item's `note`; a truncated
+  project `title` into that project's `outcome`. If the target already has
+  content the overflow is appended after a blank line, and the result is then
+  bounded with `truncateRunes(..., MAX_TEXT_LEN)`. Text beyond 100 000 scalars
+  is the one loss M9 accepts, and it beats a permanently stuck row.
+- Truncation cuts an `Array.from` array, so a **surrogate pair is never split**.
+  A grapheme cluster (emoji ZWJ sequence, combining mark) **may** be split —
+  intended, because the server counts scalars too. Do not reach for
+  `Intl.Segmenter`.
 - That per-op body is `writeOp(clock, op)`, and it is called from **exactly
   two** entry points: `applyLocal` (typed capture, status change, delete) and
   `captureShared` (the share target, which additionally reads and writes
@@ -337,6 +441,10 @@ which no test would catch.
   `setRecurrence`, `undoComplete` and the recurrence mint all build a
   `LocalOp[]` and go through `applyLocal` like everything else, and so does M7's
   `delegateItem(id, to)` and M8's `undoDelete(refs)`.
+- **`applyLocal` is exported, but only so the tests can drive `assertStorable`
+  and the transaction semantics directly.** It is not an invitation for a screen
+  to assemble its own ops: `src/ui/` still writes through the named entry points
+  and nothing else (`src/ui/DOX.md`).
 - **`restore` is the exact inverse of `tombstone`, and the only way to clear
   `deleted_at`.** `writeOp` handles it in one line (`if (op.restore)
   row.deleted_at = null`, before the existing `live` recompute); no entry point
@@ -377,16 +485,12 @@ which no test would catch.
 - **`delegated_to` is provenance and is never cleared by a later status change.**
   Un-waiting a row keeps the name, which is why the project view's who panel
   prefills — and is why the inverse verb is not perfectly lossless.
-- **`delegated_to` is bounded at 200 Unicode scalars, counted with
-  `Array.from(...).length`** to match the server's `utf8.RuneCountInString` in
-  `../internal/domain/validate.go`. Same stakes as the share-target truncation
-  rule below: a value the client accepts but the server rejects comes back
-  `invalid`, and the loop's `invalid` branch bumps `attempts` and **never clears
-  the outbox entry**, so one over-long row wedges the whole outbox forever.
-  **Known untested boundary:** every 201-length test on both sides uses BMP
-  ASCII, so the two counts have never been proven to agree on an astral scalar
-  (a surrogate pair). If either side is ever changed to count UTF-16 code units
-  or bytes, this is where it breaks.
+- **`delegated_to` is bounded at 200 Unicode scalars by
+  `checkDelegatedTo(to)`, which returns the trimmed value to store.** Storing
+  `to` after validating a trimmed copy was a real bug: the check passed on 200
+  and the row stored 202. Every `delegated_to` write site —
+  `setDelegatedTo`, `updateItemDetail`, `delegateItem` — stores the **returned**
+  value, and `assertStorable` re-checks it in `writeOp`.
 
 ### Recurrence: the mint lives inside `setItemStatus`
 - **The mint is part of the completion, not a separate call.** Every completion
@@ -469,10 +573,9 @@ which no test would catch.
   `n`) re-statuses the source in place instead.
 - **`sort_key` must always be finite.** `finiteKey()` guards every computed key
   and `renumberProject()` rewrites a project's list to `1.0 … N` when midpoints
-  collapse below `1e-9`. This is load-bearing, not defensive: a non-finite
-  `sort_key` on the wire is a **400 for the whole batch** (JSON has no NaN/Inf),
-  which the loop treats as a generic retry, so it would wedge the **entire**
-  outbox behind that one row. See `../internal/api/DOX.md`.
+  collapse below `1e-9`. This is load-bearing, not defensive: it is stall
+  **mechanism 2** in the sync-loop table — a whole-batch 400 that wedges the
+  entire outbox, not just the bad row. See `../internal/api/DOX.md`.
 - **`linkContext` never un-tombstones.** A live link is a no-op; otherwise it
   inserts a **new row with a new id**, so both the removal and the re-add survive
   as separate changes — matching the store.
@@ -585,9 +688,43 @@ which no test would catch.
     reset on success.
   - **413** — halve the push batch size (floor 50) and retry.
   - **`stale` / `duplicate`** — adopt the authoritative row, clear the entry.
-  - **`missing_parent`** — the one reason that does **not** clear the entry; bump
-    `attempts` and retry next cycle (the parent may be arriving from another
-    device).
+  - **`missing_parent`** — bump `attempts` and retry next cycle (the parent may
+    be arriving from another device). Transient by nature, so retrying is right.
+  - **`invalid`** — bump `attempts` and **keep the entry, forever**. Unlike
+    `missing_parent` this is *deterministic*: the same row is rejected
+    identically every cycle, so the pending count never returns to zero. That
+    is deliberate and **must not** be changed to "drop the entry": after M9 an
+    `invalid` is impossible by construction, and a permanently visible pending
+    count is the correct alarm for an impossible state, where a silent drop
+    would be a permanent, invisible mirror/server divergence. The right eventual
+    answer is a `blocked` outbox state with a `SyncStatus` surface; it needs a
+    new outbox state, a `queries.ts` change and a UI, and it is its own
+    milestone. Build it only if the real deployment ever produces one.
+
+**Three ways a bad row stalls the outbox — they are not the same failure.**
+Keep them distinct; the docs used to conflate the first two.
+
+| # | Trigger | Server response | Blast radius |
+| --- | --- | --- | --- |
+| 1 | A row the server's `validateChange` rejects — over-long or blank-after-trim required text, an over-long `delegated_to`, a malformed date or rule, an unknown status | 200, that row `rejected: invalid` | **That row only.** Its outbox entry never clears |
+| 2 | A body the server cannot decode — a non-finite `sort_key` (JSON has no `NaN`/`Infinity`), malformed JSON | **400 for the whole batch** | The **entire outbox**: 400 is not a case the loop handles, so it falls to the catch-all retry and nothing behind the bad row ever ships |
+| 3 | A real SQLite constraint failure inside `Apply`'s single transaction — a required-text value that passes the domain check but violates `length(col) BETWEEN 1 AND max` | **500**, whole transaction rolled back | The **entire outbox**, via the 5xx backoff branch |
+
+Mechanism 3 was the worst of the three and the only one reachable with **plain
+ASCII** (a 500-character title plus a trailing space; a title of one `U+0000`).
+It is closed on the server by `storableText` in
+`../internal/store/sync_apply.go` and on the client by `stripNul` +
+`assertStorable`. Mechanism 2 is closed by `finiteKey()` / `renumberProject()`.
+Mechanism 1 is closed by the `check*` family at every entry point.
+
+**A rejected row cannot be deleted, either.** `validateChange` runs *before*
+`deleted_at` is looked at and has no tombstone exemption, so a row the server
+rejects has a tombstone that is also rejected: the deletion never reaches the
+server and no other device ever sees it. The recovery is edit-the-title-then-
+delete. Exempting tombstones server-side is **rejected** — M8 made
+un-tombstoning load-bearing, so an exempted tombstone would store a row a later
+`undoDelete` resurrects into a state the server rejects on the next push.
+
   - **`clock_drift`** — set `meta.sync_state = 'clock_blocked'`: the **push phase
     stops, the pull phase keeps running**, and the header shows a banner. Data is
     never dropped and the loop never spins. The block clears when a pull's
@@ -756,8 +893,8 @@ instance on completion. The weekly review is v2.
 **M7 (action kinds inside a project) is client-only and is entirely inside
 `src/ui/` plus one new `mutate.ts` export.** No Go production file, no
 migration, no `internal/domain` rule, no wire-format change, no `db.version()`
-bump, no new query, no new index, no server endpoint — the Go↔TS port count
-stays at **five pairs**. `store.Apply` already copies a client item row verbatim
+bump, no new query, no new index, no server endpoint and no new port pair.
+`store.Apply` already copies a client item row verbatim
 and shape-validates only, so `status='waiting_for'` with a `project_id` has
 round-tripped since M2; `internal/api/sync_convergence_test.go` pins that. A `.go`
 or `.sql` edit in that milestone's name means the design drifted.
@@ -766,13 +903,26 @@ or `.sql` edit in that milestone's name means the design drifted.
 `src/ui/` plus one new `mutate.ts` export (`undoDelete`), one op flag
 (`restore`) and three additive return types. **`src/db/queries.ts` changed by
 zero lines**, the schema is still v3, and there is no new server endpoint, wire
-change, keyboard verb or Dexie index; the port count stays at **five pairs**.
+change, keyboard verb, Dexie index or port pair.
 What it leans on that nothing leaned on before is **un-tombstoning**, which has
 always worked — `applyItem` copies `deleted_at` verbatim, `upsert` is a pure
 lexical LWW compare, `toMirrorRow` derives `live` from `deleted_at`, and
 `writeOp` already recomputed `live` after every op — so an undo is just a
 forward write at a higher HLC. That was incidental before M8 and is load-bearing
 after it; the M8 block in `internal/api/sync_convergence_test.go` pins it.
+
+**M9 (validation parity) is client-side parity plus one server-side fix**, and
+is the first milestone since M6 that is not client-only. On the client it adds
+the sixth port pair (`src/domain/validate.ts`), routes every write through it,
+and puts `assertStorable` in `writeOp`. On the server, `validateChange` now
+bounds required text **as SQLite stores it** — untrimmed and NUL-truncated —
+closing stall mechanism 3, the only whole-batch stall reachable with plain
+ASCII. Still no migration, no `db.version()` bump, **zero** lines of
+`queries.ts`, no wire-format change, no new endpoint and no new keyboard verb.
+The behavioural changes the user can see: an over-long capture is elided with a
+trailing `U+2026` and its full text lands in the row's note or outcome; a field
+edit that is blank or unstorable now throws and is surfaced inline instead of
+failing silently; and a whitespace-only share writes nothing.
 
 There is **no scheduler, no cron, no server job, no notification and no
 reminder** anywhere in this. Defer and due are query-time filters; the mint runs
@@ -895,7 +1045,7 @@ file/image sharing, the Badging API.
   `engageLeaderIsProjectWideNotFilterScoped`; and the engage filters composing
   AND-across / OR-within over live rows only.
 - The M5 suite must keep asserting, because each maps to a way dates or
-  recurrence silently break: the **five port fixtures** matching their Go tables
+  recurrence silently break: the port fixtures matching their Go tables
   row-for-row (`mode1Fixture`, `mode2Fixture` and both grammar tables are
   mechanically identical to `internal/domain/recurrence_test.go`); the source
   scans finding **no `Date` and no hash** in `domain/dates.ts` /
@@ -972,6 +1122,31 @@ file/image sharing, the Badging API.
   and `undoneCompletionOfALeaderReturnsItToTheSlot` (the peer byte-identical).
   Plus `clarifyDoNowUndoTombstonesTheMintedLinks` (the orphan-link fix) and
   `keymapIsUnchangedByM8` / `captureFirstCommitIsUnchanged`.
+- The M9 suite must keep asserting, because each maps to a way a row wedges the
+  outbox. The port (`src/domain/validate.test.ts`): the 25-member space set;
+  `trimSpaceDivergesFromStringTrimOnExactlyTwoCodePoints` (over a 10-shape list
+  covering `U+0085`, `U+00A0`, `U+3000`, `U+FEFF` and a NUL-bearing value);
+  `textFixtureClientAgrees` feeding **`raw`** and asserting **`stored`** on
+  every accept row — *not* that `stored` is a fixed point, which a plain
+  `.trim()` would also satisfy; `countRunesCountsCodePointsNotUtf16Units`;
+  `ellipsize` identity at the boundary, exactly `max` one over, and never
+  splitting a surrogate pair; `captureTextThrowsOnlyOnBlank`;
+  `boundOptionalTextDoesNotTrim`; `stripNulRemovesEveryNulAndNothingElse` and
+  `requireTextStripsNulBeforeTrimming`. On the write path
+  (`src/db/mutate.test.ts`): every capture entry point truncating and routing
+  overflow into `note`/`outcome`; every edit entry point **throwing**;
+  `delegated_to` storing the value it validated; `assertStorable` aborting the
+  **whole** `applyLocal` transaction on a non-canonical op; the mint eliding a
+  legacy over-long title instead of throwing; and
+  `genericMutateIsNotReachableFromTheUi`. Plus
+  `validateIsSmallEnoughForTheCapturePath` in `App.test.tsx` (fewer than 150
+  non-blank lines, **zero** imports, no `Intl.`/`normalize(`/`RegExp`).
+  Watch items, recorded so they are not mistaken for coverage:
+  `stripNulRemovesEveryNulAndNothingElse` **cannot** prove its no-allocation
+  fast path — string identity is unobservable in JS, so that claim rests on
+  reading the code; and the rejection assertions check the error `reason` but
+  never its `detail`, so they cannot distinguish the trimmed domain gate from
+  the as-stored gate. Tighten both if either gate is ever changed.
 - The capture-path suite must keep asserting, because each maps to a way the
   500 ms budget or the share path silently breaks: all four startup steps at
   **zero** calls at the moment `render()` returns — **on `/` and on a deep
@@ -988,10 +1163,11 @@ file/image sharing, the Badging API.
   submit captured exactly once under StrictMode; `captureShared` idempotent
   inside the 60 s window and *not* outside it, rolling back as one transaction,
   and issuing zero fetches; a share double-mount creating **one** item;
-  `history.replaceState` called after ingest; title truncated to 500 Unicode
-  scalars with the full text preserved in the note; a blank `/share` writing
-  nothing; `register()` called exactly once with `updateViaCache: 'none'`; and
-  **no `controllerchange` subscription**.
+  `history.replaceState` called after ingest; a title over 500 scalars elided to
+  **exactly** 500 with a trailing `U+2026` and the full text preserved in the
+  note; a `/share` blank by the **canonical** rule (a lone `U+0085` included)
+  writing nothing; `register()` called exactly once with
+  `updateViaCache: 'none'`; and **no `controllerchange` subscription**.
 - The login suite (`src/ui/Login.test.tsx`) must keep asserting: the exact JSON
   payload posted to `/api/auth/login`; the token and `auth_state` writes;
   Enter-to-submit from the password field; and **a distinct message per failure
@@ -1090,10 +1266,21 @@ file/image sharing, the Badging API.
   Files: `src/domain/actions.ts`, `src/domain/dates.ts`.
 - **TypeScript ports of `internal/domain`** — the HLC codec, the status
   transition machine, the derived-next-action rule, the civil date/datetime
-  types and the two recurrence grammars, each asserted against its Go test's
-  fixture table. Start: `src/domain/actions.ts`. Files:
-  `src/domain/transitions.ts`, `src/domain/dates.ts`,
-  `src/domain/recurrence.ts`, `src/sync/hlc.ts`. Detail in ../internal/domain.
+  types, the two recurrence grammars and the text-validation rules, each
+  asserted against its Go test's fixture table. Start: `src/domain/actions.ts`.
+  Files: `src/domain/transitions.ts`, `src/domain/dates.ts`,
+  `src/domain/recurrence.ts`, `src/domain/validate.ts`, `src/sync/hlc.ts`.
+  Detail in ../internal/domain.
+- **Validation parity** — the client never accepts a value the server would
+  reject: Go's `unicode.IsSpace` trim carried verbatim, scalar-accurate rune
+  counts, `stripNul` for the three CHECK-bearing columns, capture-truncates /
+  edit-throws / blank-always-throws, visible `U+2026` elision with the overflow
+  preserved in the row's note or outcome, and `assertStorable` as `writeOp`'s
+  first statement. Start: `src/domain/validate.ts`. Files: `src/db/mutate.ts`,
+  `src/routes.ts`, `src/ui/clarify/`, `src/ui/more/ContextManager.tsx`,
+  `src/ui/project/`. The server half is
+  `../internal/store/sync_apply.go` (`storableText`). Detail in
+  ../internal/domain, ../internal/store, ./src/ui.
 - **Client-side routing** — the pure route/filter table and the `pushState`
   navigation half, with engage filter state carried in the URL. Start:
   `src/routes.ts`. Files: `src/nav.ts`, `src/ui/nav/TabBar.tsx`.

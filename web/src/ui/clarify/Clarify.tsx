@@ -57,6 +57,7 @@ export function Clarify() {
   const [draftChildren, setDraftChildren] = useState<DecomposeChild[]>([])
   const [editTitle, setEditTitle] = useState('')
   const [editNote, setEditNote] = useState('')
+  const [editError, setEditError] = useState('')
   const [projTitle, setProjTitle] = useState('')
   const [projOutcome, setProjOutcome] = useState('')
   const [projFirst, setProjFirst] = useState('')
@@ -135,8 +136,16 @@ export function Clarify() {
 
   async function submitEdit() {
     if (!current) return
-    await updateItemText(current.id, { title: editTitle, note: editNote })
-    setLevel('l1')
+    // updateItemText is a field edit: it throws on a blank or over-long title.
+    // Keep the editor open with the user's text still in it and surface the
+    // error rather than silently rewriting what they can see (§3.4).
+    try {
+      await updateItemText(current.id, { title: editTitle, note: editNote })
+      setEditError('')
+      setLevel('l1')
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : String(err))
+    }
   }
 
   async function commitOrganize(item: ItemRow, sel: OrganizeSelection) {
@@ -222,6 +231,7 @@ export function Clarify() {
         case 'e':
           setEditTitle(current.title)
           setEditNote(current.note)
+          setEditError('')
           setLevel('edit')
           break
         case 'k':
@@ -326,6 +336,11 @@ export function Clarify() {
             value={editNote}
             onChange={(e) => setEditNote(e.target.value)}
           />
+          {editError && (
+            <p role="alert" className="text-xs text-red-700">
+              {editError}
+            </p>
+          )}
           <div className="flex gap-2">
             <button
               type="button"

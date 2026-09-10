@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { captureItem } from '../db/mutate'
+import { isBlank } from '../domain/validate'
 import { removeBootShell } from '../boot'
 import { useRegisterPrimaryInput } from './PrimaryInputContext'
 
@@ -28,19 +29,21 @@ export function Capture({ initialValue = '', autoSubmit = false }: CaptureProps)
   useEffect(() => {
     if (!autoSubmit || autoSubmitted.current) return
     autoSubmitted.current = true
-    const t = initialValue.trim()
-    if (!t) return
+    if (isBlank(initialValue)) return
     void (async () => {
-      await captureItem(t)
+      await captureItem(initialValue)
       setTitle('')
     })()
   }, [autoSubmit, initialValue])
 
   function submit(e: React.FormEvent) {
     e.preventDefault()
-    const t = title.trim()
-    if (!t) return
-    void captureItem(t)
+    // captureItem truncates an over-long paste and never throws except on a
+    // blank value — which isBlank() has already screened out here. The field is
+    // cleared synchronously (the latency budget forbids awaiting), so a throw
+    // would destroy the user's text; the guard makes the throw unreachable.
+    if (isBlank(title)) return
+    void captureItem(title)
     setTitle('')
   }
 

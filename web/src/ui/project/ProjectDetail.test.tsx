@@ -146,3 +146,27 @@ describe('ProjectDetail — complete the project', () => {
     await settle()
   })
 })
+
+describe('ProjectDetail - M9 validation parity', () => {
+  it('projectDetailTitleBlurShowsAnErrorNotAnUnhandledRejection', async () => {
+    const rejections: unknown[] = []
+    const onRej = (e: PromiseRejectionEvent) => rejections.push(e.reason)
+    window.addEventListener('unhandledrejection', onRej)
+    try {
+      await seedProject({ id: 'P', title: 'My project' })
+      render(<ProjectDetail projectId="P" />)
+
+      const titleInput = await screen.findByLabelText('Project title')
+      await userEvent.clear(titleInput)
+      await userEvent.type(titleInput, 'a'.repeat(501))
+      titleInput.blur()
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(/at most 500 characters/)
+      expect((await db.projects.get('P'))!.title).toBe('My project')
+      await settle()
+      expect(rejections).toEqual([])
+    } finally {
+      window.removeEventListener('unhandledrejection', onRej)
+    }
+  })
+})

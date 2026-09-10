@@ -173,13 +173,38 @@ describe('sharedItemFields', () => {
     expect(Array.from(f.title).length).toBe(500)
     const roundTripped = new TextDecoder().decode(new TextEncoder().encode(f.title))
     expect(roundTripped).toBe(f.title) // no lone surrogate survived the cut
-    expect(f.title.endsWith('\u{1F600}')).toBe(true)
+    // M9: the shared ellipsize implementation ends a truncated title with
+    // U+2026, not the last kept scalar. Intentional; do not revert.
+    expect(f.title.endsWith('\u2026')).toBe(true)
   })
 
   it('TestShareNoteTruncatedTo100kRunes', () => {
     const text = 'b'.repeat(120_000)
     const f = sharedItemFields(payload({ text }))!
-    expect(Array.from(f.note).length).toBeLessThanOrEqual(100_000)
+    expect(Array.from(f.note).length).toBe(100_000)
+  })
+
+  it('shareRejectsATitleBlankByTheCanonicalRule', () => {
+    expect(sharedItemFields(payload({ title: '\u0085', text: '', url: '' }))).toBeNull()
+  })
+
+  it('shareStillWritesWhenOnlyAUrlIsPresent', () => {
+    const f = sharedItemFields(payload({ url: 'https://example.com/z' }))!
+    expect(f).not.toBeNull()
+    expect(f.title).toContain('https://example.com/z')
+    expect(f.note).toContain('https://example.com/z')
+  })
+
+  it('shareUsesTheSharedTruncateImplementation', async () => {
+    const src = (await import('./routes.ts?raw')).default
+    expect(src).not.toContain('truncateScalars')
+    expect(src).not.toContain('Array.from')
+    expect(src).toContain("from './domain/validate'")
+  })
+
+  it('shareTitleCollapseStillRuns', () => {
+    const f = sharedItemFields(payload({ text: 'line one\nline two' }))!
+    expect(f.title).toBe('line one line two')
   })
 
   it('TestShareCollapsesNewlinesInTitle', () => {

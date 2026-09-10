@@ -764,3 +764,332 @@ were none).
 - **A toast, banner or undo affordance for truncation.** The ellipsis plus the
   overflow note is the signal; a banner would put state on the capture path
   (§3.5).
+
+---
+
+## 11. Amendment A1 — the table CHECK is a third stall mechanism
+
+Written after implementation, against a green gate with one failing Go case
+(`TestSyncAcceptsANextLinePaddedTitleAtFiveHundred`). Sections 1-10 stand as
+approved; this section amends them on exactly the points named below. E19
+applies here too: every exotic code point is named `U+XXXX` and must be written
+as an escape in code, never pasted.
+
+### 11.1 Ruling
+
+**In scope for M9, and it costs the client-only property.** The fix is about 20
+production lines in `internal/store/sync_apply.go`. Section 9's "do not touch a
+Go production file" is amended for this one function; `internal/domain` still
+gains **zero** production lines, and the milestone stays free of a migration, a
+wire change, a `db.version()` bump, a `queries.ts` line and an endpoint.
+
+It is in scope because it is not a new feature — it is a defect against a
+contract this repo already wrote down. `internal/store/sync_apply.go`, in the
+doc comment above `validateChange`:
+
+> returns a non-empty detail string when the row's values are not storable —
+> **independent of the table CHECK constraints, which must never be the thing
+> that catches a bad row.**
+
+`internal/store/DOX.md` repeats it ("a CHECK constraint must never be what
+catches these"). `validateChange` is documented to be a **superset** of the
+table CHECKs. It is not one. And M9 is the milestone whose entire subject is
+"the outbox must be able to drain": shipping it while a plain trailing ASCII
+space can wedge the outbox would make section 3.9's "`invalid` is impossible by
+construction" false in the loudest possible way.
+
+### 11.2 The mechanism — section 1's enumeration was incomplete
+
+Section 1 names two stall mechanisms. There are **three**:
+
+| # | Mechanism | Blast radius | What the client sees |
+| --- | --- | --- | --- |
+| 1 | Per-row `invalid` from `validateChange` | that one outbox entry, forever | `rejected: invalid`, HTTP 200 |
+| 2 | Whole-batch **400** — a non-finite `sort_key` cannot be JSON-encoded, so the request body itself is malformed | the whole push, forever | generic retry with backoff |
+| 3 | Whole-batch **500** — a real SQLite constraint failure inside `Apply`'s single transaction | the whole push **and every other row in it**, forever | generic retry with backoff |
+
+Mechanism 3 is the worst of the three and the only one reachable with plain
+ASCII. `Apply` runs one transaction for the whole batch and `internal/api/sync.go`
+maps its error to 500, so **no** row in that batch lands — the rows that were
+fine are rolled back along with the bad one, and the loop re-sends the identical
+batch forever. This is not "one stuck row"; it is a dead outbox.
+
+Its general form is *any* real constraint failure inside `Apply`. Today that
+means the three `length(...) BETWEEN` CHECKs and the two partial unique indexes.
+The unique indexes are covered by the collision resolvers. The CHECKs were
+covered by nothing.
+
+**The two triggers:**
+
+- **Trailing whitespace at the bound.** SQLite's `length()` counts the
+  **untrimmed** value; `checkRequiredText` trims first. A title of 500 scalars
+  plus any trailing character in Go's space set — `U+0085`, or a plain
+  `U+0020` — is 500 to the validator and 501 to the CHECK. Reachable today:
+  pre-M9 `updateItemText` does no trim at all, so editing a title to 500
+  characters with a trailing space in Clarify's edit panel is enough.
+- **An embedded NUL.** SQLite's `length(X)` returns "the number of characters in
+  X **prior to the first NUL character**". A title of a single `U+0000` is one
+  rune and non-blank to `strings.TrimSpace` (NUL is not `unicode.IsSpace`), so
+  `validateChange` passes it — and `length()` is 0, so `BETWEEN 1 AND 500`
+  fails. **This trigger survives M9's client fix as designed**: `GO_SPACE` does
+  not contain `U+0000`, so `trimSpace` keeps it, `isBlank` is false, and the
+  post-M9 client would happily create and push it. Section 11.5 closes it.
+
+Both triggers apply identically to `projects.title` (500) and `contexts.name`
+(100).
+
+### 11.3 The fix: `validateChange` bounds the value **as stored**
+
+Chosen over the two alternatives; both of those lose outright.
+
+- **Trim `title`/`name` on the sync store path** (matching REST). Rejected. The
+  sync path stores a client row **verbatim** on purpose: per-entity LWW compares
+  HLCs, but the *value* every device converges on must be the value that was
+  pushed. Trimming server-side means the pusher's mirror and the server's row
+  differ byte-for-byte at the same `updated_at` until that device happens to
+  pull again, while every other device sees the trimmed form immediately — a
+  silent, invisible-character-only divergence with no rejection anywhere to
+  point at it. It also puts `applyRemote` (E14: a server row is authoritative
+  and is never re-validated) in the position of writing back over a row the user
+  just typed. And it closes neither the NUL trigger nor the general class.
+- **Relax the CHECK via a migration.** Rejected twice over. SQLite cannot
+  `ALTER` a CHECK, so this means the table-rebuild recipe on `items` — which
+  `internal/store/DOX.md` forbids in terms ("Never rebuild a synced table in a
+  migration": with `foreign_keys=ON`, `DROP TABLE items` cascade-**deletes**
+  every `item_contexts` row, hard, no tombstones, invisible to every other
+  device forever). And `length(trim(title))` would not even be a fix: SQLite's
+  one-argument `trim()` strips `U+0020` **only** — not `U+0085`, not `U+00A0`,
+  not `U+3000` — so it would introduce a third whitespace definition, in the one
+  place no Go or TypeScript test can see it.
+- **Bound the untrimmed length in `validateChange`.** Chosen. It restores the
+  documented invariant instead of weakening it, needs no migration, mutates no
+  user data, changes no wire format, and is the only one of the three that
+  closes the NUL trigger and the general class.
+
+**The tradeoff, plainly:** this does not make the offending row succeed. It
+converts a whole-batch **500** into the per-row **`invalid`** the protocol
+already documents — mechanism 3 collapses into mechanism 1. A pre-M9 row with a
+padded 500-scalar title is still permanently stuck, with the same recovery as E1
+(edit the title, then delete). What changes is that the other rows in the outbox
+now drain past it. That is the right trade: M9's job is to stop the client from
+*creating* such a row (section 3.1); the server's job is to fail it in a way
+that is contained and legible.
+
+**Signatures** — `internal/store/sync_apply.go`, unexported, package `store`:
+
+```go
+// sqliteTextLen mirrors SQLite's length(X) for a TEXT value: the number of
+// characters before the first NUL. This is not a domain rule -- it is the exact
+// arithmetic of the CHECK constraints in migrations/00002_domain.sql, and it
+// lives here, next to the SQL, for that reason.
+func sqliteTextLen(s string) int
+
+// storableText returns a non-empty detail when v would violate the
+// `length(col) BETWEEN 1 AND max` CHECK on a required text column.
+func storableText(field, v string, max int) string
+```
+
+Wired into `validateChange`, each call placed **immediately after** the
+corresponding domain validator so the domain's message still wins for ordinary
+failures:
+
+| kind | call |
+| --- | --- |
+| `KindItem` | `storableText("title", c.Item.Title, 500)` |
+| `KindProject` | `storableText("title", c.Project.Title, 500)` |
+| `KindContext` | `storableText("name", c.Context.Name, 100)` |
+
+Detail strings: `title is not storable: 501 characters as stored (max 500)` and
+`title is not storable: 0 characters as stored (min 1)`. The rejection reason
+stays `invalid` — no new wire value.
+
+Four properties the implementer must preserve:
+
+- **Tombstones are checked too.** `storableText` sits inside `validateChange`,
+  which already runs before `deleted_at` is looked at. That is correct and
+  deliberate: the `INSERT`/`UPDATE` writes the `title` column for a tombstone as
+  well, so an exempted tombstone is the same 500. E1 and section 10's "do not
+  exempt tombstones from validation" are unchanged.
+- **The bound is on the raw value, never on a trimmed copy.** `storableText`
+  must not call `TrimSpace`. Its whole job is to see exactly what SQLite sees.
+- **`internal/domain` gains nothing.** A SQLite `length()` rule in the DB-free
+  package would be a category error; `internal/domain` may not learn what a
+  CHECK constraint is.
+- **No third copy of the bounds.** Use the two call sites above; do not add new
+  500/100 constants to `store`.
+
+### 11.4 The rest of the schema, audited
+
+| Constraint | Go gate | Verdict |
+| --- | --- | --- |
+| `items.title` / `projects.title` `length BETWEEN 1 AND 500` | `checkRequiredText` (trims first) | **Defective — this is the bug.** Fixed by 11.3 |
+| `contexts.name` `length BETWEEN 1 AND 100` | `checkRequiredText` | **Same defect.** Fixed by 11.3 |
+| `items.status IN (7 values)` | `Status.Valid()` | **Agree today**, member for member. Untested — pinned by `TestStatusCheckMatchesDomainValid` (11.6) |
+| `projects.status IN (4 values)` | `ProjectStatus.Valid()` | **Agree today**, member for member. Same pin |
+| `item_contexts` | — | **No CHECK.** Non-empty `item_id`/`context_id` is checked, FKs go through `checkParents`, and the partial unique pair index is handled by the collision resolver. Nothing to do |
+| `account.id CHECK (id = 1)` | — | Server-local table, not synced, unreachable from `Apply`. Out of scope |
+| `sort_key REAL NOT NULL` | `ValidateItemDetail` | Correct. The non-finite case is mechanism 2, not 3 |
+| `note` / `outcome` / `delegated_to` | `checkOptionalText` / `ValidateItemDetail` | **No CHECK, by design.** No untrimmed/trimmed gap can exist because neither side trims (E9). Nothing to do — and do **not** add a CHECK to these |
+| M5 date columns (`00004`) | `ValidateItemDates` | **No CHECK, by design.** Correct as is |
+
+One case is deliberately left open: the **REST** path can still 500 on a
+NUL-only title (`internal/api/items.go` trims, and trimming does not remove a
+NUL). It costs one request, wedges nothing, and is unreachable from the PWA,
+which never uses REST. Not worth three handler edits in this milestone. If it is
+ever wanted, lift `storableText` rather than writing a second copy.
+
+### 11.5 Client amendment: NUL is not text
+
+Section 11.2's second trigger survives the client as built, so
+`web/src/domain/validate.ts` gains one step. This amends sections 4 and 3.4.
+
+```ts
+export function stripNul(s: string): string   // removes every U+0000
+```
+
+Applied at the **head** of the canonical pipeline for **required** text only —
+`requireText`, `checkContextName`, `captureText`, i.e. exactly the three columns
+that carry a CHECK. It runs **before** `trimSpace`, so a `U+0000` surrounded by
+spaces canonicalises to the empty string and is blank by the canonical rule.
+
+- **Not** applied to `boundOptionalText` (`note`, `outcome`): those columns carry
+  no CHECK, and E9's "never trimmed, bound only" stands.
+- **Capture strips, it does not throw** (section 3.4 is unchanged): a NUL is an
+  invisible control byte, so removing it loses no thought, and the capture path
+  may not throw on anything but a blank value.
+- Fast path: when `indexOf` reports no `U+0000`, return the input unchanged. No
+  allocation for a normal title, so section 5.1's capture-latency budget is
+  unaffected. The section 7.8 budget assertion (fewer than 150 non-blank lines)
+  has room — the file is 124 today.
+- Written with `indexOf` plus `split`/`join`, **not** a regex: section 7.8's
+  budget assertion forbids `RegExp` in this file.
+- This is the same class of move as `trimSpace`: the client *cleans* a value
+  into one the server will store, which is the safe direction of section 3.1's
+  one-directional invariant.
+
+Root-DOX resonance, worth naming: a stray NUL byte in `web/src/sync/loop.ts` is
+the exact incident `.gitattributes` exists to contain. E19 bans literal
+invisible characters in *source*; this bans them in *data*, on the one path
+where SQLite chokes on them.
+
+### 11.6 Test-case changes
+
+#### The failing case: retargeted, not dropped
+
+`TestSyncAcceptsANextLinePaddedTitleAtFiveHundred` (section 7.6) asserted
+`applied` on the premise that the server strips `U+0085` in the required check.
+That premise is still true *below* the bound and now false *at* it, because the
+storable check bites first. **Replace the one case with two**, so neither half
+of the premise goes unpinned:
+
+| Name | Scenario | Expected |
+| --- | --- | --- |
+| `TestSyncRejectsANextLinePaddedTitleAtFiveHundredAsInvalid` | Item titled 500 `'a'` + `U+0085` | HTTP **200**; `rejectionFor("item","X") == "invalid"`; **not** a 500; the outbox still holds the entry. Replaces the old case at the bound |
+| `TestSyncAcceptsANextLinePaddedTitleBelowTheBoundary` | Item titled `"Buy milk"` + `U+0085` | `applied`; and the row the feed returns carries the title **byte-identical to what was pushed**, `U+0085` included. Keeps the original intent — the server's required/length check does strip `U+0085`, so the client accepting it is correct — and additionally pins that the server does **not** silently trim on store, which is 11.3's rejected option |
+
+The implementer's observation is accepted as far as it goes:
+`TestSyncRejectsANextLineOnlyTitleAsInvalid` does cover the *required*-check
+half. It does not cover the *length*-check half, and it does not cover the
+no-silent-mutation property. That is why the case is retargeted rather than
+deleted.
+
+#### New — `internal/api/sync_convergence_test.go` (section 7.6)
+
+| Name | Scenario | Expected |
+| --- | --- | --- |
+| `TestSyncRejectsAPlainTrailingSpaceTitleAtFiveHundred` | Item titled 500 `'a'` + `U+0020` (a plain ASCII space) | HTTP **200**, `invalid`. **Mandatory case**: the trigger reachable with no exotic Unicode at all, and the one that returned 500 before the fix |
+| `TestAnUnstorableRowDoesNotWedgeTheWholeBatch` | **One** push carrying three items: A (`"one"`), B (500 `'a'` + `U+0020`), C (`"three"`) | HTTP 200. A and C are `applied` and appear in a second client's feed; only B is `invalid`; A's outbox holds **exactly one** entry (B) afterwards. This is the whole point of the fix — mechanism 3 collapsing into mechanism 1 |
+| `TestSyncRejectsANulOnlyTitleAsInvalid` | Item titled `U+0000` alone | HTTP 200, `invalid`. Before the fix this is a 500: `length()` sees 0, `TrimSpace` does not |
+| `TestSyncRejectsATitleWhoseNulHidesItsLength` | Item titled `"a"` + `U+0000` + 600 `'b'` | HTTP 200, `invalid`. The two gates compose: `length()` sees 1 and would allow it, the domain rune count sees 602 and refuses. Neither gate alone is sufficient |
+| `TestSyncAcceptsATitleAtTheBoundary` | **Existing case, must still pass unchanged** | 500 `'a'` is still `applied`. The fix must not move the accepted bound down |
+
+#### New — `internal/store` (`sync_apply_test.go`)
+
+| Name | Scenario | Expected |
+| --- | --- | --- |
+| `TestNoRowThatValidateChangePassesCanFailATableCheck` | Table-driven over the boundary shapes: 499 / 500 / 501 scalars raw; 500 plus each of `U+0020`, `U+0085`, `U+00A0`, `U+3000`, `U+FEFF`; a lone `U+0000`; a NUL-hidden 602; and the same shapes for `projects.title` at 500 and `contexts.name` at 100 | For every row, `Apply` returns a **nil error** (never a constraint failure), and the row comes back either `applied` or rejected `invalid`. **This is the durable guard**: it states the `internal/store/DOX.md` invariant as an executable property, so a future CHECK or a future validator change cannot silently re-open mechanism 3 |
+| `TestStatusCheckMatchesDomainValid` | Read the `items.status` and `projects.status` CHECK expressions out of `sqlite_master` on a migrated temp DB and extract the quoted literals | The item set is exactly the 7 values for which `domain.Status.Valid()` is true; the project set exactly the 4 for which `ProjectStatus.Valid()` is true. Closes the second half of 11.4's audit durably |
+| `TestSqliteTextLenMatchesSqliteLength` | `"abc"`, `""`, `U+1F600` x 3, `"a"` + `U+0000` + `"bcd"`, `U+0000` alone, `"a"` + `U+00A0` | `sqliteTextLen(s)` equals `SELECT length(?)` against a real temp SQLite database for every case. The helper must be checked against the engine, not against an assumption about it |
+
+#### Amended — the section 7.1 fixture and section 7.2
+
+Four rows are **added** to `textFixture` (both transcriptions), and the table
+gains a fifth column, `refusedBy` (`domain` / `storage` / `-`), because the
+server now has two gates and the fixture must say which one refuses a row:
+
+| # | name | field | raw | accept | stored | refusedBy |
+| --- | --- | --- | --- | --- | --- | --- |
+| 37 | `titleWithALeadingNulIsStripped` | title | `U+0000` + `"Buy milk"` | yes | `"Buy milk"` | `-` |
+| 38 | `nulOnlyTitleIsBlank` | title | `U+0000` alone | **no** | — | **`storage`** |
+| 39 | `titleAt500PlusNulFits` | title | `"a"` x 500 + `U+0000` | yes | `"a"` x 500 | `-` |
+| 40 | `contextNameWithAnInteriorNulIsStripped` | context | `"ho"` + `U+0000` + `"me"` | yes | `"home"` | `-` |
+
+All 36 existing rows carry `refusedBy: domain` (the non-accept rows) or `-`, and
+**no existing row's `accept` or `stored` value changes**. In particular row 20
+`titleAt500PlusNextLineFits` stays `accept: yes, stored: 500 'a'`, because the
+fixture's accept assertion is about the **canonical** value, which is storable.
+The client-side test (`textFixtureClientAgrees`) ignores the new column: a
+non-accept row throws either way.
+
+`TestTextFixtureServerAgrees` (section 7.2) is amended in one branch:
+
+- `accept` rows — unchanged: the matching `Validate*` on **`stored`** returns nil.
+- `refusedBy == "domain"` — unchanged: `Validate*` on `raw` returns a non-nil
+  error satisfying `errors.Is(err, ErrValidation)`.
+- `refusedBy == "storage"` — **new branch**: assert `Validate*` on `raw` returns
+  **nil**, with a failure message naming the storage gate and the case that pins
+  the row (`TestSyncRejectsANulOnlyTitleAsInvalid`). Asserting the nil is the
+  point: it documents the gap between the two gates instead of hiding it.
+
+#### New — frontend (sections 7.3 and 7.4)
+
+| Name | File | Scenario | Expected |
+| --- | --- | --- | --- |
+| `stripNulRemovesEveryNulAndNothingElse` | `domain/validate.test.ts` | `stripNul("a" + U+0000 + "b" + U+0000)`, `stripNul("ab")`, `stripNul("a" + U+00A0)` | `"ab"`; the other two returned **unchanged and identity-equal** to the input (the fast path allocated nothing) |
+| `trimSpaceDoesNotStripNul` | same | `trimSpace(U+0000)` | `U+0000` — NUL is not in `GO_SPACE`, so the strip must be its own step and must not be smuggled into the trim |
+| `requireTextStripsNulBeforeTrimming` | same | `requireText('title', "  " + U+0000 + " Buy milk  ", 500)` | `"Buy milk"` — order matters: strip, then trim |
+| `captureTextThrowsOnlyOnBlank` | same | **Existing case, one input added**: `''`, `'   '`, `U+0085` alone, and **`U+0000` alone** | All four throw; no input that canonicalises to a non-empty value throws |
+| `captureStripsANulFromTheTitle` | `db/mutate.test.ts` | `captureItem("Buy" + U+0000 + " milk")` | Resolves; stored title is `"Buy milk"`; exactly one item row and one outbox entry; **no throw** — the capture path still never throws on non-blank input |
+| `updateItemTextRejectsANulOnlyTitle` | same | `updateItemText(X, { title: U+0000 })` | Rejects; X's title and `updated_at` unchanged; zero new outbox entries |
+| `validateIsSmallEnoughForTheCapturePath` | `App.test.tsx` | **Existing section 7.8 budget scan, must still pass** | Fewer than 150 non-blank lines, zero `import` statements, no `Intl.`, no `normalize(`, no `RegExp` |
+
+### 11.7 DOX delta (adds to section 8)
+
+- **`internal/store/DOX.md`** — was "check only"; it now **changes**. Under
+  "Sync engine", record that `validateChange` bounds required text **as stored**
+  (SQLite `length()` semantics: untrimmed, NUL-truncated) in addition to the
+  trimmed domain check, and that this is what makes the existing "a CHECK
+  constraint must never be what catches a bad row" claim true rather than
+  aspirational. Add `sqliteTextLen` / `storableText` to the `sync_apply.go`
+  ownership bullet.
+- **`web/DOX.md`** — section 8 already calls for separating the per-row
+  `invalid` stall from the whole-batch wedge. Amend that: there are **three**
+  mechanisms (11.2's table), and the whole-batch one is a 500 from a constraint
+  failure as well as a 400 from a malformed body. Record `stripNul` as the head
+  of the canonical pipeline for required text.
+- **`internal/domain/DOX.md`** — add one sentence: `checkRequiredText` trims
+  before counting, so it is **not** by itself sufficient to satisfy the storage
+  CHECK; the storage-shape gate lives in `../store`, deliberately, so this
+  package stays free of SQL facts.
+- **`internal/api/DOX.md`** — still check-only, plus record 11.4's one open REST
+  NUL case if that doc enumerates REST validation behaviour.
+- **root `DOX.md`** — the M9 status paragraph must **not** say "client-only". It
+  says: client-side validation parity plus one server-side fix — the sync gate
+  now bounds required text as SQLite stores it, closing the last path by which a
+  single bad row could roll back an entire push.
+
+### 11.8 Scope flag
+
+**This takes M9 past the client-only scope the user approved.** The approved
+plan (section 9) said that a needed Go production change means the design is
+wrong; the design was wrong on this one bounded point, and the implementer was
+right to stop rather than weaken the assertion. The change is about 20 lines in
+one function in `internal/store/sync_apply.go`, plus the NUL step in
+`web/src/domain/validate.ts`. Still zero production lines in `internal/domain`,
+zero migrations, zero wire-format changes, zero new endpoints.
+
+The alternative, if the user prefers to hold the line: leave the server as it
+is, retarget the failing case to assert the **500** as a known defect, and carry
+mechanism 3 into M10. Not recommended — it ships the milestone whose subject is
+"the outbox must drain" with a live, ASCII-reachable way to stop it draining, on
+installs that already exist and will not pick up the new service worker.

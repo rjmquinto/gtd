@@ -153,6 +153,15 @@ every row they touch comes from `../store`.
 - A status change is validated with `domain.CanTransitionTo` **before** reaching
   the store; the store enforces no transition rules.
 - Text fields are `strings.TrimSpace`d before validation and before storage.
+  - **One case is deliberately left open: a title or name whose only content is
+    `U+0000` is a 500 here.** `TrimSpace` does not remove a NUL, so the value
+    survives validation as one rune, and SQLite's `length()` — which truncates
+    TEXT at the first NUL — sees 0 and the
+    `length(col) BETWEEN 1 AND 500` CHECK fires. The sync path closes this with
+    `storableText` (`../store/DOX.md`); REST does not, and does not need to: one
+    hand-crafted request fails, **nothing is wedged**, and no client can reach
+    it — the PWA writes only through `/api/sync` and strips NUL before it
+    stores. Fix it only if a REST client ever exists.
 - A `project_id` that does not resolve to a live project returns
   **422 `{"error":"unknown project_id"}`** rather than letting an FK violation
   surface as a 500 — the request is the caller's mistake, and the status should
@@ -192,6 +201,13 @@ every row they touch comes from `../store`.
   for `NaN`/`Infinity`, which decodes to `0.0`. Reaching the 400 takes a
   hand-crafted body.) Per-row rejection of a non-finite `sort_key` that *does*
   decode is covered in `../store` by `validateChange`.
+- **A 500 out of `store.Apply` has the same blast radius as that 400** — `Apply`
+  runs the whole batch in one transaction, so a real constraint failure rolls
+  every row back and the client's 5xx backoff retries the same doomed batch
+  forever. That is why `validateChange` must stay a genuine **superset** of
+  every table CHECK; the invariant and its executable test live in
+  `../store/DOX.md`. Never let this layer "handle" a constraint failure — the
+  fix belongs in the gate, not in the error mapping.
 - Unknown keys on a row are ignored by the decoder — a stale client sending
   `energy`/`time_minutes` is applied normally, and nothing is stored.
 - Handlers stay thin: parse the envelope, hand `[]store.Change` to
@@ -306,6 +322,26 @@ table, and without it Lighthouse flags the manifest.
   `TestConvergeTwoDevicesCompleteARecurringTaskAndOneUndoes` — the mandatory
   case: exactly **three** rows in the series (source live, the undoer's mint
   tombstoned, the other device's mint live), identical on both mirrors.
+- The M9 block in the same file pins the **validation contract as seen through
+  the wire**, which is the only view the client has of it. The cases that must
+  never be weakened: `TestSyncAcceptsATitleAtTheBoundary` and
+  `TestSyncAcceptsFiveHundredAstralScalars` (the count is scalars, not bytes or
+  UTF-16 units); `TestSyncRejectsANextLinePaddedTitleAtFiveHundredAsInvalid`
+  versus `TestSyncAcceptsANextLinePaddedTitleBelowTheBoundary` — the second also
+  asserts the feed returns the title **byte-identical to what was pushed**, so
+  the server is pinned as *not* silently trimming on store;
+  `TestSyncRejectsANextLineOnlyTitleAsInvalid` and
+  `TestSyncAcceptsABomOnlyTitle` (the two-code-point trim divergence, from the
+  server's side); `TestSyncRejectsAPlainTrailingSpaceTitleAtFiveHundred`,
+  `TestSyncRejectsANulOnlyTitleAsInvalid` and
+  `TestSyncRejectsATitleWhoseNulHidesItsLength` (the as-stored gate — all three
+  were a **500** before it existed);
+  `TestAnUnstorableRowDoesNotWedgeTheWholeBatch` (a bad row alongside good
+  ones: the good rows are `applied`, the bad one is `rejected: invalid`, and the
+  response is **200**); and the lost-tombstone
+  pair `TestSyncRejectsATombstoneForAnInvalidRow` /
+  `TestRepairingTheTitleUnblocksTheTombstone`, which pin both the defect and its
+  only recovery.
 - `dates_test.go` guards the M5 wire surface: item rows carry the five fields in
   both DTO sets and as **explicit nulls** when unset; project rows carry none;
   both rule grammars survive byte-identically and no `recurrence_mode` key

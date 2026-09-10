@@ -14,6 +14,20 @@ import { canTransitionTo } from '../domain/transitions'
 import { actionLess } from '../domain/actions'
 import { addDays, dateOf, diffDays, parseDate, parseDateTime } from '../domain/dates'
 import { nextOccurrence, parseRule } from '../domain/recurrence'
+import {
+  MAX_TEXT_LEN,
+  MAX_TITLE_LEN,
+  boundOptionalText,
+  captureText,
+  checkContextName,
+  checkDelegatedTo,
+  checkItemText,
+  checkProjectText,
+  ellipsize,
+  isBlank,
+  requireText,
+  truncateRunes,
+} from '../domain/validate'
 import { localToday, openInstancesOfSeries } from './queries'
 import { ensureClock } from './meta'
 import {
@@ -67,11 +81,42 @@ const ALL_TABLES = () => [
   db.meta,
 ]
 
+// assertStorable is writeOp's last line of defence: the ONE local write path is
+// also the one local validation point. It checks ONLY the text fields present in
+// op.set (ops are partial patches) and throws if a present value is not already
+// canonical — trimming/truncating is the entry point's job, so a raw value here
+// is a bug in the caller and must fail loudly. It never repairs. O(edges), not
+// O(n): trimSpace walks in from both ends and the rune count only runs when the
+// UTF-16 length already exceeds the bound.
+function assertStorable(kind: Kind, set: Record<string, unknown> | undefined): void {
+  if (!set) return
+  const eq = (field: string, canonical: string, present: unknown): void => {
+    if (present !== canonical) {
+      throw new Error(
+        `assertStorable: ${kind}.${field} is not canonical — the entry point must trim/truncate before writeOp`,
+      )
+    }
+  }
+  if (typeof set.title === 'string') {
+    eq('title', requireText('title', set.title, MAX_TITLE_LEN), set.title)
+  }
+  if (typeof set.name === 'string') {
+    eq('name', checkContextName(set.name), set.name)
+  }
+  if (typeof set.delegated_to === 'string') {
+    eq('delegated_to', checkDelegatedTo(set.delegated_to), set.delegated_to)
+  }
+  // note / outcome are never trimmed (E9) — a pure length bound only.
+  if (typeof set.note === 'string') boundOptionalText('note', set.note)
+  if (typeof set.outcome === 'string') boundOptionalText('outcome', set.outcome)
+}
+
 // writeOp applies one op — mirror row + one outbox entry — and returns the HLC
 // it stamped. It assumes it is already inside the rw transaction. This is the
 // single per-op body; applyLocal and captureShared both call it so the
 // HLC/outbox/meta.hlc logic is never duplicated.
 async function writeOp(clock: Clock, op: LocalOp): Promise<string> {
+  assertStorable(op.kind, op.set)
   const table = tableFor(op.kind)
   const existing = (await table.get(op.id)) as MirrorRow | undefined
   const hlc = clock.now().toString()
@@ -96,7 +141,7 @@ async function writeOp(clock: Clock, op: LocalOp): Promise<string> {
 // HLC (so a multi-row delete still yields strictly-increasing timestamps); the
 // last one is persisted to meta.hlc. The clock is awaited BEFORE the transaction
 // opens — awaiting inside a Dexie transaction leaves the zone and aborts it.
-async function applyLocal(ops: LocalOp[]): Promise<void> {
+export async function applyLocal(ops: LocalOp[]): Promise<void> {
   const clock = await ensureClock()
   await db.transaction('rw', ALL_TABLES(), async () => {
     let lastHlc = ''
@@ -121,10 +166,17 @@ export async function mutate(
   return id
 }
 
-// captureItem writes a fresh inbox item and returns immediately-usable id.
+// captureItem writes a fresh inbox item and returns immediately-usable id. The
+// capture path TRUNCATES rather than throws (§3.4) — a throw here deletes the
+// user's text, which is the one failure this product exists to prevent — and
+// routes any overflow into the item's own note (§3.6). It still throws on a
+// blank title: whitespace carries no thought.
 export async function captureItem(title: string): Promise<string> {
   const id = uuidv7()
-  await applyLocal([{ kind: 'item', id, set: { title: title.trim(), status: 'inbox' } }])
+  const { value, overflow } = captureText('title', title, MAX_TITLE_LEN)
+  const set: Record<string, unknown> = { title: value, status: 'inbox' }
+  if (overflow) set.note = mergeOverflow('', overflow)
+  await applyLocal([{ kind: 'item', id, set }])
   return id
 }
 
@@ -216,7 +268,14 @@ export async function undoDelete(refs: SpawnedRef[]): Promise<void> {
 // writeOp is only ever reached through applyLocal or captureShared).
 // ===========================================================================
 
-const MAX_DELEGATED_LEN = 200
+// mergeOverflow appends a capture path's truncated tail into the row's own
+// free-text field (§3.6): after a blank line when the target already has
+// content, then bounded to MAX_TEXT_LEN — the one bounded loss M9 accepts.
+function mergeOverflow(existing: string, overflow: string): string {
+  if (!overflow) return existing
+  const merged = existing ? existing + '\n\n' + overflow : overflow
+  return truncateRunes(merged, MAX_TEXT_LEN)
+}
 
 // statusOp is the shared status-change op. completed_at follows the status,
 // matching ItemStore.Update: set for 'done', CLEARED for every other status.
@@ -243,12 +302,6 @@ async function assertTransition(id: string, to: string): Promise<ItemRow> {
     throw new Error(`illegal status transition: ${cur.status} -> ${to}`)
   }
   return cur
-}
-
-function checkDelegatedTo(to: string): void {
-  if (Array.from(to.trim()).length > MAX_DELEGATED_LEN) {
-    throw new Error(`delegated_to exceeds ${MAX_DELEGATED_LEN} characters`)
-  }
 }
 
 // finiteKey is the last-resort guard: a non-finite sort_key on the wire 400s the
@@ -367,7 +420,10 @@ async function mintOps(
       kind: 'item',
       id: nextId,
       set: {
-        title: cur.title, // VERBATIM
+        // Identity for every valid title; self-healing for a legacy row whose
+        // stored title predates M9 — without this, assertStorable would turn a
+        // completion into a thrown error (E2).
+        title: ellipsize(cur.title, MAX_TITLE_LEN),
         note: cur.note,
         project_id: cur.project_id,
         sort_key: cur.sort_key, // NEVER recomputed — keeps the slot
@@ -469,21 +525,30 @@ export async function undoComplete(entry: UndoEntry): Promise<void> {
   await applyLocal(ops)
 }
 
+// updateItemText is a FIELD EDIT: it THROWS on a blank or over-long title
+// (§3.4) — the user is looking at the field with the text still in it, so an
+// error they can act on beats silently rewriting what they can see. It stores
+// the canonical trimmed title and the VERBATIM note (E9). The guard checks only
+// the fields present in the patch, so a note-only edit on a legacy bad-title row
+// still succeeds (E17).
 export async function updateItemText(
   id: string,
   t: { title?: string; note?: string },
 ): Promise<void> {
+  const checked = checkItemText(t)
   const set: Record<string, unknown> = {}
-  if (t.title !== undefined) set.title = t.title
-  if (t.note !== undefined) set.note = t.note
+  if (t.title !== undefined) set.title = checked.title
+  if (t.note !== undefined) set.note = checked.note
   if (Object.keys(set).length === 0) return
   await applyLocal([{ kind: 'item', id, set }])
 }
 
-// delegated_to is provenance and is NEVER cleared by a later status change.
+// delegated_to is provenance and is NEVER cleared by a later status change. It
+// stores what it validated (§3.3): a trailing space or a NEL is trimmed, a BOM
+// is kept (the server keeps it too), an over-long value throws with zero writes.
 export async function setDelegatedTo(id: string, to: string): Promise<void> {
-  checkDelegatedTo(to)
-  await applyLocal([{ kind: 'item', id, set: { delegated_to: to } }])
+  const value = checkDelegatedTo(to)
+  await applyLocal([{ kind: 'item', id, set: { delegated_to: value } }])
 }
 
 // updateItemDetail — the M4 detail fields. Only delegated_to for now (time and
@@ -493,8 +558,8 @@ export async function updateItemDetail(
   detail: { delegatedTo?: string },
 ): Promise<void> {
   if (detail.delegatedTo === undefined) return
-  checkDelegatedTo(detail.delegatedTo)
-  await applyLocal([{ kind: 'item', id, set: { delegated_to: detail.delegatedTo } }])
+  const value = checkDelegatedTo(detail.delegatedTo)
+  await applyLocal([{ kind: 'item', id, set: { delegated_to: value } }])
 }
 
 // attachToProject sets project_id and appends the item at sort_key = maxKey + 1.
@@ -541,9 +606,9 @@ export async function clarifyDoNow(
 // provenance: a later status change never clears it, which is why the panel
 // prefills.
 export async function delegateItem(id: string, to: string): Promise<void> {
-  checkDelegatedTo(to)
+  const value = checkDelegatedTo(to)
   await assertTransition(id, 'waiting_for')
-  await applyLocal([statusOp(id, 'waiting_for', { delegated_to: to })])
+  await applyLocal([statusOp(id, 'waiting_for', { delegated_to: value })])
 }
 
 // clarifyDelegate is the clarify-vocabulary alias for delegateItem — one
@@ -614,13 +679,15 @@ export async function clarifyToProject(
 ): Promise<{ projectId: string; actionId: string }> {
   const projectId = uuidv7()
   const actionId = uuidv7()
+  const pt = captureText('title', p.title, MAX_TITLE_LEN)
+  const at = captureText('title', p.firstAction, MAX_TITLE_LEN)
   await applyLocal([
     {
       kind: 'project',
       id: projectId,
       set: {
-        title: p.title,
-        outcome: p.outcome,
+        title: pt.value,
+        outcome: mergeOverflow(p.outcome, pt.overflow),
         status: 'active',
         source_item_id: sourceId,
       },
@@ -629,7 +696,8 @@ export async function clarifyToProject(
       kind: 'item',
       id: actionId,
       set: {
-        title: p.firstAction,
+        title: at.value,
+        note: mergeOverflow('', at.overflow),
         status: 'next_action',
         project_id: projectId,
         sort_key: 1.0,
@@ -662,38 +730,39 @@ export async function clarifyDecompose(
     if (child.kind === 'project') {
       const projectId = uuidv7()
       spawned.push(projectId)
-      ops.push({
-        kind: 'project',
-        id: projectId,
-        set: { title: child.title, status: 'active', source_item_id: sourceId },
-      })
-      if (child.firstAction && child.firstAction.trim() !== '') {
+      const pt = captureText('title', child.title, MAX_TITLE_LEN)
+      const pset: Record<string, unknown> = {
+        title: pt.value,
+        status: 'active',
+        source_item_id: sourceId,
+      }
+      if (pt.overflow) pset.outcome = mergeOverflow('', pt.overflow)
+      ops.push({ kind: 'project', id: projectId, set: pset })
+      if (child.firstAction && !isBlank(child.firstAction)) {
         const firstActionId = uuidv7()
         spawned.push(firstActionId)
-        ops.push({
-          kind: 'item',
-          id: firstActionId,
-          set: {
-            title: child.firstAction,
-            status: 'next_action',
-            project_id: projectId,
-            sort_key: 1.0,
-            source_item_id: sourceId,
-          },
-        })
+        const at = captureText('title', child.firstAction, MAX_TITLE_LEN)
+        const aset: Record<string, unknown> = {
+          title: at.value,
+          status: 'next_action',
+          project_id: projectId,
+          sort_key: 1.0,
+          source_item_id: sourceId,
+        }
+        if (at.overflow) aset.note = mergeOverflow('', at.overflow)
+        ops.push({ kind: 'item', id: firstActionId, set: aset })
       }
     } else {
       const itemId = uuidv7()
       spawned.push(itemId)
-      ops.push({
-        kind: 'item',
-        id: itemId,
-        set: {
-          title: child.title,
-          status: child.status ?? 'next_action',
-          source_item_id: sourceId,
-        },
-      })
+      const it = captureText('title', child.title, MAX_TITLE_LEN)
+      const iset: Record<string, unknown> = {
+        title: it.value,
+        status: child.status ?? 'next_action',
+        source_item_id: sourceId,
+      }
+      if (it.overflow) iset.note = mergeOverflow('', it.overflow)
+      ops.push({ kind: 'item', id: itemId, set: iset })
       for (const ctx of child.contextIds ?? []) {
         ops.push({
           kind: 'item_context',
@@ -741,28 +810,38 @@ export async function undoClarify(entry: UndoEntry): Promise<void> {
 
 // --- projects -----------------------------------------------------------
 
+// createProject is a capture path: it TRUNCATES an over-long title and routes
+// the overflow into the project's own outcome (§3.6) rather than throwing.
 export async function createProject(p: {
   title: string
   outcome?: string
 }): Promise<string> {
   const id = uuidv7()
+  const { value, overflow } = captureText('title', p.title, MAX_TITLE_LEN)
   await applyLocal([
     {
       kind: 'project',
       id,
-      set: { title: p.title, outcome: p.outcome ?? '', status: 'active' },
+      set: {
+        title: value,
+        outcome: mergeOverflow(p.outcome ?? '', overflow),
+        status: 'active',
+      },
     },
   ])
   return id
 }
 
+// updateProject is a FIELD EDIT: a blank or over-long title THROWS (§3.4). The
+// outcome is bounded but never trimmed (E9).
 export async function updateProject(
   id: string,
   p: { title?: string; outcome?: string; status?: string },
 ): Promise<void> {
+  const checked = checkProjectText(p)
   const set: Record<string, unknown> = {}
-  if (p.title !== undefined) set.title = p.title
-  if (p.outcome !== undefined) set.outcome = p.outcome
+  if (p.title !== undefined) set.title = checked.title
+  if (p.outcome !== undefined) set.outcome = checked.outcome
   if (p.status !== undefined) set.status = p.status
   if (Object.keys(set).length === 0) return
   await applyLocal([{ kind: 'project', id, set }])
@@ -790,18 +869,15 @@ export async function addProjectAction(
 ): Promise<string> {
   const id = uuidv7()
   const sortKey = finiteKey((await maxProjectSortKey(projectId)) + 1.0)
-  await applyLocal([
-    {
-      kind: 'item',
-      id,
-      set: {
-        title,
-        status: 'next_action',
-        project_id: projectId,
-        sort_key: sortKey,
-      },
-    },
-  ])
+  const { value, overflow } = captureText('title', title, MAX_TITLE_LEN)
+  const set: Record<string, unknown> = {
+    title: value,
+    status: 'next_action',
+    project_id: projectId,
+    sort_key: sortKey,
+  }
+  if (overflow) set.note = mergeOverflow('', overflow)
+  await applyLocal([{ kind: 'item', id, set }])
   return id
 }
 
@@ -895,14 +971,16 @@ export async function moveAction(
 
 // --- contexts ---------------------------------------------------------
 
+// createContext and renameContext are FIELD EDITS: a blank or over-long name
+// THROWS (§3.4), storing the canonical trimmed value on success.
 export async function createContext(name: string): Promise<string> {
   const id = uuidv7()
-  await applyLocal([{ kind: 'context', id, set: { name: name.trim() } }])
+  await applyLocal([{ kind: 'context', id, set: { name: checkContextName(name) } }])
   return id
 }
 
 export async function renameContext(id: string, name: string): Promise<void> {
-  await applyLocal([{ kind: 'context', id, set: { name: name.trim() } }])
+  await applyLocal([{ kind: 'context', id, set: { name: checkContextName(name) } }])
 }
 
 // deleteContext cascades client-side: tombstone the context AND every live

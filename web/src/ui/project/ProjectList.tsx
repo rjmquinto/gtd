@@ -4,6 +4,7 @@ import { db } from '../../db/schema'
 import { navigate } from '../../nav'
 import { projectSummaries, type ProjectSummary } from '../../db/queries'
 import { createProject } from '../../db/mutate'
+import { isBlank } from '../../domain/validate'
 import { useRegisterPrimaryInput } from '../PrimaryInputContext'
 
 const GROUPS: { status: string; label: string }[] = [
@@ -36,15 +37,20 @@ export function ProjectList() {
   const items = useLiveQuery(() => db.items.toArray(), [], [])
   const titleOf = new Map(items.map((i) => [i.id, i.title]))
   const [newTitle, setNewTitle] = useState('')
+  const [addError, setAddError] = useState('')
   const newTitleRef = useRef<HTMLInputElement>(null)
   useRegisterPrimaryInput(() => newTitleRef.current)
 
   async function add() {
-    const t = newTitle.trim()
-    if (!t) return
-    const id = await createProject({ title: t })
-    setNewTitle('')
-    navigate('/projects/' + id)
+    if (isBlank(newTitle)) return
+    try {
+      const id = await createProject({ title: newTitle })
+      setNewTitle('')
+      setAddError('')
+      navigate('/projects/' + id)
+    } catch (err) {
+      setAddError(err instanceof Error ? err.message : String(err))
+    }
   }
 
   const stalled = summaries.filter((s) => s.stalled).sort(byTitleThenId)
@@ -87,6 +93,11 @@ export function ProjectList() {
           + New project
         </button>
       </form>
+      {addError && (
+        <p role="alert" className="text-xs text-red-700">
+          {addError}
+        </p>
+      )}
 
       {sections.map(({ key, label, rows }) => (
         <div key={key} className="space-y-1">

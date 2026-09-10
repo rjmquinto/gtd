@@ -72,6 +72,15 @@ hard — everything here is pure and deterministic.
 - `Status` values: `inbox`, `next_action`, `waiting_for`, `someday`,
   `reference`, `done`, `trash`. `project` is **not** an item status — a project
   is its own entity, and an item joins one via `Item.ProjectID`.
+- **Adding a value to `Status` or `ProjectStatus` obliges three other edits**,
+  and only two of them are test-enforced: a migration widening the
+  `items.status` / `projects.status` CHECK (**not** enforced — see the residual
+  recorded in `../store/DOX.md`), the `itemStatusMirror` /
+  `projectStatusMirror` in `../store/sync_apply_test.go`, and the TypeScript
+  port plus its shared fixture. A value `Valid()` accepts that the CHECK omits
+  is a whole-batch HTTP 500 on the sync push, not a per-row rejection.
+  `Valid()` stays a plain `switch`: an exported slice for it to read would be
+  production code bought for a test's benefit.
 - State machine, exactly:
   - `s -> s` is always allowed (no-op patch).
   - any active state (`inbox`, `next_action`, `waiting_for`, `someday`,
@@ -103,14 +112,33 @@ hard — everything here is pure and deterministic.
 - Validation: title/name required after `strings.TrimSpace`; title max 500
   runes, context name max 100 runes, free text (note, outcome) max 100k runes,
   `delegated_to` max 200 runes (empty allowed) — counted with
-  `utf8.RuneCountInString`, which the client's pre-flight guard must match
+  `utf8.RuneCountInString`, which the client's guard must match
   scalar-for-scalar (`Array.from(...).length`), because a value the client
-  accepts and the server rejects comes back `invalid` and **wedges that client's
-  outbox forever**. Known untested boundary: both sides' 201-length cases use BMP
-  ASCII, so agreement on an astral scalar has never been proven.
-  `ValidateItemDetail` additionally rejects a **non-finite `SortKey`** (`NaN`, `±Inf`): a NaN makes `ActionLess`
-  non-total and the derived next action nondeterministic across devices. Every
-  failure wraps `ErrValidation` so callers use `errors.Is`.
+  accepts and the server rejects comes back `invalid` and **never clears that
+  row's outbox entry**. That agreement is now a **port pair**
+  (`web/src/domain/validate.ts`) against a shared fixture, not a convention.
+  Two things the port must get right, both pinned by tests:
+  - **`strings.TrimSpace` is not `String.prototype.trim`.** The two sets differ
+    on exactly two code points: Go trims `U+0085` (NEL) and `U+00A0` (NBSP),
+    JS does not; JS trims `U+FEFF`, Go does not. So `"x" + U+0085` is *blank
+    enough* for Go to reject as over-length-after-trim and not for JS, and
+    `U+FEFF` alone is blank to JS and a valid one-rune title to Go. The client
+    carries Go's 25-member `unicode.IsSpace` set verbatim; nothing else is safe
+    in both directions.
+  - **The rune counts agree on astral scalars.** `utf8.RuneCountInString` and
+    `Array.from(s).length` both count scalars, measured not assumed
+    (`TestRuneCountAgreesOnAstralScalars` and its TypeScript twin).
+- **`checkRequiredText` trims before counting, so it is not by itself
+  sufficient to satisfy the storage CHECK.** SQLite's `length()` sees the
+  untrimmed value and truncates it at the first `U+0000`, so a value this
+  package accepts can still violate `length(col) BETWEEN 1 AND max`. The
+  storage-shape gate is `storableText` in `../store`, **deliberately** — it is
+  the exact arithmetic of a CHECK constraint, which is a SQL fact, and this
+  package stays free of SQL facts. Do not move it here.
+- `ValidateItemDetail` additionally rejects a **non-finite `SortKey`** (`NaN`,
+  `±Inf`): a NaN makes `ActionLess` non-total and the derived next action
+  nondeterministic across devices. Every failure wraps `ErrValidation` so
+  callers use `errors.Is`.
 - `ValidateItemDates` checks the five M5 fields: each non-nil date parses under
   `ParseDate`, `occurrence_date` under `ParseDateTime` (**a bare `YYYY-MM-DD` is
   rejected here** — the one place a stale client trips), `series_id` is UUID
@@ -243,17 +271,33 @@ hard — everything here is pure and deterministic.
   scoped to mode 1 on purpose. `TestNextOccurrenceIsPureGivenItsArguments`
   re-runs the same call across five `TZ` values and requires byte-identical
   results.
-- **Five files here are ported to TypeScript and must not drift**: `hlc.go` ->
+- `validate.go` coverage (`validate_test.go`, **test-only — M9 added zero
+  production lines here**): `TestGoSpaceSetIsExactlyUnicodeIsSpace` scans all of
+  U+0000–U+10FFFF and asserts `unicode.IsSpace` membership equals the same
+  25-element literal the TypeScript port hard-codes — the one test only Go can
+  write, and the thing that keeps the port durable across a Go Unicode update;
+  `TestTrimSpaceStripsNextLineButNotBom` pins the two-code-point divergence;
+  `TestRuneCountAgreesOnAstralScalars` retires the old "untested astral
+  boundary" note by measuring it; `TestTextFixtureServerAgrees` drives the
+  40-row shared `textFixture`, feeding `raw` and asserting `stored`.
+- **Six files here are ported to TypeScript and must not drift**: `hlc.go` ->
   `web/src/sync/hlc.ts`, `transitions.go` -> `web/src/domain/transitions.ts`,
   `actions.go` -> `web/src/domain/actions.ts`, `dates.go` ->
   `web/src/domain/dates.ts`, `recurrence.go` ->
-  `web/src/domain/recurrence.ts`. Each port asserts the **same fixture table**
+  `web/src/domain/recurrence.ts`, `validate.go` ->
+  `web/src/domain/validate.ts`. Each port asserts the **same fixture table**
   as the Go test (the HLC golden vectors, the 7x7 matrix, the action-order
-  fixture, the date parse/arithmetic tables, and `mode1Fixture` +
-  `mode2Fixture` + both grammar tables). Change a fixture on both sides or on
-  neither. The recurrence port must also match the **k = 0 lattice-search
-  form**, which the fixtures do not currently distinguish from k = 1 — that is
-  a code-level obligation until a distinguishing row exists on both sides.
+  fixture, the date parse/arithmetic tables, `mode1Fixture` +
+  `mode2Fixture` + both grammar tables, and the 40-row `textFixture`). Change a
+  fixture on both sides or on neither.
+  - The validate pair is the one **one-directional** port: the client must never
+    accept what the server would reject; the reverse (client stricter) is a
+    spurious UI error, never a stuck row. The TypeScript side therefore also
+    truncates, strips `U+0000` and returns the canonical value to store — none
+    of which Go does. Only the accept/reject fixture is shared.
+  - The recurrence port must also match the **k = 0 lattice-search form**, which
+    the fixtures do not currently distinguish from k = 1 — that is a code-level
+    obligation until a distinguishing row exists on both sides.
 - `TestDatesPackageDoesNotImportTime` is an AST scan asserting that neither
   `dates.go` nor `recurrence.go` directly imports `time` or `crypto/sha1`. It
   is deliberately a direct-import scan and **not** a `go list -deps` transitive
@@ -292,7 +336,9 @@ hard — everything here is pure and deterministic.
 - **Validation** — trim-and-bound checks shared by every write path, including
   the `delegated_to` bound, the finite-`SortKey` guard, and the M5 date /
   datetime / rule shape checks with their rule-requires-an-anchor rule. Start:
-  `validate.go`. Files: `errors.go`, `dates.go`, `recurrence.go`.
+  `validate.go`. Files: `errors.go`, `dates.go`, `recurrence.go`. Ported to
+  `../../web/src/domain/validate.ts`; the storage-shape half lives in
+  `../store/sync_apply.go`.
 - **Hybrid logical clock** — the fixed-width, lexically sortable `updated_at`
   token, its codec, and the send/receive/drift-guard rules. Start: `hlc.go`.
 - **ID generation** — client-mintable, time-ordered UUIDv7. Start: `ids.go`.

@@ -52,7 +52,21 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
 
   const [title, setTitle] = useState('')
   const [outcome, setOutcome] = useState('')
+  const [headerError, setHeaderError] = useState('')
   const [confirmDone, setConfirmDone] = useState(false)
+
+  // updateProject is a field edit — it throws on a blank or over-long title.
+  // Surface it inline; a void-ed rejecting promise is a bug (see ui/DOX.md).
+  function saveHeader(patch: { title?: string; outcome?: string }): void {
+    void (async () => {
+      try {
+        await updateProject(projectId, patch)
+        setHeaderError('')
+      } catch (err) {
+        setHeaderError(err instanceof Error ? err.message : String(err))
+      }
+    })()
+  }
   const [confirmDeleteProject, setConfirmDeleteProject] = useState(false)
 
   async function completeRow(item: ItemRow) {
@@ -252,8 +266,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
           value={title}
           onChange={(e) => setTitle(e.target.value)}
           onBlur={() => {
-            if (title.trim() && title !== project.title)
-              void updateProject(projectId, { title: title.trim() })
+            if (title !== project.title) saveHeader({ title })
           }}
         />
         <input
@@ -263,10 +276,14 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
           value={outcome}
           onChange={(e) => setOutcome(e.target.value)}
           onBlur={() => {
-            if (outcome !== project.outcome)
-              void updateProject(projectId, { outcome })
+            if (outcome !== project.outcome) saveHeader({ outcome })
           }}
         />
+        {headerError && (
+          <p role="alert" className="text-xs text-red-700">
+            {headerError}
+          </p>
+        )}
         <select
           aria-label="Project status"
           className="rounded border px-2 py-1 text-sm"

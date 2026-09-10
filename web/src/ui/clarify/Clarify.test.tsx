@@ -385,3 +385,58 @@ describe('Clarify — undo and typing guard', () => {
     expect((await db.items.get('x'))!.status).toBe('inbox')
   })
 })
+
+
+describe('Clarify - M9 validation parity', () => {
+  it('clarifyEditShowsAnErrorAndKeepsTheEditorOpen', async () => {
+    await seedItem({ id: 'x', title: 'keep me' })
+    render(<Clarify />)
+    await screen.findByText('keep me')
+    await userEvent.keyboard('e')
+
+    const titleInput = await screen.findByLabelText('Edit title')
+    await userEvent.clear(titleInput)
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/title is required/)
+    expect(screen.getByLabelText('Edit')).toBeInTheDocument()
+    expect((titleInput as HTMLInputElement).value).toBe('')
+    expect((await db.items.get('x'))!.title).toBe('keep me')
+    await settle()
+  })
+
+  it('clarifyEditSavesAValidTitleAndCloses', async () => {
+    await seedItem({ id: 'x', title: 'keep me' })
+    render(<Clarify />)
+    await screen.findByText('keep me')
+    await userEvent.keyboard('e')
+
+    const titleInput = await screen.findByLabelText('Edit title')
+    await userEvent.clear(titleInput)
+    await userEvent.type(titleInput, 'new title')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(async () =>
+      expect((await db.items.get('x'))!.title).toBe('new title'),
+    )
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByLabelText('Edit')).toBeNull()
+    await settle()
+  })
+
+  it('organizePanelCreateContextShowsAnError', async () => {
+    await seedItem({ id: 'x', title: 'branch' })
+    render(<Clarify />)
+    await screen.findByText('branch')
+    await userEvent.keyboard('a')
+    await userEvent.keyboard('n')
+    await screen.findByLabelText('Organize')
+
+    await userEvent.type(screen.getByLabelText('Contexts'), 'c'.repeat(101))
+    await userEvent.click(screen.getByRole('button', { name: /^Create/ }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/at most 100 characters/)
+    expect(await db.contexts.count()).toBe(0)
+    await settle()
+  })
+})

@@ -61,6 +61,25 @@ from `internal/domain`). Everything above this folder is the sub-root
 - **No status string is written raw.** Anything that changes an item's status
   goes through a `mutate.ts` entry point, which checks
   `../domain/transitions.ts` first and throws on an illegal move.
+- **A `mutate.ts` call that can throw must be `await`ed inside a `try`/`catch`
+  and its failure surfaced in a `role="alert"`. A `void`-ed throwing mutation is
+  a bug, not a style choice.** `void save(x)` on a rejecting promise produces an
+  unhandled rejection, no user-visible feedback, and a field the user believes
+  was saved. The rule is now load-bearing because M9 made the **field-edit**
+  entry points throw on blank or unstorable text — `updateItemText`,
+  `updateProject`, `createContext`, `renameContext`, `setDelegatedTo`,
+  `updateItemDetail`, `delegateItem`. Concretely, for every such call site:
+  - `await` it, catch, and render the message inline near the control.
+  - **Keep the editor open and keep the user's text.** Never clear an input
+    before the promise settles — `ContextManager`'s `setName('')` moves *after*
+    the await for exactly this reason.
+  - The pattern is already established by `ActionRow`'s waiting-for panel and
+    `InlineDateEditor`; copy it rather than inventing a second one.
+  - **Capture entry points are the deliberate exception** and must stay
+    `void`ed: they clear the field synchronously and truncate rather than
+    throw, because awaiting is what the capture-latency budget forbids and a
+    throw there would delete the user's text. See `../../DOX.md`, "Capture
+    truncates. Field edits throw."
 - Presentational state (the current clarify level, the session skip set, a
   half-typed form) lives in React state. The queue itself is **derived** from
   Dexie — the position is not state, which is why a reload legitimately
@@ -462,6 +481,18 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   leader still filling the project slot with a badge and **no** stalled badge;
   and completing a recurring leader re-deriving the slot to the minted instance
   with exactly two rows written and **no** promote write.
+- The M9 error-surface tests that must keep asserting, because each maps to a
+  field edit failing invisibly: `clarifyEditShowsAnErrorAndKeepsTheEditorOpen`
+  (blank or unstorable title → `role="alert"`, the editor still open, the typed
+  text still there, **zero** writes) and `clarifyEditSavesAValidTitleAndCloses`
+  as its positive control; `organizePanelCreateContextShowsAnError`;
+  `contextManagerShowsAnErrorAndKeepsTheTypedName`,
+  `contextManagerRenameShowsAnErrorAndDoesNotWrite` and
+  `contextManagerCreatesAValidNameAndClearsTheField` (the field clears **only**
+  on success, and only after the await);
+  `projectDetailTitleBlurShowsAnErrorNotAnUnhandledRejection`. Each positive
+  control is load-bearing — without it an always-erroring component would pass
+  the negative case.
 - The M7 action-kind tests that must keep asserting, because each maps to a way
   the project view silently breaks: the `⋯` menu listing exactly the verbs legal
   for that row's status (no Move on a non-`next_action` row; **only** Reopen and
@@ -543,6 +574,15 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   undo bar. Start: `ItemList.tsx`.
 - **Sync status and banners** — online state, pending count, last sync, "Sync
   now", the persistence and clock-drift warnings. Start: `SyncStatus.tsx`.
+- **Field-edit error surfaces** — the screen-level half of validation parity:
+  every throwing `mutate.ts` edit is awaited in a `try`/`catch`, its message
+  rendered in an inline `role="alert"`, and the editor left open with the user's
+  text intact; the blank guards use the canonical `isBlank`, not `.trim()`.
+  Start: `more/ContextManager.tsx`. Files: `clarify/Clarify.tsx`,
+  `clarify/OrganizePanel.tsx`, `project/ProjectDetail.tsx`,
+  `project/ProjectList.tsx`, `project/AddAction.tsx`, `Capture.tsx`
+  (the truncating exception). The rules themselves live in
+  `../domain/validate.ts`; see `../../DOX.md`.
 - **Login** — renders below capture, only once auth resolves falsy. Start:
   `Login.tsx`.
 - **Tab navigation** — the five-tab bar, bottom on mobile / top on desktop.

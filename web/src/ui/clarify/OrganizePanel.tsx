@@ -3,6 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../../db/schema'
 import { liveContexts } from '../../db/queries'
 import { createContext } from '../../db/mutate'
+import { isBlank } from '../../domain/validate'
 import { DateField } from '../dates/DateFields'
 import { RepeatFields, type RecurrenceValue } from '../dates/RepeatFields'
 import { isTyping } from '../keys'
@@ -38,6 +39,7 @@ export function OrganizePanel({ today, onCommit, onSkip }: OrganizePanelProps) {
   const [selCtx, setSelCtx] = useState<string[]>([])
   const [projectId, setProjectId] = useState('')
   const [query, setQuery] = useState('')
+  const [ctxError, setCtxError] = useState('')
   const [deferDate, setDeferDate] = useState<string | null>(null)
   const [dueDate, setDueDate] = useState<string | null>(null)
   const [recurrence, setRecurrence] = useState<RecurrenceValue | null>(null)
@@ -103,11 +105,15 @@ export function OrganizePanel({ today, onCommit, onSkip }: OrganizePanelProps) {
   }
 
   async function createAndSelect() {
-    const name = query.trim()
-    if (!name) return
-    const id = await createContext(name)
-    setSelCtx((s) => [...s, id])
-    setQuery('')
+    if (isBlank(query)) return
+    try {
+      const id = await createContext(query)
+      setSelCtx((s) => [...s, id])
+      setQuery('')
+      setCtxError('')
+    } catch (err) {
+      setCtxError(err instanceof Error ? err.message : String(err))
+    }
   }
 
   return (
@@ -151,6 +157,11 @@ export function OrganizePanel({ today, onCommit, onSkip }: OrganizePanelProps) {
             </button>
           )}
         </div>
+        {ctxError && (
+          <p role="alert" className="text-xs text-red-700">
+            {ctxError}
+          </p>
+        )}
       </div>
 
       <div className="space-y-1">
