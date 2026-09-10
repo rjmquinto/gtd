@@ -74,32 +74,33 @@ export function ItemList() {
       {bar}
       <ul className="divide-y">
         {items.map((it) => (
-          <li key={it.id} className="flex items-center gap-3 py-2">
-            <span className="flex-1">{it.title}</span>
-            <span className="text-xs uppercase text-gray-500">{it.status}</span>
+          <li key={it.id} className="flex items-center gap-2 py-2">
+            <span className="flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center">
+              <input
+                type="checkbox"
+                className="h-6 w-6"
+                aria-label={`Complete ${it.title}`}
+                checked={false}
+                onChange={() => void completeRow(it)}
+              />
+            </span>
+            <span className="min-w-0 flex-1 truncate">{it.title}</span>
             <span
               className={
                 pending.has(it.id)
-                  ? 'text-xs text-amber-600'
-                  : 'text-xs text-green-600'
+                  ? 'shrink-0 text-xs text-amber-600'
+                  : 'shrink-0 text-xs text-green-600'
               }
             >
               {pending.has(it.id) ? 'pending' : 'synced'}
             </span>
             <button
-              className="text-xs underline"
-              aria-label={`Complete ${it.title}`}
-              onClick={() => void completeRow(it)}
-              disabled={it.status === 'done'}
-            >
-              done
-            </button>
-            <button
-              className="text-xs underline"
+              type="button"
+              className="min-h-[2.75rem] shrink-0 rounded border px-3 text-sm"
               aria-label={`Delete ${it.title}`}
               onClick={() => void deleteRow(it)}
             >
-              delete
+              Delete
             </button>
           </li>
         ))}

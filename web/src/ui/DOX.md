@@ -133,6 +133,14 @@ Concretely, for every row component in this folder:
   competing. **Use an arbitrary value, not a scale step:** `h-13` does not exist
   in Tailwind's default spacing scale (it jumps 12 -> 14) and would silently
   compile to nothing.
+- **Every list that renders the bar owes it a 60px row.** The bar is sized once,
+  to a row of `py-2` around a 44px control; a screen whose rows are shorter still
+  shifts when an item leaves. `ItemList` was that screen — its rows were ~40px
+  because its controls were `text-xs underline` micro-links that M8 gave
+  `aria-label`s but never converted. The fix was **not** an ItemList-specific
+  height: it was bringing those rows up to the row contract above, after which
+  the shared bar matched automatically. That is the general rule — if the bar
+  does not fit a list, the list is the thing that is wrong.
 - **Undo is a new forward mutation, never a rollback.** Both inverses
   (`undoComplete`, `undoDelete`) go through `applyLocal` and stamp a **fresh,
   strictly greater** HLC. Nothing in this folder may rewind or re-stamp an
