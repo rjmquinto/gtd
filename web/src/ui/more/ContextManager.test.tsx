@@ -52,3 +52,48 @@ describe('ContextManager', () => {
     await settle()
   })
 })
+
+describe('ContextManager - M9 validation parity', () => {
+  it('contextManagerShowsAnErrorAndKeepsTheTypedName', async () => {
+    render(<ContextManager />)
+    const input = await screen.findByLabelText('New context name')
+    const long = 'c'.repeat(101)
+    await userEvent.type(input, long)
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/at most 100 characters/)
+    expect(input).toHaveValue(long)
+    expect(await db.contexts.count()).toBe(0)
+    await settle()
+  })
+
+  it('contextManagerRenameShowsAnErrorAndDoesNotWrite', async () => {
+    await seedContext('home', '@home')
+    render(<ContextManager />)
+    const field = await screen.findByLabelText('Rename @home')
+    const before = (await db.contexts.get('home'))!.updated_at
+
+    await userEvent.clear(field)
+    await userEvent.type(field, 'c'.repeat(101))
+    field.blur()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/at most 100 characters/)
+    const row = await db.contexts.get('home')
+    expect(row!.name).toBe('@home')
+    expect(row!.updated_at).toBe(before)
+    await settle()
+  })
+
+  it('contextManagerCreatesAValidNameAndClearsTheField', async () => {
+    render(<ContextManager />)
+    const input = await screen.findByLabelText('New context name')
+    await userEvent.type(input, '@errands')
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    await waitFor(async () => expect(await db.contexts.count()).toBe(1))
+    expect((await db.contexts.toArray())[0].name).toBe('@errands')
+    expect(input).toHaveValue('')
+    expect(screen.queryByRole('alert')).toBeNull()
+    await settle()
+  })
+})

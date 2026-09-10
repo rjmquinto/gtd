@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"gitea.internal.joshquinto.com/josh/gtd/internal/domain"
 )
@@ -564,9 +565,37 @@ func (ap *applier) parentExists(ctx context.Context, table, id string, applied m
 	return true, nil
 }
 
+// sqliteTextLen mirrors SQLite's length(X) for a TEXT value: the number of
+// characters before the first NUL. This is not a domain rule — it is the exact
+// arithmetic of the CHECK constraints in migrations/00002_domain.sql, and it
+// lives here, next to the SQL, for that reason.
+func sqliteTextLen(s string) int {
+	if i := strings.IndexByte(s, 0); i >= 0 {
+		s = s[:i]
+	}
+	return utf8.RuneCountInString(s)
+}
+
+// storableText returns a non-empty detail when v would violate the
+// `length(col) BETWEEN 1 AND max` CHECK on a required text column. It bounds the
+// RAW value — never a trimmed copy — because that is exactly what SQLite sees.
+// This is what makes validateChange a genuine superset of the table CHECKs
+// rather than an aspirational one: a real constraint failure inside Apply's
+// single transaction is an HTTP 500 that rolls back every other row in the push.
+func storableText(field, v string, max int) string {
+	n := sqliteTextLen(v)
+	if n < 1 {
+		return fmt.Sprintf("%s is not storable: %d characters as stored (min 1)", field, n)
+	}
+	if n > max {
+		return fmt.Sprintf("%s is not storable: %d characters as stored (max %d)", field, n, max)
+	}
+	return ""
+}
+
 // validateChange returns a non-empty detail string when the row's values are
-// not storable — independent of the table CHECK constraints, which must never
-// be the thing that catches a bad row.
+// not storable — a genuine superset of the table CHECK constraints, which must
+// never be the thing that catches a bad row.
 func validateChange(c Change) string {
 	switch c.Kind {
 	case KindItem:
@@ -575,6 +604,9 @@ func validateChange(c Change) string {
 		}
 		if err := domain.ValidateItem(c.Item.Title, c.Item.Note); err != nil {
 			return err.Error()
+		}
+		if d := storableText("title", c.Item.Title, 500); d != "" {
+			return d
 		}
 		if err := domain.ValidateItemDetail(c.Item.DelegatedTo, c.Item.SortKey); err != nil {
 			return err.Error()
@@ -595,6 +627,9 @@ func validateChange(c Change) string {
 		if err := domain.ValidateProject(c.Project.Title, c.Project.Outcome); err != nil {
 			return err.Error()
 		}
+		if d := storableText("title", c.Project.Title, 500); d != "" {
+			return d
+		}
 		if !c.Project.Status.Valid() {
 			return "unknown project status: " + string(c.Project.Status)
 		}
@@ -604,6 +639,9 @@ func validateChange(c Change) string {
 		}
 		if err := domain.ValidateContext(c.Context.Name); err != nil {
 			return err.Error()
+		}
+		if d := storableText("name", c.Context.Name, 100); d != "" {
+			return d
 		}
 	case KindItemContext:
 		if c.ItemContext == nil {

@@ -44,6 +44,16 @@ type fakeClient struct {
 
 	mirror map[string]map[string]any // key "kind|id" -> full sync row
 	outbox map[string]string         // key -> updated_at recorded at push-enqueue time
+
+	// lastRejections records the reasons from the most recent Push, keyed
+	// "kind|id". Push already parsed them; it just discarded them.
+	lastRejections map[string]string
+}
+
+// rejectionFor returns the reason the server gave for rejecting (kind, id) on
+// the last Push, or "" if it was not rejected.
+func (c *fakeClient) rejectionFor(kind, id string) string {
+	return c.lastRejections[kind+"|"+id]
 }
 
 func newFakeClient(t *testing.T, h http.Handler, token, name, node string, wallOffset time.Duration) *fakeClient {
@@ -240,8 +250,10 @@ func (c *fakeClient) Push() {
 			delete(c.outbox, k)
 		}
 	}
+	c.lastRejections = map[string]string{}
 	for _, r := range resp.Rejected {
 		k := r.Kind + "|" + r.ID
+		c.lastRejections[k] = r.Reason
 		switch r.Reason {
 		case "stale", "duplicate":
 			if r.Row != nil {
@@ -1925,5 +1937,313 @@ func TestConvergeUndoDeleteRestoresTheLinkSet(t *testing.T) {
 	assertMirrorsAgree(t, h, tok, a, b)
 	if a.outboxLen() != 0 || b.outboxLen() != 0 {
 		t.Fatalf("outboxes not empty: A=%d B=%d", a.outboxLen(), b.outboxLen())
+	}
+}
+
+// --- M9 section 7.6: the server-side pins for validation parity ----------
+//
+// These prove the premise of the milestone: what the server does with the
+// values the client sends today. Every exotic code point is a Go escape.
+
+func (c *fakeClient) createItemWithDelegatedTo(id, delegatedTo string) {
+	c.create("item", map[string]any{
+		"id": id, "title": "delegated task", "note": "", "status": "waiting_for",
+		"project_id": nil, "completed_at": nil, "delegated_to": delegatedTo,
+	})
+}
+
+func (c *fakeClient) forcePush(kind, id string, mutate func(row map[string]any)) {
+	k := kind + "|" + id
+	row := cloneRow(c.mirror[k])
+	mutate(row)
+	ts := c.now()
+	row["updated_at"] = ts
+	c.mirror[k] = row
+	c.outbox[k] = ts
+	c.Push()
+}
+
+func TestSyncAcceptsATitleAtTheBoundary(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	a.CreateItem("X", strings.Repeat("a", 500))
+	a.Push()
+	if a.rejectionFor("item", "X") != "" || a.outboxLen() != 0 {
+		t.Fatalf("500-rune title rejected: %q outbox=%d", a.rejectionFor("item", "X"), a.outboxLen())
+	}
+	if serverState(t, h, tok)["item|X"] == nil {
+		t.Fatal("X not in the feed")
+	}
+}
+
+func TestSyncAcceptsFiveHundredAstralScalars(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	a.CreateItem("X", strings.Repeat("\U0001F600", 500))
+	a.Push()
+	if a.rejectionFor("item", "X") != "" || a.outboxLen() != 0 {
+		t.Fatalf("500 astral scalars rejected: %q outbox=%d", a.rejectionFor("item", "X"), a.outboxLen())
+	}
+}
+
+func TestSyncRejectsAnOverlongTitleAsInvalid(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	a.CreateItem("X", strings.Repeat("a", 501))
+	a.Push()
+	if a.rejectionFor("item", "X") != "invalid" {
+		t.Fatalf("501-rune title: reason = %q, want invalid", a.rejectionFor("item", "X"))
+	}
+	if a.outboxLen() != 1 {
+		t.Fatalf("outbox = %d after a rejected push, want 1 -- the entry must be kept", a.outboxLen())
+	}
+	a.Push() // deterministic: rejected identically forever
+	if a.rejectionFor("item", "X") != "invalid" || a.outboxLen() != 1 {
+		t.Fatalf("second push: reason=%q outbox=%d, want invalid/1", a.rejectionFor("item", "X"), a.outboxLen())
+	}
+}
+
+func TestSyncRejectsABomPaddedTitleAtFiveHundred(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	a.CreateItem("X", strings.Repeat("a", 500)+"\uFEFF")
+	a.Push()
+	if a.rejectionFor("item", "X") != "invalid" {
+		t.Fatalf("500a+BOM: reason = %q, want invalid -- the server does NOT strip U+FEFF", a.rejectionFor("item", "X"))
+	}
+}
+
+// A1: the failing case retargeted into two. The server strips U+0085 in the
+// required check BELOW the bound; AT the bound the storable-length gate bites
+// first (SQLite length() counts the untrimmed 501 characters).
+
+func TestSyncRejectsANextLinePaddedTitleAtFiveHundredAsInvalid(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	a.CreateItem("X", strings.Repeat("a", 500)+"\u0085")
+	a.Push() // Push t.Fatal's on a non-200 -- so this also asserts "not a 500"
+	if a.rejectionFor("item", "X") != "invalid" {
+		t.Fatalf("500a+NEL at the bound: reason = %q, want invalid", a.rejectionFor("item", "X"))
+	}
+	if a.outboxLen() != 1 {
+		t.Fatalf("outbox = %d, want 1 -- the rejected entry is kept", a.outboxLen())
+	}
+}
+
+func TestSyncAcceptsANextLinePaddedTitleBelowTheBoundary(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	a.CreateItem("X", "Buy milk\u0085")
+	a.Push()
+	if a.rejectionFor("item", "X") != "" || a.outboxLen() != 0 {
+		t.Fatalf("Buy milk+NEL: reason=%q outbox=%d -- the required check strips U+0085", a.rejectionFor("item", "X"), a.outboxLen())
+	}
+	// The server must NOT silently trim on store: the fed-back title is
+	// byte-identical to what was pushed, U+0085 included (11.3's rejected option).
+	if got := serverState(t, h, tok)["item|X"]["title"]; got != "Buy milk\u0085" {
+		t.Fatalf("feed title = %q, want the pushed value byte-identical (no silent trim on store)", got)
+	}
+}
+
+func TestSyncRejectsANextLineOnlyTitleAsInvalid(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	a.CreateItem("X", "\u0085")
+	a.Push()
+	if a.rejectionFor("item", "X") != "invalid" {
+		t.Fatalf("lone NEL title: reason = %q, want invalid", a.rejectionFor("item", "X"))
+	}
+}
+
+func TestSyncAcceptsABomOnlyTitle(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	a.CreateItem("X", "\uFEFF")
+	a.Push()
+	if a.rejectionFor("item", "X") != "" || a.outboxLen() != 0 {
+		t.Fatalf("lone BOM title: reason=%q outbox=%d -- the client must not be stricter", a.rejectionFor("item", "X"), a.outboxLen())
+	}
+}
+
+func TestSyncRejectsAnOverlongDelegatedTo(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	a.createItemWithDelegatedTo("X", strings.Repeat("d", 200)+"\uFEFF")
+	a.Push()
+	if a.rejectionFor("item", "X") != "invalid" {
+		t.Fatalf("200d+BOM delegated_to: reason = %q, want invalid", a.rejectionFor("item", "X"))
+	}
+	a.forcePush("item", "X", func(row map[string]any) { row["delegated_to"] = strings.Repeat("d", 200) })
+	if a.rejectionFor("item", "X") != "" || a.outboxLen() != 0 {
+		t.Fatalf("200d delegated_to: reason=%q outbox=%d, want applied", a.rejectionFor("item", "X"), a.outboxLen())
+	}
+}
+
+func TestSyncRejectsAnOverlongContextName(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	a.CreateContext("C", strings.Repeat("c", 100)+"\uFEFF")
+	a.Push()
+	if a.rejectionFor("context", "C") != "invalid" {
+		t.Fatalf("100c+BOM name: reason = %q, want invalid", a.rejectionFor("context", "C"))
+	}
+	a.forcePush("context", "C", func(row map[string]any) { row["name"] = strings.Repeat("c", 100) })
+	if a.rejectionFor("context", "C") != "" || a.outboxLen() != 0 {
+		t.Fatalf("100c name: reason=%q outbox=%d, want applied", a.rejectionFor("context", "C"), a.outboxLen())
+	}
+}
+
+func TestSyncRejectsATombstoneForAnInvalidRow(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", strings.Repeat("a", 501))
+	a.Push()
+	if a.rejectionFor("item", "X") != "invalid" {
+		t.Fatalf("create: reason = %q, want invalid", a.rejectionFor("item", "X"))
+	}
+	a.advanceWall(time.Minute)
+	a.DeleteItem("X")
+	a.Push()
+	if a.rejectionFor("item", "X") != "invalid" {
+		t.Fatalf("tombstone: reason = %q, want invalid -- validateChange runs before deleted_at", a.rejectionFor("item", "X"))
+	}
+	if a.outboxLen() == 0 {
+		t.Fatal("A's outbox emptied -- the lost tombstone was silently dropped")
+	}
+	b.Sync()
+	if b.get("item", "X") != nil {
+		t.Fatalf("B has a row for the invalid id: %v -- never applied, live or tombstoned", b.get("item", "X"))
+	}
+}
+
+func TestRepairingTheTitleUnblocksTheTombstone(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", strings.Repeat("a", 501))
+	a.Push()
+	a.advanceWall(time.Minute)
+	a.DeleteItem("X")
+	a.Push()
+
+	// The documented recovery: edit the title to something valid, then delete.
+	a.advanceWall(time.Minute)
+	a.forcePush("item", "X", func(row map[string]any) {
+		row["title"] = "ok"
+		row["deleted_at"] = nil
+	})
+	if a.rejectionFor("item", "X") != "" {
+		t.Fatalf("repair push: reason = %q, want applied", a.rejectionFor("item", "X"))
+	}
+	a.advanceWall(time.Minute)
+	a.DeleteItem("X")
+	a.Push()
+	if a.rejectionFor("item", "X") != "" || a.outboxLen() != 0 {
+		t.Fatalf("delete-after-repair: reason=%q outbox=%d, want applied/0", a.rejectionFor("item", "X"), a.outboxLen())
+	}
+	b.Sync()
+	if b.get("item", "X") == nil || b.get("item", "X")["deleted_at"] == nil {
+		t.Fatalf("B's mirror does not hold X tombstoned: %v", b.get("item", "X"))
+	}
+}
+
+func TestConvergeTwoDevicesEditTheSameTitleWithDifferentWhitespace(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", "orig")
+	a.CreateItem("Y", "peer")
+	a.Sync()
+	b.Sync()
+	ySeq := serverState(t, h, tok)["item|Y"]["server_seq"]
+
+	a.GoOffline()
+	b.GoOffline()
+	b.EditItemTitle("X", "Report\uFEFF") // earlier HLC, also a server-valid title
+	a.advanceWall(time.Minute)
+	a.EditItemTitle("X", "Report") // later HLC, the canonicalised value
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["title"] != "Report" {
+		t.Fatalf("server X title = %q, want %q (the later, canonical write)", srv["item|X"]["title"], "Report")
+	}
+	if a.get("item", "X")["title"] != "Report" || b.get("item", "X")["title"] != "Report" {
+		t.Fatalf("clients disagree: A=%q B=%q", a.get("item", "X")["title"], b.get("item", "X")["title"])
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	if a.outboxLen() != 0 || b.outboxLen() != 0 {
+		t.Fatalf("outboxes not empty: A=%d B=%d", a.outboxLen(), b.outboxLen())
+	}
+	if fmt.Sprint(srv["item|Y"]["server_seq"]) != fmt.Sprint(ySeq) {
+		t.Fatalf("Y was re-stamped %v -> %v -- canonicalisation disturbed an untouched row", ySeq, srv["item|Y"]["server_seq"])
+	}
+}
+
+func TestSyncRejectsAPlainTrailingSpaceTitleAtFiveHundred(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	a.CreateItem("X", strings.Repeat("a", 500)+"\u0020") // plain ASCII space -- no exotic Unicode
+	a.Push()
+	if a.rejectionFor("item", "X") != "invalid" {
+		t.Fatalf("500a+SPACE: reason = %q, want invalid (was a whole-batch 500 before A1)", a.rejectionFor("item", "X"))
+	}
+}
+
+func TestAnUnstorableRowDoesNotWedgeTheWholeBatch(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("A1", "one")
+	a.CreateItem("B1", strings.Repeat("a", 500)+"\u0020") // unstorable
+	a.CreateItem("C1", "three")
+	a.Push() // one push, three rows -- Push t.Fatal's on a 500
+
+	if a.rejectionFor("item", "B1") != "invalid" {
+		t.Fatalf("B1 reason = %q, want invalid", a.rejectionFor("item", "B1"))
+	}
+	if a.rejectionFor("item", "A1") != "" || a.rejectionFor("item", "C1") != "" {
+		t.Fatalf("A1/C1 rejected: %q / %q -- the bad row rolled back the whole transaction",
+			a.rejectionFor("item", "A1"), a.rejectionFor("item", "C1"))
+	}
+	if a.outboxLen() != 1 {
+		t.Fatalf("A outbox = %d after the push, want exactly 1 (B1 only)", a.outboxLen())
+	}
+	if _, held := a.outbox["item|B1"]; !held {
+		t.Fatal("the entry A's outbox holds is not B1")
+	}
+	b.Sync()
+	if b.get("item", "A1") == nil || b.get("item", "C1") == nil {
+		t.Fatalf("B's feed is missing an applied row: A1=%v C1=%v", b.get("item", "A1"), b.get("item", "C1"))
+	}
+	if b.get("item", "B1") != nil {
+		t.Fatalf("B received the unstorable row: %v", b.get("item", "B1"))
+	}
+}
+
+func TestSyncRejectsANulOnlyTitleAsInvalid(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	a.CreateItem("X", "\u0000")
+	a.Push() // before A1 this was a whole-batch 500: length() sees 0, TrimSpace does not
+	if a.rejectionFor("item", "X") != "invalid" {
+		t.Fatalf("lone NUL title: reason = %q, want invalid", a.rejectionFor("item", "X"))
+	}
+}
+
+func TestSyncRejectsATitleWhoseNulHidesItsLength(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	a.CreateItem("X", "a\u0000"+strings.Repeat("b", 600))
+	a.Push()
+	if a.rejectionFor("item", "X") != "invalid" {
+		t.Fatalf("NUL-hidden 602: reason = %q, want invalid -- length() sees 1, the rune count sees 602", a.rejectionFor("item", "X"))
 	}
 }

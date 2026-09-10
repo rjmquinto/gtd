@@ -7,6 +7,8 @@ import appSource from './App.tsx?raw'
 import captureSource from './ui/Capture.tsx?raw'
 import actionRowSource from './ui/project/ActionRow.tsx?raw'
 import actionListSource from './ui/engage/ActionList.tsx?raw'
+import validateSource from './domain/validate.ts?raw'
+import { countRunes } from './domain/validate'
 import { db } from './db/schema'
 import { setMeta } from './db/meta'
 import { __resetShareTargetForTests } from './ui/ShareTarget'
@@ -317,5 +319,43 @@ describe('App.test.tsx / M4 boot budget — first commit and lazy screens', () =
     }
     expect(actionRowSource).toMatch(/from '\.\.\/StatusBadge'/)
     expect(actionListSource).toMatch(/from '\.\.\/StatusBadge'/)
+  })
+})
+
+describe('App.test.tsx / M9 validation parity — capture path', () => {
+  it('captureAcceptsAnOverlongPasteWithoutAnError', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+    render(<App route={{ kind: 'app' }} boot={emptyBoot} />)
+
+    const input = await screen.findByLabelText('Capture')
+    input.focus()
+    await userEvent.paste('a'.repeat(600))
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+
+    expect(input).toHaveValue('')
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    await waitFor(async () =>
+      expect(await db.items.where('live').equals(1).count()).toBe(1),
+    )
+    const row = (await db.items.where('live').equals(1).toArray())[0]
+    expect(countRunes(row.title)).toBe(500)
+    expect(row.note).toBe('a'.repeat(600))
+
+    await settleApp(true, false)
+  })
+
+  it('validateIsSmallEnoughForTheCapturePath', () => {
+    const nonBlank = validateSource.split('\n').filter((l) => l.trim() !== '')
+    expect(nonBlank.length).toBeLessThan(150)
+    expect(validateSource).not.toMatch(/^\s*import\s/m)
+    expect(validateSource).not.toMatch(/\bIntl\./)
+    expect(validateSource).not.toMatch(/\.normalize\(/)
+    expect(validateSource).not.toMatch(/\bRegExp\b/)
+    expect(validateSource).not.toMatch(/\/[^\n*/][^\n]*\/[gimsuy]*\.(test|exec)\(/)
+    // the space set is built exactly once, at module scope (not inside any fn)
+    const setMatches = validateSource.match(/new Set/g) ?? []
+    expect(setMatches).toHaveLength(1)
+    expect(validateSource).toMatch(/^export const GO_SPACE[^\n]*new Set/m)
   })
 })

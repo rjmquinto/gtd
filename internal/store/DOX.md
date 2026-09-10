@@ -23,7 +23,11 @@ and the merge-apply). This is the only package that issues SQL.
 - `sync.go` — `Kind`, the `Change` tagged union, `(*DB).Changes` (the paged
   change feed), `MaxHLC`, `Clock()`, and the k-way merge over the four tables.
 - `sync_apply.go` — `(*DB).Apply`: the merge-apply that folds a client's pushed
-  rows into the store under last-writer-wins, plus the collision resolvers.
+  rows into the store under last-writer-wins, plus the collision resolvers and
+  `validateChange`. `sqliteTextLen(s)` mirrors SQLite's `length(X)` for TEXT —
+  the rune count of the prefix **before the first `U+0000`** — and
+  `storableText(field, v, max)` is the storage-shape gate built on it. See
+  "Required text is bounded as stored" under Sync engine.
 - `items.go`, `projects.go`, `contexts.go`, `item_contexts.go` — one store type
   per entity (`ItemStore`, `ProjectStore`, `ContextStore`, `ItemContextStore`),
   each with `NewXStore(db)` and `Create` / `Get` / `List` / `Update` /
@@ -258,11 +262,31 @@ real constraint failure does).
   same batch. A server cascade would broadcast rows nobody asked for.
 - Incoming `server_seq` is ignored; every applied row gets a fresh one.
   `created_at` comes from the winning row (the client minted it offline).
+- **Required text is bounded as stored, not just as trimmed.** `validateChange`
+  runs `storableText` on `items.title`, `projects.title` and `contexts.name` —
+  the three columns carrying a `length(col) BETWEEN 1 AND max` CHECK — **on the
+  raw incoming value**, in addition to `domain.Validate*`'s trimmed check. The
+  two disagree in both directions, and each direction is a real stall:
+  - `"Buy milk" + U+0085` is 9 as stored but 8 trimmed. The domain check passes;
+    at exactly 500 + a trailing space the CHECK fails.
+  - A title of one `U+0000` is 1 rune to `utf8.RuneCountInString` but
+    `length()` **0** to SQLite, which truncates TEXT at the first NUL. The
+    domain check passes; the CHECK's `>= 1` fails.
+
+  This is what makes the rule below — *a CHECK constraint must never be what
+  catches a bad row* — true rather than aspirational. Until it existed a CHECK
+  failure inside `Apply`'s **single transaction** was an HTTP 500 that rolled
+  back every other row in the push, and the client's loop treats 500 as a
+  generic retry: one bad row wedged the whole outbox, reachable with plain
+  ASCII. `TestNoRowThatValidateChangePassesCanFailATableCheck` states the
+  invariant executably. Add a CHECK to a synced column and you must add the
+  matching `storableText`-style gate here in the same change.
 - `Apply` does not enforce status transitions (it cannot see the client's prior
   state) — only that the status *value* is recognised. `validateChange`
-  rejects an over-length field, an unknown status, an unparseable HLC, or an
-  unknown `kind` as `invalid` on **that row only**; a CHECK constraint must
-  never be what catches these. For `KindItem` it also calls
+  rejects an unstorable required-text field, an over-length optional field, an
+  unknown status, an unparseable HLC, or an unknown `kind` as `invalid` on
+  **that row only**; a CHECK constraint must never be what catches these. For
+  `KindItem` it also calls
   `domain.ValidateItemDetail(DelegatedTo, SortKey)` and
   `domain.ValidateItemDates(DeferDate, DueDate, Rrule, SeriesID,
   OccurrenceDate)`, so an over-long `delegated_to`, a non-finite `sort_key`, a
@@ -270,6 +294,24 @@ real constraint failure does).
   rule, or a rule with no anchor is a per-row `invalid` here. A malformed date
   or rule is a **normal per-row `invalid`, never a batch 400** — both are JSON
   strings and always decode, unlike the non-finite `sort_key` case.
+- **Adding a status is a two-sided change.** The `items.status` and
+  `projects.status` CHECKs in `00002_domain.sql` enumerate the same values as
+  `domain.Status.Valid()` / `ProjectStatus.Valid()`. A value that `Valid()`
+  accepts and the CHECK omits passes `validateChange` and then **500s the whole
+  batch on INSERT** — the same mechanism as above, with no per-row rejection to
+  soften it. `TestStatusCheckMatchesDomainValid` parses the literals out of
+  `sqlite_master` and compares both directions against
+  `itemStatusMirror` / `projectStatusMirror`, self-guarding the mirror with a
+  near-miss set that must fail `Valid()`.
+  **Known and deliberate residual:** an 8th case added to `Valid()`'s `switch`
+  and to *neither* the mirror nor the CHECK still passes. Enumerating a Go
+  `switch` needs an exported slice that `Valid()` reads, which is production
+  code in `../domain` — a package M9 held at zero new production lines. Ruled
+  acceptable, because adding a status is not a quiet edit: it requires a
+  migration widening the CHECK, a TypeScript port change and a fixture change,
+  and the migration is the real gate. **The obligation this leaves:** whoever
+  adds a status updates the mirror here and the CHECK in a migration. Recorded
+  in `../domain/DOX.md` too, next to the enum.
 - **`applyItem` and `applyProject` hand-write their `UPDATE` column lists.**
   Adding a synced column means editing those statements as well as the `*Cols`
   constants — the `INSERT`s pick the column up from the constant automatically,
@@ -397,6 +439,15 @@ real constraint failure does).
   exactly one winner) and `snapshotBeforeMigrate` (the version window and size
   guard, fresh/at-head/non-goose all skipped, and a snapshot failure aborting
   `Open` **and** the migration).
+- `sync_apply_test.go` owns the storage-shape invariant:
+  `TestSqliteTextLenMatchesSqliteLength` (differential — `sqliteTextLen` vs a
+  real `SELECT length(?)` over ASCII, astral, NUL-only, NUL-in-the-middle and
+  trailing-space cases), `TestNoRowThatValidateChangePassesCanFailATableCheck`
+  (ten title shapes × items and projects, ten name shapes × contexts; `Apply`
+  must return a **nil error** and the row must be either applied or rejected
+  `invalid` — never a raw constraint failure), and
+  `TestStatusCheckMatchesDomainValid`. Do not weaken the nil-error assertion to
+  "an error is fine": a returned error *is* the 500.
 - `migrate_test.go` owns `downTo` / `downToErr` and
   `TestDownToReachesTheRequestedVersion` (lands exactly at target, no-op at
   target, loud on a too-high target).
@@ -419,6 +470,12 @@ real constraint failure does).
   last-writer-wins: tombstone-inclusive lookup, FK pre-validation, deterministic
   collision resolution, one transaction. Start: `sync_apply.go`. Files:
   `sync.go`.
+- **Storage-shape gate** — `validateChange`'s guarantee that no row it passes
+  can fail a table CHECK, so a single bad push can never 500 and roll back the
+  whole batch: `sqliteTextLen` reproduces SQLite's NUL-truncated `length()`, and
+  `storableText` bounds required text as stored. Start: `sync_apply.go`. Files:
+  `migrations/00002_domain.sql`. The client half is
+  `../../web/src/domain/validate.ts`.
 - **Item persistence** — item CRUD, status/project filters, the M4 detail
   columns (`delegated_to`, `sort_key`, `source_item_id`), the M5 scheduling
   columns (`defer_date`, `due_date`, `rrule`, `series_id`, `occurrence_date`)

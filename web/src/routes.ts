@@ -2,6 +2,14 @@
 // Dexie. `readRoute` reads `window.location` by default but takes an override so
 // it is trivially testable.
 
+import {
+  MAX_TEXT_LEN,
+  MAX_TITLE_LEN,
+  ellipsize,
+  isBlank,
+  truncateRunes,
+} from './domain/validate'
+
 export interface SharePayload {
   title: string
   text: string
@@ -101,14 +109,6 @@ export interface SharedItemFields {
 
 const URL_RE = /https?:\/\/\S+/
 
-// truncateScalars cuts to `max` Unicode scalar values, never UTF-16 code units —
-// `String.prototype.slice` would split an astral character into a lone surrogate,
-// and the server's UTF-8 rune count would then disagree with ours.
-function truncateScalars(s: string, max: number): string {
-  const arr = Array.from(s)
-  return arr.length > max ? arr.slice(0, max).join('') : s
-}
-
 function collapseWhitespace(s: string): string {
   return s.replace(/\s+/g, ' ').trim()
 }
@@ -132,13 +132,17 @@ export function sharedItemFields(p: SharePayload): SharedItemFields | null {
     }
   }
 
-  const titleSource = rawTitle || body || url || 'Shared'
-  const title = truncateScalars(collapseWhitespace(titleSource), 500)
+  const titleSource = collapseWhitespace(rawTitle || body || url || 'Shared')
+  // Blank by the canonical (Go unicode.IsSpace) rule -> write nothing (E11). A
+  // lone U+0085 reaches the wire today: readRoute's JS .trim() passes it and
+  // collapseWhitespace's \s does not match it.
+  if (isBlank(titleSource)) return null
+  const title = ellipsize(titleSource, MAX_TITLE_LEN)
 
   const noteParts: string[] = []
   if (url !== '') noteParts.push(url) // invariant: a found URL is always in the note
   if (rawText !== '' && rawText !== title) noteParts.push(p.text)
-  const note = truncateScalars(noteParts.join('\n').trim(), 100_000)
+  const note = truncateRunes(noteParts.join('\n').trim(), MAX_TEXT_LEN)
 
   const sourceKey = [p.title, p.text, p.url].join(' ')
   return { title, note, sourceKey }

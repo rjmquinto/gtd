@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import mutateSource from './mutate.ts?raw'
 import { db, type ItemRow, type ProjectRow } from './schema'
+import { countRunes } from '../domain/validate'
 import { __resetClockForTests, getMeta } from './meta'
 import { leadingNextActionId, projectActions } from './queries'
 import {
+  addProjectAction,
+  applyLocal,
   captureItem,
   captureShared,
   clarifyDecompose,
@@ -13,6 +16,7 @@ import {
   clarifyToProject,
   completeItem,
   createContext,
+  createProject,
   deleteContext,
   deleteItem,
   deleteProject,
@@ -20,12 +24,17 @@ import {
   moveAction,
   mutate,
   promoteNextAction,
+  renameContext,
+  setDelegatedTo,
   setItemDates,
   setItemStatus,
   setRecurrence,
   undoClarify,
   undoComplete,
   undoDelete,
+  updateItemDetail,
+  updateItemText,
+  updateProject,
   unlinkContext,
   type SpawnedRef,
   type UndoEntry,
@@ -1498,5 +1507,373 @@ describe('mutate.test.ts / M8 setItemStatus reports every minted row', () => {
     expect(x!.updated_at > completedAt).toBe(true) // fresh HLC
     expect(x!.deleted_at).toBe(pulledTombstone) // NOT resurrected
     expect(x!.live).toBe(0)
+  })
+})
+
+
+// ===========================================================================
+// M9 - validation parity between client and server (docs/m9 section 7.4)
+// ===========================================================================
+
+describe('M9 mutate.test.ts / validation parity - the write path', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  const A500 = 'a'.repeat(500)
+  const A501 = 'a'.repeat(501)
+  const A600 = 'a'.repeat(600)
+  const B600 = 'b'.repeat(600)
+  const ELL = '\u2026'
+  const NEL = '\u0085'
+  const BOM = '\uFEFF'
+  const EMOJI = '\u{1F600}'
+  const last = (s: string) => [...s].slice(-1)[0]
+
+  it('captureTruncatesAnOverlongTitleInsteadOfThrowing', async () => {
+    const id = await captureItem(A600)
+    expect(id).toBeTruthy()
+    const rows = await db.items.toArray()
+    expect(rows).toHaveLength(1)
+    expect(countRunes(rows[0].title)).toBe(500)
+    expect(last(rows[0].title)).toBe(ELL)
+  })
+
+  it('captureOverflowGoesIntoTheNote', async () => {
+    const id = await captureItem(A600)
+    const row = await db.items.get(id)
+    expect(row!.note).toBe(A600)
+    expect(countRunes(row!.note)).toBe(600)
+  })
+
+  it('captureAtExactlyFiveHundredIsUntouched', async () => {
+    const id = await captureItem(A500)
+    const row = await db.items.get(id)
+    expect(row!.title).toBe(A500)
+    expect(row!.title.includes(ELL)).toBe(false)
+    expect(row!.note).toBe('')
+  })
+
+  it('captureTruncatesByScalarNotByUtf16Unit', async () => {
+    const id = await captureItem(EMOJI.repeat(600))
+    const row = await db.items.get(id)
+    expect(countRunes(row!.title)).toBe(500)
+    const rt = new TextDecoder().decode(new TextEncoder().encode(row!.title))
+    expect(rt).toBe(row!.title)
+    expect(last(row!.title)).toBe(ELL)
+  })
+
+  it('captureStoresTheCanonicallyTrimmedTitle', async () => {
+    const id = await captureItem('Buy milk' + NEL)
+    expect((await db.items.get(id))!.title).toBe('Buy milk')
+  })
+
+  it('captureKeepsATrailingBom', async () => {
+    const id = await captureItem('Buy milk' + BOM)
+    expect((await db.items.get(id))!.title).toBe('Buy milk' + BOM)
+  })
+
+  it('captureRejectsAWhitespaceOnlyTitle', async () => {
+    const hlcBefore = await getMeta('hlc')
+    await expect(captureItem(NEL)).rejects.toThrow()
+    await expect(captureItem('   ')).rejects.toThrow()
+    expect(await db.items.count()).toBe(0)
+    expect(await db.outbox.count()).toBe(0)
+    expect(await getMeta('hlc')).toEqual(hlcBefore)
+  })
+
+  it('captureBomOnlyTitleIsAccepted', async () => {
+    const id = await captureItem(BOM)
+    expect((await db.items.get(id))!.title).toBe(BOM)
+    expect(await db.outbox.where('[kind+id]').equals(['item', id]).count()).toBe(1)
+  })
+
+  it('addProjectActionTruncatesTheSameWay', async () => {
+    await db.projects.add(projRow({ id: 'P' }))
+    await db.items.add(itemRow({ id: 'incumbent', status: 'next_action', project_id: 'P', sort_key: 1 }))
+    const id = await addProjectAction('P', A600)
+    const row = await db.items.get(id)
+    expect(countRunes(row!.title)).toBe(500)
+    expect(last(row!.title)).toBe(ELL)
+    expect(row!.note).toBe(A600)
+    expect(Number.isFinite(row!.sort_key)).toBe(true)
+    expect(row!.sort_key).toBeGreaterThan(1)
+  })
+
+  it('decomposeItemChildrenTruncateTheSameWay', async () => {
+    await db.items.add(itemRow({ id: 'src', status: 'inbox' }))
+    const txSpy = vi.spyOn(db, 'transaction')
+    const spawned = await clarifyDecompose('src', [{ kind: 'item', title: A600 }])
+    const child = await db.items.get(spawned[0])
+    expect(countRunes(child!.title)).toBe(500)
+    expect(child!.note).toBe(A600)
+    expect(txSpy).toHaveBeenCalledTimes(1)
+    expect(await db.outbox.where('[kind+id]').equals(['item', spawned[0]]).count()).toBe(1)
+  })
+
+  it('decomposeProjectChildOverflowsIntoOutcome', async () => {
+    await db.items.add(itemRow({ id: 'src', status: 'inbox' }))
+    const spawned = await clarifyDecompose('src', [{ kind: 'project', title: A600 }])
+    const proj = await db.projects.get(spawned[0])
+    expect(countRunes(proj!.title)).toBe(500)
+    expect(proj!.outcome).toBe(A600)
+  })
+
+  it('clarifyToProjectOverflowsTitleIntoOutcomeAndActionIntoNote', async () => {
+    await db.items.add(itemRow({ id: 'src', status: 'inbox' }))
+    const txSpy = vi.spyOn(db, 'transaction')
+    const { projectId, actionId } = await clarifyToProject('src', {
+      title: A600,
+      outcome: 'why',
+      firstAction: B600,
+    })
+    const proj = await db.projects.get(projectId)
+    expect(countRunes(proj!.title)).toBe(500)
+    expect(proj!.outcome).toBe('why\n\n' + A600)
+    const action = await db.items.get(actionId)
+    expect(countRunes(action!.title)).toBe(500)
+    expect(action!.note).toBe(B600)
+    expect(txSpy).toHaveBeenCalledTimes(1)
+    expect((await db.items.get('src'))!.status).toBe('trash')
+  })
+
+  it('createProjectTruncatesTitleIntoOutcome', async () => {
+    const id = await createProject({ title: A600 })
+    const p = await db.projects.get(id)
+    expect(countRunes(p!.title)).toBe(500)
+    expect(p!.outcome).toBe(A600)
+  })
+
+  it('overflowIntoAFieldWithContentIsSeparatedByABlankLine', async () => {
+    const id = await createProject({ title: A600, outcome: 'ship it' })
+    const p = await db.projects.get(id)
+    expect(p!.outcome).toBe('ship it\n\n' + A600)
+  })
+
+  it('overflowIsItselfBoundedAtOneHundredThousand', async () => {
+    const id = await captureItem('a'.repeat(120_000))
+    const row = await db.items.get(id)
+    expect(countRunes(row!.title)).toBe(500)
+    expect(countRunes(row!.note)).toBe(100_000)
+  })
+
+  it('setDelegatedToStoresTheTrimmedValue', async () => {
+    await db.items.add(itemRow({ id: 'X', status: 'next_action' }))
+    await setDelegatedTo('X', 'Alex ')
+    expect((await db.items.get('X'))!.delegated_to).toBe('Alex')
+    expect(await db.outbox.where('[kind+id]').equals(['item', 'X']).count()).toBe(1)
+  })
+
+  it('setDelegatedToStripsANextLineButKeepsABom', async () => {
+    await db.items.add(itemRow({ id: 'X', status: 'next_action' }))
+    await setDelegatedTo('X', 'Alex' + NEL)
+    expect((await db.items.get('X'))!.delegated_to).toBe('Alex')
+    await setDelegatedTo('X', 'Alex' + BOM)
+    expect((await db.items.get('X'))!.delegated_to).toBe('Alex' + BOM)
+  })
+
+  it('setDelegatedToRejectsAValueTheServerWouldReject', async () => {
+    await db.items.add(itemRow({ id: 'X', status: 'next_action' }))
+    const before = (await db.items.get('X'))!.updated_at
+    await expect(setDelegatedTo('X', 'd'.repeat(200) + BOM)).rejects.toThrow()
+    expect((await db.items.get('X'))!.updated_at).toBe(before)
+    expect(await db.outbox.count()).toBe(0)
+  })
+
+  it('setDelegatedToAcceptsExactlyTwoHundred', async () => {
+    await db.items.add(itemRow({ id: 'X', status: 'next_action' }))
+    await setDelegatedTo('X', 'd'.repeat(200))
+    expect((await db.items.get('X'))!.delegated_to).toBe('d'.repeat(200))
+  })
+
+  it('updateItemDetailStoresTheTrimmedValue', async () => {
+    await db.items.add(itemRow({ id: 'X', status: 'next_action' }))
+    await updateItemDetail('X', { delegatedTo: 'Alex ' })
+    expect((await db.items.get('X'))!.delegated_to).toBe('Alex')
+  })
+
+  it('delegateItemStoresTheTrimmedValue', async () => {
+    await db.items.add(itemRow({ id: 'X', status: 'next_action' }))
+    const txSpy = vi.spyOn(db, 'transaction')
+    await delegateItem('X', ' Alex ')
+    const row = await db.items.get('X')
+    expect(row!.status).toBe('waiting_for')
+    expect(row!.delegated_to).toBe('Alex')
+    expect(txSpy).toHaveBeenCalledTimes(1)
+    expect(await db.outbox.where('[kind+id]').equals(['item', 'X']).count()).toBe(1)
+  })
+
+  it('updateItemTextRejectsAnEmptiedTitle', async () => {
+    const id = await captureItem('keep me')
+    const before = (await db.items.get(id))!.updated_at
+    const outboxBefore = await db.outbox.count()
+    await expect(updateItemText(id, { title: '   ' })).rejects.toThrow()
+    const row = await db.items.get(id)
+    expect(row!.title).toBe('keep me')
+    expect(row!.updated_at).toBe(before)
+    expect(await db.outbox.count()).toBe(outboxBefore)
+  })
+
+  it('updateItemTextRejectsAWhitespaceOnlyTitleByTheCanonicalRule', async () => {
+    const id = await captureItem('keep me')
+    await expect(updateItemText(id, { title: NEL })).rejects.toThrow()
+    expect((await db.items.get(id))!.title).toBe('keep me')
+  })
+
+  it('updateItemTextRejectsAnOverlongTitleInsteadOfTruncating', async () => {
+    const id = await captureItem('keep me')
+    const before = (await db.items.get(id))!.updated_at
+    await expect(updateItemText(id, { title: A501 })).rejects.toThrow()
+    const row = await db.items.get(id)
+    expect(row!.title).toBe('keep me')
+    expect(row!.updated_at).toBe(before)
+  })
+
+  it('updateItemTextStoresTheTrimmedTitleAndTheVerbatimNote', async () => {
+    const id = await captureItem('x')
+    await updateItemText(id, { title: '  hi  ', note: '  body  ' })
+    const row = await db.items.get(id)
+    expect(row!.title).toBe('hi')
+    expect(row!.note).toBe('  body  ')
+  })
+
+  it('updateItemTextAllowsANoteOnlyPatch', async () => {
+    const id = await captureItem('original')
+    await updateItemText(id, { note: 'n' })
+    const row = await db.items.get(id)
+    expect(row!.title).toBe('original')
+    expect(row!.note).toBe('n')
+  })
+
+  it('updateProjectRejectsAnOverlongTitle', async () => {
+    await db.projects.add(projRow({ id: 'P', title: 'proj' }))
+    await expect(updateProject('P', { title: A501 })).rejects.toThrow()
+    expect((await db.projects.get('P'))!.title).toBe('proj')
+  })
+
+  it('updateProjectStatusOnlyPatchIsUnaffected', async () => {
+    await db.projects.add(projRow({ id: 'P', title: 'proj' }))
+    await updateProject('P', { status: 'done' })
+    expect((await db.projects.get('P'))!.status).toBe('done')
+  })
+
+  it('createContextRejectsAnOverlongName', async () => {
+    await expect(createContext('c'.repeat(101))).rejects.toThrow()
+    expect(await db.contexts.count()).toBe(0)
+    expect(await db.outbox.count()).toBe(0)
+  })
+
+  it('createContextRejectsANameOnlyOverlongBecauseOfABom', async () => {
+    await expect(createContext('c'.repeat(100) + BOM)).rejects.toThrow()
+    expect(await db.contexts.count()).toBe(0)
+  })
+
+  it('contextNameAtExactlyOneHundredIsAccepted', async () => {
+    const id = await createContext('c'.repeat(100))
+    expect((await db.contexts.get(id))!.name).toBe('c'.repeat(100))
+  })
+
+  it('renameContextRejectsAnOverlongName', async () => {
+    const id = await createContext('home')
+    const before = (await db.contexts.get(id))!.updated_at
+    await expect(renameContext(id, 'c'.repeat(101))).rejects.toThrow()
+    const row = await db.contexts.get(id)
+    expect(row!.name).toBe('home')
+    expect(row!.updated_at).toBe(before)
+  })
+
+  it('renameContextStoresTheCanonicallyTrimmedName', async () => {
+    const id = await createContext('office')
+    await renameContext(id, ' home' + NEL)
+    expect((await db.contexts.get(id))!.name).toBe('home')
+  })
+
+  it('writeOpRejectsANonCanonicalTitle', async () => {
+    const hlcBefore = await getMeta('hlc')
+    await expect(
+      applyLocal([{ kind: 'item', id: 'z', set: { title: '  raw  ', status: 'inbox' } }]),
+    ).rejects.toThrow(/assertStorable/)
+    expect(await db.items.count()).toBe(0)
+    expect(await db.outbox.count()).toBe(0)
+    expect(await getMeta('hlc')).toEqual(hlcBefore)
+  })
+
+  it('writeOpAssertionAbortsTheWholeTransaction', async () => {
+    const hlcBefore = await getMeta('hlc')
+    await expect(
+      applyLocal([
+        { kind: 'item', id: 'a', set: { title: 'first', status: 'inbox' } },
+        { kind: 'item', id: 'b', set: { title: 'second', status: 'inbox' } },
+        { kind: 'item', id: 'c', set: { title: '  raw  ', status: 'inbox' } },
+      ]),
+    ).rejects.toThrow()
+    expect(await db.items.count()).toBe(0)
+    expect(await db.outbox.count()).toBe(0)
+    expect(await getMeta('hlc')).toEqual(hlcBefore)
+  })
+
+  it('writeOpIgnoresFieldsNotPresentInSet', async () => {
+    await db.items.add(itemRow({ id: 'X', status: 'next_action', title: A501 }))
+    await applyLocal([{ kind: 'item', id: 'X', set: { status: 'done' } }])
+    expect((await db.items.get('X'))!.status).toBe('done')
+  })
+
+  it('recurrenceMintEllipsizesALegacyTitle', async () => {
+    freezeToday(2026, 3, 2)
+    await seedRecurring({ id: 'X', title: A600, occurrence_date: '2026-03-02T14:00' })
+    const { mintedId } = await setItemStatus('X', 'done')
+    expect(mintedId).toBeTruthy()
+    const minted = await db.items.get(mintedId!)
+    expect(countRunes(minted!.title)).toBe(500)
+    expect(last(minted!.title)).toBe(ELL)
+    expect((await db.items.get('X'))!.title).toBe(A600)
+    vi.useRealTimers()
+  })
+
+  it('recurrenceMintIsIdentityForAValidTitle', async () => {
+    freezeToday(2026, 3, 2)
+    await seedRecurring({ id: 'X', title: 'water plants', occurrence_date: '2026-03-02T14:00' })
+    const { mintedId } = await setItemStatus('X', 'done')
+    expect((await db.items.get(mintedId!))!.title).toBe('water plants')
+    vi.useRealTimers()
+  })
+
+  it('genericMutateIsNotReachableFromTheUi', () => {
+    const files = import.meta.glob('../ui/**/*.{ts,tsx}', {
+      query: '?raw',
+      import: 'default',
+      eager: true,
+    }) as Record<string, string>
+    const importRe = /import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*['"][^'"]*db\/mutate['"]/g
+    for (const [path, src] of Object.entries(files)) {
+      if (path.includes('.test.')) continue
+      let m: RegExpExecArray | null
+      while ((m = importRe.exec(src)) !== null) {
+        const names = m[1].split(',').map((s) => s.trim().split(/\s+as\s+/)[0].trim())
+        expect(names, path).not.toContain('mutate')
+      }
+    }
+  })
+
+  it('applyRemoteIsNotValidated', async () => {
+    const src = (await import('./applyRemote.ts?raw')).default
+    expect(src).not.toMatch(/from ['"][^'"]*domain\/validate['"]/)
+    expect(src).not.toMatch(/\bcheck[A-Z][A-Za-z]+\(/)
+  })
+
+  it('captureStripsANulFromTheTitle', async () => {
+    const id = await captureItem('Buy\u0000 milk')
+    const row = await db.items.get(id)
+    expect(row!.title).toBe('Buy milk')
+    expect(await db.outbox.where('[kind+id]').equals(['item', id]).count()).toBe(1)
+  })
+
+  it('updateItemTextRejectsANulOnlyTitle', async () => {
+    const idx = await captureItem('keep me')
+    const before = (await db.items.get(idx))!.updated_at
+    const outboxBefore = await db.outbox.count()
+    await expect(updateItemText(idx, { title: '\u0000' })).rejects.toThrow()
+    const row = await db.items.get(idx)
+    expect(row!.title).toBe('keep me')
+    expect(row!.updated_at).toBe(before)
+    expect(await db.outbox.count()).toBe(outboxBefore)
   })
 })

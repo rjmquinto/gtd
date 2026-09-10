@@ -256,10 +256,11 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M8 complete — **v1 was reached at M6; M7 and M8 are increments on top of
-it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant capture),
-M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7 (action kinds
-inside a project) and M8 (safe completion and undo) are all in. The server has
+M0–M9 complete — **v1 was reached at M6; M7, M8 and M9 are increments on top
+of it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
+capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
+(action kinds inside a project), M8 (safe completion and undo) and M9
+(validation parity) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -299,7 +300,7 @@ next one **client-side, in the same transaction**, with a plain UUIDv7 id; a
 soft guard suppresses a double-advance, and the rare two-devices-offline race
 yields two valid instances that the UI badges and the user resolves in one tap.
 The calendar arithmetic and both grammars are ported Go↔TypeScript against
-shared fixtures — the port count is **five pairs**.
+shared fixtures; M9 later took the port count to **six pairs**.
 
 M6 was polish, and — like M4 and M5 — **no migration, no schema change, no
 Dexie `db.version()` bump, no server endpoint, no wire-format change**. It added
@@ -322,7 +323,7 @@ M7 answered "can I create waiting and scheduled tasks under a project?" and is
 **client-only** — that is the useful finding, recorded so nobody re-derives it.
 No Go production file, no migration, no `internal/domain` rule, no wire-format
 change, no Dexie `db.version()` bump, no new query, no new index, no server
-endpoint; the Go↔TypeScript port count stays **five pairs**. `store.Apply`
+endpoint and no new port pair. `store.Apply`
 copies a client item row verbatim and shape-validates only, so `waiting_for` or
 `someday` with a `project_id` has round-tripped since M2 — the eleven new
 `internal/api/sync_convergence_test.go` cases pin it. What M7 added lives
@@ -342,8 +343,8 @@ the project view.
 M8 answered a bug report from the real deployment — *"whenever I click on a task
 body, it just disappears"* — and is **client-only** on the same terms as M7: no
 Go production file, no migration, no `internal/domain` rule, no wire change, no
-Dexie `db.version()` bump, **zero lines of `queries.ts`**, no server endpoint and
-no new keyboard verb; the port count stays **five pairs**. It establishes the
+Dexie `db.version()` bump, **zero lines of `queries.ts`**, no server endpoint,
+no new keyboard verb and no new port pair. It establishes the
 durable **row contract**: *a row body is never a control, and a destructive verb
 is a named control of at least 44 px.* Engage's title was a full-width button
 wired to `setItemStatus(done)`; it is now an inert `<span>` with a leading
@@ -361,6 +362,28 @@ a latent orphan-link bug: `setItemStatus` now reports **every** row the
 recurrence mint created, not just the minted item, so undoing a do-now on a
 recurring item with contexts no longer leaves live links pointing at a
 tombstoned item.
+
+M9 is **validation parity — client-side parity plus one server-side fix**, and
+is the first milestone since M6 that is not client-only. `internal/domain/
+validate.go` and the ad-hoc guards in `web/src/db/mutate.ts` were the same rule
+implemented twice with no shared fixture; M9 makes them the **sixth port pair**
+(`web/src/domain/validate.ts`), asserted on both sides against a 40-row
+`textFixture`. The invariant is one-directional — **the client must never accept
+what the server will reject** — because a rejection comes back `invalid`, never
+clears that row's outbox entry, and (since `validateChange` runs before
+`deleted_at` is read) makes the row **undeletable**: its tombstone is rejected
+too. The client now carries Go's `unicode.IsSpace` set verbatim (`.trim()` and
+`strings.TrimSpace` disagree on exactly `U+0085`, `U+00A0` and `U+FEFF`),
+truncates by scalar with a visible `U+2026` and the overflow preserved in the
+row's note or outcome, throws on a blank or unstorable **field edit** while
+capture still truncates rather than throw, and asserts canonicality one last
+time in `writeOp`. **The server-side fix**: `validateChange` now bounds required
+text **as SQLite stores it** — untrimmed and NUL-truncated — so a row it passes
+can never fail a table CHECK. That was the last path by which one bad row could
+500 `Apply`'s single transaction and roll back an entire push, and it was
+reachable with plain ASCII. Still zero production lines in `internal/domain`,
+no migration, no wire-format change, no Dexie `db.version()` bump, zero lines of
+`queries.ts` and no new endpoint.
 
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
@@ -443,11 +466,11 @@ and branch protection requiring the four PR checks).
 - **GTD domain model** — the item/project/context entities, the status state
   machine (`inbox -> next_action | waiting_for | someday | reference | done |
   trash`) that every write path is checked against, the derived
-  single-next-action and stalled-project rules, and the civil-date and
-  recurrence rules. Implemented once in Go and ported to TypeScript — five file
-  pairs against shared fixtures — so client and server can never disagree.
-  Start: `internal/domain/transitions.go`. Files: `internal/domain/`,
-  `web/src/domain/`. Detail in ./internal/domain, ./web.
+  single-next-action and stalled-project rules, the civil-date and recurrence
+  rules, and the text-validation rules. Implemented once in Go and ported to
+  TypeScript — **six** file pairs against shared fixtures — so client and server
+  can never disagree. Start: `internal/domain/transitions.go`. Files:
+  `internal/domain/`, `web/src/domain/`. Detail in ./internal/domain, ./web.
 - **Auth perimeter** — the app's own auth is the only gate in front of the
   tunnel: argon2id passwords, per-device revocable tokens, per-user and per-IP
   login rate limiting, no default account. Start: `internal/auth/password.go`.
@@ -509,6 +532,18 @@ and branch protection requiring the four PR checks).
   `web/src/ui/useUndo.ts`, `web/src/ui/engage/ActionList.tsx`,
   `web/src/ui/project/`, `web/src/ui/ItemList.tsx`, `web/src/db/mutate.ts`,
   `internal/api/sync_convergence_test.go`. Detail in ./web/src/ui, ./internal/api.
+- **Validation parity** — the guarantee that a row the client accepts is a row
+  the server can store, so the outbox always drains. The sixth Go↔TypeScript
+  port pair (Go's `unicode.IsSpace` trim and scalar rune counts carried
+  verbatim, asserted on both sides against one `textFixture`), plus
+  capture-truncates / edit-throws / blank-always-throws with the overflow kept
+  in the row's own free-text field, `assertStorable` at the head of the one
+  local write path, and — on the server — `validateChange` bounding required
+  text as SQLite stores it, so a CHECK constraint can never be what catches a
+  bad row and 500s a whole push. Start: `web/src/domain/validate.ts`. Files:
+  `internal/domain/validate.go`, `internal/store/sync_apply.go`,
+  `web/src/db/mutate.ts`, `web/src/routes.ts`, `web/src/ui/`. Detail in
+  ./internal/domain, ./internal/store, ./web.
 - **Global keyboard layer** — a single capture-phase `keydown` listener above
   the screens: `g`-chord tab navigation, a `?` shortcut overlay rendered from a
   pure `KEYMAP` (also the source of the per-screen verb docs), `/` to focus the
@@ -552,11 +587,11 @@ and branch protection requiring the four PR checks).
   `web/src/domain/`, `web/src/db/mutate.ts`, `web/src/db/queries.ts`,
   `web/src/ui/dates/`. Detail in ./internal/domain, ./internal/store, ./web.
 
-_v1 is complete (M0–M6); M7 and M8 are increments on top of it. Next: the weekly
-review workflow — v2, which is where a "recently completed" list belongs, along
-with putting the status verbs (`w` / `s` / Move) into Engage's expander. M8
-already removed the `⋯` ambiguity: it is an action menu on a project row and
-nothing else, because Engage's expander now says `dates`._
+_v1 is complete (M0–M6); M7, M8 and M9 are increments on top of it. Next: the
+weekly review workflow — v2, which is where a "recently completed" list
+belongs, along with putting the status verbs (`w` / `s` / Move) into Engage's
+expander. M8 already removed the `⋯` ambiguity: it is an action menu on a
+project row and nothing else, because Engage's expander now says `dates`._
 _Deliberately cut, not deferred: time-available and energy fields and filters;
 `reference` and `inbox` as settable statuses from a project row; a status
 picker on the add-action field; bulk operations; a "recently completed" / `done`
@@ -564,7 +599,12 @@ list; a timed undo toast, an app-level undo stack, a redo and a `u` keyboard
 verb; undo for delegate/park, "Complete all", `deleteProject` and
 `deleteContext` (the last three are confirm-guarded instead); and any reminder or
 follow-up nag on a waiting item — there is still no scheduler, cron or server
-job._
+job. From M9: Unicode normalisation (NFC/NFD) on either side — it changes the
+scalar count, so adding it to one side *is* the bug it would claim to fix; a
+`blocked` outbox state and an outbox-health surface (the right eventual answer
+to a stuck `invalid` row, and its own milestone); a repair sweep over existing
+rows; a toast or banner for truncation; and `Intl.Segmenter` grapheme-aware
+truncation — the server counts scalars, so the client must too._
 
 ## Child DOX Index
 
@@ -575,12 +615,13 @@ job._
   recurrence grammars, and validation. No DB or HTTP imports.
 - internal/store/ — SQLite: pragmas, goose migrations, the per-entity query
   layer, the `server_seq` counter, the tombstone/cascade rules, and the sync
-  engine (change feed + merge-apply).
+  engine (change feed, merge-apply, and the storage-shape gate that keeps a
+  CHECK constraint from ever being what catches a bad row).
 - internal/auth/ — the security perimeter: argon2id, per-device tokens, login
   rate limiting, first-run account bootstrap.
 - internal/api/ — HTTP surface: the REST endpoints, auth middleware, error
   shape, and embedded-PWA serving (cache rules, ETags, SPA fallback).
-- web/ — sub-root: the React + Dexie PWA — mirror, outbox, the five
+- web/ — sub-root: the React + Dexie PWA — mirror, outbox, the six
   `internal/domain` ports, sync loop, client-side routing, the read-only query
   layer, the clarify/engage/project/dates screens, the recurrence mint, the row
   contract and the undo path, and the instant-capture/install path (manifest,

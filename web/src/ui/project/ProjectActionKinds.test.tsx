@@ -272,7 +272,7 @@ describe('ProjectActionKinds — the Waiting-for panel', () => {
     fireEvent.change(input, { target: { value: 'z'.repeat(201) } })
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-    await screen.findByText(/exceeds 200 characters/)
+    await screen.findByText(/must be at most 200 characters/)
     expect(screen.getByLabelText('Waiting for who')).toBeInTheDocument()
     expect((await db.items.get('X'))!.status).toBe('next_action')
     expect(await db.outbox.count()).toBe(0)

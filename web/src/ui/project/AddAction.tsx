@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { addProjectAction } from '../../db/mutate'
+import { isBlank } from '../../domain/validate'
 
 interface AddActionProps {
   projectId: string
@@ -15,10 +16,9 @@ export function AddAction({ projectId, autoFocus, label, inputRef }: AddActionPr
 
   async function submit(e: React.FormEvent) {
     e.preventDefault()
-    const t = title.trim()
-    if (!t) return
+    if (isBlank(title)) return
     setTitle('')
-    await addProjectAction(projectId, t)
+    await addProjectAction(projectId, title)
   }
 
   return (
