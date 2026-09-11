@@ -1,7 +1,7 @@
-import { Suspense, lazy, useEffect, useState } from 'react'
+import { Suspense, lazy, useEffect, useLayoutEffect, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { getMeta } from './db/meta'
-import type { BootState } from './boot'
+import { removeBootShell, type BootState } from './boot'
 import type { Route } from './routes'
 import { useRoute } from './nav'
 import { Capture } from './ui/Capture'
@@ -72,6 +72,14 @@ export function App({ route, boot }: AppProps) {
   const r = useRoute(route)
   const [full, setFull] = useState(false)
   useEffect(() => setFull(true), [])
+
+  // The boot shell never outlives the first commit, whatever the route. On a
+  // capture route <Capture> already removed it (a child's layout effect runs
+  // first), so this is a no-op there. On a screen route nothing else ever
+  // would: the shell would sit above the screen for the life of the page, its
+  // Add button wired to a flag no one reads after boot. index.html's
+  // #gtd-screen-guard stops it painting on those routes; this removes the node.
+  useLayoutEffect(() => removeBootShell(), [])
 
   const auth = useLiveQuery(async () => {
     const token = await getMeta<string>('token')

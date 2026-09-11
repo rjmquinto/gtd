@@ -140,6 +140,19 @@ field under 500 ms, cold, offline). The order is the contract:
    Tailwind stylesheet is a `<link>` and must not gate it. A ~10-line inline,
    non-module script focuses the input and, on submit, only sets
    `window.__gtdBootSubmit = true`. It touches no storage and mints no ids.
+   **The shell paints on capture URLs only.** A second inline script,
+   `#gtd-screen-guard` in `<head>`, runs before `#boot` is parsed and marks
+   `<html data-screen>` on a screen URL (`/inbox`, `/clarify`, `/engage`,
+   `/projects`, `/projects/<id>`, `/more`); the critical CSS then hides `#boot`.
+   Without it an installed PWA that the OS discarded reopens at its last tab
+   with a dead capture field above the screen — Capture never mounts there to
+   take the shell over, and the shell's Add only sets a flag nothing reads after
+   boot (the reported 1.4.3 bug). The guard restates `readRoute`'s screen paths
+   because it cannot import `routes.ts`; `bootShellGuardMatchesReadRoute` runs
+   the guard's real source against `readRoute` for seventeen paths, so **a new
+   screen route must be added to both**. It is a regex over `location.pathname`
+   — no storage, no DOM beyond one attribute, so the icon-tap path at `/` pays
+   nothing but that one test.
 2. `main.tsx` calls `readBootState()` and `readRoute()` synchronously, then
    `createRoot(...).render(...)` — **with no `await` before it**.
 3. Only in `afterFirstPaint` (rAF → `requestIdleCallback`) does `startup()` run:
@@ -150,7 +163,16 @@ field under 500 ms, cold, offline). The order is the contract:
    calls `removeBootShell()` in a **`useLayoutEffect`** — same frame as its own
    first paint, so there is no blank flicker and no lost keystroke. A pending
    `__gtdBootSubmit` is honoured once, behind a `useRef` guard so StrictMode's
-   double-invoked effect cannot double-capture.
+   double-invoked effect cannot double-capture. **`App` also calls
+   `removeBootShell()` in its own `useLayoutEffect`, unconditionally**, so the
+   shell never outlives the first commit on any route: a no-op on a capture
+   route (a child's layout effect runs first, so Capture has already taken
+   over), and the only removal there is on a screen route. The guard stops the
+   shell *painting*; this removes the node. Each covers the other's gap: without
+   the guard the dead field paints on a screen URL until the bundle loads;
+   without this, a screen route the guard's copy of the path list missed would
+   keep the shell for the life of the page
+   (`bootShellIsGoneByTheFirstCommitOnAScreenRoute`).
 5. `App` renders `<Capture>` **alone** in the first commit; `SyncStatus`,
    `ItemList`, `TabBar`, `GlobalKeys` and `Login` arrive on the next tick (the
    `full` gate). `PrimaryInputProvider` wraps the whole tree — it is above the
@@ -1304,7 +1326,10 @@ file/image sharing, the Badging API.
   reaching no Dexie/`queries`/`mutate`/`fetch`, and `ShortcutHelp` staying
   `lazy`; **no `<Login>` while
   the auth liveQuery is unresolved**; capture working signed out; the boot
-  shell's typed value and focus adopted and `#boot` removed; a pending boot
+  shell's typed value and focus adopted and `#boot` removed; `#boot` gone by
+  the first commit on a **screen** route too, and `#gtd-screen-guard` in
+  `<head>` agreeing with `readRoute` on every path it is fed, with the CSS
+  rule that hides the shell present; a pending boot
   submit captured exactly once under StrictMode; `captureShared` idempotent
   inside the 60 s window and *not* outside it, rolling back as one transaction,
   and issuing zero fetches; a share double-mount creating **one** item;
@@ -1371,6 +1396,17 @@ file/image sharing, the Badging API.
     `main.tsx`, `TabBar` and `GlobalKeys` are untouched, every changed module
     sits in an already-lazy chunk or in `ui/dates/`, and the five first-commit
     pins passed unmodified.
+- Not automated, 1.4.4 (filed as **M-21** in `docs/operations.md`): the
+  dead capture box, on the phone — reopen the installed app on Projects and
+  confirm no capture field above it, then cold-start from the icon. This
+  release **does** touch the boot path (`index.html` gained `#gtd-screen-guard`,
+  `App.tsx` a layout effect), so the icon-tap check is a real M-7 re-check,
+  not a formality. What was verified here, in headless Chromium at phone
+  size against the built binary: on the old build a reload at `/projects`
+  left one live `#boot` (`display: flex`) with its Add button above the
+  screen; on the fix, none. With every script blocked, `/projects` paints no
+  shell and `/` still paints it, focused. Capture at `/` still lands an item.
+  The first-commit pins passed unmodified.
 - **Not automated, and the checks that actually decide the milestone** — run on
   the real tunnel hostname, not localhost, and record the latency number here:
   - Lighthouse PWA audit: installable, offline `start_url` 200, no
@@ -1507,7 +1543,8 @@ file/image sharing, the Badging API.
   `src/domain/recurrence.ts`, `src/domain/dates.ts`, `src/db/queries.ts`,
   `src/db/mutate.ts` (`setWhen`, `WhenValue`), `src/db/schema.ts` (v4),
   `src/routes.ts`. Detail in ./src/ui.
-- **Instant-capture boot path** — the pre-React boot shell in `index.html`, the
+- **Instant-capture boot path** — the pre-React boot shell in `index.html` (and
+  its `<head>` guard that keeps it off screen URLs), the
   synchronous handoff of its typed value and caret into React, and the load
   order that keeps IndexedDB, the clock, `persist()`, SW registration and the
   sync loop off the path to first paint. Start: `src/main.tsx`. Files:
