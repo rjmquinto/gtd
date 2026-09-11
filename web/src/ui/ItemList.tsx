@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type ItemRow } from '../db/schema'
 import { deleteItem } from '../db/mutate'
+import { placeUndoRow } from './placeUndoRow'
 import { useUndo } from './useUndo'
 
 // ItemList is the Capture tab's "recently captured" confirmation strip — the 10
@@ -56,8 +57,11 @@ export function ItemList() {
     new Set<string>(),
   )
 
-  // Where the deleted row was. It is tombstoned, so it is no longer in `items`;
-  // its created_at is the only record of its slot.
+  // Where the deleted row was. It is tombstoned, so it is (eventually) no
+  // longer in `items`; its created_at is the only record of its slot. `items`
+  // and this state update independently and with no ordering guarantee
+  // between them — see placeUndoRow.ts for why that makes `items` an
+  // untrustworthy source of "is this row still there" on its own.
   const [anchor, setAnchor] = useState<{ id: string; createdAt: string } | null>(null)
 
   async function deleteRow(it: ItemRow) {
@@ -87,21 +91,7 @@ export function ItemList() {
     return <p className="text-sm text-gray-500">Nothing captured yet.</p>
   }
 
-  // Only trust the anchor when the pending undo is for THAT row — the two are
-  // set together, but tying them by id means they cannot drift apart.
-  const slot =
-    undo.pending?.kind === 'delete' &&
-    anchor !== null &&
-    undo.pending.refs.some((r) => r.kind === 'item' && r.id === anchor.id)
-      ? anchor.createdAt
-      : null
-  // `items` is newest-first, so the deleted row sat just before the first item
-  // older than it. Nothing older on screen -> it was the last row.
-  let at = 0
-  if (slot !== null) {
-    const i = items.findIndex((it) => it.created_at < slot)
-    at = i === -1 ? items.length : i
-  }
+  const { visible, at } = placeUndoRow(items, anchor, undo.pending)
 
   const itemRow = (it: ItemRow) => (
     <li key={it.id} className={ROW}>
@@ -129,9 +119,9 @@ export function ItemList() {
 
   return (
     <ul className="divide-y">
-      {items.slice(0, at).map(itemRow)}
+      {visible.slice(0, at).map(itemRow)}
       {undoRow}
-      {items.slice(at).map(itemRow)}
+      {visible.slice(at).map(itemRow)}
     </ul>
   )
 }

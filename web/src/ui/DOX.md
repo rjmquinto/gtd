@@ -173,6 +173,29 @@ Concretely, for every row component in this folder:
     first three. Re-measured in headless Chromium afterwards: the undo row lands
     in the deleted row's slot, and every other row moves 0px, for a top and a
     middle delete alike.
+  - **The slot's index must not be computed by trusting `items` to already
+    have dropped the deleted row — it can still contain it.** `items` (Dexie's
+    liveQuery) and `anchor`/`undo.pending` (plain React state, set
+    synchronously by `deleteRow` the instant `deleteItem` resolves) are two
+    INDEPENDENT async sources with no ordering guarantee between them. This
+    shipped as a real bug in 1.4.1/1.4.2: under load (a full-suite run, not an
+    isolated one) `items` could still contain the just-tombstoned row for a
+    render or two after its undo row started showing, rendering **both** —
+    the stale row and its undo placeholder, side by side. The jsdom suite was
+    green throughout, because the isolated-file runs never hit the timing that
+    exposes it. The fix is `placeUndoRow` (its own module,
+    `src/ui/placeUndoRow.ts`, not inline in `ItemList.tsx`, for the same
+    react-refresh-boundary reason as `whenSeed.ts`): it filters the anchor's
+    id out of `visible` **unconditionally**, not only when found, so the
+    rendered list is a pure function of `anchor`/`undo.pending` and can never
+    disagree with the undo row about whether that row still exists — this
+    holds regardless of which of the two async sources updates first. Pinned
+    by a **deterministic unit test** (`placeUndoRow.test.ts`,
+    `dropsTheAnchoredRowEvenWhenItemsHasNotCaughtUp`) that feeds the
+    adversarial input directly — `items` still containing the anchored row —
+    rather than trying to reproduce a timing race in an integration test.
+    **Do not inline this logic back into `ItemList.tsx`** trusting `items`
+    directly; that is exactly the regression this test exists to catch.
   Prefer the second wherever a list's rows are not 60px: arithmetic matching is
   what produced the `h-13` trap and depends on font metrics, while a shared
   class string cannot drift. Either way, **every title and the undo label must
@@ -721,7 +744,9 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   link (no completion — that belongs to Clarify), and an undo row rendered
   inside the list from the same row class **in the deleted row's own slot**, so
   a delete — top, middle or bottom — shifts no other row.
-  A documented exception to the row contract. Start: `ItemList.tsx`.
+  A documented exception to the row contract. Start: `ItemList.tsx`. Files:
+  `placeUndoRow.ts` (the slot-placement logic, pulled out pure and unit-tested
+  so the row-vs-liveQuery race it guards against can be pinned deterministically).
 - **Sync status and banners** — online state, pending count, last sync, "Sync
   now", the persistence and clock-drift warnings. Start: `SyncStatus.tsx`.
 - **Field-edit error surfaces** — the screen-level half of validation parity:
