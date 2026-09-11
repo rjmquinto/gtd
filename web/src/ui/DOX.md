@@ -105,6 +105,16 @@ Concretely, for every row component in this folder:
   `Reopen <title>` on a `done` row (unchecking runs `promoteNextAction`). This
   is the one control on both Engage and the project view; a `text-xs underline`
   micro-link is not a thumb target and is not an acceptable substitute.
+- **One deliberate exception: the Capture tab's recently-captured strip
+  (`ItemList.tsx`).** Its single control is a compact `text-xs underline`
+  `delete` link, not a 44px control, and it has **no** completion control at
+  all. This is the user's explicit preference for that strip's look, and it is
+  sound for a specific reason: the contract exists mainly because a mis-tap used
+  to be unrecoverable, and delete there has been **undoable** since M8. The row
+  body is still inert. Do not extend the exception to a working list — Engage
+  and the project view are where the contract earns its keep. (History: PR #10
+  brought this strip up to the contract; 1.4.1 reverted that at the user's
+  request.)
 - Every button carries an `aria-label` naming its verb **and its row**. An
   unlabelled icon button is a defect, not a style choice.
 - A destructive action that cannot be undone gets an explicit two-step confirm
@@ -122,7 +132,7 @@ Concretely, for every row component in this folder:
   around a 44px control = **60px**; every screen renders the bar in a
   `space-y-2` container directly above the list, so the 8px gap leaves the bar
   exactly **52px** = `h-[3.25rem]`, which is `py-1` around the same 44px
-  control. Two consequences, both pinned by tests in `ItemList.test.tsx`:
+  control. Two consequences, both pinned by tests in `UndoBar.test.tsx`:
   - **No border on the container.** 1px top and bottom is +2px of height for
     decoration; the background and rounding carry the affordance instead.
   - **The label never wraps** (`truncate` + `min-w-0`, which a flex child needs
@@ -134,14 +144,43 @@ Concretely, for every row component in this folder:
   competing. **Use an arbitrary value, not a scale step:** `h-13` does not exist
   in Tailwind's default spacing scale (it jumps 12 -> 14) and would silently
   compile to nothing.
-- **Every list that renders the bar owes it a 60px row.** The bar is sized once,
-  to a row of `py-2` around a 44px control; a screen whose rows are shorter still
-  shifts when an item leaves. `ItemList` was that screen — its rows were ~40px
-  because its controls were `text-xs underline` micro-links that M8 gave
-  `aria-label`s but never converted. The fix was **not** an ItemList-specific
-  height: it was bringing those rows up to the row contract above, after which
-  the shared bar matched automatically. That is the general rule — if the bar
-  does not fit a list, the list is the thing that is wrong.
+- **The shared bar is sized by arithmetic to a 60px row, so it only fits a
+  list whose rows are 60px.** A list with shorter rows still shifts when an item
+  leaves. There are two correct fixes, and which one applies is a design call:
+  - **Bring the rows up to the contract** (a 44px control makes a row 60px, and
+    the shared bar then fits automatically). Engage and the project view do
+    this.
+  - **Don't use the shared bar; render the undo as an `<li>` inside the list,
+    built from the list's own row class string.** Then it matches **by
+    construction** — same classes, same base-size label, identical height for
+    any font or line-height — and because it sits inside the `<ul>` there is no
+    `space-y` gap to add height. The capture strip does this: its compact rows
+    are ~40px and are meant to stay that way.
+  - **Same height is necessary but not sufficient — the undo row must also sit
+    in the deleted row's own slot.** Pinned to the top of the list, it only
+    avoided a shift when the *top* row was deleted: delete one further down and
+    every row **above** it moved down by one. That shipped in the first version
+    of 1.4.1 and was caught only by measuring rows in a real browser (+40px and
+    +41px) — the jsdom suite was green, and the same-height tests could not see
+    it, because the heights *were* equal. Place the undo row by the deleted
+    row's **sort key**, not by its index: the capture strip positions it by the
+    deleted item's `created_at`, the key the list is sorted by, so a capture
+    made while the undo row is showing sorts in above it instead of pushing it
+    into the wrong gap. The anchor is tied to the pending undo by item id, so a
+    stale one can never place a different undo. Pinned by
+    `theUndoRowTakesTheDeletedRowsSlot`, `theUndoRowTakesTheTopSlotAndTheBottomSlotToo`, `aNewCaptureWhileUndoIsShowingSortsAboveTheUndoRow` and
+    `undoRestoresTheRowIntoTheSameSlot`. Pinning it back to the top fails the
+    first three. Re-measured in headless Chromium afterwards: the undo row lands
+    in the deleted row's slot, and every other row moves 0px, for a top and a
+    middle delete alike.
+  Prefer the second wherever a list's rows are not 60px: arithmetic matching is
+  what produced the `h-13` trap and depends on font metrics, while a shared
+  class string cannot drift. Either way, **every title and the undo label must
+  truncate to one line** — a wrapped title is a taller row, and deleting it
+  would swap a two-line row for a one-line undo row. Pinned by
+  `theUndoRowIsBuiltFromTheSameClassesAsAnItemRow` and
+  `theUndoRowSitsInsideTheListNotAboveIt`; both were checked by mutation (a
+  different class on the undo row, and moving it back above the list).
 - **Undo is a new forward mutation, never a rollback.** Both inverses
   (`undoComplete`, `undoDelete`) go through `applyLocal` and stamp a **fresh,
   strictly greater** HLC. Nothing in this folder may rewind or re-stamp an
@@ -193,13 +232,15 @@ product, and this folder is where it gets broken. The rules from
   React-only — no listener, no Dexie — so it is free on the boot path.
 - A component may not import a screen module statically to reach a helper — move
   the helper instead.
-- **`UndoBar.tsx` and `useUndo.ts` are in the entry chunk**, because `ItemList`
-  is a static import in `App.tsx`. That is free only because they are leaves:
-  `UndoBar` imports nothing at all (JSX only) and `useUndo` imports React plus
-  `../db/mutate`, which `ItemList` already pulls in — **no new dependency edge
-  reaches the entry chunk**. Measured cost: **+1,862 B (+0.64%)**, with no new
-  Dexie, fetch or timer. Adding an import to `UndoBar` spends that budget; adding
-  a Dexie or `queries.ts` import to `useUndo` breaks the rule outright.
+- **`useUndo.ts` is in the entry chunk; `UndoBar.tsx` is not.** `ItemList` is
+  a static import in `App.tsx` and uses `useUndo`, so that hook is on the
+  capture path — which is free only because it imports React plus
+  `../db/mutate`, which `ItemList` already pulls in. `ItemList` no longer
+  renders `UndoBar`, so `UndoBar` now ships in its own lazy chunk, reached only
+  from Engage and the project view. Measured: the entry chunk fell **753 B**
+  (293,837 -> 293,084) when that edge was removed. Adding a Dexie or
+  `queries.ts` import to `useUndo` still breaks the rule outright; importing
+  `UndoBar` from anything static puts it back on the capture path.
 
 ### Keyboard verbs (desktop)
 
@@ -649,8 +690,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
 - **Share target** — ingests an Android share into the inbox, deduped three
   ways. Start: `ShareTarget.tsx`. Files: `../routes.ts`, `../db/mutate.ts`.
 - **Recent captures** — the ten newest live inbox items under the capture field,
-  as landing confirmation, each with named Complete / Delete buttons and the
-  undo bar. Start: `ItemList.tsx`.
+  as landing confirmation. Compact rows with one control, an undoable `delete`
+  link (no completion — that belongs to Clarify), and an undo row rendered
+  inside the list from the same row class **in the deleted row's own slot**, so
+  a delete — top, middle or bottom — shifts no other row.
+  A documented exception to the row contract. Start: `ItemList.tsx`.
 - **Sync status and banners** — online state, pending count, last sync, "Sync
   now", the persistence and clock-drift warnings. Start: `SyncStatus.tsx`.
 - **Field-edit error surfaces** — the screen-level half of validation parity:
@@ -691,9 +735,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `StatusBadge.tsx`, `keys.ts`, `../db/mutate.ts` (`delegateItem`).
 - **Safe completion and undo** — the row contract made real: inert titles, a
   ≥44 px leading completion checkbox on Engage and project rows (checked =
-  reopen), named buttons in `ItemList`, the `dates` relabel that leaves `⋯` one
-  meaning, a two-step "Delete project" confirm, and a screen-local single-level
-  undo bar (no timer) over completion and item deletion on all three screens.
+  reopen), the `dates` relabel that leaves `⋯` one meaning, a two-step "Delete
+  project" confirm, and a screen-local single-level undo (no timer) over
+  completion and item deletion. Engage and the project view use the shared
+  `UndoBar`; the capture strip renders its own in-list undo row and offers
+  delete only (see "Recent captures").
   Start: `UndoBar.tsx`. Files: `useUndo.ts`, `engage/ActionList.tsx`,
   `project/ActionRow.tsx`, `project/ProjectDetail.tsx`, `ItemList.tsx`,
   `clarify/Clarify.tsx`, `../db/mutate.ts` (`undoDelete`, the `restore` op flag,

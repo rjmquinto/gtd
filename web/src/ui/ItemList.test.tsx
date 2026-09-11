@@ -1,16 +1,25 @@
-// M8 §8.8 — ItemList (the Capture-tab "recently captured" strip). This file had
-// NO test at all since M0. The two unlabelled buttons gain accessible names and
-// route through the screen-local UndoBar.
+// ItemList — the Capture-tab "recently captured" strip. This file had NO test
+// at all until M8. It is deliberately compact: one control (delete, undoable),
+// and an undo row rendered inside the list from the same class string as an
+// item row, so the two are the same height by construction. The shared
+// UndoBar's own tests live in UndoBar.test.tsx.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ItemList } from './ItemList'
-import undoBarSource from './UndoBar.tsx?raw'
 import itemListSource from './ItemList.tsx?raw'
 import useUndoSource from './useUndo.ts?raw'
 import { db } from '../db/schema'
-import { seedItem, settle } from '../test/seed'
+import { seedItem, settle, ts } from '../test/seed'
+
+// Source scans read the CODE, never the prose. ItemList.tsx explains itself in
+// comments that name the very tokens these tests count (it says "an <li>
+// inside the list"), and a scan that matches its own documentation asserts
+// nothing — this repo has been bitten by exactly that four times.
+const itemListCode = itemListSource
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/^\s*\/\/.*$/gm, '')
 
 let fetchMock: ReturnType<typeof vi.fn>
 
@@ -27,14 +36,13 @@ describe('ItemList — named controls and undo', () => {
     await screen.findByText('buy milk')
 
     expect(
-      screen.getByRole('checkbox', { name: 'Complete buy milk' }),
-    ).toBeInTheDocument()
-    expect(
       screen.getByRole('button', { name: 'Delete buy milk' }),
     ).toBeInTheDocument()
+    // No completion control of any kind — deciding what an item IS happens in
+    // Clarify, not in this confirmation strip.
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(screen.queryByRole('button', { name: /complete/i })).toBeNull()
     expect(screen.queryByText('done')).toBeNull()
-    expect(screen.queryByText('delete')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'delete' })).toBeNull()
     await settle()
   })
 
@@ -74,101 +82,146 @@ describe('ItemList — named controls and undo', () => {
     await settle()
   })
 
-  it('itemListCompleteIsUndoable', async () => {
+  // Same height BY CONSTRUCTION. jsdom has no layout, so a pixel measurement is
+  // impossible here; the honest proof is that both rows are built from the one
+  // ROW class string and both carry the same base-size truncating label — the
+  // element that sets a row's height. Everything else in either row is text-xs,
+  // which is shorter, so it cannot make one row taller than the other.
+  it('theUndoRowIsBuiltFromTheSameClassesAsAnItemRow', () => {
+    const rowConst = itemListCode.match(/const ROW = '([^']+)'/)
+    expect(rowConst?.[1]).toBe('flex items-center gap-3 py-2')
+    // Exactly two <li>s, and both take className={ROW} — no literal row class
+    // anywhere that could drift from the other.
+    expect(itemListCode.match(/<li\b/g) ?? []).toHaveLength(2)
+    expect(itemListCode.match(/<li[^>]*className=\{ROW\}/g) ?? []).toHaveLength(2)
+    // Both rows' label spans are the same base-size, one-line element.
+    expect(itemListCode.match(/className="min-w-0 flex-1 truncate"/g) ?? []).toHaveLength(2)
+  })
+
+  it('theUndoRowSitsInsideTheListNotAboveIt', async () => {
+    // Above the list, the old bar sat in a space-y-2 container, so it added its
+    // own height PLUS an 8px gap — that gap is what shifted the list. Inside
+    // the <ul> there is no gap: the undo row is just one more row.
+    await seedItem({ id: 'x', title: 'buy milk', status: 'inbox' })
+    await seedItem({ id: 'y', title: 'call mum', status: 'inbox' })
+
+    render(<ItemList />)
+    await screen.findByText('buy milk')
+    await userEvent.click(screen.getByRole('button', { name: 'Delete buy milk' }))
+    const status = await screen.findByRole('status')
+
+    const undoLi = status.closest('li')!
+    const itemLi = screen.getByText('call mum').closest('li')!
+    expect(undoLi).not.toBeNull()
+    expect(undoLi.parentElement).toBe(itemLi.parentElement) // same <ul>
+    expect(undoLi.parentElement!.tagName).toBe('UL')
+    expect(undoLi.className).toBe(itemLi.className) // identical row box
+    await settle()
+  })
+
+  // THE SLOT. A real browser measured the first version of this: with the undo
+  // row pinned to the TOP of the list, deleting the top row moved nothing, but
+  // deleting a row further down pushed every row ABOVE it down by one (+40px).
+  // The undo row now goes where the deleted row was. These pin the ORDER of
+  // rows, which is what decides whether anything moves.
+
+  // Five items captured a..e, oldest first. The list is newest-first, so it
+  // shows e, d, c, b, a. Explicit created_at values decide that order.
+  async function seedFive(): Promise<void> {
+    for (const [i, id] of ['a', 'b', 'c', 'd', 'e'].entries()) {
+      await seedItem({ id, title: `item ${id}`, status: 'inbox', created_at: ts(100 + i) })
+    }
+  }
+  const rowOrder = (): string[] =>
+    [...document.querySelectorAll('ul li')].map((li) =>
+      li.querySelector('[role="status"]') ? 'UNDO' : li.querySelector('span')!.textContent!,
+    )
+
+  it('theUndoRowTakesTheDeletedRowsSlot', async () => {
+    await seedFive()
+    render(<ItemList />)
+    await screen.findByText('item a')
+    expect(rowOrder()).toEqual(['item e', 'item d', 'item c', 'item b', 'item a'])
+
+    // Delete a MIDDLE row: the case the top-pinned version got wrong.
+    await userEvent.click(screen.getByRole('button', { name: 'Delete item c' }))
+    await screen.findByRole('status')
+    // Every other row keeps its index: nothing above it moved down.
+    expect(rowOrder()).toEqual(['item e', 'item d', 'UNDO', 'item b', 'item a'])
+    await settle()
+  })
+
+  it('theUndoRowTakesTheTopSlotAndTheBottomSlotToo', async () => {
+    await seedFive()
+    render(<ItemList />)
+    await screen.findByText('item a')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Delete item e' }))
+    await screen.findByRole('status')
+    expect(rowOrder()).toEqual(['UNDO', 'item d', 'item c', 'item b', 'item a'])
+
+    // Undo, then delete the OLDEST shown row — nothing is older on screen, so
+    // its slot is the end of the list.
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await screen.findByText('item e')
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+    await userEvent.click(screen.getByRole('button', { name: 'Delete item a' }))
+    await screen.findByRole('status')
+    expect(rowOrder()).toEqual(['item e', 'item d', 'item c', 'item b', 'UNDO'])
+    await settle()
+  })
+
+  it('aNewCaptureWhileUndoIsShowingSortsAboveTheUndoRow', async () => {
+    // Placing by created_at rather than by index is what makes this hold: a new
+    // capture is newer than everything, so it sorts in at the top, and the undo
+    // row stays between the same two neighbours it had.
+    await seedFive()
+    render(<ItemList />)
+    await screen.findByText('item a')
+    await userEvent.click(screen.getByRole('button', { name: 'Delete item c' }))
+    await screen.findByRole('status')
+
+    await seedItem({ id: 'f', title: 'item f', status: 'inbox', created_at: ts(200) })
+    await screen.findByText('item f')
+    expect(rowOrder()).toEqual(['item f', 'item e', 'item d', 'UNDO', 'item b', 'item a'])
+    await settle()
+  })
+
+  it('undoRestoresTheRowIntoTheSameSlot', async () => {
+    await seedFive()
+    render(<ItemList />)
+    await screen.findByText('item a')
+    await userEvent.click(screen.getByRole('button', { name: 'Delete item c' }))
+    await screen.findByRole('status')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await screen.findByText('item c')
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+    expect(rowOrder()).toEqual(['item e', 'item d', 'item c', 'item b', 'item a'])
+    await settle()
+  })
+
+  it('titlesAndTheUndoLabelCannotWrap', () => {
+    // A wrapped title is a taller row: deleting it would swap a two-line row for
+    // a one-line undo row and shift everything below. min-w-0 is required for
+    // truncate to work on a flex child at all.
+    expect(itemListCode).not.toMatch(/<span className="flex-1">/)
+    expect(itemListCode).toMatch(/min-w-0 flex-1 truncate[^"]*"\s*>\s*\{it\.title\}/)
+  })
+
+  it('undoRowStillAppearsAfterDeletingTheLastItem', async () => {
+    // With nothing left in the list, the strip must still offer undo rather
+    // than falling through to "Nothing captured yet." and losing it.
     await seedItem({ id: 'x', title: 'buy milk', status: 'inbox' })
 
     render(<ItemList />)
     await screen.findByText('buy milk')
+    await userEvent.click(screen.getByRole('button', { name: 'Delete buy milk' }))
+    await screen.findByText('Deleted “buy milk”')
 
-    await userEvent.click(
-      screen.getByRole('checkbox', { name: 'Complete buy milk' }),
-    )
-    await waitFor(async () =>
-      expect((await db.items.get('x'))!.status).toBe('done'),
-    )
-    await screen.findByText('Completed “buy milk”')
-
-    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
-    await waitFor(async () =>
-      expect((await db.items.get('x'))!.status).toBe('inbox'),
-    )
-    expect((await db.items.get('x'))!.completed_at).toBeNull()
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument()
+    expect(screen.queryByText('Nothing captured yet.')).toBeNull()
     await settle()
-  })
-
-  // The bar is sized to a 60px row (see undoBarIsExactlyOneRowTallMinusTheGap).
-  // These rows sat at ~40px — text plus py-2, no 44px control — so completing an
-  // item still shifted the list here after the Engage fix landed. The cause was
-  // a row-contract violation, not the bar: these controls were `text-xs
-  // underline` micro-links that M8 gave aria-labels to but never converted.
-  // Fixing the contract fixes the height, which is why there is no ItemList-
-  // specific height number anywhere.
-  it('itemListRowsMatchTheUndoBarHeight', () => {
-    const row = (itemListSource.match(/<li key=\{it\.id\} className="([^"]+)"/) ?? [])[1] ?? ''
-    expect(row).not.toBe('')
-    expect(row).toMatch(/\bpy-2\b/) // 16px, same as an Engage row
-    // A 44px control is what takes the row to 60px and matches the bar.
-    expect(itemListSource).toMatch(/min-h-\[2\.75rem\][^"]*min-w-\[2\.75rem\]/)
-  })
-
-  it('itemListControlsMeetTheRowContract', () => {
-    // src/ui/DOX.md: a row body is never a control, and a destructive verb is a
-    // named control of at least 44px.
-    expect(itemListSource).not.toMatch(/text-xs underline/)
-    expect(itemListSource).toMatch(/type="checkbox"/)
-    // Delete keeps its own >=44px minimum rather than riding on the checkbox's.
-    const deleteBtn = itemListSource.match(/className="([^"]*)"\s*\n\s*aria-label=\{`Delete/)
-    expect(deleteBtn?.[1] ?? '').toMatch(/min-h-\[2\.75rem\]/)
-  })
-
-  it('undoBarImportsOnlyReact', () => {
-    const specifiers = [
-      ...undoBarSource.matchAll(/from\s+["']([^"']+)["']/g),
-    ].map((m) => m[1])
-    expect(specifiers.every((s) => s === 'react')).toBe(true) // react, or none
-    expect(undoBarSource).not.toMatch(/\.\.\/db\//)
-    expect(undoBarSource).not.toMatch(/\bfetch\(/)
-    expect(undoBarSource).not.toMatch(/setTimeout|setInterval|requestIdleCallback/)
-  })
-
-  // The bar takes the place of a row that has just left the list. If its box is
-  // not exactly a row's, completing the first item shifts everything below it —
-  // which is what makes ticking several rows in a row hard on a phone.
-  //
-  // A row is `py-2` (16px) around a 44px control = 60px, and every screen puts
-  // the bar in a `space-y-2` container above the list, so the 8px gap leaves the
-  // bar exactly 52px. These assert the arithmetic that produces that.
-  // Scope the scans to the container's own className. Reading the whole source
-  // would match the explanatory comment above the markup, which names the row's
-  // `py-2` — a scan that passes on prose is a scan that asserts nothing.
-  const undoBarRootClass = (undoBarSource.match(/aria-live="polite"\s*\n\s*className="([^"]+)"/) ?? [])[1] ?? ''
-
-  it('undoBarIsExactlyOneRowTallMinusTheGap', () => {
-    expect(undoBarRootClass).not.toBe('')
-    // 3.25rem = 52px. 52 + the 8px space-y-2 gap = 60px = one row.
-    expect(undoBarRootClass).toMatch(/h-\[3\.25rem\]/)
-    // py-1 (8px) around the 44px buttons is what adds up to 52.
-    expect(undoBarRootClass).toMatch(/\bpy-1\b/)
-    expect(undoBarRootClass).not.toMatch(/\bpy-2\b/)
-    // A border is +2px of height for decoration; the background carries it.
-    expect(undoBarRootClass).not.toMatch(/\bborder\b/)
-  })
-
-  it('undoBarLabelCannotWrapToASecondLine', () => {
-    // Without truncate + min-w-0 a long task title takes a second line and the
-    // bar's height changes per task, so the list shifts by a different amount
-    // on every completion. min-w-0 is required for truncate on a flex child.
-    expect(undoBarSource).toMatch(/min-w-0[^"]*truncate|truncate[^"]*min-w-0/)
-    expect(undoBarSource).toMatch(/overflow-hidden/)
-  })
-
-  it('undoBarButtonsKeepTheFortyFourPixelMinimum', () => {
-    // The row contract in src/ui/DOX.md outranks the height arithmetic. 44 plus
-    // py-1 is 52, so the two agree exactly — they are not in tension.
-    const mins = undoBarSource.match(/min-h-\[2\.75rem\]/g) ?? []
-    expect(mins).toHaveLength(2) // Undo and Dismiss
-    expect(undoBarSource).toMatch(/shrink-0/) // never squeezed below it
   })
 
   it('useUndoImportsOnlyMutate', () => {
