@@ -16,7 +16,9 @@ beforeEach(() => {
 })
 
 async function openOrganize(): Promise<void> {
-  await screen.findByText('branch')
+  // Title is a LIVE field at L1 (no separate "Edit" mode), so its value is a
+  // form-control value, not text content — findByDisplayValue, not findByText.
+  await screen.findByDisplayValue('branch')
   await userEvent.keyboard('a')
   await userEvent.keyboard('n')
   await screen.findByLabelText('Organize')
@@ -410,7 +412,7 @@ describe('clarify organize panel — an untouched panel keeps an existing schedu
     await openOrganize()
     setDate('Defer until', '2026-04-01')
     await userEvent.click(screen.getByRole('button', { name: 'Commit' }))
-    await screen.findByText('other item')
+    await screen.findByDisplayValue('other item')
     await settle()
     expect((await db.items.get('x'))!.defer_date).toBe('2026-04-01')
 
@@ -420,7 +422,7 @@ describe('clarify organize panel — an untouched panel keeps an existing schedu
     expect((await db.items.get('x'))!.defer_date).toBe('2026-04-01')
 
     // re-clarify touching only the context — the defer date must survive
-    await screen.findByText('branch')
+    await screen.findByDisplayValue('branch')
     await userEvent.keyboard('a')
     await userEvent.keyboard('n')
     await screen.findByLabelText('Organize')
@@ -451,7 +453,7 @@ describe('clarify organize panel — an untouched panel keeps an existing schedu
     await userEvent.click(screen.getByRole('button', { name: 'Weekly' }))
     setDate('Anchor date', '2026-03-02')
     await userEvent.click(screen.getByRole('button', { name: 'Commit' }))
-    await screen.findByText('other item')
+    await screen.findByDisplayValue('other item')
     await settle()
 
     const afterFirstClarify = await db.items.get('x')
@@ -470,7 +472,7 @@ describe('clarify organize panel — an untouched panel keeps an existing schedu
 
     // re-clarify, touching only the context — the organize panel must seed
     // from the row's REAL schedule, not from a blank slate.
-    await screen.findByText('branch')
+    await screen.findByDisplayValue('branch')
     await userEvent.keyboard('a')
     await userEvent.keyboard('n')
     await screen.findByLabelText('Organize')

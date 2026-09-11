@@ -174,10 +174,8 @@ describe('GlobalKeys — suppression rules', () => {
     await seedItem({ id: 'a', title: 'to edit' })
     renderAppAt('/clarify')
     await waitForFull()
-    await screen.findByText('to edit')
-
-    fireKey('e') // clarify: open the in-place editor
-    const title = await screen.findByLabelText<HTMLInputElement>('Edit title')
+    // The title field is live at L1 — no key opens it, it is just there.
+    const title = await screen.findByDisplayValue<HTMLInputElement>('to edit')
     title.focus()
     expect(title).toHaveFocus()
 
@@ -296,10 +294,10 @@ describe('GlobalKeys — the shortcut overlay', () => {
     await seedItem({ id: 'b', title: 'two', created_at: '00000000000002-0000-00000000000000AA' })
     renderAppAt('/clarify')
     await waitForFull()
-    await screen.findByText('one')
+    await screen.findByDisplayValue('one')
 
     fireKey('s') // decision: item a -> someday, an undo entry now exists
-    await screen.findByText('two')
+    await screen.findByDisplayValue('two')
     expect((await db.items.get('a'))!.status).toBe('someday')
 
     fireKey('?')
@@ -370,7 +368,7 @@ describe('GlobalKeys — the shortcut overlay', () => {
     await seedItem({ id: 'a', title: 'clarify me' })
     renderAppAt('/clarify')
     await waitForFull()
-    await screen.findByText('clarify me')
+    await screen.findByDisplayValue('clarify me')
 
     fireKey('?')
 
@@ -415,7 +413,7 @@ describe('GlobalKeys — slash focuses the primary input', () => {
     await seedItem({ id: 'a', title: 'clarify me' })
     renderAppAt('/clarify')
     await waitForFull()
-    await screen.findByText('clarify me')
+    await screen.findByDisplayValue('clarify me')
     ;(document.activeElement as HTMLElement | null)?.blur()
 
     expect(() => fireKey('/')).not.toThrow()
@@ -612,7 +610,7 @@ describe('GlobalKeys — screen verbs still fire', () => {
           <Clarify />
         </PrimaryInputProvider>,
       )
-      await screen.findByText('first item')
+      await screen.findByDisplayValue('first item')
       for (const p of clarifyPrereq[entry.keys] ?? []) {
         fireKey(p)
         await settle()

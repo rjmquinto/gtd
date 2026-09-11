@@ -29,14 +29,7 @@ import { useToday } from '../dates/useToday'
 import { isTyping } from '../keys'
 import { clearDraft, readDraft } from './draft'
 
-type Level =
-  | 'l1'
-  | 'l2'
-  | 'edit'
-  | 'delegate'
-  | 'organize'
-  | 'project'
-  | 'decompose'
+type Level = 'l1' | 'l2' | 'delegate' | 'organize' | 'project' | 'decompose'
 
 // Clarify processes the inbox one item at a time. The queue is derived from
 // Dexie minus a session-only skip set; only queue[0] is ever shown. Each
@@ -66,10 +59,19 @@ export function Clarify() {
   skipRef.current = skip
 
   // Reset to level 1 whenever the current item changes (a decision advanced the
-  // queue, or another device clarified the item out from under us).
+  // queue, or another device clarified the item out from under us) — including
+  // re-seeding the L1 title/note fields from the new head. Keyed on `curId`
+  // ONLY: `current` itself gets a new object identity on every Dexie write that
+  // touches the row (e.g. a background sync), and re-running this on every such
+  // write would clobber text the user is mid-typing. Re-seed on identity
+  // change, not content change.
   useEffect(() => {
     setLevel('l1')
     setDraftChildren([])
+    setEditTitle(current?.title ?? '')
+    setEditNote(current?.note ?? '')
+    setEditError('')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [curId])
 
   // Restore the decompose draft only if its source is still a live inbox item
@@ -134,19 +136,26 @@ export function Clarify() {
     })
   }, [])
 
-  async function submitEdit() {
-    if (!current) return
-    // updateItemText is a field edit: it throws on a blank or over-long title.
-    // Keep the editor open with the user's text still in it and surface the
-    // error rather than silently rewriting what they can see (§3.4).
+  // flushEdit commits the L1 title/note fields if they differ from the row —
+  // called before every L1 verb, mouse or keyboard, so "type a correction then
+  // pick an option" just works with no separate Save step. updateItemText
+  // throws on a blank or over-long title (§3.4); on failure the text stays in
+  // the fields, the error surfaces inline, and the caller must NOT proceed
+  // with whatever verb triggered the flush — silently discarding what the user
+  // can see, or silently rewriting the row with a title they never confirmed,
+  // are both worse than making them look at the error.
+  const flushEdit = useCallback(async (): Promise<boolean> => {
+    if (!current) return true
+    if (editTitle === current.title && editNote === current.note) return true
     try {
       await updateItemText(current.id, { title: editTitle, note: editNote })
       setEditError('')
-      setLevel('l1')
+      return true
     } catch (err) {
       setEditError(err instanceof Error ? err.message : String(err))
+      return false
     }
-  }
+  }, [current, editTitle, editNote])
 
   async function commitOrganize(item: ItemRow, sel: OrganizeSelection) {
     if (orgBranch === 'n') {
@@ -207,30 +216,36 @@ export function Clarify() {
   }
 
   // handleVerb is the single decision table, driven identically by the keyboard
-  // (below) and by the full-width verb rows (ClarifyItem, for touch).
-  function handleVerb(key: string) {
+  // (below) and by the full-width verb rows (ClarifyItem, for touch). Every L1
+  // verb that moves off the item flushes the title/note fields FIRST and bails
+  // if the flush failed — see flushEdit. 'u'/Escape (undo) deliberately does
+  // NOT flush: it undoes a PRIOR decision, unrelated to whatever the user may
+  // be mid-typing on the current item, and by the time Escape reaches this
+  // handler the fields are already unfocused (isTyping suppresses it otherwise)
+  // — an edit never flushed this way was never committed, same as pressing no
+  // key at all.
+  async function handleVerb(key: string) {
     if (!current) return
     if (level === 'l1') {
       switch (key) {
         case 'a':
+          if (!(await flushEdit())) return
           setLevel('l2')
           break
         case 's':
-          void decideSingle(current, () => clarifyToSomeday(current.id))
+          if (!(await flushEdit())) return
+          await decideSingle(current, () => clarifyToSomeday(current.id))
           break
         case 'r':
-          void decideSingle(current, () => clarifyToReference(current.id))
+          if (!(await flushEdit())) return
+          await decideSingle(current, () => clarifyToReference(current.id))
           break
         case 't':
-          void decideSingle(current, () => clarifyToTrash(current.id))
-          break
-        case 'e':
-          setEditTitle(current.title)
-          setEditNote(current.note)
-          setEditError('')
-          setLevel('edit')
+          if (!(await flushEdit())) return
+          await decideSingle(current, () => clarifyToTrash(current.id))
           break
         case 'k':
+          if (!(await flushEdit())) return
           setSkip((s) => new Set(s).add(current.id))
           break
         case 'u':
@@ -276,14 +291,14 @@ export function Clarify() {
     function onKey(e: KeyboardEvent) {
       if (isTyping(document.activeElement) || !current) return
       if (level !== 'l1' && level !== 'l2') return
-      const l1Keys = ['a', 's', 'r', 't', 'e', 'k', 'u', 'Escape']
+      const l1Keys = ['a', 's', 'r', 't', 'k', 'u', 'Escape']
       const l2Keys = ['d', 'w', 'n', 'p', 'x', 'Backspace', 'Escape']
       const known = level === 'l1' ? l1Keys : l2Keys
       if (!known.includes(e.key)) return
       // preventDefault so a key that opens an input panel is not also typed
       // into that panel's now-focused field.
       e.preventDefault()
-      handleVerb(e.key)
+      void handleVerb(e.key)
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
@@ -314,46 +329,13 @@ export function Clarify() {
           item={current}
           level={level}
           canUndo={undoEntry !== null}
-          onVerb={handleVerb}
+          onVerb={(key) => void handleVerb(key)}
+          editTitle={editTitle}
+          editNote={editNote}
+          editError={editError}
+          onEditTitle={setEditTitle}
+          onEditNote={setEditNote}
         />
-      )}
-
-      {level === 'edit' && (
-        <div className="space-y-2 rounded border p-3" aria-label="Edit">
-          <input
-            aria-label="Edit title"
-            className="w-full rounded border px-2 py-1 text-base"
-            value={editTitle}
-            onChange={(e) => setEditTitle(e.target.value)}
-          />
-          <textarea
-            aria-label="Edit note"
-            className="w-full rounded border px-2 py-1 text-base"
-            value={editNote}
-            onChange={(e) => setEditNote(e.target.value)}
-          />
-          {editError && (
-            <p role="alert" className="text-xs text-red-700">
-              {editError}
-            </p>
-          )}
-          <div className="flex gap-2">
-            <button
-              type="button"
-              className="rounded bg-black px-3 py-2 text-sm text-white"
-              onClick={() => void submitEdit()}
-            >
-              Save
-            </button>
-            <button
-              type="button"
-              className="rounded border px-3 py-2 text-sm"
-              onClick={() => setLevel('l1')}
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
       )}
 
       {level === 'delegate' && (
@@ -402,7 +384,7 @@ export function Clarify() {
       {level === 'project' && (
         <form
           className="space-y-2 rounded border p-3"
-          aria-label="Make a project"
+          aria-label="Project"
           onSubmit={(e) => {
             e.preventDefault()
             void submitProject(current)

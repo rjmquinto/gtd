@@ -31,6 +31,47 @@ async function addPiece(type: string, title: string, firstAction?: string) {
   await userEvent.click(screen.getByRole('button', { name: 'Add piece' }))
 }
 
+describe('Clarify — L1/L2 verb presentation', () => {
+  it('actionableIsGreenAndTrashIsRedAndNothingElseIs', async () => {
+    await seedItem({ id: 'x', title: 'branch' })
+    render(<Clarify />)
+    await screen.findByDisplayValue('branch')
+
+    const actionable = screen.getByRole('button', { name: 'Actionable' })
+    expect(actionable.className).toMatch(/\bbg-green-100\b/)
+    expect(actionable.className).toMatch(/\bborder-green-400\b/)
+
+    const trash = screen.getByRole('button', { name: 'Trash' })
+    expect(trash.className).toMatch(/\bbg-red-100\b/)
+    expect(trash.className).toMatch(/\bborder-red-400\b/)
+
+    // No other L1 verb picked up either color by accident.
+    for (const name of ['Someday', 'Reference', 'Skip']) {
+      const btn = screen.getByRole('button', { name })
+      expect(btn.className, name).not.toMatch(/\bbg-green-100\b|\bbg-red-100\b/)
+    }
+  })
+
+  it('l2OffersDoItNowNextActionProjectDelegateDecomposeBackInThatOrder', async () => {
+    await seedItem({ id: 'x', title: 'branch' })
+    render(<Clarify />)
+    await screen.findByDisplayValue('branch')
+    await userEvent.keyboard('a')
+
+    const labels = screen
+      .getAllByRole('button')
+      .map((b) => b.textContent)
+    expect(labels).toEqual([
+      'Do it now',
+      'Next action',
+      'Project',
+      'Delegate',
+      'Decompose',
+      'Back',
+    ])
+  })
+})
+
 describe('Clarify — queue and skip', () => {
   it('clarifyQueueAdvancesAfterEachDecision', async () => {
     await seedItem({ id: 'a', title: 'one', created_at: ts(1) })
@@ -38,11 +79,11 @@ describe('Clarify — queue and skip', () => {
     await seedItem({ id: 'c', title: 'three', created_at: ts(3) })
 
     render(<Clarify />)
-    await screen.findByText('one')
+    await screen.findByDisplayValue('one')
     await userEvent.keyboard('s')
-    await screen.findByText('two')
+    await screen.findByDisplayValue('two')
     await userEvent.keyboard('r')
-    await screen.findByText('three')
+    await screen.findByDisplayValue('three')
     await userEvent.keyboard('t')
     await screen.findByText(/inbox zero/i)
 
@@ -55,7 +96,7 @@ describe('Clarify — queue and skip', () => {
     await seedItem({ id: 'a', title: 'skip me' })
 
     render(<Clarify />)
-    await screen.findByText('skip me')
+    await screen.findByDisplayValue('skip me')
     await userEvent.keyboard('k')
     await screen.findByText(/inbox zero/i)
 
@@ -67,13 +108,13 @@ describe('Clarify — queue and skip', () => {
     await seedItem({ id: 'a', title: 'come back' })
 
     const view = render(<Clarify />)
-    await screen.findByText('come back')
+    await screen.findByDisplayValue('come back')
     await userEvent.keyboard('k')
     await screen.findByText(/inbox zero/i)
     view.unmount()
 
     render(<Clarify />)
-    await screen.findByText('come back')
+    await screen.findByDisplayValue('come back')
   })
 })
 
@@ -88,7 +129,7 @@ describe('Clarify — every branch writes the right entity and status', () => {
   }) => {
     await seedItem({ id: 'x', title: 'branch' })
     render(<Clarify />)
-    await screen.findByText('branch')
+    await screen.findByDisplayValue('branch')
     for (const k of keys) await userEvent.keyboard(k)
     await waitFor(async () =>
       expect((await db.items.get('x'))!.status).toBe(status),
@@ -99,7 +140,7 @@ describe('Clarify — every branch writes the right entity and status', () => {
   it('clarifyEveryBranchWritesCorrectEntityAndStatus do-now', async () => {
     await seedItem({ id: 'x', title: 'branch' })
     render(<Clarify />)
-    await screen.findByText('branch')
+    await screen.findByDisplayValue('branch')
     await userEvent.keyboard('a')
     await screen.findByText('Do it now')
     await userEvent.keyboard('d')
@@ -113,7 +154,7 @@ describe('Clarify — every branch writes the right entity and status', () => {
   it('clarifyEveryBranchWritesCorrectEntityAndStatus delegate', async () => {
     await seedItem({ id: 'x', title: 'branch' })
     render(<Clarify />)
-    await screen.findByText('branch')
+    await screen.findByDisplayValue('branch')
     await userEvent.keyboard('a')
     await userEvent.keyboard('w')
     await userEvent.type(await screen.findByLabelText('Who'), 'Alex{Enter}')
@@ -129,7 +170,7 @@ describe('Clarify — every branch writes the right entity and status', () => {
   it('clarifyEveryBranchWritesCorrectEntityAndStatus next-action', async () => {
     await seedItem({ id: 'x', title: 'branch' })
     render(<Clarify />)
-    await screen.findByText('branch')
+    await screen.findByDisplayValue('branch')
     await userEvent.keyboard('a')
     await userEvent.keyboard('n')
     await screen.findByLabelText('Organize')
@@ -146,7 +187,7 @@ describe('Clarify — organize panel', () => {
     await seedContext('c1', '@home')
 
     render(<Clarify />)
-    await screen.findByText('branch')
+    await screen.findByDisplayValue('branch')
     await userEvent.keyboard('a')
     await userEvent.keyboard('n')
     await screen.findByLabelText('Organize')
@@ -173,7 +214,7 @@ describe('Clarify — organize panel', () => {
     const txSpy = vi.spyOn(db, 'transaction')
 
     render(<Clarify />)
-    await screen.findByText('dentist')
+    await screen.findByDisplayValue('dentist')
     await userEvent.keyboard('a')
     await userEvent.keyboard('n')
     await screen.findByLabelText('Organize')
@@ -204,10 +245,10 @@ describe('Clarify — project branch', () => {
     await seedItem({ id: 'x', title: 'plan the trip' })
 
     render(<Clarify />)
-    await screen.findByText('plan the trip')
+    await screen.findByDisplayValue('plan the trip')
     await userEvent.keyboard('a')
     await userEvent.keyboard('p')
-    await screen.findByLabelText('Make a project')
+    await screen.findByLabelText('Project')
     await userEvent.click(screen.getByRole('button', { name: 'Create project' }))
 
     await waitFor(async () =>
@@ -235,7 +276,7 @@ describe('Clarify — decompose', () => {
     await seedItem({ id: 'x', title: 'doctor consultation' })
 
     render(<Clarify />)
-    await screen.findByText('doctor consultation')
+    await screen.findByDisplayValue('doctor consultation')
     await userEvent.keyboard('a')
     await userEvent.keyboard('x')
     await screen.findByLabelText('Decompose')
@@ -280,7 +321,7 @@ describe('Clarify — decompose', () => {
     }) as typeof globalThis.setTimeout)
 
     const view = render(<Clarify />)
-    await screen.findByText('split later')
+    await screen.findByDisplayValue('split later')
     await userEvent.keyboard('a')
     await userEvent.keyboard('x')
     await screen.findByLabelText('Decompose')
@@ -315,7 +356,7 @@ describe('Clarify — decompose', () => {
     await db.items.update('x', { status: 'someday' })
 
     render(<Clarify />)
-    await screen.findByText('next one')
+    await screen.findByDisplayValue('next one')
     await waitFor(async () =>
       expect(await getMeta('clarify_draft')).toBeUndefined(),
     )
@@ -326,7 +367,7 @@ describe('Clarify — decompose', () => {
     await seedItem({ id: 'x', title: 'commit me' })
 
     render(<Clarify />)
-    await screen.findByText('commit me')
+    await screen.findByDisplayValue('commit me')
     await userEvent.keyboard('a')
     await userEvent.keyboard('x')
     await screen.findByLabelText('Decompose')
@@ -359,7 +400,7 @@ describe('Clarify — decompose', () => {
     }) as typeof globalThis.setTimeout)
 
     render(<Clarify />)
-    await screen.findByText('draft only')
+    await screen.findByDisplayValue('draft only')
     await userEvent.keyboard('a')
     await userEvent.keyboard('x')
     await screen.findByLabelText('Decompose')
@@ -381,13 +422,13 @@ describe('Clarify — undo and typing guard', () => {
     await seedItem({ id: 'y', title: 'other item', created_at: ts(2) })
 
     render(<Clarify />)
-    await screen.findByText('undo source')
+    await screen.findByDisplayValue('undo source')
     await userEvent.keyboard('a')
     await userEvent.keyboard('p')
-    await screen.findByLabelText('Make a project')
+    await screen.findByLabelText('Project')
     await userEvent.click(screen.getByRole('button', { name: 'Create project' }))
 
-    await screen.findByText('other item')
+    await screen.findByDisplayValue('other item')
     await userEvent.keyboard('u')
 
     await waitFor(async () =>
@@ -406,9 +447,7 @@ describe('Clarify — undo and typing guard', () => {
     await seedItem({ id: 'x', title: 'do not trash' })
 
     render(<Clarify />)
-    await screen.findByText('do not trash')
-    await userEvent.keyboard('e')
-    const titleInput = await screen.findByLabelText('Edit title')
+    const titleInput = await screen.findByDisplayValue('do not trash')
     titleInput.focus()
     await userEvent.type(titleInput, 't')
 
@@ -419,46 +458,47 @@ describe('Clarify — undo and typing guard', () => {
 
 
 describe('Clarify - M9 validation parity', () => {
-  it('clarifyEditShowsAnErrorAndKeepsTheEditorOpen', async () => {
+  // The title/note fields are always live at L1 — there is no separate "Edit"
+  // mode to open. A verb (mouse or keyboard) flushes them first; these two
+  // cover the flush failing and the flush succeeding.
+  it('clarifyInlineEditBlankTitleShowsErrorAndBlocksTheDecision', async () => {
     await seedItem({ id: 'x', title: 'keep me' })
     render(<Clarify />)
-    await screen.findByText('keep me')
-    await userEvent.keyboard('e')
-
-    const titleInput = await screen.findByLabelText('Edit title')
+    const titleInput = await screen.findByDisplayValue('keep me')
     await userEvent.clear(titleInput)
-    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    titleInput.blur() // leave the field so a keyboard verb is not just typed text
+    await userEvent.keyboard('s')
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/title is required/)
-    expect(screen.getByLabelText('Edit')).toBeInTheDocument()
     expect((titleInput as HTMLInputElement).value).toBe('')
-    expect((await db.items.get('x'))!.title).toBe('keep me')
+    const row = await db.items.get('x')
+    expect(row!.title).toBe('keep me') // unwritten — the flush never ran
+    expect(row!.status).toBe('inbox') // the decision never ran either
     await settle()
   })
 
-  it('clarifyEditSavesAValidTitleAndCloses', async () => {
+  it('clarifyInlineEditFlushesBeforeADecision', async () => {
     await seedItem({ id: 'x', title: 'keep me' })
     render(<Clarify />)
-    await screen.findByText('keep me')
-    await userEvent.keyboard('e')
-
-    const titleInput = await screen.findByLabelText('Edit title')
+    const titleInput = await screen.findByDisplayValue('keep me')
     await userEvent.clear(titleInput)
     await userEvent.type(titleInput, 'new title')
-    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    titleInput.blur()
+    await userEvent.keyboard('s')
 
-    await waitFor(async () =>
-      expect((await db.items.get('x'))!.title).toBe('new title'),
-    )
+    await waitFor(async () => {
+      const row = await db.items.get('x')
+      expect(row!.title).toBe('new title')
+      expect(row!.status).toBe('someday')
+    })
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.queryByLabelText('Edit')).toBeNull()
     await settle()
   })
 
   it('organizePanelCreateContextShowsAnError', async () => {
     await seedItem({ id: 'x', title: 'branch' })
     render(<Clarify />)
-    await screen.findByText('branch')
+    await screen.findByDisplayValue('branch')
     await userEvent.keyboard('a')
     await userEvent.keyboard('n')
     await screen.findByLabelText('Organize')

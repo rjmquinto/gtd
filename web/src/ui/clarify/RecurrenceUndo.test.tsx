@@ -28,7 +28,7 @@ describe('Clarify — recurring completion undo', () => {
     await seedItem({ id: 'keep', title: 'still here', status: 'inbox', created_at: ts(2) })
 
     render(<Clarify />)
-    await screen.findByText('recurring chore')
+    await screen.findByDisplayValue('recurring chore')
     await userEvent.keyboard('a')
     await screen.findByText('Do it now')
     await userEvent.keyboard('d')
@@ -37,7 +37,7 @@ describe('Clarify — recurring completion undo', () => {
       const items = await db.items.where('series_id').equals('S').toArray()
       expect(items).toHaveLength(2)
     })
-    await screen.findByText('still here')
+    await screen.findByDisplayValue('still here')
     const minted = (await db.items.where('series_id').equals('S').toArray()).find(
       (i) => i.id !== 'x',
     )!
@@ -75,7 +75,7 @@ describe('Clarify — recurring completion undo', () => {
     const sibBefore = await db.items.get('sib')
 
     render(<Clarify />)
-    await screen.findByText('recurring chore')
+    await screen.findByDisplayValue('recurring chore')
     await userEvent.keyboard('a')
     await screen.findByText('Do it now')
     await userEvent.keyboard('d')
@@ -83,7 +83,7 @@ describe('Clarify — recurring completion undo', () => {
     await waitFor(async () =>
       expect((await db.items.get('x'))!.status).toBe('done'),
     )
-    await screen.findByText('still here')
+    await screen.findByDisplayValue('still here')
     // guard fired: no new instance minted
     expect(await db.items.where('series_id').equals('S').count()).toBe(2)
 
@@ -118,7 +118,7 @@ describe('Clarify — recurring completion undo', () => {
     await seedItem({ id: 'keep', title: 'still here', status: 'inbox', created_at: ts(2) })
 
     render(<Clarify />)
-    await screen.findByText('recurring chore')
+    await screen.findByDisplayValue('recurring chore')
     await userEvent.keyboard('a')
     await screen.findByText('Do it now')
     await userEvent.keyboard('d')
@@ -126,7 +126,7 @@ describe('Clarify — recurring completion undo', () => {
     await waitFor(async () =>
       expect(await db.items.where('series_id').equals('S').count()).toBe(2),
     )
-    await screen.findByText('still here')
+    await screen.findByDisplayValue('still here')
     const minted = (await db.items.where('series_id').equals('S').toArray()).find(
       (i) => i.id !== 'x',
     )!
@@ -158,12 +158,12 @@ describe('Clarify — recurring completion undo', () => {
     await seedItem({ id: 'keep', title: 'still here', status: 'inbox', created_at: ts(2) })
 
     render(<Clarify />)
-    await screen.findByText('just a thought')
+    await screen.findByDisplayValue('just a thought')
     await userEvent.keyboard('s') // -> someday
     await waitFor(async () =>
       expect((await db.items.get('x'))!.status).toBe('someday'),
     )
-    await screen.findByText('still here')
+    await screen.findByDisplayValue('still here')
 
     await userEvent.keyboard('u')
     await waitFor(async () =>
