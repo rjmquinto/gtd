@@ -28,7 +28,6 @@ export async function seedItem(
     source_item_id: null,
     completed_at: null,
     defer_date: null,
-    due_date: null,
     rrule: null,
     series_id: null,
     occurrence_date: null,

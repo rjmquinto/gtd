@@ -45,7 +45,6 @@ type itemCreateReq struct {
 	SortKey        *float64 `json:"sort_key"`
 	SourceItemID   *string  `json:"source_item_id"`
 	DeferDate      *string  `json:"defer_date"`
-	DueDate        *string  `json:"due_date"`
 	RRule          *string  `json:"rrule"`
 	SeriesID       *string  `json:"series_id"`
 	OccurrenceDate *string  `json:"occurrence_date"`
@@ -89,7 +88,7 @@ func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
-	if err := domain.ValidateItemDates(req.DeferDate, req.DueDate, req.RRule,
+	if err := domain.ValidateItemDates(req.DeferDate, req.RRule,
 		req.SeriesID, req.OccurrenceDate); err != nil {
 		writeDomainError(w, err)
 		return
@@ -114,7 +113,6 @@ func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
 		SortKey:        sortKey,
 		SourceItemID:   req.SourceItemID,
 		DeferDate:      req.DeferDate,
-		DueDate:        req.DueDate,
 		Rrule:          req.RRule,
 		SeriesID:       req.SeriesID,
 		OccurrenceDate: req.OccurrenceDate,
@@ -270,20 +268,16 @@ func (s *server) patchItem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// M5 scheduling fields. defer_date / due_date / rrule follow the "clear
-	// wins" convention (null clears); series_id / occurrence_date have no clear
-	// path, so null on them is ignored.
+	// M5/M10 scheduling fields. defer_date / rrule / occurrence_date follow the
+	// "clear wins" convention (an explicit null clears); series_id has no
+	// clear path, so null on it is ignored. A retired scheduling key a stale
+	// client still sends is ignored entirely, not rejected — rejecting it
+	// would make the row undeletable, since the validation above runs before
+	// deleted_at is read.
 	if rm, ok := raw["defer_date"]; ok {
 		if string(rm) == "null" {
 			patch.ClearDeferDate = true
 		} else if !bindStringField(w, rm, "defer_date", &patch.DeferDate) {
-			return
-		}
-	}
-	if rm, ok := raw["due_date"]; ok {
-		if string(rm) == "null" {
-			patch.ClearDueDate = true
-		} else if !bindStringField(w, rm, "due_date", &patch.DueDate) {
 			return
 		}
 	}
@@ -299,18 +293,19 @@ func (s *server) patchItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if rm, ok := raw["occurrence_date"]; ok && string(rm) != "null" {
-		if !bindStringField(w, rm, "occurrence_date", &patch.OccurrenceDate) {
+	if rm, ok := raw["occurrence_date"]; ok {
+		if string(rm) == "null" {
+			patch.ClearOccurrenceDate = true
+		} else if !bindStringField(w, rm, "occurrence_date", &patch.OccurrenceDate) {
 			return
 		}
 	}
 	if datePatchTouched(raw) {
 		defer1 := effectivePtr(cur.DeferDate, patch.DeferDate, patch.ClearDeferDate)
-		due := effectivePtr(cur.DueDate, patch.DueDate, patch.ClearDueDate)
 		rule := effectivePtr(cur.Rrule, patch.RRule, patch.ClearRRule)
 		series := effectivePtr(cur.SeriesID, patch.SeriesID, false)
-		occ := effectivePtr(cur.OccurrenceDate, patch.OccurrenceDate, false)
-		if err := domain.ValidateItemDates(defer1, due, rule, series, occ); err != nil {
+		occ := effectivePtr(cur.OccurrenceDate, patch.OccurrenceDate, patch.ClearOccurrenceDate)
+		if err := domain.ValidateItemDates(defer1, rule, series, occ); err != nil {
 			writeDomainError(w, err)
 			return
 		}
@@ -344,7 +339,7 @@ func bindStringField(w http.ResponseWriter, rm json.RawMessage, field string, ds
 
 // datePatchTouched reports whether any M5 scheduling key is present in the body.
 func datePatchTouched(raw map[string]json.RawMessage) bool {
-	for _, k := range []string{"defer_date", "due_date", "rrule", "series_id", "occurrence_date"} {
+	for _, k := range []string{"defer_date", "rrule", "series_id", "occurrence_date"} {
 		if _, ok := raw[k]; ok {
 			return true
 		}

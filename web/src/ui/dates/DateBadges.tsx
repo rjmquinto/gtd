@@ -1,20 +1,23 @@
 // DateBadges — the per-row scheduling badges shared by Engage, project detail
 // and Inbox.
 //
-//   Overdue · due <date>          red   (due_date strictly before today)
-//   Due today                     amber (due_date === today — NOT overdue)
-//   Due <date>                    gray  (due_date after today)
 //   Deferred until <date>         blue  (defer_date strictly after today)
-//   <occurrence chip>             gray  ("Mon 9 Mar" or "Mon 9 Mar, 2pm")
+//   On <date>[, <time>]           gray  (occurrence chip, rrule === null — a
+//                                        one-off; "On " prefix is the at-a-
+//                                        glance tell)
+//   <date>[, <time>]              gray  (occurrence chip, rrule !== null —
+//                                        the first occurrence of a repeat)
 //   Repeats <describeRule(rule)>  gray
 //   Repeating: N open — keep one  amber (every member of a duplicated series)
 //
 // Display rule for the occurrence chip: a T00:00 time renders date-only; any
-// other time renders with it. The occurrence time NEVER affects the overdue
-// badge — that is due_date only, against local today.
+// other time renders with it. There is no overdue or due-today badge — M10
+// retired the deadline field entirely and nothing replaces it. A past
+// occurrence is not styled differently; the date itself is the signal, and
+// sortNext floats it to the top of the Next list.
 
 import type { ItemRow } from '../../db/schema'
-import { isDeferred, isDueToday, isOverdue } from '../../db/queries'
+import { isDeferred } from '../../db/queries'
 import { describeRule } from './describeRule'
 
 const MONTHS = [
@@ -65,28 +68,6 @@ interface DateBadgesProps {
 export function DateBadges({ row, today, duplicateCount }: DateBadgesProps) {
   const badges: { key: string; text: string; className: string }[] = []
 
-  if (row.due_date !== null) {
-    if (isOverdue(row, today)) {
-      badges.push({
-        key: 'overdue',
-        text: `Overdue · due ${row.due_date}`,
-        className: 'bg-red-100 text-red-800',
-      })
-    } else if (isDueToday(row, today)) {
-      badges.push({
-        key: 'due',
-        text: 'Due today',
-        className: 'bg-amber-100 text-amber-800',
-      })
-    } else {
-      badges.push({
-        key: 'due',
-        text: `Due ${row.due_date}`,
-        className: 'bg-gray-100 text-gray-700',
-      })
-    }
-  }
-
   if (isDeferred(row, today)) {
     badges.push({
       key: 'deferred',
@@ -96,9 +77,10 @@ export function DateBadges({ row, today, duplicateCount }: DateBadgesProps) {
   }
 
   if (row.occurrence_date !== null) {
+    const formatted = formatOccurrence(row.occurrence_date)
     badges.push({
       key: 'occ',
-      text: formatOccurrence(row.occurrence_date),
+      text: row.rrule === null ? `On ${formatted}` : formatted,
       className: 'bg-gray-100 text-gray-700',
     })
   }

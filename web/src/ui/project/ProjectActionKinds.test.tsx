@@ -42,7 +42,7 @@ describe('ProjectActionKinds — the row menu', () => {
       'Make it the next action',
       'Waiting for…',
       'Someday',
-      'Dates: defer, due, repeat…',
+      'Dates: defer, when…',
       'Delete',
     ]) {
       expect(within(menu).getByRole('button', { name: label })).toBeInTheDocument()
@@ -66,7 +66,7 @@ describe('ProjectActionKinds — the row menu', () => {
       'Make it the next action',
       'Waiting for…',
       'Someday',
-      'Dates: defer, due, repeat…',
+      'Dates: defer, when…',
       'Delete',
     ]) {
       expect(within(menu).getByRole('button', { name: label })).toBeInTheDocument()
@@ -96,7 +96,7 @@ describe('ProjectActionKinds — the row menu', () => {
     expect(within(menu).getByRole('button', { name: 'Delete' })).toBeInTheDocument()
     expect(within(menu).queryByRole('button', { name: 'Waiting for…' })).toBeNull()
     expect(within(menu).queryByRole('button', { name: 'Someday' })).toBeNull()
-    expect(within(menu).queryByRole('button', { name: 'Dates: defer, due, repeat…' })).toBeNull()
+    expect(within(menu).queryByRole('button', { name: 'Dates: defer, when…' })).toBeNull()
     expect(within(menu).queryByRole('button', { name: 'Move up' })).toBeNull()
     await settle()
   })
@@ -597,7 +597,7 @@ describe('ProjectActionKinds — groups and the rest', () => {
     await screen.findByLabelText('Current next action')
 
     await userEvent.click(screen.getByRole('button', { name: 'Actions for set a date' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Dates: defer, due, repeat…' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Dates: defer, when…' }))
     const defer = await screen.findByLabelText('Defer until')
     fireEvent.change(defer, { target: { value: '2099-05-01' } })
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))

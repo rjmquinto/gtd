@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import queriesSource from './queries.ts?raw'
 import {
   db,
   type ContextRow,
@@ -13,11 +14,9 @@ import {
   inboxDeferred,
   inboxQueue,
   isDeferred,
-  isOverdue,
   leadingNextActionId,
   localToday,
   openInstancesOfSeries,
-  overdueCount,
   projectActions,
   projectSummaries,
 } from './queries'
@@ -49,7 +48,6 @@ async function addItem(over: Partial<ItemRow> & { id: string }): Promise<void> {
     source_item_id: null,
     completed_at: null,
     defer_date: null,
-    due_date: null,
     rrule: null,
     series_id: null,
     occurrence_date: null,
@@ -261,29 +259,13 @@ describe('db/queries — M5 dates', () => {
     }
   })
 
-  it('deferredAndOverdueBoundaries', () => {
-    const mk = (defer: string | null, due: string | null): ItemRow =>
-      ({ defer_date: defer, due_date: due }) as ItemRow
+  it('deferredBoundaryIsUnchanged', () => {
+    const mk = (defer: string | null): ItemRow => ({ defer_date: defer }) as ItemRow
     // deferred: yesterday=false, today=false, tomorrow=true
-    expect(isDeferred(mk(YESTERDAY, null), TODAY)).toBe(false)
-    expect(isDeferred(mk(TODAY, null), TODAY)).toBe(false)
-    expect(isDeferred(mk(TOMORROW, null), TODAY)).toBe(true)
-    // overdue: yesterday=true, today=false, tomorrow=false
-    expect(isOverdue(mk(null, YESTERDAY), TODAY)).toBe(true)
-    expect(isOverdue(mk(null, TODAY), TODAY)).toBe(false)
-    expect(isOverdue(mk(null, TOMORROW), TODAY)).toBe(false)
-    // both null -> neither
-    expect(isDeferred(mk(null, null), TODAY)).toBe(false)
-    expect(isOverdue(mk(null, null), TODAY)).toBe(false)
-  })
-
-  it('occurrenceTimeNeverMakesSomethingOverdue', () => {
-    const row = {
-      due_date: TODAY,
-      occurrence_date: `${TODAY}T09:00`,
-    } as ItemRow
-    // even "after 09:00", the time is display/sort only
-    expect(isOverdue(row, TODAY)).toBe(false)
+    expect(isDeferred(mk(YESTERDAY), TODAY)).toBe(false)
+    expect(isDeferred(mk(TODAY), TODAY)).toBe(false)
+    expect(isDeferred(mk(TOMORROW), TODAY)).toBe(true)
+    expect(isDeferred(mk(null), TODAY)).toBe(false)
   })
 
   it('inboxQueueExcludesDeferredButShowsThemInTheGroup', async () => {
@@ -295,33 +277,74 @@ describe('db/queries — M5 dates', () => {
     expect((await inboxDeferred(TODAY)).map((r) => r.id)).toEqual(['weekout'])
   })
 
-  it('engageNextExcludesDeferredIncludesOverdue', async () => {
+  it('engageNextExcludesDeferredIncludesAPastOccurrence', async () => {
     await addItem({ id: 'plain', status: 'next_action' })
     await addItem({ id: 'deferred', status: 'next_action', defer_date: TOMORROW })
-    await addItem({ id: 'overdue', status: 'next_action', due_date: YESTERDAY })
+    await addItem({
+      id: 'past-occ',
+      status: 'next_action',
+      occurrence_date: `${YESTERDAY}T00:00`,
+    })
 
     const rows = await engageList({ list: 'next', contextIds: [] }, TODAY)
-    expect(rows.map((r) => r.id).sort()).toEqual(['overdue', 'plain'])
+    expect(rows.map((r) => r.id).sort()).toEqual(['past-occ', 'plain'])
   })
 
-  it('engageNextSortsOverdueFirstThenDueThenUndated', async () => {
-    await addItem({ id: 'u1', status: 'next_action', created_at: ts(1) })
-    await addItem({ id: 'u2', status: 'next_action', created_at: ts(2) })
-    await addItem({ id: 'due-next', status: 'next_action', due_date: NEXT_MONTH })
-    await addItem({ id: 'due-today', status: 'next_action', due_date: TODAY })
-    await addItem({ id: 'overdue', status: 'next_action', due_date: YESTERDAY })
+  // sortNextKeysOnOccurrenceThenCreated: occurrence ascending (including the
+  // time), then undated rows in (created_at, id) order.
+  it('sortNextKeysOnOccurrenceThenCreated', async () => {
+    await addItem({ id: 'z-undated', status: 'next_action', created_at: ts(9) })
+    await addItem({
+      id: 'x',
+      status: 'next_action',
+      occurrence_date: `${TODAY}T16:00`,
+      created_at: ts(1),
+    })
+    await addItem({
+      id: 'y',
+      status: 'next_action',
+      occurrence_date: `${TODAY}T09:00`,
+      created_at: ts(2),
+    })
+    await addItem({ id: 'w-undated', status: 'next_action', created_at: ts(5) })
 
     const rows = await engageList({ list: 'next', contextIds: [] }, TODAY)
-    expect(rows.map((r) => r.id)).toEqual(['overdue', 'due-today', 'due-next', 'u1', 'u2'])
+    // occurrence ascending (y before x, 09:00 before 16:00), then undated by
+    // (created_at, id) — w-undated (ts5) before z-undated (ts9).
+    expect(rows.map((r) => r.id)).toEqual(['y', 'x', 'w-undated', 'z-undated'])
   })
 
-  it('engageNextSortsByOccurrenceTimeWithinADay', async () => {
-    await addItem({ id: 'a', status: 'next_action', due_date: TODAY, occurrence_date: `${TODAY}T14:00` })
-    await addItem({ id: 'b', status: 'next_action', due_date: TODAY, occurrence_date: `${TODAY}T09:00` })
-    await addItem({ id: 'c', status: 'next_action', due_date: TODAY, occurrence_date: `${TODAY}T18:30` })
+  // aPastOneOffSortsToTheTopOfNext: this is what replaces the overdue badge —
+  // a one-off dated in the past floats above everything, including a future
+  // one-off and undated rows.
+  it('aPastOneOffSortsToTheTopOfNext', async () => {
+    await addItem({ id: 'undated-1', status: 'next_action', created_at: ts(1) })
+    await addItem({ id: 'undated-2', status: 'next_action', created_at: ts(2) })
+    await addItem({
+      id: 'future',
+      status: 'next_action',
+      occurrence_date: `${NEXT_MONTH}T00:00`,
+    })
+    await addItem({
+      id: 'past',
+      status: 'next_action',
+      occurrence_date: `${YESTERDAY}T00:00`,
+    })
 
     const rows = await engageList({ list: 'next', contextIds: [] }, TODAY)
-    expect(rows.map((r) => r.id)).toEqual(['b', 'a', 'c'])
+    expect(rows[0].id).toBe('past')
+  })
+
+  // aPastOneOffIsStillInScheduled: membership is date-blind on occurrence_date.
+  it('aPastOneOffIsStillInScheduled', async () => {
+    await addItem({
+      id: 'past',
+      status: 'next_action',
+      occurrence_date: `${YESTERDAY}T00:00`,
+    })
+
+    const rows = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    expect(rows.map((r) => r.id)).toContain('past')
   })
 
   it('engageUndatedOrderIsUnchangedFromM4', async () => {
@@ -343,16 +366,53 @@ describe('db/queries — M5 dates', () => {
     expect((await engageList({ list: 'someday', contextIds: [] }, TODAY)).map((r) => r.id)).toEqual(['s'])
   })
 
-  it('engageScheduledListsDeferredDuedAndScheduled', async () => {
+  it('engageScheduledListsDeferredAndScheduled', async () => {
     await addItem({ id: 'deferred', status: 'next_action', defer_date: TOMORROW, created_at: ts(1) })
-    await addItem({ id: 'due', status: 'next_action', due_date: NEXT_MONTH, created_at: ts(2) })
-    await addItem({ id: 'occ', status: 'next_action', occurrence_date: `${NEXT_MONTH}T10:00`, created_at: ts(3) })
-    await addItem({ id: 'bare', status: 'next_action', created_at: ts(4) })
+    await addItem({ id: 'occ', status: 'next_action', occurrence_date: `${NEXT_MONTH}T10:00`, created_at: ts(2) })
+    await addItem({ id: 'bare', status: 'next_action', created_at: ts(3) })
 
     const rows = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
-    // key = defer ?? due ?? dateOf(occ); tie broken by occurrence_date, so the
-    // row that actually carries a 07-15 occurrence sorts before the bare due row.
-    expect(rows.map((r) => r.id)).toEqual(['deferred', 'occ', 'due'])
+    expect(rows.map((r) => r.id)).toEqual(['deferred', 'occ'])
+  })
+
+  // scheduledNoLongerAdmitsARowOnADueDateAlone: a row with no defer and no
+  // occurrence (a stale client could still create one, since the wire simply
+  // drops a due_date key) is absent from scheduled and present in next,
+  // ordered as undated.
+  it('scheduledNoLongerAdmitsARowOnADueDateAlone', async () => {
+    await addItem({ id: 'bare', status: 'next_action', created_at: ts(1) })
+
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    expect(scheduled.map((r) => r.id)).not.toContain('bare')
+    const next = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    expect(next.map((r) => r.id)).toContain('bare')
+  })
+
+  // scheduledKeyFallsBackToTheOccurrenceDay: defer_date ?? dateOf(occurrence),
+  // then occurrence_date (so 09:00 precedes 16:00 on the same day), then
+  // (created_at, id).
+  it('scheduledKeyFallsBackToTheOccurrenceDay', async () => {
+    await addItem({
+      id: 'occ-late',
+      status: 'next_action',
+      occurrence_date: `${TODAY}T16:00`,
+      created_at: ts(1),
+    })
+    await addItem({
+      id: 'occ-early',
+      status: 'next_action',
+      occurrence_date: `${TODAY}T09:00`,
+      created_at: ts(2),
+    })
+    await addItem({
+      id: 'deferred',
+      status: 'next_action',
+      defer_date: TOMORROW,
+      created_at: ts(3),
+    })
+
+    const rows = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    expect(rows.map((r) => r.id)).toEqual(['occ-early', 'occ-late', 'deferred'])
   })
 
   it('engageLeaderRulesUnchangedAndFilterComposes', async () => {
@@ -381,14 +441,6 @@ describe('db/queries — M5 dates', () => {
     expect(p.stalled).toBe(false)
   })
 
-  it('overdueCountCountsActionableRows', async () => {
-    await addItem({ id: 'o1', status: 'next_action', due_date: YESTERDAY })
-    await addItem({ id: 'o2', status: 'waiting_for', due_date: YESTERDAY })
-    await addItem({ id: 'today', status: 'next_action', due_date: TODAY })
-    await addItem({ id: 'done', status: 'done', due_date: YESTERDAY })
-
-    expect(await overdueCount(TODAY)).toBe(2)
-  })
 
   it('openInstancesAndDuplicateFlagUseDifferentPredicates', async () => {
     // Series A: one open future + one open past
@@ -591,5 +643,15 @@ describe('db/queries — M7 action kinds', () => {
 
     expect(await leadingNextActionId('P')).toBe('X')
     expect(await db.items.get('Y')).toEqual(yBefore) // Y was never written
+  })
+})
+
+// M10 — the removal is genuinely complete, not a dead branch.
+describe('db/queries — M10 due_date removal', () => {
+  it('queriesExportsNoOverduePredicate', () => {
+    expect(queriesSource).not.toContain('isOverdue')
+    expect(queriesSource).not.toContain('isDueToday')
+    expect(queriesSource).not.toContain('overdueCount')
+    expect(queriesSource).not.toContain('due_date')
   })
 })

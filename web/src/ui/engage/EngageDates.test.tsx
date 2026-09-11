@@ -1,8 +1,10 @@
-// M5 §9.7 — Engage: the scheduled tab, the date badges, the overdue sort/count,
-// and the deferred row that reappears when the local day rolls over.
+// M5 §9.7 / M10 §8.5 — Engage: the scheduled tab, the date badges, the
+// past-occurrence sort (which replaced the overdue sort/count), the inline
+// date editor's When control, and the deferred row that reappears when the
+// local day rolls over.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App } from '../../App'
 import { Engage } from './Engage'
@@ -73,32 +75,158 @@ describe('Engage — M5 dates', () => {
     ).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('engageBadgesOverdueDueTodayAndOccurrenceTime', async () => {
+  // Replaces engageBadgesOverdueDueTodayAndOccurrenceTime (M5): the overdue /
+  // due-today badges are gone (M10, §3.9) and nothing replaces them. A past
+  // one-off sorts to the top instead, and the occurrence chip still renders
+  // date-only at midnight and with the time otherwise.
+  it('engagePastOccurrenceSortsFirstAndRendersOccurrenceTime', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(2026, 5, 15, 10, 0, 0)) // local 2026-06-15
 
-    await seedItem({ id: 'o1', title: 'late one', status: 'next_action', due_date: '2026-06-10' })
-    await seedItem({ id: 'o2', title: 'late two', status: 'next_action', due_date: '2026-06-14' })
-    await seedItem({ id: 'tod', title: 'today one', status: 'next_action', due_date: '2026-06-15' })
+    await seedItem({ id: 'o1', title: 'late one', status: 'next_action', occurrence_date: '2026-06-10T00:00' })
+    await seedItem({ id: 'o2', title: 'late two', status: 'next_action', occurrence_date: '2026-06-14T00:00' })
     await seedItem({ id: 'plain', title: 'no date', status: 'next_action', created_at: ts(1) })
     await seedItem({ id: 'occ0', title: 'occ midnight', status: 'next_action', occurrence_date: '2026-06-20T00:00', created_at: ts(2) })
     await seedItem({ id: 'occ14', title: 'occ afternoon', status: 'next_action', occurrence_date: '2026-06-20T14:00', created_at: ts(3) })
 
     render(<Engage filters={{ list: 'next', contextIds: [] }} />)
     await screen.findByText('late one')
-    await screen.findByText('2 overdue')
-
-    expect(screen.getAllByText(/^Overdue · due/)).toHaveLength(2)
-    expect(screen.getByText('Due today')).toBeInTheDocument()
 
     const rows = screen.getAllByRole('listitem')
-    expect(rows[0]).toHaveTextContent('late one') // due 06-10, sorts first
-    expect(rows[1]).toHaveTextContent('late two') // due 06-14
+    expect(rows[0]).toHaveTextContent('late one') // occurrence 06-10, sorts first
+    expect(rows[1]).toHaveTextContent('late two') // occurrence 06-14
 
     const occ0Row = screen.getByText('occ midnight').closest('li')!
     expect(within(occ0Row).getByText(/20 Jun$/)).toBeInTheDocument()
     const occ14Row = screen.getByText('occ afternoon').closest('li')!
     expect(within(occ14Row).getByText(/20 Jun, 2pm$/)).toBeInTheDocument()
+  })
+
+  it('engageHeaderShowsNoOverdueCount', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 10, 0, 0)) // local 2026-06-15
+
+    await seedItem({ id: 'o1', title: 'late one', status: 'next_action', occurrence_date: '2026-06-10T00:00' })
+    await seedItem({ id: 'o2', title: 'late two', status: 'next_action', occurrence_date: '2026-06-14T00:00' })
+
+    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    await screen.findByText('late one')
+
+    expect(screen.queryByText(/overdue/i)).toBeNull()
+  })
+
+  it('engageInlineEditorHasNoDueField', async () => {
+    await seedItem({ id: 'x', title: 'plain', status: 'next_action' })
+    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    await screen.findByText('plain')
+
+    await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
+    expect(screen.getByLabelText('Defer until')).toBeInTheDocument()
+    expect(screen.getByRole('tablist', { name: 'When mode' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Due')).toBeNull()
+  })
+
+  it('engageInlineEditorSetsAOneOff', async () => {
+    await seedItem({ id: 'x', title: 'dentist', status: 'next_action' })
+    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    await screen.findByText('dentist')
+
+    await userEvent.click(screen.getByRole('button', { name: /edit dates for dentist/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    const dateInput = screen.getByLabelText('On date')
+    fireEvent.change(dateInput, { target: { value: '2026-03-09' } })
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    const timeInput = screen.getByLabelText('On time')
+    fireEvent.change(timeInput, { target: { value: '14:00' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(async () =>
+      expect((await db.items.get('x'))!.occurrence_date).toBe('2026-03-09T14:00'),
+    )
+    const row = await db.items.get('x')
+    expect(row!.rrule).toBeNull()
+    // one coalesced outbox entry for the two writes (setItemDates, setWhen)
+    expect(await db.outbox.where('[kind+id]').equals(['item', 'x']).count()).toBe(1)
+    await screen.findByText('On Mon 9 Mar, 2pm')
+  })
+
+  it('engageInlineEditorClearsAOneOff', async () => {
+    await seedItem({
+      id: 'x',
+      title: 'dentist',
+      status: 'next_action',
+      occurrence_date: '2026-03-09T14:00',
+    })
+    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    await screen.findByText('dentist')
+
+    await userEvent.click(screen.getByRole('button', { name: /edit dates for dentist/i }))
+    await userEvent.click(screen.getByRole('tab', { name: 'No date' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(async () =>
+      expect((await db.items.get('x'))!.occurrence_date).toBeNull(),
+    )
+    expect((await db.items.get('x'))!.rrule).toBeNull()
+    await screen.findByText('dentist') // still in next
+  })
+
+  it('anUntouchedPanelDoesNotClearAnExistingSchedule', async () => {
+    await seedItem({
+      id: 'x',
+      title: 'weekly report',
+      status: 'next_action',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      series_id: 'x',
+      occurrence_date: '2026-03-09T14:00',
+    })
+    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    await screen.findByText('weekly report')
+
+    await userEvent.click(screen.getByRole('button', { name: /edit dates for weekly report/i }))
+    // change ONLY the defer date
+    const before = await db.items.get('x')
+    const deferInput = screen.getByLabelText('Defer until')
+    fireEvent.change(deferInput, { target: { value: '2026-03-08' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(async () =>
+      expect((await db.items.get('x'))!.defer_date).toBe('2026-03-08'),
+    )
+    const row = await db.items.get('x')
+    expect(row!.rrule).toBe(before!.rrule)
+    expect(row!.occurrence_date).toBe(before!.occurrence_date)
+  })
+
+  it('anUntouchedPanelDoesNotClearAOneOff', async () => {
+    // The recurring-row version above round-trips faithfully even under a
+    // WhenFields regression that seeded a `once` value into mode 'none' —
+    // buildRule('none') and the repeat branches would still reconstruct the
+    // same rrule/occurrence_date pair on mount. A one-off (no rrule) is the
+    // one shape that regression actually breaks: seeded as mode 'none' it
+    // would emit { kind: 'none' } on mount, "changed" would be true even
+    // though the user touched nothing, and Save would clear the schedule.
+    await seedItem({
+      id: 'x',
+      title: 'dentist',
+      status: 'next_action',
+      occurrence_date: '2026-03-09T14:00',
+    })
+    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    await screen.findByText('dentist')
+
+    await userEvent.click(screen.getByRole('button', { name: /edit dates for dentist/i }))
+    // change ONLY the defer date
+    const deferInput = screen.getByLabelText('Defer until')
+    fireEvent.change(deferInput, { target: { value: '2026-03-08' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(async () =>
+      expect((await db.items.get('x'))!.defer_date).toBe('2026-03-08'),
+    )
+    const row = await db.items.get('x')
+    expect(row!.occurrence_date).toBe('2026-03-09T14:00')
+    expect(row!.rrule).toBeNull()
   })
 
   it('engageDeferredRowAppearsAfterMidnight', async () => {

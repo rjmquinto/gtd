@@ -49,19 +49,15 @@ func ValidateItemDetail(delegatedTo string, sortKey float64) error {
 	return nil
 }
 
-// ValidateItemDates checks the M5 scheduling fields. Every failure wraps
-// ErrValidation. A nil pointer is "absent" and always passes. No relation is
-// enforced between defer_date and due_date — a defer after the due date is
-// unusual but legal, and rejecting it on the sync path would wedge the outbox.
-func ValidateItemDates(deferDate, dueDate, rrule, seriesID, occurrenceDate *string) error {
+// ValidateItemDates checks the M5/M10 scheduling fields. Every failure wraps
+// ErrValidation. A nil pointer is "absent" and always passes. An
+// occurrence_date with no rrule is legal — a one-off dated item — and a rrule
+// with no occurrence_date is not: the implication (rrule ⇒ series_id and
+// occurrence_date) is one-directional.
+func ValidateItemDates(deferDate, rrule, seriesID, occurrenceDate *string) error {
 	if deferDate != nil {
 		if _, err := ParseDate(*deferDate); err != nil {
 			return fmt.Errorf("%w: invalid defer_date %q", ErrValidation, *deferDate)
-		}
-	}
-	if dueDate != nil {
-		if _, err := ParseDate(*dueDate); err != nil {
-			return fmt.Errorf("%w: invalid due_date %q", ErrValidation, *dueDate)
 		}
 	}
 	if occurrenceDate != nil {

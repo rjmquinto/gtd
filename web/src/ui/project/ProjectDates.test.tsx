@@ -14,6 +14,47 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
 })
 
+describe('ProjectDetail — M10 one-off dates', () => {
+  it('projectRowMenuSaysDatesDeferWhen', async () => {
+    await seedProject({ id: 'P', title: 'P', status: 'active' })
+    await seedItem({ id: 'X', title: 'set a date', status: 'next_action', project_id: 'P', sort_key: 1 })
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for set a date' }))
+
+    const entry = screen.getByRole('button', { name: 'Dates: defer, when…' })
+    expect(entry).toBeInTheDocument()
+    await userEvent.click(entry)
+    expect(screen.getByLabelText('Defer until')).toBeInTheDocument()
+  })
+
+  it('projectSlotIgnoresAOneOffsDate', async () => {
+    await seedProject({ id: 'P', status: 'active' })
+    await seedItem({
+      id: 'L',
+      title: 'past one-off',
+      status: 'next_action',
+      project_id: 'P',
+      sort_key: 1,
+      occurrence_date: '2000-01-01T00:00',
+    })
+    await seedItem({
+      id: 'M',
+      title: 'later peer',
+      status: 'next_action',
+      project_id: 'P',
+      sort_key: 2,
+    })
+
+    render(<ProjectDetail projectId="P" />)
+    const slot = await screen.findByLabelText('Current next action')
+    // the past-dated one-off still fills the Next action slot
+    expect(within(slot).getByText('past one-off')).toBeInTheDocument()
+    expect(screen.queryByText(/STALLED/)).toBeNull()
+  })
+})
+
 describe('ProjectDetail — M5 dates & recurrence', () => {
   it('projectDetailBadgesDeferredLeaderAndIsNotStalled', async () => {
     await seedProject({ id: 'P', title: 'Trip', status: 'active' })
@@ -37,7 +78,7 @@ describe('ProjectDetail — M5 dates & recurrence', () => {
     const slot = await screen.findByLabelText('Current next action')
     expect(within(slot).getByText('book flights')).toBeInTheDocument()
     expect(within(slot).getByText('Deferred until 2099-04-01')).toBeInTheDocument()
-    expect(screen.queryByText('STALLED')).toBeNull()
+    expect(screen.queryByText(/STALLED/)).toBeNull()
   })
 
   it('duplicateSeriesBadgeAppearsAndClearsOnDelete', async () => {

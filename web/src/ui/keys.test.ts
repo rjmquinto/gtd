@@ -128,4 +128,19 @@ describe('keys — the keymap', () => {
       ['#', '[', ']', 'Enter', 'Space', 'a', 'j', 'k', 's', 'w'].sort(),
     )
   })
+
+  it('keymapIsUnchangedByM10', () => {
+    // M10 adds and removes no KEYMAP entry — the organize panel's `d`/`r`
+    // (and the deleted `u`) were never in KEYMAP.screen.clarify to begin
+    // with, so there is nothing here for the removal to touch.
+    for (const kind of ['engage', 'project'] as const) {
+      expect(KEYMAP.screen[kind].some((e) => e.keys === 'u')).toBe(false)
+    }
+    expect(KEYMAP.screen.engage.map((e) => e.keys).sort()).toEqual(
+      ['/', '1–9', 'Enter', 'j', 'k'].sort(),
+    )
+    expect(KEYMAP.screen.project.map((e) => e.keys).sort()).toEqual(
+      ['#', '[', ']', 'Enter', 'Space', 'a', 'j', 'k', 's', 'w'].sort(),
+    )
+  })
 })

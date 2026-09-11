@@ -58,17 +58,6 @@ export function isDeferred(row: ItemRow, today: string): boolean {
   return row.defer_date !== null && row.defer_date > today
 }
 
-// isOverdue: due_date is strictly BEFORE today (due_date === today is due today,
-// NOT overdue). occurrence_date's time NEVER enters this — an occurrence at
-// 14:00 is not overdue at 14:01.
-export function isOverdue(row: ItemRow, today: string): boolean {
-  return row.due_date !== null && row.due_date < today
-}
-
-export function isDueToday(row: ItemRow, today: string): boolean {
-  return row.due_date !== null && row.due_date === today
-}
-
 // --- inbox --------------------------------------------------------------
 
 // inboxQueue — live items with status 'inbox', oldest first. Deferred items are
@@ -111,7 +100,6 @@ function statusForList(list: Exclude<EngageList, 'scheduled'>): string {
 
 function sortNext(a: ItemRow, b: ItemRow): number {
   return (
-    cmpStr(a.due_date ?? NEXT, b.due_date ?? NEXT) ||
     cmpStr(a.occurrence_date ?? NEXT_DT, b.occurrence_date ?? NEXT_DT) ||
     byCreatedThenId(a, b)
   )
@@ -119,7 +107,6 @@ function sortNext(a: ItemRow, b: ItemRow): number {
 
 function scheduledKey(r: ItemRow): string {
   if (r.defer_date !== null) return r.defer_date
-  if (r.due_date !== null) return r.due_date
   if (r.occurrence_date !== null) return dateOf(r.occurrence_date)
   return NEXT
 }
@@ -133,19 +120,21 @@ function sortScheduled(a: ItemRow, b: ItemRow): number {
 }
 
 // engageList composes list + contexts (AND across, OR within contexts), then —
-// only after the project leader is computed — applies the M5 date filter and
+// only after the project leader is computed — applies the date filter and
 // sort. Steps, in order:
 //   1. status set for f.list via [live+status]  ('scheduled' = next_action ∪
 //      waiting_for)
 //   2. f.list === 'next' only: each project's leading next action over its FULL
 //      live next_action set, BEFORE any narrowing. Unchanged from M4.
 //   3. context OR-intersect via [live+context_id]. Unchanged.
-//   4. NEW date filter: drop isDeferred rows for 'next'/'waiting'; 'someday'
-//      shows deferred (it is the review list); 'scheduled' KEEPS only rows with
-//      a future defer_date, any due_date or any occurrence_date.
+//   4. date filter: drop isDeferred rows for 'next'/'waiting'; 'someday' shows
+//      deferred (it is the review list); 'scheduled' KEEPS only rows with a
+//      future defer_date or any occurrence_date — date-blind, so a past
+//      one-off stays visible.
 //   5. f.list === 'next' only: keep project_id === null OR the project's leader.
-//   6. NEW sort. 'next': (due_date, occurrence_date, created_at, id).
-//      'scheduled': (defer ?? due ?? dateOf(occ), occurrence_date, created, id).
+//   6. sort. 'next': (occurrence_date, created_at, id) — a past one-off sorts
+//      to the top, which is what replaces the overdue badge.
+//      'scheduled': (defer ?? dateOf(occ), occurrence_date, created, id).
 //      'waiting'/'someday': (created_at, id), unchanged.
 export async function engageList(
   f: EngageFilters,
@@ -194,10 +183,7 @@ export async function engageList(
     rows = rows.filter((r) => !isDeferred(r, today))
   } else if (f.list === 'scheduled') {
     rows = rows.filter(
-      (r) =>
-        isDeferred(r, today) ||
-        r.due_date !== null ||
-        r.occurrence_date !== null,
+      (r) => isDeferred(r, today) || r.occurrence_date !== null,
     )
   }
   // 'someday' shows deferred rows — never hidden.
@@ -212,17 +198,6 @@ export async function engageList(
   if (f.list === 'next') return rows.sort(sortNext)
   if (f.list === 'scheduled') return rows.sort(sortScheduled)
   return rows.sort(byCreatedThenId)
-}
-
-// overdueCount — live next_action / waiting_for items whose due_date is before
-// today. Backs the Engage header count (there is deliberately no tab badge —
-// TabBar may not import this module).
-export async function overdueCount(today: string): Promise<number> {
-  const [na, wf] = await Promise.all([
-    db.items.where('[live+status]').equals([1, 'next_action']).toArray(),
-    db.items.where('[live+status]').equals([1, 'waiting_for']).toArray(),
-  ])
-  return [...na, ...wf].filter((r) => isOverdue(r, today)).length
 }
 
 // --- recurrence: the guard predicate and the duplicate flag -------------

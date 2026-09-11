@@ -8,7 +8,7 @@ actually driven by a human, on a phone with a thumb or on a desktop with
 single-key verbs.
 
 ## Ownership
-Owns everything under `src/ui/`. Six sub-folders, each a **grouping folder with
+Owns everything under `src/ui/`. Seven sub-folders, each a **grouping folder with
 no doc of its own** — they add no contract this doc does not already state:
 
 - `nav/` — the five-tab bar.
@@ -19,8 +19,9 @@ no doc of its own** — they add no contract this doc does not already state:
 - `project/` — the project list and the project detail with its derived next
   action.
 - `more/` — context management plus the settings surface.
-- `dates/` — the defer/due date fields, the two-mode Repeat control, the badge
-  set, the inline editor those two are mounted in outside clarify, the
+- `dates/` — the defer date field, the four-mode When control
+  (`WhenFields.tsx`: no date / a one-off / two repeat modes), the badge set,
+  the inline editor those two are mounted in outside clarify, the
   TypeScript-only `describeRule` wording, and the `useToday` render trigger.
 
 Loose files at this level: the pre-M4 components `Capture.tsx`, `ItemList.tsx`,
@@ -245,7 +246,7 @@ disabled while `isTyping()`:
 | | `x` | decompose |
 | | `Backspace` | back to level 1 |
 | Organize | `c` / `j` | contexts / attach to project |
-| | `d` / `u` / `r` | defer until / due / repeat |
+| | `d` / `r` | defer until / when (focuses the When control's first tab) |
 | | `Enter` / `Esc` | commit / skip organize |
 | Project detail | `a` `[` `]` `j` `k` | add / move up / move down / focus down / focus up |
 | | `Enter` | make the focused row the next action — **also un-waits, un-parks and reopens** |
@@ -258,9 +259,12 @@ disabled while `isTyping()`:
 - **Engage's own `/` handler is gone** — `/` is global; Engage just registers
   its filter bar's first button as the primary input (the same element the old
   handler focused). `1`–`9` stay screen-local.
-- `d` / `u` / `r` are **panel-local** and collide with nothing: the organize
-  panel owns its own handler, so clarify L2's `d` (do it now) is not mounted
-  while it is open, and `c` / `j` / `Enter` / `Esc` keep their meanings.
+- `d` / `r` are **panel-local** and collide with nothing: the organize panel
+  owns its own handler, so clarify L2's `d` (do it now) is not mounted while it
+  is open, and `c` / `j` / `Enter` / `Esc` keep their meanings. **The panel has
+  no `u`** — it was the Due field's key and went with it (`organizePanelHasNoUKey`:
+  pressing it does nothing). The panel's keys were never in `KEYMAP`, so M10
+  touched no `KEYMAP` entry; only this hand-kept table changed.
   Deferring is a **modifier on `n`**, not a new branch — the decision tree did
   not grow a level, which supersedes M4's "the defer branch means only →
   `next_action` or → `someday`".
@@ -282,7 +286,8 @@ disabled while `isTyping()`:
   with nothing pending would fail, and the only way to satisfy it would be to
   give `u` an effect when there is nothing to undo. Clarify's `u` is documented
   because an undo entry is always reachable in that flow; the precedent does not
-  transfer. `keymapIsUnchangedByM8` pins that no scope gained a key.
+  transfer. `keymapIsUnchangedByM8` and `keymapIsUnchangedByM10` pin that no
+  scope gained or lost a key.
 - Known edge, recorded not fixed: pressing `?` while the overlay is already open
   *via the More button* (so `GlobalKeys`'s own `helpOpen` is false) also opens
   `GlobalKeys`'s copy — both are capture-phase `document` listeners. This can put
@@ -436,33 +441,58 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   - **The expander's glyph is the word `dates`, not `⋯`.** Its `aria-label`
     stays `Edit dates for <title>`. `⋯` now has exactly one meaning app-wide —
     the project row's action menu — and Engage's control says what it does,
-    matching the menu's spelled-out `Dates: defer, due, repeat…`.
-  - The expander still contains **only** the date/repeat editor: no `w`, no `s`,
+    matching the menu's spelled-out `Dates: defer, when…`.
+  - The expander still contains **only** the defer/When editor: no `w`, no `s`,
     no Move, no Delete. Putting the status verbs into Engage is a much wider
     surface and is still the natural v2 unification;
     `engageEllipsisStillOpensOnlyTheDateEditor` pins the scope line.
+  - **There is no overdue count** in either header, and nothing replaces it: a
+    past-dated one-off sorts to the top of Next (`../db/queries.ts`), which is
+    the job the count was doing. No past-date colour either — the chip stays
+    gray.
   - **A completed item with no project is still unreachable** — no screen lists
     `done` items. That is why completion is undoable rather than merely
     confirmed. A "recently completed" list is **cut, not deferred**: it belongs
     to the v2 weekly review. Its shape when it lands: `EngageList` gains
     `'done'`, `statusForList` maps it, and the sort is `(completed_at desc, id)`
     — the `[live+status]` key already serves it, so no new index.
-- **Dates and repeat controls.** The same three components mount in exactly
-  three places — the clarify organize panel, a project action row, and the
-  Engage `dates` expander — via `dates/InlineDateEditor.tsx` outside clarify. They
-  write through `mutate.ts` (`setItemDates`, `setRecurrence`) like every other
-  screen and open no transaction of their own. The Repeat control **serialises
-  through the port**, never by hand: pick a shape, get a canonical
-  `FREQ=…`/`AFTER=…` string. Switching mode discards the other mode's
-  qualifiers and keeps the anchor. Date and time inputs are native
-  (`type="date"` / `type="time"`) at ≥16 px so Android does not zoom, with
-  Today / Tomorrow / Next week / Clear chips for the common cases.
+- **Date and When controls.** A defer `DateField` and `WhenFields` mount in
+  exactly three places — the clarify organize panel, a project action row
+  (`⋯` → `Dates: defer, when…`), and the Engage `dates` expander — via
+  `dates/InlineDateEditor.tsx` outside clarify. They write through `mutate.ts`
+  (`setItemDates`, `setWhen`) like every other screen and open no transaction
+  of their own.
+  - **One control owns the whole "when" fact**, so exactly one component writes
+    `occurrence_date`. `WhenFields` has four tabs — `No date` · `On a date` ·
+    `On a schedule` · `After I complete it` — and reports a `WhenValue`
+    (`../db/mutate.ts`): `none` clears rule **and** anchor, `once` is a one-off
+    (anchor row labelled `On`, date defaulting to today, `add a time` as for a
+    repeat anchor, `T00:00` when no time is chosen — never a bare date),
+    the two repeat modes emit a rule **serialised through the port**, never by
+    hand. Switching between repeat modes discards the other mode's qualifiers
+    and keeps the anchor; switching to `On a date` keeps the anchor and drops
+    the rule; switching from it keeps the anchor as the first occurrence. The
+    tablist wraps (`flex-wrap`) so four ≥44 px tabs fit a phone. A separate
+    "Happens on" field beside Defer was **rejected**: two components writing
+    `occurrence_date` can disagree. Defer stays separate — it is orthogonal.
+  - **`WhenFields` re-reports its value on mount** (a `useEffect` over its
+    derived result), so a caller must compare against the value it *seeded*,
+    never treat "`onChange` fired" as "the user changed it". `InlineDateEditor`
+    seeds `repeat` when the row has a rule and an anchor, `once` for an anchor
+    alone, `none` otherwise, and calls `setWhen` **only when the value differs
+    from that seed** — so opening the panel to change a defer date cannot clear
+    an existing schedule or one-off (`anUntouchedPanelDoesNotClearAnExistingSchedule`,
+    `anUntouchedPanelDoesNotClearAOneOff`,
+    `seededOnceShowsOnADateSelectedAndEmitsOnceOnMount`).
+  - **The badge tells a one-off from a repeat at a glance**: a one-off's single
+    occurrence chip reads **`On Mon 9 Mar, 2pm`**; a repeat's reads bare
+    `Mon 9 Mar, 2pm` beside `Repeats …`. `T00:00` renders date-only.
+  - Date and time inputs are native (`type="date"` / `type="time"`) at ≥16 px so
+    Android does not zoom, with Today / Tomorrow / Next week / Clear chips for
+    the common cases.
 - **Date-dependent screens take `today` from `useToday()` and pass it into
   `queries.ts`.** No screen calls `localToday()` itself, and no screen re-reads
   the clock inside a `useLiveQuery`.
-- **No overdue badge on the tab bar.** A count there would force `TabBar` to
-  import `queries.ts`, which the first-commit rule forbids; the count lives in
-  the Engage header instead.
 - **ContextManager.** The duplicate-name check is **advisory** — creation is
   still permitted, because the server's lower-id-wins resolver is authoritative
   and a client-side block would diverge from it.
@@ -478,7 +508,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `project/ProjectActionKinds.test.tsx` and `StatusBadge.test.tsx`, the M8 files
   `engage/EngageSafeCompletion.test.tsx`, `project/ProjectSafeCompletion.test.tsx`
   and `ItemList.test.tsx` (that component had **no** test file at all from M0 to
-  M8), and the M4/M5/M7/M8 blocks in `../App.test.tsx`.
+  M8), the M10 files `dates/WhenFields.test.tsx` and `dates/DateBadges.test.tsx`,
+  and the M4/M5/M7/M8/M10 blocks in `../App.test.tsx`.
 - Tests that must keep asserting, because each maps to a way a screen silently
   breaks the contracts above: every clarify branch writing exactly the entity and
   status in the table above; a skip writing **nothing**; the skip set not
@@ -491,23 +522,44 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   only for **active** projects; the engage filters round-tripping through the
   URL; the context delete cascading; and tab navigation never calling
   `location.reload`.
-- The M5 screen tests that must keep asserting: the organize panel showing
-  **five** controls and still no minutes/energy one; the Repeat control emitting
-  a canonical string for **every** shape (weekly, ordinal weekday, last weekday,
-  last day of month, yearly, completion) and seeding the completion-mode anchor;
-  a chosen time landing in the anchor and **not** in the rule; the mode toggle
-  discarding the other mode's qualifiers; `d`/`u`/`r` focusing their controls
-  while a literal keystroke into a focused date input does nothing else; the
-  clarify queue and the inbox count skipping deferred items while the collapsed
-  "Deferred (N)" group still shows them; a deferred row absent from `next` and
-  present in `scheduled`; the overdue/due-today badges and header count, with a
-  `T00:00` occurrence rendering date-only and any other time rendering with it;
+- The M5 screen tests that must keep asserting: the organize panel still having
+  no minutes/energy control; the repeat modes emitting a canonical string for
+  **every** shape (weekly, ordinal weekday, last weekday, last day of month,
+  yearly, completion — `repeatControlStillEmitsCanonicalStrings`) and seeding
+  the completion-mode anchor; a chosen time landing in the anchor and **not**
+  in the rule; the mode toggle discarding the other mode's qualifiers; `d`/`r`
+  focusing their controls while a literal keystroke into a focused date input
+  does nothing else; the clarify queue and the inbox count skipping deferred
+  items while the collapsed "Deferred (N)" group still shows them; a deferred
+  row absent from `next` and present in `scheduled`; a `T00:00` occurrence
+  rendering date-only and any other time rendering with it;
   `engageDeferredRowAppearsAfterMidnight` surfacing a row with **zero** writes,
   **zero** outbox entries and **zero** fetches; the duplicate-series badge
   appearing on **every** member and clearing when one is deleted; a deferred
   leader still filling the project slot with a badge and **no** stalled badge;
   and completing a recurring leader re-deriving the slot to the minted instance
   with exactly two rows written and **no** promote write.
+- The M10 screen tests that must keep asserting, because each maps to a way the
+  one-off or the removal silently breaks. `dates/WhenFields.test.tsx`:
+  `whenControlHasFourModes` (in order, each ≥44 px), `onADateEmitsAnAnchorWithNoRule`,
+  `onADateWithNoTimeEmitsT0000`, the two anchor-preserving switches
+  (`switchingRepeatToOnceKeepsTheAnchorAndDropsTheRule`,
+  `switchingOnceToRepeatKeepsTheAnchorAsTheFirstOccurrence`),
+  `noDateEmitsTheClearValue` and `seededOnceShowsOnADateSelectedAndEmitsOnceOnMount`
+  (the mount-time re-emit, pinned). `dates/DateBadges.test.tsx`:
+  `oneOffBadgeReadsOnDate`, `recurringBadgeKeepsTheBareChipBesideRepeats`,
+  `oneOffAtMidnightRendersDateOnly`, and `noOverdueOrDueBadgeAnywhere` (past,
+  today and future rows — no `Overdue`/`Due today`/`Due ` text, and the past
+  chip the **same gray class** as the future one). `engage/EngageDates.test.tsx`:
+  `engageHeaderShowsNoOverdueCount` (mobile **and** desktop headers),
+  `engageInlineEditorHasNoDueField`, `engageInlineEditorSetsAOneOff` /
+  `…ClearsAOneOff` (one mirror write, one outbox entry, zero fetches; the
+  cleared row still in `next`), and the untouched-panel pair above.
+  `clarify/OrganizeDates.test.tsx`: `organizePanelHasFourControls`,
+  `organizePanelRFocusesTheWhenControl`, `organizePanelHasNoUKey`.
+  `clarifyCommitsAOneOffInOneTransaction`; `projectRowMenuSaysDatesDeferWhen`;
+  `projectSlotIgnoresAOneOffsDate` (a past one-off still leads, the project not
+  stalled — the leader stays date-blind); and `keymapIsUnchangedByM10`.
 - The M9 error-surface tests that must keep asserting, because each maps to a
   field edit failing invisibly: `clarifyEditShowsAnErrorAndKeepsTheEditorOpen`
   (blank or unstorable title → `role="alert"`, the editor still open, the typed
@@ -657,12 +709,15 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   device/settings surface, and the touch-reachable "Keyboard shortcuts" entry
   that opens the lazy `ShortcutHelp`. Start: `more/More.tsx`. Files:
   `more/ContextManager.tsx`.
-- **Date and repeat controls** — the defer/due fields with their one-tap chips,
-  the two-mode Repeat control that serialises a canonical rule string, the
-  overdue / due-today / deferred / repeats / duplicate-series badges, the human
-  rule wording, and the inline editor that mounts the first two outside clarify.
-  Start: `dates/RepeatFields.tsx`. Files: `dates/DateFields.tsx`,
-  `dates/DateBadges.tsx`, `dates/InlineDateEditor.tsx`, `dates/describeRule.ts`.
+- **Date and When controls** — the defer field with its one-tap chips, the
+  four-mode When control (no date / a one-off / calendar repeat / completion
+  repeat) that reports a `WhenValue` and serialises any rule through the port,
+  the deferred / `On <date>` / repeats / duplicate-series badges, the human rule
+  wording, and the inline editor that mounts the first two outside clarify and
+  writes the When value only when it differs from the seed. Start:
+  `dates/WhenFields.tsx`. Files: `dates/DateFields.tsx`, `dates/DateBadges.tsx`,
+  `dates/InlineDateEditor.tsx`, `dates/describeRule.ts`,
+  `clarify/OrganizePanel.tsx`, `../db/mutate.ts` (`setWhen`).
 - **Local-today render trigger** — one `setTimeout` to the next local midnight
   plus a `visibilitychange` listener, so a defer date arrives with no job, no
   write and no fetch. Start: `dates/useToday.ts`.

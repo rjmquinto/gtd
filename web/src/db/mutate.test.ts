@@ -28,7 +28,7 @@ import {
   setDelegatedTo,
   setItemDates,
   setItemStatus,
-  setRecurrence,
+  setWhen,
   undoClarify,
   undoComplete,
   undoDelete,
@@ -261,7 +261,6 @@ function itemRow(over: Partial<ItemRow> & { id: string }): ItemRow {
     source_item_id: null,
     completed_at: null,
     defer_date: null,
-    due_date: null,
     rrule: null,
     series_id: null,
     occurrence_date: null,
@@ -645,21 +644,30 @@ async function seedRecurring(
 
 const UUIDV7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
-describe('mutate.test.ts / M5 setItemDates + setRecurrence', () => {
+describe('mutate.test.ts / M5+M10 setItemDates + setWhen', () => {
   afterEach(() => vi.restoreAllMocks())
 
-  it('setItemDatesWritesOneRowAndClearsWithNull', async () => {
+  it('setItemDatesTakesNoDueDate', async () => {
     const id = await captureItem('pay rent')
-    await setItemDates(id, { deferDate: '2026-04-01', dueDate: '2026-04-05' })
+    await setItemDates(id, { deferDate: '2026-04-01' })
     let row = await db.items.get(id)
     expect(row!.defer_date).toBe('2026-04-01')
-    expect(row!.due_date).toBe('2026-04-05')
+    expect(await db.outbox.where('[kind+id]').equals(['item', id]).count()).toBe(1)
+    // no due_date key anywhere in mutate.ts's source
+    expect(mutateSource).not.toContain('due_date')
+
+    // the defer key still clears with an explicit null, and stays a single
+    // coalesced outbox entry.
+    await setItemDates(id, { deferDate: null })
+    row = await db.items.get(id)
+    expect(row!.defer_date).toBeNull()
     expect(await db.outbox.where('[kind+id]').equals(['item', id]).count()).toBe(1)
 
-    await setItemDates(id, { dueDate: null })
+    // an empty patch is a no-op: no write, no outbox change.
+    const before = row!.updated_at
+    await setItemDates(id, {})
     row = await db.items.get(id)
-    expect(row!.due_date).toBeNull()
-    expect(row!.defer_date).toBe('2026-04-01') // untouched
+    expect(row!.updated_at).toBe(before)
     expect(await db.outbox.where('[kind+id]').equals(['item', id]).count()).toBe(1)
   })
 
@@ -672,11 +680,42 @@ describe('mutate.test.ts / M5 setItemDates + setRecurrence', () => {
     expect(await getMeta('hlc')).toEqual(hlcBefore)
   })
 
-  it('setRecurrenceSeedsSeriesIdToOwnId', async () => {
+  it('setWhenOnceWritesTheAnchorAndNoRule', async () => {
+    const id = await captureItem('dentist')
+    await setItemStatus(id, 'next_action')
+    // Seed a REAL series_id first (a formerly recurring row, E12) so the
+    // assertion below can actually distinguish "series_id preserved" from
+    // "series_id was null and stayed null" — the latter would let a once
+    // write of series_id: null silently destroy provenance and still pass.
+    await setWhen(id, { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-01T00:00' })
+    const series = (await db.items.get(id))!.series_id
+    expect(series).toBe(id)
+
+    await setWhen(id, { kind: 'once', occurrenceDate: '2026-03-09T14:00' })
+    const row = await db.items.get(id)
+    expect(row!.occurrence_date).toBe('2026-03-09T14:00')
+    expect(row!.rrule).toBeNull()
+    expect(row!.series_id).toBe(series) // provenance preserved, not null
+    expect(await db.outbox.where('[kind+id]').equals(['item', id]).count()).toBe(1)
+  })
+
+  it('setWhenNoneClearsBothRuleAndAnchor', async () => {
+    const id = await captureItem('x')
+    await setItemStatus(id, 'next_action')
+    await setWhen(id, { rrule: 'AFTER=14;UNIT=DAY', kind: 'repeat', occurrenceDate: '2026-03-10T00:00' })
+    await setWhen(id, { kind: 'none' })
+    const row = await db.items.get(id)
+    expect(row!.rrule).toBeNull()
+    expect(row!.occurrence_date).toBeNull()
+    expect(row!.series_id).toBe(id) // retained as provenance
+    expect(await db.outbox.where('[kind+id]').equals(['item', id]).count()).toBe(1)
+  })
+
+  it('setWhenRepeatSeedsSeriesIdFromTheItemId', async () => {
     for (const rrule of ['FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=1', 'AFTER=14;UNIT=DAY']) {
       const id = await captureItem('chore ' + rrule)
       await setItemStatus(id, 'next_action')
-      await setRecurrence(id, { rrule, occurrenceDate: '2026-03-09T00:00' })
+      await setWhen(id, { kind: 'repeat', rrule, occurrenceDate: '2026-03-09T00:00' })
       const row = await db.items.get(id)
       expect(row!.series_id).toBe(id)
       expect(row!.rrule).toBe(rrule)
@@ -684,50 +723,63 @@ describe('mutate.test.ts / M5 setItemDates + setRecurrence', () => {
     }
   })
 
-  it('setRecurrenceRejectsBareDateAnchor', async () => {
-    await db.items.add(itemRow({ id: 'x', status: 'next_action' }))
-    await expect(
-      setRecurrence('x', { rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-09' }),
-    ).rejects.toThrow()
-    expect((await db.items.get('x'))!.rrule).toBeNull()
-    expect(await db.outbox.count()).toBe(0)
+  it('setWhenDoesNotOverwriteAnExistingSeriesId', async () => {
+    const id = await captureItem('x')
+    await setItemStatus(id, 'next_action')
+    await setWhen(id, { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-09T00:00' })
+    const series = (await db.items.get(id))!.series_id
+    await setWhen(id, { kind: 'repeat', rrule: 'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=1', occurrenceDate: '2026-04-01T00:00' })
+    expect((await db.items.get(id))!.series_id).toBe(series)
   })
 
-  it('setRecurrenceRejectsMalformedOrMixedRule', async () => {
+  it('setWhenThrowsBeforeOpeningTheTransaction', async () => {
+    await db.items.add(itemRow({ id: 'x', status: 'next_action' }))
+    const hlcBefore = await getMeta('hlc')
+    await expect(
+      setWhen('x', { kind: 'once', occurrenceDate: '2026-03-09' }),
+    ).rejects.toThrow()
+    await expect(
+      setWhen('x', { kind: 'repeat', rrule: 'every monday', occurrenceDate: '2026-03-09T00:00' }),
+    ).rejects.toThrow()
+    // The repeat branch must ALSO validate the anchor itself — a valid rrule
+    // paired with a bare-date anchor. assertStorable does not catch a bare
+    // date; parseDateTime inside setWhen's repeat branch is the only guard,
+    // and without it the server rejects the row `invalid`: stuck in the
+    // outbox and undeletable.
+    await expect(
+      setWhen('x', { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-09' }),
+    ).rejects.toThrow()
+    expect((await db.items.get('x'))!.rrule).toBeNull()
+    expect((await db.items.get('x'))!.occurrence_date).toBeNull()
+    expect(await db.outbox.count()).toBe(0)
+    expect(await getMeta('hlc')).toEqual(hlcBefore)
+  })
+
+  it('setWhenRepeatRejectsMalformedOrMixedRule', async () => {
     await db.items.add(itemRow({ id: 'x', status: 'next_action' }))
     for (const rrule of ['every monday', 'AFTER=0;UNIT=DAY', 'FREQ=DAILY;INTERVAL=1;UNIT=DAY']) {
       await expect(
-        setRecurrence('x', { rrule, occurrenceDate: '2026-03-09T00:00' }),
+        setWhen('x', { kind: 'repeat', rrule, occurrenceDate: '2026-03-09T00:00' }),
       ).rejects.toThrow()
     }
     expect((await db.items.get('x'))!.rrule).toBeNull()
     expect(await db.outbox.count()).toBe(0)
   })
 
-  it('setRecurrenceSwitchesModeCleanly', async () => {
+  it('setWhenSwitchesModeCleanly', async () => {
     const id = await captureItem('x')
     await setItemStatus(id, 'next_action')
-    await setRecurrence(id, {
+    await setWhen(id, {
+      kind: 'repeat',
       rrule: 'FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU',
       occurrenceDate: '2026-03-10T00:00',
     })
-    await setRecurrence(id, { rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-10T00:00' })
+    await setWhen(id, { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-10T00:00' })
     const row = await db.items.get(id)
     expect(row!.rrule).toBe('AFTER=14;UNIT=DAY')
     expect(row!.rrule).not.toContain('BYDAY')
     expect(row!.series_id).toBe(id)
     expect(row!.occurrence_date).toBe('2026-03-10T00:00')
-  })
-
-  it('setRecurrenceNullClearsRuleOnly', async () => {
-    const id = await captureItem('x')
-    await setItemStatus(id, 'next_action')
-    await setRecurrence(id, { rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-10T00:00' })
-    await setRecurrence(id, null)
-    const row = await db.items.get(id)
-    expect(row!.rrule).toBeNull()
-    expect(row!.series_id).toBe(id) // survives
-    expect(row!.occurrence_date).toBe('2026-03-10T00:00') // survives
   })
 })
 
@@ -815,7 +867,7 @@ describe('mutate.test.ts / M5 recurrence mint on completion', () => {
     }
   })
 
-  it('completeCarriesForwardFieldsAndOffsets', async () => {
+  it('mintCarriesTheDeferOffsetAndNoDueDate', async () => {
     freezeToday(2026, 3, 24)
     await db.projects.add(projRow({ id: 'P' }))
     await seedRecurring({
@@ -827,23 +879,23 @@ describe('mutate.test.ts / M5 recurrence mint on completion', () => {
       delegated_to: 'Bob',
       rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
       occurrence_date: '2026-03-02T14:00',
-      due_date: '2026-03-02', // offset 0 from the occurrence date
       defer_date: '2026-02-27', // 3 days before
     })
     const { mintedId } = await setItemStatus('i1', 'done')
-    const m = await db.items.get(mintedId!)
-    expect(m!.title).toBe('weekly report')
-    expect(m!.note).toBe('the note')
-    expect(m!.project_id).toBe('P')
-    expect(m!.sort_key).toBe(4.5) // NOT maxKey + 1
-    expect(m!.delegated_to).toBe('Bob')
-    expect(m!.status).toBe('next_action')
-    expect(m!.completed_at).toBeNull()
-    expect(m!.source_item_id).toBe('i1')
-    // occurrence rolled to 2026-03-30; offsets preserved relative to it
-    expect(m!.occurrence_date).toBe('2026-03-30T14:00')
-    expect(m!.due_date).toBe('2026-03-30')
-    expect(m!.defer_date).toBe('2026-03-27')
+    const m = await db.items.get(mintedId!) as unknown as Record<string, unknown>
+    expect(m.title).toBe('weekly report')
+    expect(m.note).toBe('the note')
+    expect(m.project_id).toBe('P')
+    expect(m.sort_key).toBe(4.5) // NOT maxKey + 1
+    expect(m.delegated_to).toBe('Bob')
+    expect(m.status).toBe('next_action')
+    expect(m.completed_at).toBeNull()
+    expect(m.source_item_id).toBe('i1')
+    // occurrence rolled to 2026-03-30; the defer offset is preserved relative
+    // to it, and there is no due_date anywhere in the minted op.
+    expect(m.occurrence_date).toBe('2026-03-30T14:00')
+    expect(m.defer_date).toBe('2026-03-27')
+    expect('due_date' in m).toBe(false)
   })
 
   it('completeMintsContextLinksWithFreshIds', async () => {
@@ -972,10 +1024,89 @@ describe('mutate.test.ts / M5 recurrence mint on completion', () => {
 
   it('everyDateMutationGoesThroughWriteOp', () => {
     // no new entry point stamps an HLC, writes meta.hlc or touches the outbox
-    // outside writeOp — the counts stay exactly as the M4 assertion.
+    // outside writeOp — the counts stay exactly as the M4 assertion. Adding
+    // setWhen (replacing setRecurrence) and the one-off completion path moved
+    // NEITHER count: both still funnel through applyLocal, which was already
+    // counted.
     expect(mutateSource.match(/clock\.now\(\)/g) ?? []).toHaveLength(1)
     expect(mutateSource.match(/key: 'hlc'/g) ?? []).toHaveLength(2)
     expect(mutateSource.match(/upsertOutboxEntry\(/g) ?? []).toHaveLength(1)
+  })
+})
+
+// ===========================================================================
+// M10 — a one-off's completion mints nothing
+// ===========================================================================
+
+describe('mutate.test.ts / M10 one-off completion', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('completingAOneOffMintsNothing', async () => {
+    await db.items.add(
+      itemRow({
+        id: 'x',
+        status: 'next_action',
+        occurrence_date: '2026-03-09T14:00',
+        rrule: null,
+        series_id: null,
+      }),
+    )
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await setItemStatus('x', 'done')
+
+    expect(result).toEqual({ mintedId: null, spawned: [] })
+    expect(await db.items.count()).toBe(1)
+    const entries = await db.outbox.toArray()
+    expect(entries).toHaveLength(1)
+    expect(entries[0].id).toBe('x')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('undoCompleteOfAOneOffTombstonesNothing', async () => {
+    await db.items.add(
+      itemRow({
+        id: 'x',
+        status: 'next_action',
+        occurrence_date: '2026-03-09T14:00',
+        rrule: null,
+        series_id: null,
+      }),
+    )
+    const { spawned } = await setItemStatus('x', 'done')
+    const completedAt = (await db.items.get('x'))!.updated_at
+
+    await undoComplete({
+      sourceId: 'x',
+      priorStatus: 'next_action',
+      priorCompletedAt: null,
+      spawnedIds: spawned,
+    })
+
+    const row = await db.items.get('x')
+    expect(row!.status).toBe('next_action')
+    expect(row!.completed_at).toBeNull()
+    expect(row!.deleted_at).toBeNull() // x itself is not tombstoned
+    expect(await db.items.count()).toBe(1) // nothing tombstoned anywhere
+    expect(row!.updated_at > completedAt).toBe(true) // undo is a forward write
+  })
+
+  it('completingAOneOffThatWasOnceRecurringMintsNothing', async () => {
+    // series_id set, rrule cleared (E12): the guard is rrule && occurrence_date
+    // && series_id, all three.
+    await db.items.add(
+      itemRow({
+        id: 'x',
+        status: 'next_action',
+        occurrence_date: '2026-03-09T14:00',
+        rrule: null,
+        series_id: 'some-series',
+      }),
+    )
+    const result = await setItemStatus('x', 'done')
+    expect(result).toEqual({ mintedId: null, spawned: [] })
+    expect(await db.items.count()).toBe(1)
   })
 })
 
@@ -1850,6 +1981,39 @@ describe('M9 mutate.test.ts / validation parity - the write path', () => {
         const names = m[1].split(',').map((s) => s.trim().split(/\s+as\s+/)[0].trim())
         expect(names, path).not.toContain('mutate')
       }
+    }
+  })
+
+  it('mutateExportsNoSetRecurrence', () => {
+    expect(mutateSource).not.toMatch(/export (async )?function setRecurrence/)
+    expect(mutateSource).toMatch(/export async function setWhen/)
+
+    // Every "occurrence_date:" write site outside mintOps and
+    // clarifyToNextAction is inside setWhen — the one entry point that owns
+    // the whole "when" fact.
+    const bounds = (fnSig: string): [number, number] => {
+      const start = mutateSource.indexOf(fnSig)
+      expect(start, fnSig).toBeGreaterThanOrEqual(0)
+      const end = mutateSource.indexOf('\n}\n', start)
+      return [start, end]
+    }
+    const [mintStart, mintEnd] = bounds('async function mintOps')
+    const [clarifyStart, clarifyEnd] = bounds(
+      'export async function clarifyToNextAction',
+    )
+    const [whenStart, whenEnd] = bounds('export async function setWhen')
+
+    const re = /occurrence_date:/g
+    let m: RegExpExecArray | null
+    while ((m = re.exec(mutateSource)) !== null) {
+      const idx = m.index
+      const inMint = idx > mintStart && idx < mintEnd
+      const inClarify = idx > clarifyStart && idx < clarifyEnd
+      const inWhen = idx > whenStart && idx < whenEnd
+      expect(
+        inMint || inClarify || inWhen,
+        `occurrence_date: write at offset ${idx} is outside mintOps / clarifyToNextAction / setWhen`,
+      ).toBe(true)
     }
   })
 

@@ -358,4 +358,47 @@ describe('App.test.tsx / M9 validation parity — capture path', () => {
     expect(setMatches).toHaveLength(1)
     expect(validateSource).toMatch(/^export const GO_SPACE[^\n]*new Set/m)
   })
+
+  // M10 — the removal is genuinely complete, not a dead branch: zero
+  // mentions anywhere under src/, excluding test files.
+  it('noDueDateAnywhereInTheClient', () => {
+    const files = import.meta.glob('./**/*.{ts,tsx}', {
+      query: '?raw',
+      import: 'default',
+      eager: true,
+    }) as Record<string, string>
+    const forbidden = [
+      'due_date',
+      'dueDate',
+      'isOverdue',
+      'isDueToday',
+      'overdueCount',
+      'RepeatFields',
+      'RecurrenceValue',
+    ]
+    const offenders: string[] = []
+    for (const [path, src] of Object.entries(files)) {
+      if (path.includes('.test.')) continue
+      for (const term of forbidden) {
+        const matchingLines = src.split('\n').filter((l) => l.includes(term))
+        if (matchingLines.length === 0) continue
+        // db/schema.ts is the Dexie migration file, on the same terms as the
+        // Go migrations: its v3 upgrade legitimately still backfills
+        // due_date (a real v2/v3 install has the column) and its v4
+        // upgrade's whole job is deleting it. EXACTLY those two lines are
+        // permitted to name it — not the whole file — so a reintroduced type
+        // field or a stray third mention is still caught.
+        if (path === './db/schema.ts' && term === 'due_date') {
+          if (matchingLines.length !== 2) {
+            offenders.push(
+              `${path}: due_date appears on ${matchingLines.length} lines, want exactly 2`,
+            )
+          }
+          continue
+        }
+        offenders.push(`${path}: ${term}`)
+      }
+    }
+    expect(offenders).toEqual([])
+  })
 })

@@ -1,35 +1,44 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db } from '../../db/schema'
+import { db, type ItemRow } from '../../db/schema'
 import { liveContexts } from '../../db/queries'
-import { createContext } from '../../db/mutate'
+import { createContext, type WhenValue } from '../../db/mutate'
 import { isBlank } from '../../domain/validate'
 import { DateField } from '../dates/DateFields'
-import { RepeatFields, type RecurrenceValue } from '../dates/RepeatFields'
+import { WhenFields } from '../dates/WhenFields'
+import { sameWhen, seededWhen } from '../dates/whenSeed'
 import { isTyping } from '../keys'
 
 export interface OrganizeSelection {
   contextIds: string[]
   projectId?: string
-  deferDate: string | null
-  dueDate: string | null
-  recurrence: RecurrenceValue | null
+  // Present only when the user actually changed the defer field. An untouched
+  // field must write nothing: undoClarify returns an item to the inbox with its
+  // defer_date intact, and re-clarifying it without touching this field used to
+  // commit `null` and silently clear that date (pre-existing since M5, fixed in
+  // M10 alongside the identical When-control defect below).
+  deferDate?: string | null
+  // Present only when the user actually changed the When control — an
+  // untouched control must never overwrite an existing schedule (the same
+  // rule InlineDateEditor's sameWhen enforces). clarifyToNextAction and
+  // commitOrganize's delegate branch already gate on `when` being present.
+  when?: WhenValue
 }
 
 interface OrganizePanelProps {
+  item: ItemRow
   today: string
   onCommit: (sel: OrganizeSelection) => void
   onSkip: () => void
 }
 
-// The optional organize panel — FIVE controls, all optional: contexts (multi,
+// The optional organize panel — FOUR controls, all optional: contexts (multi,
 // type-ahead that creates via mutate.createContext), project (attach to an
-// existing one), Defer until, Due, and Repeat (with the mode toggle). NO minutes
-// control, NO energy control — those were cut. Panel-local keys: c / j focus
-// contexts / project, d / u / r focus defer / due / repeat, Enter commits, Esc
-// skips (nothing written). The L2 key handler is not mounted here, so d/u/r are
-// free.
-export function OrganizePanel({ today, onCommit, onSkip }: OrganizePanelProps) {
+// existing one), Defer until, and When (the four-mode date/repeat control). NO
+// minutes control, NO energy control — those were cut. Panel-local keys: c / j
+// focus contexts / project, d / r focus defer / when, Enter commits, Esc skips
+// (nothing written). The L2 key handler is not mounted here, so d/r are free.
+export function OrganizePanel({ item, today, onCommit, onSkip }: OrganizePanelProps) {
   const contexts = useLiveQuery(() => liveContexts(), [], [])
   const projects = useLiveQuery(
     () => db.projects.where('[live+status]').equals([1, 'active']).toArray(),
@@ -40,25 +49,38 @@ export function OrganizePanel({ today, onCommit, onSkip }: OrganizePanelProps) {
   const [projectId, setProjectId] = useState('')
   const [query, setQuery] = useState('')
   const [ctxError, setCtxError] = useState('')
-  const [deferDate, setDeferDate] = useState<string | null>(null)
-  const [dueDate, setDueDate] = useState<string | null>(null)
-  const [recurrence, setRecurrence] = useState<RecurrenceValue | null>(null)
+  // Seeded from the row, for the same reason as the When control below: the
+  // field must show what the item actually has, and `commit` compares against
+  // this seed so an untouched field writes nothing.
+  const initialDefer = item.defer_date
+  const [deferDate, setDeferDate] = useState<string | null>(initialDefer)
+  // Seeded from the row's actual schedule — reusing InlineDateEditor's
+  // derivation — not an unconditional { kind: 'none' }. WhenFields re-emits
+  // this seed from a mount-time effect, so `commit` below must compare
+  // against it rather than trust that onChange having fired means the user
+  // touched the control.
+  const initialWhen = seededWhen(item)
+  const [when, setWhenValue] = useState<WhenValue>(initialWhen)
   const ctxRef = useRef<HTMLInputElement>(null)
   const projRef = useRef<HTMLSelectElement>(null)
   const deferRef = useRef<HTMLInputElement>(null)
-  const dueRef = useRef<HTMLInputElement>(null)
-  const repeatRef = useRef<HTMLDivElement>(null)
+  const whenRef = useRef<HTMLDivElement>(null)
 
-  const selRef = useRef({ selCtx, projectId, deferDate, dueDate, recurrence })
-  selRef.current = { selCtx, projectId, deferDate, dueDate, recurrence }
+  const selRef = useRef({ selCtx, projectId, deferDate, when })
+  selRef.current = { selCtx, projectId, deferDate, when }
 
   function commit() {
+    const w = selRef.current.when
     onCommit({
       contextIds: selRef.current.selCtx,
       projectId: selRef.current.projectId || undefined,
-      deferDate: selRef.current.deferDate,
-      dueDate: selRef.current.dueDate,
-      recurrence: selRef.current.recurrence,
+      // Omit deferDate when it matches the row — the same rule as `when`.
+      deferDate:
+        selRef.current.deferDate === initialDefer ? undefined : selRef.current.deferDate,
+      // Omit `when` entirely when it matches what the row already had — an
+      // untouched control must write nothing, matching the pre-M10
+      // behaviour of writing recurrence only when it was actually touched.
+      when: sameWhen(w, initialWhen) ? undefined : w,
     })
   }
 
@@ -80,12 +102,9 @@ export function OrganizePanel({ today, onCommit, onSkip }: OrganizePanelProps) {
       } else if (e.key === 'd') {
         e.preventDefault()
         deferRef.current?.focus()
-      } else if (e.key === 'u') {
-        e.preventDefault()
-        dueRef.current?.focus()
       } else if (e.key === 'r') {
         e.preventDefault()
-        repeatRef.current?.querySelector('button')?.focus()
+        whenRef.current?.querySelector('button')?.focus()
       }
     }
     document.addEventListener('keydown', onKey)
@@ -192,18 +211,9 @@ export function OrganizePanel({ today, onCommit, onSkip }: OrganizePanelProps) {
         today={today}
         onChange={setDeferDate}
       />
-      <DateField
-        label="Due"
-        inputId="organize-due"
-        inputRef={dueRef}
-        value={dueDate}
-        today={today}
-        onChange={setDueDate}
-      />
-
-      <div ref={repeatRef} className="space-y-1">
-        <span className="text-xs text-gray-500">Repeat</span>
-        <RepeatFields value={null} today={today} onChange={setRecurrence} />
+      <div ref={whenRef} className="space-y-1">
+        <span className="text-xs text-gray-500">When</span>
+        <WhenFields value={initialWhen} today={today} onChange={setWhenValue} />
       </div>
 
       <div className="flex gap-2">

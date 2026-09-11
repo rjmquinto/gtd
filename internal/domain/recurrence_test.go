@@ -510,31 +510,29 @@ func TestNextOccurrenceIsPureGivenItsArguments(t *testing.T) {
 	}
 }
 
-func TestValidateItemDates(t *testing.T) {
+func TestValidateItemDatesTableAfterDueDateRemoval(t *testing.T) {
 	sp := func(s string) *string { return &s }
 	goodSeries := sp("0192f8a0-1111-7abc-8def-000000000001")
 	goodOcc := sp("2026-03-09T00:00")
 
 	cases := []struct {
-		name                            string
-		defer_, due, rrule, series, occ *string
-		wantErr                         bool
+		name                       string
+		defer_, rrule, series, occ *string
+		wantErr                    bool
 	}{
-		{"all nil", nil, nil, nil, nil, nil, false},
-		{"defer after due is legal", sp("2026-05-01"), sp("2026-03-09"), nil, nil, nil, false},
-		{"malformed defer_date", sp("2026-13-01"), nil, nil, nil, nil, true},
-		{"malformed due_date", nil, sp("2026-02-30"), nil, nil, nil, true},
-		{"bare-date occurrence_date", nil, nil, nil, nil, sp("2026-03-09"), true},
-		{"rrule with nil series_id", nil, nil, sp("FREQ=DAILY;INTERVAL=1"), nil, goodOcc, true},
-		{"rrule with nil occurrence_date", nil, nil, sp("FREQ=DAILY;INTERVAL=1"), goodSeries, nil, true},
-		{"malformed calendar rrule", nil, nil, sp("FREQ=DAILY"), goodSeries, goodOcc, true},
-		{"malformed completion rrule", nil, nil, sp("AFTER=0;UNIT=DAY"), goodSeries, goodOcc, true},
-		{"mixed grammar rrule", nil, nil, sp("FREQ=DAILY;INTERVAL=1;UNIT=DAY"), goodSeries, goodOcc, true},
-		{"non-UUID series_id", nil, nil, nil, sp("not-a-uuid"), nil, true},
-		{"valid recurring row", nil, nil, sp("AFTER=14;UNIT=DAY"), goodSeries, goodOcc, false},
+		{"all nil", nil, nil, nil, nil, false},
+		{"malformed defer_date", sp("2026-13-01"), nil, nil, nil, true},
+		{"bare-date occurrence_date", nil, nil, nil, sp("2026-03-09"), true},
+		{"rrule with nil series_id", nil, sp("FREQ=DAILY;INTERVAL=1"), nil, goodOcc, true},
+		{"rrule with nil occurrence_date", nil, sp("FREQ=DAILY;INTERVAL=1"), goodSeries, nil, true},
+		{"malformed calendar rrule", nil, sp("FREQ=DAILY"), goodSeries, goodOcc, true},
+		{"malformed completion rrule", nil, sp("AFTER=0;UNIT=DAY"), goodSeries, goodOcc, true},
+		{"mixed grammar rrule", nil, sp("FREQ=DAILY;INTERVAL=1;UNIT=DAY"), goodSeries, goodOcc, true},
+		{"non-UUID series_id", nil, nil, sp("not-a-uuid"), nil, true},
+		{"valid recurring row", nil, sp("AFTER=14;UNIT=DAY"), goodSeries, goodOcc, false},
 	}
 	for _, c := range cases {
-		err := ValidateItemDates(c.defer_, c.due, c.rrule, c.series, c.occ)
+		err := ValidateItemDates(c.defer_, c.rrule, c.series, c.occ)
 		if c.wantErr && !errors.Is(err, ErrValidation) {
 			t.Errorf("%s: err = %v, want ErrValidation", c.name, err)
 		}
@@ -544,11 +542,43 @@ func TestValidateItemDates(t *testing.T) {
 	}
 }
 
+// TestValidateItemDatesAcceptsAnOccurrenceWithNoRule pins the one-off case as
+// a named, deliberate acceptance rather than an incidental consequence of the
+// one-directional rule below.
+func TestValidateItemDatesAcceptsAnOccurrenceWithNoRule(t *testing.T) {
+	sp := func(s string) *string { return &s }
+	if err := ValidateItemDates(nil, nil, nil, sp("2026-03-09T14:00")); err != nil {
+		t.Fatalf("err = %v, want nil (a one-off occurrence with no rule is legal)", err)
+	}
+}
+
+// TestValidateItemDatesStillRequiresAnAnchorForARule pins that the
+// rule -> anchor implication survived the due_date removal unchanged.
+func TestValidateItemDatesStillRequiresAnAnchorForARule(t *testing.T) {
+	sp := func(s string) *string { return &s }
+	rule := sp("FREQ=WEEKLY;INTERVAL=1;BYDAY=MO")
+	if err := ValidateItemDates(nil, rule, nil, nil); !errors.Is(err, ErrValidation) {
+		t.Fatalf("no series_id, no occurrence_date: err = %v, want ErrValidation", err)
+	}
+	if err := ValidateItemDates(nil, rule, sp("0192f8a0-1111-7abc-8def-000000000001"), nil); !errors.Is(err, ErrValidation) {
+		t.Fatalf("series_id but no occurrence_date: err = %v, want ErrValidation", err)
+	}
+}
+
+// TestValidateItemDatesRejectsABareDateOccurrence pins that a one-off still
+// stores T00:00, never a bare date — one canonical form.
+func TestValidateItemDatesRejectsABareDateOccurrence(t *testing.T) {
+	sp := func(s string) *string { return &s }
+	if err := ValidateItemDates(nil, nil, nil, sp("2026-03-09")); !errors.Is(err, ErrValidation) {
+		t.Fatalf("err = %v, want ErrValidation", err)
+	}
+}
+
 func TestActionOrderAndTransitionsUnchanged(t *testing.T) {
 	sp := func(s string) *string { return &s }
 	// Same rows, different M5 fields per row; the leader is still the lowest key.
 	items := []Item{
-		{Id: "b", Status: StatusNextAction, SortKey: 2, CreatedAt: "0002", DueDate: sp("2026-01-01")},
+		{Id: "b", Status: StatusNextAction, SortKey: 2, CreatedAt: "0002", OccurrenceDate: sp("2026-01-01T00:00")},
 		{Id: "a", Status: StatusNextAction, SortKey: 1, CreatedAt: "0001", DeferDate: sp("2999-01-01"),
 			Rrule: sp("AFTER=14;UNIT=DAY"), SeriesID: sp("s"), OccurrenceDate: sp("2026-03-09T09:00")},
 		{Id: "c", Status: StatusNextAction, SortKey: 3, CreatedAt: "0003"},

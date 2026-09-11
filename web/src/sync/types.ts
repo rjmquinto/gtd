@@ -15,10 +15,9 @@ export interface WireItem {
   sort_key: number
   source_item_id: string | null
   completed_at: string | null
-  // M5 scheduling fields. Always explicit keys, `null` when unset — never
+  // M5/M10 scheduling fields. Always explicit keys, `null` when unset — never
   // omitted — so the client never distinguishes absent from null.
   defer_date: string | null // YYYY-MM-DD
-  due_date: string | null // YYYY-MM-DD
   rrule: string | null // FREQ=… (mode 1) or AFTER=… (mode 2)
   series_id: string | null
   occurrence_date: string | null // YYYY-MM-DDTHH:MM, local wall time

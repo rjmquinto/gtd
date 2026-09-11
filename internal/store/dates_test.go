@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -47,6 +48,9 @@ func itemsDDL(t *testing.T, db *DB) string {
 
 func TestMigration00004Up(t *testing.T) {
 	db := testDB(t)
+	// 00005 (M10) drops due_date, so checking its presence needs the schema as
+	// 00004 left it, not the head schema.
+	downTo(t, db.DB, 4)
 	ic := itemColumns(t, db)
 	for _, want := range []string{"defer_date", "due_date", "rrule", "series_id", "occurrence_date"} {
 		if !ic[want] {
@@ -131,8 +135,10 @@ func TestMigration00004DownPermutedOrder(t *testing.T) {
 
 func TestMigration00004DownOrderIsNotLoadBearing(t *testing.T) {
 	db := testDB(t)
-	// No index references any of the five columns, so they drop in any order.
-	perm := []string{"defer_date", "rrule", "occurrence_date", "series_id", "due_date"}
+	// due_date no longer exists at head — 00005 (M10) already dropped it — so
+	// the permutation covers the four remaining M5 columns. No index
+	// references any of them, so they still drop in any order.
+	perm := []string{"defer_date", "rrule", "occurrence_date", "series_id"}
 	for _, col := range perm {
 		if _, err := db.Exec(`ALTER TABLE items DROP COLUMN ` + col); err != nil {
 			t.Fatalf("dropping %q out of file order failed: %v", col, err)
@@ -174,14 +180,28 @@ func TestMigration00004PreservesExistingRows(t *testing.T) {
 		}
 		want = append(want, snap{id, ua, ua, int64(200 + i)})
 	}
+	// The counter must reflect the seeded rows' server_seq before Up, matching
+	// the invariant every real write maintains — otherwise 00005's
+	// unconditional, self-correcting `max(value, MAX(items.server_seq))`
+	// statement raises the counter to match these rows regardless of whether
+	// anything was actually due-date-migrated.
+	if _, err := db.Exec(`UPDATE counters SET value = 201 WHERE name = 'server_seq'`); err != nil {
+		t.Fatal(err)
+	}
 	counterBefore := counterValue(t, db)
 
+	// Re-applies TWO migrations on the way back up: 00004 (adds the five
+	// columns) and 00005 (M10's migrate-then-drop of due_date). It only
+	// passes because these fixture rows carry no due_date at all — they were
+	// inserted directly at the 00003 schema, before the column existed — so
+	// 00005's migrating UPDATE matches zero of them. Made explicit here
+	// rather than left as an accident of the fixture.
 	if err := goose.Up(db.DB, "migrations"); err != nil {
-		t.Fatalf("goose Up 00004: %v", err)
+		t.Fatalf("goose Up 00004+00005: %v", err)
 	}
 
 	if got := counterValue(t, db); got != counterBefore {
-		t.Errorf("counters.server_seq changed across 00004: %d -> %d", counterBefore, got)
+		t.Errorf("counters.server_seq changed across 00004+00005: %d -> %d", counterBefore, got)
 	}
 	for _, w := range want {
 		table := "items"
@@ -201,14 +221,14 @@ func TestMigration00004PreservesExistingRows(t *testing.T) {
 				w.id, gotCreated, gotUpdated, gotSeq, gotDeleted)
 		}
 	}
-	var dd, ud, rr, si, od sql.NullString
+	var dd, rr, si, od sql.NullString
 	if err := db.QueryRow(
-		`SELECT defer_date, due_date, rrule, series_id, occurrence_date FROM items WHERE id = 'i-a'`).
-		Scan(&dd, &ud, &rr, &si, &od); err != nil {
+		`SELECT defer_date, rrule, series_id, occurrence_date FROM items WHERE id = 'i-a'`).
+		Scan(&dd, &rr, &si, &od); err != nil {
 		t.Fatal(err)
 	}
-	if dd.Valid || ud.Valid || rr.Valid || si.Valid || od.Valid {
-		t.Errorf("new columns not NULL after backfill: %v %v %v %v %v", dd, ud, rr, si, od)
+	if dd.Valid || rr.Valid || si.Valid || od.Valid {
+		t.Errorf("new columns not NULL after backfill: %v %v %v %v", dd, rr, si, od)
 	}
 }
 
@@ -227,8 +247,9 @@ func TestMigration00004DoesNotBumpCounter(t *testing.T) {
 func TestDateColumnsHaveNoCheckConstraints(t *testing.T) {
 	ddl := strings.ToUpper(itemsDDL(t, testDB(t)))
 	// The table keeps its 00002 CHECKs (title length, status enum); the point is
-	// that none of the five M5 columns is CHECK-guarded — ValidateItemDates is.
-	for _, col := range []string{"DEFER_DATE", "DUE_DATE", "RRULE", "SERIES_ID", "OCCURRENCE_DATE"} {
+	// that none of the four M5/M10 columns is CHECK-guarded — ValidateItemDates
+	// is. due_date no longer exists at head.
+	for _, col := range []string{"DEFER_DATE", "RRULE", "SERIES_ID", "OCCURRENCE_DATE"} {
 		for _, i := range allIndexes(ddl, "CHECK") {
 			clause := ddl[i:min(len(ddl), i+120)]
 			if strings.Contains(clause, col) {
@@ -264,8 +285,8 @@ func TestItemCreateRoundTripsDateColumns(t *testing.T) {
 		in   domain.Item
 	}{
 		{"all set", domain.Item{Title: "recurring", Status: domain.StatusNextAction,
-			DeferDate: sp("2026-03-06"), DueDate: sp("2026-03-09"),
-			Rrule: sp("FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU"), SeriesID: &series, OccurrenceDate: sp(m5Occ)}},
+			DeferDate: sp("2026-03-06"),
+			Rrule:     sp("FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU"), SeriesID: &series, OccurrenceDate: sp(m5Occ)}},
 		{"missing fields decode to null", domain.Item{Title: "plain", Status: domain.StatusInbox}},
 	}
 	for _, rc := range rows {
@@ -277,7 +298,7 @@ func TestItemCreateRoundTripsDateColumns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !eqPtr(got.DeferDate, rc.in.DeferDate) || !eqPtr(got.DueDate, rc.in.DueDate) ||
+		if !eqPtr(got.DeferDate, rc.in.DeferDate) ||
 			!eqPtr(got.Rrule, rc.in.Rrule) || !eqPtr(got.SeriesID, rc.in.SeriesID) ||
 			!eqPtr(got.OccurrenceDate, rc.in.OccurrenceDate) {
 			t.Fatalf("%s: round trip lost data: %+v", rc.name, got)
@@ -319,8 +340,8 @@ func TestItemCreateAcceptsAllNullDates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.DeferDate != nil || got.DueDate != nil || got.Rrule != nil || got.SeriesID != nil || got.OccurrenceDate != nil {
-		t.Fatalf("expected five nils, got %+v", got)
+	if got.DeferDate != nil || got.Rrule != nil || got.SeriesID != nil || got.OccurrenceDate != nil {
+		t.Fatalf("expected four nils, got %+v", got)
 	}
 }
 
@@ -336,9 +357,8 @@ func TestItemUpdatePatchesEachDateColumn(t *testing.T) {
 		patch ItemPatch
 		check func(domain.Item) bool
 	}{
-		{ItemPatch{DeferDate: sp("2026-03-06")}, func(i domain.Item) bool { return eqStr(i.DeferDate, "2026-03-06") && i.DueDate == nil }},
-		{ItemPatch{DueDate: sp("2026-03-09")}, func(i domain.Item) bool { return eqStr(i.DueDate, "2026-03-09") && eqStr(i.DeferDate, "2026-03-06") }},
-		{ItemPatch{OccurrenceDate: sp(m5Occ)}, func(i domain.Item) bool { return eqStr(i.OccurrenceDate, m5Occ) }},
+		{ItemPatch{DeferDate: sp("2026-03-06")}, func(i domain.Item) bool { return eqStr(i.DeferDate, "2026-03-06") }},
+		{ItemPatch{OccurrenceDate: sp(m5Occ)}, func(i domain.Item) bool { return eqStr(i.OccurrenceDate, m5Occ) && eqStr(i.DeferDate, "2026-03-06") }},
 		{ItemPatch{SeriesID: &series}, func(i domain.Item) bool { return eqStr(i.SeriesID, series) }},
 		{ItemPatch{RRule: sp("AFTER=14;UNIT=DAY")}, func(i domain.Item) bool { return eqStr(i.Rrule, "AFTER=14;UNIT=DAY") }},
 	}
@@ -358,7 +378,7 @@ func TestItemUpdatePatchesEachDateColumn(t *testing.T) {
 	}
 }
 
-func TestItemUpdateWritesAllFiveColumns(t *testing.T) {
+func TestItemUpdateWritesAllFourColumns(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
 	items := NewItemStore(db)
@@ -367,19 +387,19 @@ func TestItemUpdateWritesAllFiveColumns(t *testing.T) {
 	series := newUUID()
 
 	if _, err := items.Update(ctx, it.Id, ItemPatch{
-		DeferDate: sp("2026-03-06"), DueDate: sp("2026-03-09"),
-		RRule: sp("AFTER=14;UNIT=DAY"), SeriesID: &series, OccurrenceDate: sp(m5Occ),
+		DeferDate: sp("2026-03-06"),
+		RRule:     sp("AFTER=14;UNIT=DAY"), SeriesID: &series, OccurrenceDate: sp(m5Occ),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var dd, ud, rr, si, od string
+	var dd, rr, si, od string
 	if err := db.QueryRowContext(ctx,
-		`SELECT defer_date, due_date, rrule, series_id, occurrence_date FROM items WHERE id = ?`, it.Id).
-		Scan(&dd, &ud, &rr, &si, &od); err != nil {
+		`SELECT defer_date, rrule, series_id, occurrence_date FROM items WHERE id = ?`, it.Id).
+		Scan(&dd, &rr, &si, &od); err != nil {
 		t.Fatal(err)
 	}
-	if dd != "2026-03-06" || ud != "2026-03-09" || rr != "AFTER=14;UNIT=DAY" || si != series || od != m5Occ {
-		t.Fatalf("hand-written UPDATE dropped a column: %q %q %q %q %q", dd, ud, rr, si, od)
+	if dd != "2026-03-06" || rr != "AFTER=14;UNIT=DAY" || si != series || od != m5Occ {
+		t.Fatalf("hand-written UPDATE dropped a column: %q %q %q %q", dd, rr, si, od)
 	}
 }
 
@@ -413,20 +433,65 @@ func TestItemUpdateClearFlags(t *testing.T) {
 	sp := func(s string) *string { return &s }
 	series := newUUID()
 	it, err := items.Create(ctx, domain.Item{Title: "r", Status: domain.StatusNextAction,
-		DeferDate: sp("2026-03-06"), DueDate: sp("2026-03-09"),
-		Rrule: sp("AFTER=14;UNIT=DAY"), SeriesID: &series, OccurrenceDate: sp(m5Occ)})
+		DeferDate: sp("2026-03-06"),
+		Rrule:     sp("AFTER=14;UNIT=DAY"), SeriesID: &series, OccurrenceDate: sp(m5Occ)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := items.Update(ctx, it.Id, ItemPatch{ClearDeferDate: true, ClearDueDate: true, ClearRRule: true})
+	out, err := items.Update(ctx, it.Id, ItemPatch{ClearDeferDate: true, ClearRRule: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.DeferDate != nil || out.DueDate != nil || out.Rrule != nil {
+	if out.DeferDate != nil || out.Rrule != nil {
 		t.Fatalf("clear flags left a value: %+v", out)
 	}
 	if !eqStr(out.SeriesID, series) || !eqStr(out.OccurrenceDate, m5Occ) {
 		t.Fatalf("ClearRRule must not touch series_id / occurrence_date: %+v", out)
+	}
+}
+
+// TestItemPatchClearsOccurrenceDate pins the M10 clear path: without it,
+// occurrence_date is settable but never clearable — a state the UI can enter
+// and never leave.
+func TestItemPatchClearsOccurrenceDate(t *testing.T) {
+	ctx := context.Background()
+	db := testDB(t)
+	items := NewItemStore(db)
+	sp := func(s string) *string { return &s }
+	series := newUUID()
+	it, err := items.Create(ctx, domain.Item{Title: "one-off", Status: domain.StatusNextAction,
+		Rrule: sp("AFTER=14;UNIT=DAY"), SeriesID: &series, OccurrenceDate: sp(m5Occ)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevSeq := it.ServerSeq
+	out, err := items.Update(ctx, it.Id, ItemPatch{ClearOccurrenceDate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.OccurrenceDate != nil {
+		t.Fatalf("occurrence_date not cleared: %+v", out)
+	}
+	if !eqStr(out.Rrule, "AFTER=14;UNIT=DAY") || !eqStr(out.SeriesID, series) {
+		t.Fatalf("ClearOccurrenceDate must not touch rrule / series_id: %+v", out)
+	}
+	if out.ServerSeq <= prevSeq {
+		t.Fatalf("server_seq not advanced: %d -> %d", prevSeq, out.ServerSeq)
+	}
+}
+
+// TestItemPatchHasNoDueDateFields pins the M10 struct removal by reflection.
+func TestItemPatchHasNoDueDateFields(t *testing.T) {
+	typ := reflect.TypeOf(ItemPatch{})
+	names := make(map[string]bool, typ.NumField())
+	for i := 0; i < typ.NumField(); i++ {
+		names[typ.Field(i).Name] = true
+	}
+	if names["DueDate"] || names["ClearDueDate"] {
+		t.Fatalf("ItemPatch still has a due-date field: %+v", names)
+	}
+	if !names["ClearOccurrenceDate"] {
+		t.Fatal("ItemPatch is missing ClearOccurrenceDate")
 	}
 }
 
@@ -472,6 +537,13 @@ func m5Row(id, ua string, mut func(*domain.Item)) Change {
 	return Change{Kind: KindItem, Item: it}
 }
 
+// TestApplyItemUpdatesEveryDateColumn is the guard for the most dangerous
+// line in the M10 milestone: a stale `due_date=?` left in applyItem's
+// hand-written UPDATE against the now-dropped column would be a SQL error
+// inside Apply's single transaction — an HTTP 500, the whole batch rolled
+// back, the outbox wedged behind the 5xx backoff. mustApply asserts a nil
+// error from Apply itself; that assertion is the one that must not be
+// weakened.
 func TestApplyItemUpdatesEveryDateColumn(t *testing.T) {
 	ctx := context.Background()
 	db, _ := newSyncStore(t)
@@ -481,19 +553,18 @@ func TestApplyItemUpdatesEveryDateColumn(t *testing.T) {
 	mustApply(t, db, m5Row("X", cHLC(syncBaseMS()+1, 0), func(it *domain.Item) {}))
 	mustApply(t, db, m5Row("X", cHLC(syncBaseMS()+2, 0), func(it *domain.Item) {
 		it.DeferDate = sp("2026-03-06")
-		it.DueDate = sp("2026-03-09")
 		it.Rrule = sp("FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU")
 		it.SeriesID = &series
 		it.OccurrenceDate = sp(m5Occ)
 	}))
-	var dd, ud, rr, si, od string
+	var dd, rr, si, od string
 	if err := db.QueryRowContext(ctx,
-		`SELECT defer_date, due_date, rrule, series_id, occurrence_date FROM items WHERE id = 'X'`).
-		Scan(&dd, &ud, &rr, &si, &od); err != nil {
+		`SELECT defer_date, rrule, series_id, occurrence_date FROM items WHERE id = 'X'`).
+		Scan(&dd, &rr, &si, &od); err != nil {
 		t.Fatal(err)
 	}
-	if dd != "2026-03-06" || ud != "2026-03-09" || rr != "FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU" || si != series || od != m5Occ {
-		t.Fatalf("Apply UPDATE dropped a date column: %q %q %q %q %q", dd, ud, rr, si, od)
+	if dd != "2026-03-06" || rr != "FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU" || si != series || od != m5Occ {
+		t.Fatalf("Apply UPDATE dropped a date column: %q %q %q %q", dd, rr, si, od)
 	}
 	// The change feed emits a fully-populated domain.Item (sync.go needs no change).
 	cs, err := db.Changes(ctx, 0, 100)

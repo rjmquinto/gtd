@@ -239,6 +239,12 @@ described above is observed, not merely intended.
 Deleted rows are tombstones, not removals, so the live file grows slowly and
 never loses history another device might still need.
 
+**Restoring a pre-1.4.0 backup onto a 1.4.0+ binary** re-runs migration `00005`
+against it at startup (taking its own pre-migration snapshot first). That is
+safe: the migration is a pure function of each row, so the re-migrated
+`occurrence_date` values are byte-identical to the ones the clients already
+hold, and the `reset` re-pull converges exactly as above.
+
 ## Cloudflare
 
 - No inbound ports. `cloudflared` reaches `gtdd` over the Docker network at
@@ -267,6 +273,100 @@ and `shortcuts` only exist for an installed PWA. After deploying a new build,
 launch the installed app **twice**: the first launch fetches the new service
 worker, the second runs it. `/healthz` `commit` changes on the second launch.
 
+## Upgrading to 1.4.0 (M10): retiring `due_date`
+
+1.4.0 removes the due date. Migration `00005` runs automatically on the first
+start: it copies every due date into the item's occurrence date
+(`<due>T00:00`), then **drops the `due_date` column**. Its Down restores the
+column's *shape* only — **the values cannot be recovered from the database
+afterwards**, only from a file restore. The steps below are required, not
+advisory.
+
+### 1. Pre-flight count — against the OLD build, before anything else
+
+The count reads the running server's own sync feed, so it needs no volume
+access and works against the tunnel hostname. It needs `curl` and `jq` on the
+machine you run it from.
+
+```sh
+HOST=https://gtd.example.com
+TOKEN=$(curl -sS -X POST "$HOST/api/auth/login" \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"<you>","password":"<pw>","device_name":"preflight"}' \
+  | jq -r .token)
+
+cursor=0; migrate=0; dropped=0
+while :; do
+  page=$(curl -sS -H "Authorization: Bearer $TOKEN" "$HOST/api/sync?since=$cursor&limit=1000")
+  migrate=$(( migrate + $(jq '[.changes[]|select(.kind=="item")|.row
+              |select(.due_date != null and .occurrence_date == null)]|length' <<<"$page") ))
+  dropped=$(( dropped + $(jq '[.changes[]|select(.kind=="item")|.row
+              |select(.due_date != null and .occurrence_date != null)]|length' <<<"$page") ))
+  [ "$(jq -r .has_more <<<"$page")" = true ] || break
+  cursor=$(jq -r .cursor <<<"$page")
+done
+echo "will migrate: $migrate   will lose a due offset: $dropped"
+
+curl -sS -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" "$HOST/api/auth/logout"
+```
+
+- **It must run before the deploy.** After it the wire has no `due_date` key and
+  both counts read `0` *vacuously* — a check that cannot fail.
+- Starting at `since=0` deliberately includes tombstones and `done` rows; that is
+  exactly the population the migration touches.
+- The final `logout` revokes the throwaway `preflight` token.
+
+Expected: `will migrate: 0   will lose a due offset: 0`. **The result chooses
+the deploy path; it is not a gate that must read zero:**
+
+| Result | Meaning | Do this |
+| --- | --- | --- |
+| `0 0` | Nothing to migrate; no row is rewritten and no device re-pulls anything | Short path: steps 2–4 |
+| `migrate > 0` | Those rows gain `occurrence_date = <due>T00:00` and a fresh `server_seq`, so every device re-pulls them | **First** let every device sync until its pending count is zero, then steps 2–4. A row with an unsynced offline edit at deploy time keeps the edit and ends with **no** date |
+| `dropped > 0` | Those rows have both dates; the migration keeps the occurrence and the due date is lost | List them (`SELECT id, title, due_date, occurrence_date` — see step 2) and decide before deploying |
+
+### 2. Backup — required even though a snapshot is automatic
+
+```sh
+BACKUP=$(docker compose exec -T gtdd gtdd backup)      # -> /data/backups/gtd-….db
+```
+
+(`docker compose exec -T gtdd` is the service-name form of `docker exec gtdd`
+used elsewhere in this file; `-T` keeps the one-line stdout capturable.) The
+automatic pre-migration snapshot will also fire — but it can be disabled by
+`GTD_MIGRATION_SNAPSHOT=off`, is skipped above the size guard, and lives in the
+same volume as the database it protects. Copy `$BACKUP` off the host.
+
+Optional confirmation of step 1 from inside that backup (a WAL-free file, so a
+read-only `sqlite3` opens it without the `-shm` problem):
+
+```sh
+docker run --rm --volumes-from "$(docker compose ps -q gtdd)" alpine:3 sh -c \
+  "apk add --no-cache sqlite >/dev/null 2>&1 && sqlite3 '$BACKUP' \
+   'SELECT COUNT(*) FILTER (WHERE occurrence_date IS NULL),
+           COUNT(*) FILTER (WHERE occurrence_date IS NOT NULL)
+    FROM items WHERE due_date IS NOT NULL;'"
+```
+
+Expected `0|0`, matching step 1.
+
+### 3. Deploy
+
+```sh
+docker compose pull && docker compose up -d
+docker compose logs --tail=50 gtdd     # expect: "pre-migration snapshot written" path=…/pre-migration-4-….db
+```
+
+### 4. Relaunch every installed client
+
+Launch each installed PWA **twice** (see *Installing the PWA*: the first launch
+fetches the new service worker, the second runs it). Until a device is running
+the new build it may show a gray **`Due undefined`** chip on rows it pulls —
+cosmetic, and gone once it is on 1.4.0. A stale client that pushes a `due_date`
+meanwhile is not rejected; the server simply drops the key.
+
+Checklist items **M-18**, **M-19** and **M-20** below are the acceptance tests.
+
 ## Release verification
 
 `make test` is Go + node only — no Chrome, no network. The checks below need a
@@ -293,6 +393,9 @@ against `make run` locally or the tunnel host.
 | M-15 | **Delegate versus complete (M7):** two browser profiles against `make run`, both offline — A delegates project action X, B completes X. Both go online. Both settle on the **same** status and the **same** next action, with no duplicate row and an empty outbox on each. | desktop |
 | M-16 | **The reported bug, on the real device (M8):** physical Android, installed PWA, airplane mode. Engage → Next. Tap the middle of a task's text **ten times** — the list is unchanged and the pending count does not move. Then tap the checkbox: the row leaves the list and the undo bar appears. Tap **Undo**: the row returns with its original status. Reconnect; the desktop client shows it open within one sync interval. | phone |
 | M-17 | **Undo across two devices, offline (M8):** two browser profiles against `make run`, both offline. A completes recurring action X (minting X′) and then undoes. B completes X (minting X″). Both go online. Both settle on: X open, X′ tombstoned, X″ live — one open instance, no duplicate-series badge, and an **empty outbox on both**. | desktop |
+| M-18 | **The `00005` migration on the live deployment (M10 acceptance test):** follow *Upgrading to 1.4.0* in order. Record the step-1 counts (taken against the **old** build) and the backup path. After deploy: the startup log names a `pre-migration-4-*.db` snapshot and `/healthz` reports the new commit. On `0 0`: no device shows a changed row, no device re-pulls, and every pending count is zero — there is nothing else to observe, by design. On `migrate > 0`: those exact rows carry `occurrence_date = <due>T00:00` on the desktop client within one sync interval, **with no cursor reset**, and every pending count returns to zero. | real deploy |
+| M-19 | **A one-off end to end, offline (M10):** physical Android, installed PWA, airplane mode. Capture "dentist"; clarify → next action → When → *On a date* → tomorrow, *add a time* → 14:00. Confirm the `On <date>, 2pm` badge, the row in Engage → Scheduled, and in Engage → Next in date order. Reconnect; it appears on the desktop client within one sync interval. Complete it: **no** second instance appears, and **Undo** restores it unchanged. | phone |
+| M-20 | **A migrated row edited on two devices (M10):** against `make run` with a pre-1.4.0 dev database, two browser profiles, both offline after the upgrade. A edits a migrated row's title; B changes its occurrence date. Both go online. Both settle on the **same** row (whole-row last-writer-wins) with an empty outbox on each. | desktop |
 
 M-7 and M-13 are the two that decide whether the release is good: the capture
 budget is the reason the project exists, and M-13 proves `gtdd backup` is a
@@ -304,3 +407,8 @@ only against unit tests.
 Re-run M-13 after any change to the sync loop's pull phase, to `applyRemote`, or
 to `meta.reset_pending` — those three are what make a restore recoverable rather
 than lossy, and no automated test exercises a real `VACUUM INTO` restore.
+
+M-7 is **not** re-run for 1.4.0: the capture path (`App.tsx`, `Capture.tsx`,
+`main.tsx`, `TabBar`, `GlobalKeys`) is untouched and every changed module is in
+an already-lazy chunk. M-18 is the one that decides 1.4.0 — it is the only
+irreversible step this app has shipped.

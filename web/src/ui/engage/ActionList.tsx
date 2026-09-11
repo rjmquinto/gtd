@@ -1,12 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type ContextRow } from '../../db/schema'
-import {
-  contextsForItems,
-  engageList,
-  overdueCount,
-  seriesOpenCounts,
-} from '../../db/queries'
+import { contextsForItems, engageList, seriesOpenCounts } from '../../db/queries'
 import { setItemStatus } from '../../db/mutate'
 import type { ItemRow } from '../../db/schema'
 import type { EngageFilters } from '../../routes'
@@ -24,12 +19,14 @@ interface ActionListProps {
 }
 
 // ActionList renders queries.engageList(filters, today). Each row: a leading
-// completion checkbox, an INERT title, the project chip, context chips, the M5
-// date badges (incl. the duplicate-series flag), the pending/synced badge, and a
-// "dates" expander for the inline date/repeat editor. The title is not a control
-// — completion is the checkbox (and `Enter` on the focused row), both through
-// one `completeRow` helper. Completing raises the screen-local UndoBar. Overdue
-// rows sort to the top (queries does that) and the header shows an overdue count.
+// completion checkbox, an INERT title, the project chip, context chips, the
+// date badges (incl. the duplicate-series flag), the pending/synced badge, and
+// a "dates" expander for the inline date/repeat editor. The title is not a
+// control — completion is the checkbox (and `Enter` on the focused row), both
+// through one `completeRow` helper. Completing raises the screen-local
+// UndoBar. There is no overdue count anywhere — M10 removed it and nothing
+// replaces it; a past-dated row sorts to the top of the Next list instead
+// (queries does that).
 export function ActionList({ filters, today, onClearFilters }: ActionListProps) {
   const key = JSON.stringify(filters)
   const rows = useLiveQuery(() => engageList(filters, today), [key, today], [])
@@ -49,8 +46,6 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
       },
     })
   }
-
-  const overdue = useLiveQuery(() => overdueCount(today), [today], 0)
 
   const seriesCounts = useLiveQuery<Map<string, number>, Map<string, number>>(
     () => seriesOpenCounts(),
@@ -104,9 +99,6 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
   if (rows.length === 0) {
     return (
       <div className="space-y-2 text-sm text-gray-600">
-        {overdue > 0 && (
-          <p className="font-medium text-red-700">{`${overdue} overdue`}</p>
-        )}
         {undo.pending && (
           <UndoBar
             label={undo.pending.label}
@@ -128,9 +120,6 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
 
   return (
     <div className="space-y-2">
-      {overdue > 0 && (
-        <p className="text-sm font-medium text-red-700">{`${overdue} overdue`}</p>
-      )}
       {undo.pending && (
         <UndoBar
           label={undo.pending.label}
