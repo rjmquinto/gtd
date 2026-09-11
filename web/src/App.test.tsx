@@ -252,6 +252,37 @@ describe('App.test.tsx / M4 boot budget — first commit and lazy screens', () =
     await screen.findByRole('button', { name: 'Sync now' })
   })
 
+  it('bootShellIsGoneByTheFirstCommitOnAScreenRoute', async () => {
+    // A discarded PWA reopens at its last tab. There Capture never mounts, so
+    // before this fix nothing removed the shell: a dead capture field sat
+    // above the screen for the life of the page.
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+    await setMeta('token', 'test-token')
+    await setMeta('auth_state', 'active')
+    const bootDiv = document.createElement('div')
+    bootDiv.id = 'boot'
+    bootDiv.innerHTML =
+      '<form id="gtd-boot-form"><input id="gtd-boot-input" aria-label="Capture" /><button type="submit">Add</button></form>'
+    document.body.appendChild(bootDiv)
+
+    const shellAtCommit: boolean[] = []
+    render(
+      <Profiler
+        id="app"
+        onRender={() => shellAtCommit.push(!!document.getElementById('boot'))}
+      >
+        <App route={{ kind: 'projects' }} boot={emptyBoot} />
+      </Profiler>,
+    )
+
+    expect(shellAtCommit[0]).toBe(false)
+    await screen.findByRole('heading', { name: 'Projects' })
+    // Exactly one Capture field or none — never the dead shell's.
+    expect(screen.queryByLabelText('Capture')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull()
+    await screen.findByRole('button', { name: 'Sync now' })
+  })
+
   it('screensAreLazyLoaded', () => {
     // App.tsx must not statically import any screen module.
     expect(appSource).not.toMatch(

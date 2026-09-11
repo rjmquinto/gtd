@@ -11,6 +11,16 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <title>gtd</title>
+    <!-- The boot shell below is a capture field, so it must not paint on a
+         screen URL: an installed PWA the OS discarded reopens at the last tab
+         it was on, and there Capture never mounts to take the shell over.
+         Runs in <head>, before #boot is parsed, so the shell never paints.
+         Mirrors readRoute in src/routes.ts — bootShellGuardMatchesReadRoute
+         pins the two together. -->
+    <script id="gtd-screen-guard">
+      if (/^\/(?:(?:inbox|clarify|engage|more)$|projects(?:\/|$))/.test(location.pathname))
+        document.documentElement.setAttribute('data-screen', '');
+    </script>
     <style>
       /* Critical CSS for the pre-React boot shell only. Tailwind loads as a
          <link> and must not gate first paint of the capture input. */
@@ -25,6 +35,7 @@
         color: #111111;
       }
       #boot { display: flex; gap: 8px; max-width: 42rem; margin: 0 auto; padding: 16px; }
+      html[data-screen] #boot { display: none; }
       #gtd-boot-input {
         flex: 1;
         min-width: 0;
