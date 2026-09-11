@@ -11,7 +11,7 @@ import { ItemList } from './ItemList'
 import itemListSource from './ItemList.tsx?raw'
 import useUndoSource from './useUndo.ts?raw'
 import { db } from '../db/schema'
-import { seedItem, settle } from '../test/seed'
+import { seedItem, settle, ts } from '../test/seed'
 
 // Source scans read the CODE, never the prose. ItemList.tsx explains itself in
 // comments that name the very tokens these tests count (it says "an <li>
@@ -116,6 +116,88 @@ describe('ItemList — named controls and undo', () => {
     expect(undoLi.parentElement).toBe(itemLi.parentElement) // same <ul>
     expect(undoLi.parentElement!.tagName).toBe('UL')
     expect(undoLi.className).toBe(itemLi.className) // identical row box
+    await settle()
+  })
+
+  // THE SLOT. A real browser measured the first version of this: with the undo
+  // row pinned to the TOP of the list, deleting the top row moved nothing, but
+  // deleting a row further down pushed every row ABOVE it down by one (+40px).
+  // The undo row now goes where the deleted row was. These pin the ORDER of
+  // rows, which is what decides whether anything moves.
+
+  // Five items captured a..e, oldest first. The list is newest-first, so it
+  // shows e, d, c, b, a. Explicit created_at values decide that order.
+  async function seedFive(): Promise<void> {
+    for (const [i, id] of ['a', 'b', 'c', 'd', 'e'].entries()) {
+      await seedItem({ id, title: `item ${id}`, status: 'inbox', created_at: ts(100 + i) })
+    }
+  }
+  const rowOrder = (): string[] =>
+    [...document.querySelectorAll('ul li')].map((li) =>
+      li.querySelector('[role="status"]') ? 'UNDO' : li.querySelector('span')!.textContent!,
+    )
+
+  it('theUndoRowTakesTheDeletedRowsSlot', async () => {
+    await seedFive()
+    render(<ItemList />)
+    await screen.findByText('item a')
+    expect(rowOrder()).toEqual(['item e', 'item d', 'item c', 'item b', 'item a'])
+
+    // Delete a MIDDLE row: the case the top-pinned version got wrong.
+    await userEvent.click(screen.getByRole('button', { name: 'Delete item c' }))
+    await screen.findByRole('status')
+    // Every other row keeps its index: nothing above it moved down.
+    expect(rowOrder()).toEqual(['item e', 'item d', 'UNDO', 'item b', 'item a'])
+    await settle()
+  })
+
+  it('theUndoRowTakesTheTopSlotAndTheBottomSlotToo', async () => {
+    await seedFive()
+    render(<ItemList />)
+    await screen.findByText('item a')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Delete item e' }))
+    await screen.findByRole('status')
+    expect(rowOrder()).toEqual(['UNDO', 'item d', 'item c', 'item b', 'item a'])
+
+    // Undo, then delete the OLDEST shown row — nothing is older on screen, so
+    // its slot is the end of the list.
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await screen.findByText('item e')
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+    await userEvent.click(screen.getByRole('button', { name: 'Delete item a' }))
+    await screen.findByRole('status')
+    expect(rowOrder()).toEqual(['item e', 'item d', 'item c', 'item b', 'UNDO'])
+    await settle()
+  })
+
+  it('aNewCaptureWhileUndoIsShowingSortsAboveTheUndoRow', async () => {
+    // Placing by created_at rather than by index is what makes this hold: a new
+    // capture is newer than everything, so it sorts in at the top, and the undo
+    // row stays between the same two neighbours it had.
+    await seedFive()
+    render(<ItemList />)
+    await screen.findByText('item a')
+    await userEvent.click(screen.getByRole('button', { name: 'Delete item c' }))
+    await screen.findByRole('status')
+
+    await seedItem({ id: 'f', title: 'item f', status: 'inbox', created_at: ts(200) })
+    await screen.findByText('item f')
+    expect(rowOrder()).toEqual(['item f', 'item e', 'item d', 'UNDO', 'item b', 'item a'])
+    await settle()
+  })
+
+  it('undoRestoresTheRowIntoTheSameSlot', async () => {
+    await seedFive()
+    render(<ItemList />)
+    await screen.findByText('item a')
+    await userEvent.click(screen.getByRole('button', { name: 'Delete item c' }))
+    await screen.findByRole('status')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await screen.findByText('item c')
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+    expect(rowOrder()).toEqual(['item e', 'item d', 'item c', 'item b', 'item a'])
     await settle()
   })
 

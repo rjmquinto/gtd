@@ -156,6 +156,23 @@ Concretely, for every row component in this folder:
     any font or line-height — and because it sits inside the `<ul>` there is no
     `space-y` gap to add height. The capture strip does this: its compact rows
     are ~40px and are meant to stay that way.
+  - **Same height is necessary but not sufficient — the undo row must also sit
+    in the deleted row's own slot.** Pinned to the top of the list, it only
+    avoided a shift when the *top* row was deleted: delete one further down and
+    every row **above** it moved down by one. That shipped in the first version
+    of 1.4.1 and was caught only by measuring rows in a real browser (+40px and
+    +41px) — the jsdom suite was green, and the same-height tests could not see
+    it, because the heights *were* equal. Place the undo row by the deleted
+    row's **sort key**, not by its index: the capture strip positions it by the
+    deleted item's `created_at`, the key the list is sorted by, so a capture
+    made while the undo row is showing sorts in above it instead of pushing it
+    into the wrong gap. The anchor is tied to the pending undo by item id, so a
+    stale one can never place a different undo. Pinned by
+    `theUndoRowTakesTheDeletedRowsSlot`, `theUndoRowTakesTheTopSlotAndTheBottomSlotToo`, `aNewCaptureWhileUndoIsShowingSortsAboveTheUndoRow` and
+    `undoRestoresTheRowIntoTheSameSlot`. Pinning it back to the top fails the
+    first three. Re-measured in headless Chromium afterwards: the undo row lands
+    in the deleted row's slot, and every other row moves 0px, for a top and a
+    middle delete alike.
   Prefer the second wherever a list's rows are not 60px: arithmetic matching is
   what produced the `h-13` trap and depends on font metrics, while a shared
   class string cannot drift. Either way, **every title and the undo label must
@@ -675,7 +692,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
 - **Recent captures** — the ten newest live inbox items under the capture field,
   as landing confirmation. Compact rows with one control, an undoable `delete`
   link (no completion — that belongs to Clarify), and an undo row rendered
-  inside the list from the same row class, so a delete never shifts the list.
+  inside the list from the same row class **in the deleted row's own slot**, so
+  a delete — top, middle or bottom — shifts no other row.
   A documented exception to the row contract. Start: `ItemList.tsx`.
 - **Sync status and banners** — online state, pending count, last sync, "Sync
   now", the persistence and clock-drift warnings. Start: `SyncStatus.tsx`.
