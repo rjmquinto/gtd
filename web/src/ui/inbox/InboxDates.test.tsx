@@ -32,7 +32,8 @@ describe('Inbox / Clarify — deferred items', () => {
     inbox.unmount()
 
     render(<Clarify />)
-    await screen.findByText('process me')
+    // Clarify's L1 title is a live field, not text content.
+    await screen.findByDisplayValue('process me')
     expect(screen.queryByText('later one')).toBeNull()
     expect(screen.queryByText('later two')).toBeNull()
     expect(screen.queryByText('later three')).toBeNull()

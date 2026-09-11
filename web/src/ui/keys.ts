@@ -28,7 +28,6 @@ export type KeyAction =
   | 'promote'
   | 'delete'
   | 'add'
-  | 'edit'
   | 'skip'
   | 'undo'
   | 'back'
@@ -88,13 +87,12 @@ export const KEYMAP: {
       { keys: 's', label: 'Someday', action: 'classify' },
       { keys: 'r', label: 'Reference', action: 'classify' },
       { keys: 't', label: 'Trash', action: 'classify' },
-      { keys: 'e', label: 'Edit title & note', action: 'edit' },
       { keys: 'k', label: 'Skip (this session only)', action: 'skip' },
       { keys: 'u', label: 'Undo the last decision', action: 'undo' },
       { keys: 'd', label: 'Do it now', action: 'complete' },
-      { keys: 'w', label: 'Delegate', action: 'classify' },
       { keys: 'n', label: 'Next action', action: 'classify' },
-      { keys: 'p', label: 'Make a project', action: 'classify' },
+      { keys: 'p', label: 'Project', action: 'classify' },
+      { keys: 'w', label: 'Delegate', action: 'classify' },
       { keys: 'x', label: 'Decompose', action: 'decompose' },
       { keys: 'Backspace', label: 'Back to “is it actionable?”', action: 'back' },
     ],

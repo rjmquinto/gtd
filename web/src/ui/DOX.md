@@ -277,13 +277,12 @@ disabled while `isTyping()`:
 | --- | --- | --- |
 | Clarify L1 | `a` | actionable -> level 2 |
 | | `s` / `r` / `t` | someday / reference / trash |
-| | `e` | edit title + note in place |
 | | `k` | skip (session-only; leaves it in the inbox) |
 | | `u` / `Esc` | undo the last decision (`Esc` falls through the global layer when no overlay/field) |
 | Clarify L2 | `d` | do it now -> `done` |
-| | `w` | delegate -> `waiting_for` + who |
 | | `n` | next action |
-| | `p` | make it a project |
+| | `p` | project |
+| | `w` | delegate -> `waiting_for` + who |
 | | `x` | decompose |
 | | `Backspace` | back to level 1 |
 | Organize | `c` / `j` | contexts / attach to project |
@@ -297,6 +296,33 @@ disabled while `isTyping()`:
 
 - **Clarify's `?` is deleted** — its `level === 'help'` state and inline "Key
   help" panel are gone; `?` is the global overlay everywhere.
+- **Clarify L1's title and note are LIVE fields, not a static display — there is
+  no `e`/"Edit" key or mode.** `Clarify.tsx` owns `editTitle`/`editNote`, seeded
+  from the queue head on `curId` change (identity only — re-seeding on every
+  `current` object change, which a background sync can produce, would clobber
+  text the user is mid-typing), and `flushEdit()` commits them via
+  `updateItemText` before any L1 verb acts on the item — mouse or keyboard, both
+  routed through the one `handleVerb`. A verb whose flush fails (blank/over-long
+  title) does **not** proceed: the error surfaces inline (`role="alert"`) and
+  the item stays put with the typed text still visible, same rule as every
+  other field-edit in this app (§3.4). `u`/`Esc` (undo) deliberately does
+  **not** flush — it reverses a *prior* decision, unrelated to unsaved text on
+  the current item, and by the time it reaches `handleVerb` the fields are
+  already unfocused (`isTyping` suppresses it otherwise). L2's title/note are
+  static: editing is an L1-only affordance, and any edit has already been
+  flushed by the time `a` gets you there.
+- **L1's `Actionable` and `Trash` buttons are colour-highlighted** (light green
+  / light red — `bg-green-100 border-green-400 text-green-900` and
+  `bg-red-100 border-red-400 text-red-900`) so the two ends of the decision read
+  at a glance; `Someday`/`Reference`/`Skip` stay neutral. `'a'`/`'t'` never
+  appear in L2, so `verbClassName` applies unconditionally with no level check.
+  Pinned by `actionableIsGreenAndTrashIsRedAndNothingElseIs`.
+- **L2's order is Do it now, Next action, Project, Delegate, Decompose, Back**
+  — the common path (complete it / give it a slot / make it a project) before
+  the two verbs that open another screen first. `p`'s label is `Project`, not
+  "Make a project" (the subsequent form's `aria-label` was renamed to match).
+  Key bindings are unchanged; only the array order and the one label moved.
+  Pinned by `l2OffersDoItNowNextActionProjectDelegateDecomposeBackInThatOrder`.
 - **Engage's own `/` handler is gone** — `/` is global; Engage just registers
   its filter bar's first button as the primary input (the same element the old
   handler focused). `1`–`9` stay screen-local.
@@ -602,10 +628,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `projectSlotIgnoresAOneOffsDate` (a past one-off still leads, the project not
   stalled — the leader stays date-blind); and `keymapIsUnchangedByM10`.
 - The M9 error-surface tests that must keep asserting, because each maps to a
-  field edit failing invisibly: `clarifyEditShowsAnErrorAndKeepsTheEditorOpen`
-  (blank or unstorable title → `role="alert"`, the editor still open, the typed
-  text still there, **zero** writes) and `clarifyEditSavesAValidTitleAndCloses`
-  as its positive control; `organizePanelCreateContextShowsAnError`;
+  field edit failing invisibly: `clarifyInlineEditBlankTitleShowsErrorAndBlocksTheDecision`
+  (blank title → `role="alert"`, the verb that triggered the flush does **not**
+  run — status and title both unchanged, the typed text still there, **zero**
+  writes) and `clarifyInlineEditFlushesBeforeADecision` as its positive control
+  (title AND status both land, in that order); `organizePanelCreateContextShowsAnError`;
   `contextManagerShowsAnErrorAndKeepsTheTypedName`,
   `contextManagerRenameShowsAnErrorAndDoesNotWrite` and
   `contextManagerCreatesAValidNameAndClearsTheField` (the field clears **only**
