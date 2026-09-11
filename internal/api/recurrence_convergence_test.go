@@ -90,11 +90,6 @@ func (c *fakeClient) completeInstance(id, today string) string {
 		"source_item_id":  id,
 		"completed_at":    nil,
 		"defer_date":      nil,
-		"due_date":        nil,
-	}
-	if d := asStr(cur["due_date"]); d != "" {
-		off := domain.Date(dateOf(occ)).DiffDays(domain.Date(d))
-		row["due_date"] = string(domain.Date(nextDate).AddDays(-off))
 	}
 	if d := asStr(cur["defer_date"]); d != "" {
 		off := domain.Date(dateOf(occ)).DiffDays(domain.Date(d))
@@ -149,7 +144,7 @@ func TestTwoDevicesCompleteSameRecurringInstance(t *testing.T) {
 	a.CreateContext("ctx", "@home")
 	a.createRecurringInstance("I", "water plants", "S",
 		"FREQ=WEEKLY;INTERVAL=1;BYDAY=MO", "2026-03-02T14:00",
-		map[string]any{"due_date": "2026-03-02"})
+		map[string]any{"defer_date": "2026-02-28"})
 	a.CreateLink("lI", "I", "ctx")
 	a.Sync()
 	b.Sync()
@@ -194,6 +189,39 @@ func TestTwoDevicesCompleteSameRecurringInstance(t *testing.T) {
 		}
 	}
 	assertMirrorsAgree(t, h, tok, a, b)
+}
+
+// TestConvergeRecurringMintCarriesTheDeferOffsetOnly pins the M10 amendment
+// to completeInstance (and the real mintOps it mirrors): the due half of the
+// carry-forward is deleted, the defer half is kept.
+func TestConvergeRecurringMintCarriesTheDeferOffsetOnly(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+
+	a.createRecurringInstance("I", "water plants", "S",
+		"FREQ=WEEKLY;INTERVAL=1;BYDAY=MO", "2026-03-02T14:00",
+		map[string]any{"defer_date": "2026-02-28"}) // 2 days before the occurrence
+	a.Sync()
+
+	minted := a.completeInstance("I", "2026-03-02")
+	if minted == "" {
+		t.Fatal("expected a minted instance")
+	}
+	row := a.mirror["item|"+minted]
+	if row == nil {
+		t.Fatal("minted row missing from the mirror")
+	}
+	if row["occurrence_date"] != "2026-03-09T14:00" {
+		t.Fatalf("occurrence_date = %v, want 2026-03-09T14:00", row["occurrence_date"])
+	}
+	// The defer offset (2 days before the occurrence) is carried forward from
+	// the NEW occurrence, not the old one.
+	if row["defer_date"] != "2026-03-07" {
+		t.Fatalf("defer_date = %v, want 2026-03-07 (2 days before the new occurrence)", row["defer_date"])
+	}
+	if _, ok := row["due_date"]; ok {
+		t.Fatalf("minted row still carries a due_date key: %v", row["due_date"])
+	}
 }
 
 func TestTwoDevicesCompleteSameCompletionModeInstance(t *testing.T) {

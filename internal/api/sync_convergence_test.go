@@ -113,7 +113,7 @@ func (c *fakeClient) create(kind string, row map[string]any) {
 		if _, ok := row["source_item_id"]; !ok {
 			row["source_item_id"] = nil
 		}
-		for _, k := range []string{"defer_date", "due_date", "rrule", "series_id", "occurrence_date"} {
+		for _, k := range []string{"defer_date", "rrule", "series_id", "occurrence_date"} {
 			if _, ok := row[k]; !ok {
 				row[k] = nil
 			}

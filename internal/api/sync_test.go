@@ -171,10 +171,13 @@ func TestGetSyncItemRowIsNotTheRESTDTO(t *testing.T) {
 		// Both the sync row and the REST DTO carry the M4 detail fields and the
 		// M5 scheduling fields.
 		for _, f := range []string{"delegated_to", "sort_key", "source_item_id",
-			"defer_date", "due_date", "rrule", "series_id", "occurrence_date"} {
+			"defer_date", "rrule", "series_id", "occurrence_date"} {
 			if _, ok := row[f]; !ok {
 				t.Errorf("sync item row missing %q", f)
 			}
+		}
+		if _, ok := row["due_date"]; ok {
+			t.Error("sync item row must not have a due_date key")
 		}
 	}
 	if !foundSync {

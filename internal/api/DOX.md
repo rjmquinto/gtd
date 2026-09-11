@@ -80,16 +80,20 @@ every row they touch comes from `../store`.
   **`source_item_id` is always an explicit key, `null` when unset** — never
   omitted — so the client never has to distinguish absent from null. There is
   no `energy` or `time_minutes` field on either set and none is wanted.
-- Both DTO sets also carry the five M5 scheduling fields on **item rows only**:
-  `defer_date`, `due_date`, `rrule`, `series_id`, `occurrence_date`, every one a
-  `*string` and **always an explicit key, `null` when unset**. Project rows
-  carry none of them. There is **no `recurrence_mode` field** — the mode is the
-  `rrule` string's first token (`FREQ=` / `AFTER=`), and a separate field would
-  duplicate it with no rule for resolving a disagreement.
-- **None of M4, M5, M7 or M8 added a route, a status code, a field or an error
-  shape.** The clarify, engage, project, date/recurrence, action-kind and
-  safe-completion/undo screens are entirely client-side Dexie reads over the
-  mirror; the offline client reaches this data through `/api/sync` only.
+- Both DTO sets also carry **four** scheduling fields on **item rows only**:
+  `defer_date`, `rrule`, `series_id`, `occurrence_date`, every one a `*string`
+  and **always an explicit key, `null` when unset**. Project rows carry none of
+  them. There is **no `due_date` key at all** — absent, not `null`
+  (`TestSyncItemRowHasNoDueDateKey`, `TestRestItemDTOHasNoDueDateKey`) — and
+  **no `recurrence_mode` field**: the mode is the `rrule` string's first token
+  (`FREQ=` / `AFTER=`), and a separate field would duplicate it with no rule for
+  resolving a disagreement.
+- **None of M4, M5, M7, M8 or M10 added a route, a status code or an error
+  shape.** M10 is the one wire-format change since M5: it **removed** `due_date`
+  from both DTO sets. The clarify, engage, project, date/recurrence, one-off,
+  action-kind and safe-completion/undo screens are entirely client-side Dexie
+  reads over the mirror; the offline client reaches this data through
+  `/api/sync` only.
   `GET /api/items` gained no query parameter — an unknown one (`?energy=`,
   `?due_before=`, `?overdue=`, `?mode=`) is ignored, as ever, not an error.
 - **Un-delete needed no server change, and is now depended upon.** An undo is an
@@ -114,8 +118,10 @@ every row they touch comes from `../store`.
   `TestSyncAcceptsWaitingForWithAProjectId` and `TestSyncAcceptsSomedayWithAProjectId`
   pin it so nobody "adds support" for something that already works.
 - **This layer is mode-agnostic and mints nothing.** It validates the shape of
-  five strings and hands them to `../store`. No recurrence is expanded server
-  side, ever.
+  four strings and hands them to `../store`. No recurrence is expanded server
+  side, ever, and a one-off is just an `occurrence_date` with a `null` `rrule` —
+  `TestSyncAcceptsAOneOffOccurrenceWithNoRule` pins that it round-trips and
+  POSTs back as `duplicate`.
 
 ### Auth
 - Everything under `/api` except `POST /api/auth/login` is wrapped in
@@ -141,13 +147,18 @@ every row they touch comes from `../store`.
 - `PATCH` decodes into `map[string]json.RawMessage` so "absent" is
   distinguishable from "explicit null". `"project_id": null` clears the link;
   omitting the key leaves it untouched. The same convention covers
-  `defer_date` / `due_date` / `rrule`; `series_id` and `occurrence_date` have no
-  clear path, so an explicit null on them is ignored.
-- **The M5 date fields are validated against the POST-PATCH combination, not the
+  `defer_date` / `rrule` / `occurrence_date` — the last since M10
+  (`ItemPatch.ClearOccurrenceDate`), because the client can now set a one-off
+  and REST must be able to un-set what the client can set. `series_id` alone
+  has no clear path, so an explicit null on it is ignored.
+- **The date fields are validated against the POST-PATCH combination, not the
   incoming keys alone.** `patchItem` resolves each field's effective value
   (clear wins, then an explicit set, then the current row) and calls
   `domain.ValidateItemDates` on the result, so `PATCH {"rrule": "…"}` against an
-  item with no anchor is a 422 rather than a stored row that can never mint.
+  item with no anchor is a 422 rather than a stored row that can never mint —
+  and so is `PATCH {"occurrence_date": null}` on a row that still has a rule.
+  `datePatchTouched`'s key list is exactly those four names; a retired key in
+  it is a dead branch.
   A malformed date, a bare-date `occurrence_date`, a non-canonical or **mixed**
   rule, and a rule without an anchor are all **422**, never 400 and never 500.
 - A status change is validated with `domain.CanTransitionTo` **before** reaching
@@ -208,8 +219,25 @@ every row they touch comes from `../store`.
   every table CHECK; the invariant and its executable test live in
   `../store/DOX.md`. Never let this layer "handle" a constraint failure — the
   fix belongs in the gate, not in the error mapping.
-- Unknown keys on a row are ignored by the decoder — a stale client sending
-  `energy`/`time_minutes` is applied normally, and nothing is stored.
+- **Unknown keys on a row are accepted and dropped, never rejected** — on both
+  decoders (sync and REST), because neither sets `DisallowUnknownFields`. A
+  stale client sending `energy`/`time_minutes`, or since M10 `due_date`
+  (including on a row its old `mintOps` just minted), is applied normally and
+  nothing is stored (`TestSyncIgnoresADueDateFromAStaleClient`,
+  `TestRestIgnoresADueDateOnCreateAndPatch`). **Do not add
+  `DisallowUnknownFields` to "tighten" this.** A rejection is `invalid`, which
+  never clears that row's outbox entry, and because `validateChange` runs before
+  `deleted_at` is read, the row also becomes **undeletable**; a 400 is worse
+  still, since the loop has no 400 branch and the whole outbox wedges.
+  - The other direction is accept-and-drop too, with one visible defect,
+    accepted: a pre-M10 client pulling a post-M10 row gets no `due_date` key,
+    its `toMirrorRow` spreads `undefined` into the mirror, and its badge guard
+    (`!== null`) renders a gray **`Due undefined`** chip until that device is
+    running the new build. Cosmetic, confined to the user's own devices, gone
+    after the relaunch the runbook asks for. `due_date` was deliberately **not**
+    kept on the wire as an always-null key "for one release": one binary ships
+    one `dist/`, so a genuine two-phase deploy is not available, and a
+    deprecated key with no removal date outlives its milestone.
 - Handlers stay thin: parse the envelope, hand `[]store.Change` to
   `store.Changes` / `store.Apply`, map the result back. All conflict logic is in
   `../store`.
@@ -342,27 +370,57 @@ table, and without it Lighthouse flags the manifest.
   pair `TestSyncRejectsATombstoneForAnInvalidRow` /
   `TestRepairingTheTitleUnblocksTheTombstone`, which pin both the defect and its
   only recovery.
-- `dates_test.go` guards the M5 wire surface: item rows carry the five fields in
-  both DTO sets and as **explicit nulls** when unset; project rows carry none;
-  both rule grammars survive byte-identically and no `recurrence_mode` key
-  appears; a dated recurring row from `GET` POSTs back as `duplicate`; the 422s
-  above; `PATCH {"defer_date": null}` clearing while an omitted key does not;
-  a mode switch replacing the rule wholesale; and unknown date-ish query
-  parameters being ignored.
+- `dates_test.go` guards the date wire surface: item rows carry the four fields
+  in both DTO sets and as **explicit nulls** when unset, and **no** `due_date`
+  key at all; project rows carry none; both rule grammars survive
+  byte-identically and no `recurrence_mode` key appears; a dated recurring row
+  from `GET` POSTs back as `duplicate`, and so does a one-off; the 422s above,
+  including `TestPatchARuleWithNoAnchorIsStill422` after `datePatchTouched` lost
+  its fifth key; `PATCH {"defer_date": null}` and
+  `TestPatchClearsOccurrenceDateOnExplicitNull` clearing (the latter leaving
+  `rrule` and `series_id` untouched) while `TestPatchOmittingOccurrenceDateDoesNotClearIt`
+  does not; a stale `due_date` accepted and dropped on sync, create and patch
+  (200/201, never 400/422, never `invalid`); a mode switch replacing the rule
+  wholesale; and unknown date-ish query parameters being ignored.
+- `retire_due_date_convergence_test.go` runs the M10 multi-client cases on the
+  `fakeClient` rig, against a store **really migrated** from the 00004 schema
+  (`migratedDueDateRig` seeds a due-dated row by SQL, then a later project write
+  so the counter sits above the items maximum — the fixture is what makes the
+  first case able to fail). The cases that must never be weakened:
+  `TestConvergeMigratedRowReachesAClientAtAnOldCursor` (the migrated
+  `occurrence_date` arrives at an old cursor with `updated_at` **unchanged** and
+  **nothing** enqueued); `TestConvergeStaleClientPushesTheOldRowAndAdoptsTheMigratedOne`
+  (`duplicate` with the server's row, **zero** server writes, the outbox
+  cleared — the same-HLC window closes in one cycle);
+  `TestConvergeAPendingOfflineEditBeatsTheMigration` (a strictly newer offline
+  edit wins whole-row, the row ends with **no** date, no rejection, the outbox
+  drains); `TestConvergeTwoDevicesCompleteTheSameOneOff` (**one** row, `done`,
+  **zero** minted — contrast the recurring case); the lost-tombstone case
+  `TestNoLostTombstoneWhenTheOtherDeviceEditsAOneOffsDate` in **both** HLC
+  orders; and `TestConvergeUndoDeleteOfAOneOff`.
+- `retire_due_date_scan_test.go`'s `TestNoDueDateAnywhereInGo` is the backend
+  completeness gate: no `due_date`/`DueDate` in any non-test `.go` or `.sql`
+  file under `cmd/` or `internal/` except `00004_dates.sql` and
+  `00005_retire_due_date.sql`.
 - `recurrence_convergence_test.go` runs the M5 multi-client cases on the same
   rig. Its `completeInstance` helper is the server-side mirror of the client's
   `mintOps` and **must stay honest**: a plain `domain.NewID()` mint (the tests
   assert the two devices' ids **differ**), the soft guard compared against
-  **today**, whole-day due/defer offsets, links re-minted with fresh ids, and
-  the real `domain.ParseRule`/`NextOccurrence` rather than a reimplementation.
-  The cases that must never be weakened: two devices completing the same
-  instance offline converge to **two** valid instances with no data loss and no
-  lost tombstone (the accepted degraded outcome, not a bug); deleting one twin
-  is a **one-action** fix that leaves the survivor's `server_seq` and
-  `updated_at` byte-identical; completing a twin mints **no third** instance;
-  a reopen-and-recomplete mints nothing in **either** mode; a stale **overdue**
-  open instance does **not** block the mint; and calendar catch-up and a late
-  completion-mode interval both survive the wire unchanged.
+  **today**, a whole-day **defer** offset and no due offset
+  (`TestConvergeRecurringMintCarriesTheDeferOffsetOnly`), links re-minted with
+  fresh ids, and the real `domain.ParseRule`/`NextOccurrence` rather than a
+  reimplementation. The cases that must never be weakened: two devices
+  completing the same instance offline converge to **two** valid instances with
+  no data loss and no lost tombstone (the accepted degraded outcome, not a
+  bug); deleting one twin is a **one-action** fix that leaves the survivor's
+  `server_seq` and `updated_at` byte-identical; completing a twin mints **no
+  third** instance; a reopen-and-recomplete mints nothing in **either** mode; a
+  stale past-dated open instance does **not** block the mint
+  (`TestStaleOverdueInstanceDoesNotBlockTheMint` — the name predates M10; the
+  concept is a missed occurrence, not a deadline); and calendar catch-up and a
+  late completion-mode interval both survive the wire unchanged. The design's
+  `TestRecurrenceConvergenceSuiteStillPasses` **names this whole file, not a
+  test** — there is no function by that name, and there should not be one.
 - Static coverage must keep asserting: `no-cache` on `/`, `/sw.js` and
   `/manifest.webmanifest` (with `application/manifest+json`); `immutable` on
   `/assets/*` and **not** on `/icons/*`; `/capture` and `/share` byte-identical
@@ -389,10 +447,10 @@ table, and without it Lighthouse flags the manifest.
   Start: `sync.go`. Files: `../store/sync.go`, `../store/sync_apply.go`. Detail
   in ../store.
 - **Item REST API** — capture, list/filter, status transitions, the M4 detail
-  fields (`delegated_to`, `sort_key`, `source_item_id`), the M5 scheduling
-  fields (`defer_date`, `due_date`, `rrule`, `series_id`, `occurrence_date`)
-  with post-patch validation, soft delete, and context linking. Start:
-  `items.go`. Files: `render.go`.
+  fields (`delegated_to`, `sort_key`, `source_item_id`), the four scheduling
+  fields (`defer_date`, `rrule`, `series_id`, `occurrence_date` — all but
+  `series_id` clearable by explicit null) with post-patch validation,
+  soft delete, and context linking. Start: `items.go`. Files: `render.go`.
 - **Project REST API** — project CRUD plus the child-items listing and
   `source_item_id` provenance. Start: `projects.go`. Files: `render.go`.
 - **Context REST API** — context CRUD. Start: `contexts.go`. Files: `render.go`.

@@ -410,8 +410,6 @@ async function mintOps(
   const nextDate = dateOf(next)
 
   const occDate = dateOf(cur.occurrence_date)
-  const dueOffset =
-    cur.due_date !== null ? diffDays(occDate, cur.due_date) : null
   const deferOffset =
     cur.defer_date !== null ? diffDays(occDate, cur.defer_date) : null
 
@@ -432,7 +430,6 @@ async function mintOps(
         series_id: cur.series_id,
         status: 'next_action', // always, both modes
         occurrence_date: next,
-        due_date: dueOffset === null ? null : addDays(nextDate, -dueOffset),
         defer_date: deferOffset === null ? null : addDays(nextDate, -deferOffset),
         source_item_id: cur.id,
         completed_at: null,
@@ -463,45 +460,60 @@ async function mintOps(
 // its outbox entry.
 export async function setItemDates(
   id: string,
-  d: { deferDate?: string | null; dueDate?: string | null },
+  d: { deferDate?: string | null },
 ): Promise<void> {
   const set: Record<string, unknown> = {}
   if (d.deferDate !== undefined) {
     if (d.deferDate !== null) parseDate(d.deferDate)
     set.defer_date = d.deferDate
   }
-  if (d.dueDate !== undefined) {
-    if (d.dueDate !== null) parseDate(d.dueDate)
-    set.due_date = d.dueDate
-  }
   if (Object.keys(set).length === 0) return
   await applyLocal([{ kind: 'item', id, set }])
 }
 
-// setRecurrence sets or clears the rule. On first set, series_id defaults to the
-// item's OWN id — the first instance is the series root. `rrule` may be EITHER
-// grammar; occurrenceDate is always a full YYYY-MM-DDTHH:MM. setRecurrence(id,
-// null) clears rrule only; series_id and occurrence_date stay as provenance.
-export async function setRecurrence(
-  id: string,
-  r: { rrule: string; occurrenceDate: string } | null,
-): Promise<void> {
-  if (r === null) {
-    await applyLocal([{ kind: 'item', id, set: { rrule: null } }])
+// WhenValue is the whole "when does this happen" fact — the single control
+// that owns it (ui/dates/WhenFields.tsx) reports one of these three shapes.
+// A one-off (`once`) is like a repeat in that it uses occurrence_date, but it
+// does not repeat: no rrule, no series_id write.
+export type WhenValue =
+  | { kind: 'none' }
+  | { kind: 'once'; occurrenceDate: string }
+  | { kind: 'repeat'; rrule: string; occurrenceDate: string }
+
+// setWhen is the ONLY entry point that writes occurrence_date or rrule — the
+// replacement for setRecurrence, now covering the one-off case too. It
+// validates and THROWS before opening the transaction, exactly as
+// setRecurrence did. `none` clears both rrule and occurrence_date (series_id
+// stays as provenance, matching the existing ClearRRule rule); `once` sets
+// the anchor with no rule; `repeat` sets rule + anchor and defaults
+// series_id to the item's OWN id on first set — the first instance is the
+// series root.
+export async function setWhen(id: string, w: WhenValue): Promise<void> {
+  if (w.kind === 'none') {
+    await applyLocal([
+      { kind: 'item', id, set: { rrule: null, occurrence_date: null } },
+    ])
     return
   }
-  parseRule(r.rrule) // throws on malformed / mixed grammar; canonical-only
-  parseDateTime(r.occurrenceDate) // throws on a bare date
+  if (w.kind === 'once') {
+    parseDateTime(w.occurrenceDate) // throws on a bare date
+    await applyLocal([
+      { kind: 'item', id, set: { rrule: null, occurrence_date: w.occurrenceDate } },
+    ])
+    return
+  }
+  parseRule(w.rrule) // throws on malformed / mixed grammar; canonical-only
+  parseDateTime(w.occurrenceDate) // throws on a bare date
   const cur = await db.items.get(id)
-  if (!cur) throw new Error(`setRecurrence: item ${id} not found`)
+  if (!cur) throw new Error(`setWhen: item ${id} not found`)
   await applyLocal([
     {
       kind: 'item',
       id,
       set: {
-        rrule: r.rrule,
+        rrule: w.rrule,
         series_id: cur.series_id ?? id,
-        occurrence_date: r.occurrenceDate,
+        occurrence_date: w.occurrenceDate,
       },
     },
   ])
@@ -620,11 +632,11 @@ export async function clarifyDelegate(id: string, to: string): Promise<void> {
 export interface ClarifyOrganize {
   contextIds?: string[]
   projectId?: string
-  // M5: dates and recurrence set in the same transaction as the status change,
-  // so a malformed value throws with ZERO writes (§8.1). Validation is up front.
+  // Dates and the When value set in the same transaction as the status
+  // change, so a malformed value throws with ZERO writes (§8.1). Validation
+  // is up front.
   deferDate?: string | null
-  dueDate?: string | null
-  recurrence?: { rrule: string; occurrenceDate: string } | null
+  when?: WhenValue
 }
 
 export async function clarifyToNextAction(
@@ -633,18 +645,25 @@ export async function clarifyToNextAction(
 ): Promise<void> {
   const cur = await assertTransition(id, 'next_action')
   if (organize?.deferDate != null) parseDate(organize.deferDate)
-  if (organize?.dueDate != null) parseDate(organize.dueDate)
-  if (organize?.recurrence) {
-    parseRule(organize.recurrence.rrule)
-    parseDateTime(organize.recurrence.occurrenceDate)
+  if (organize?.when && organize.when.kind !== 'none') {
+    parseDateTime(organize.when.occurrenceDate) // throws on a bare date, both kinds
+    if (organize.when.kind === 'repeat') parseRule(organize.when.rrule)
   }
   const set: Record<string, unknown> = { status: 'next_action', completed_at: null }
   if (organize?.deferDate !== undefined) set.defer_date = organize.deferDate
-  if (organize?.dueDate !== undefined) set.due_date = organize.dueDate
-  if (organize?.recurrence) {
-    set.rrule = organize.recurrence.rrule
-    set.series_id = cur.series_id ?? id // first instance is the series root
-    set.occurrence_date = organize.recurrence.occurrenceDate
+  if (organize?.when) {
+    const w = organize.when
+    if (w.kind === 'none') {
+      set.rrule = null
+      set.occurrence_date = null
+    } else if (w.kind === 'once') {
+      set.rrule = null
+      set.occurrence_date = w.occurrenceDate
+    } else {
+      set.rrule = w.rrule
+      set.series_id = cur.series_id ?? id // first instance is the series root
+      set.occurrence_date = w.occurrenceDate
+    }
   }
   if (organize?.projectId) {
     set.project_id = organize.projectId

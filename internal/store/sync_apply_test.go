@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -204,4 +205,81 @@ func TestStatusCheckMatchesDomainValid(t *testing.T) {
 	}
 	assertBoth("projects", checkLiterals(t, db, "projects"), projMirror,
 		func(lit string) bool { return domain.ProjectStatus(lit).Valid() })
+}
+
+// --- M10: a stale client's due_date is accepted and dropped -----------------
+
+// TestApplyAcceptsARowCarryingAStrayDueDateKey pins §3.5: rejecting a stale
+// client's harmless extra key is the worst available outcome (a rejection is
+// `invalid`, which never clears the outbox entry and — because validateChange
+// runs before deleted_at is read — makes the row undeletable). The wire-shape
+// struct below is a store-package-local twin of the real decode boundary
+// (internal/api/sync.go's syncItemRow, which this package may not import): it
+// has no DueDate destination, so json.Unmarshal (no DisallowUnknownFields)
+// simply drops the key before a domain.Item is ever built, and Apply never
+// sees it at all.
+func TestApplyAcceptsARowCarryingAStrayDueDateKey(t *testing.T) {
+	db, _ := newSyncStore(t)
+	ua := cHLC(syncBaseMS()+1, 0)
+	raw := `{
+		"id": "stale-1",
+		"title": "still here",
+		"note": "",
+		"status": "next_action",
+		"project_id": null,
+		"delegated_to": "",
+		"sort_key": 0,
+		"source_item_id": null,
+		"defer_date": null,
+		"due_date": "2026-03-09",
+		"rrule": null,
+		"series_id": null,
+		"occurrence_date": null,
+		"completed_at": null,
+		"created_at": "` + ua + `",
+		"updated_at": "` + ua + `",
+		"deleted_at": null,
+		"server_seq": 0
+	}`
+	var wire struct {
+		ID             string  `json:"id"`
+		Title          string  `json:"title"`
+		Note           string  `json:"note"`
+		Status         string  `json:"status"`
+		ProjectID      *string `json:"project_id"`
+		DelegatedTo    string  `json:"delegated_to"`
+		SortKey        float64 `json:"sort_key"`
+		SourceItemID   *string `json:"source_item_id"`
+		DeferDate      *string `json:"defer_date"`
+		RRule          *string `json:"rrule"`
+		SeriesID       *string `json:"series_id"`
+		OccurrenceDate *string `json:"occurrence_date"`
+		CompletedAt    *string `json:"completed_at"`
+		CreatedAt      string  `json:"created_at"`
+		UpdatedAt      string  `json:"updated_at"`
+		DeletedAt      *string `json:"deleted_at"`
+		ServerSeq      int64   `json:"server_seq"`
+	}
+	if err := json.Unmarshal([]byte(raw), &wire); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	it := domain.Item{
+		Id: wire.ID, Title: wire.Title, Note: wire.Note, Status: domain.Status(wire.Status),
+		ProjectID: wire.ProjectID, DelegatedTo: wire.DelegatedTo, SortKey: wire.SortKey,
+		SourceItemID: wire.SourceItemID, DeferDate: wire.DeferDate, Rrule: wire.RRule,
+		SeriesID: wire.SeriesID, OccurrenceDate: wire.OccurrenceDate, CompletedAt: wire.CompletedAt,
+		CreatedAt: wire.CreatedAt, UpdatedAt: wire.UpdatedAt, DeletedAt: wire.DeletedAt,
+	}
+
+	res := mustApply(t, db, Change{Kind: KindItem, Item: &it})
+	assertApplied(t, res, "stale-1")
+
+	var title, status string
+	if err := db.QueryRow(`SELECT title, status FROM items WHERE id = ?`, "stale-1").
+		Scan(&title, &status); err != nil {
+		t.Fatal(err)
+	}
+	if title != "still here" || status != "next_action" {
+		t.Fatalf("other columns not intact: title=%q status=%q", title, status)
+	}
 }

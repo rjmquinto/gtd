@@ -69,7 +69,8 @@ describe('Engage — M7 pins', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Edit dates for plain action' }))
     await screen.findByLabelText('Defer until')
-    expect(screen.getByLabelText('Due')).toBeInTheDocument()
+    expect(screen.getByRole('tablist', { name: 'When mode' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('Due')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Waiting for…' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Someday' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Move up' })).toBeNull()

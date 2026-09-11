@@ -1,17 +1,24 @@
-// RepeatFields — the recurrence editor: the two-mode toggle plus both editors.
+// WhenFields — the "when does this happen" editor: a one-off anchor, or a
+// two-mode recurrence, or nothing. Four tabs:
 //
-//   "On a schedule"        -> mode 1, calendar-anchored, emits FREQ=…
-//   "After I complete it"  -> mode 2, completion-anchored, emits AFTER=…
-//   "Does not repeat"      -> clears the rule
+//   "No date"               -> clears both the rule and the anchor
+//   "On a date"             -> a one-off: sets the anchor, no rule
+//   "On a schedule"         -> mode 1, calendar-anchored, emits FREQ=…
+//   "After I complete it"   -> mode 2, completion-anchored, emits AFTER=…
 //
 // It NEVER hand-builds the rrule string: it assembles a Rule and serializes it
 // through recurrence.ruleToString(). The anchor is built through
-// dates.makeDateTime() — with no time chosen it is T00:00. Switching modes
-// DISCARDS the other mode's qualifiers (there is no honest translation from
-// "2nd Tuesday" to "every N days") and keeps the anchor.
+// dates.makeDateTime() — with no time chosen it is T00:00. Switching between
+// the two repeat modes DISCARDS the other mode's qualifiers (there is no
+// honest translation from "2nd Tuesday" to "every N days") and keeps the
+// anchor. Switching to "On a date" from either repeat mode keeps the anchor
+// and drops the rule; switching from "On a date" to a repeat mode keeps the
+// anchor as the first occurrence.
 //
-// Output is reported up via onChange as { rrule, occurrenceDate } | null. `today`
-// is threaded in (no clock read here) to seed mode 2's "next due".
+// Output is reported up via onChange as a WhenValue (db/mutate.ts — this
+// control is the only place in the client that constructs one). `today` is
+// threaded in (no clock read here) to seed mode 2's "next due" and to default
+// a fresh one-off's date.
 
 import { useEffect, useMemo, useState } from 'react'
 import { addDays, addMonths, makeDateTime } from '../../domain/dates'
@@ -22,19 +29,15 @@ import {
   type Rule,
   type Unit,
 } from '../../domain/recurrence'
+import type { WhenValue } from '../../db/mutate'
 
-export interface RecurrenceValue {
-  rrule: string
-  occurrenceDate: string
-}
-
-interface RepeatFieldsProps {
-  value: RecurrenceValue | null
+interface WhenFieldsProps {
+  value: WhenValue
   today: string
-  onChange: (v: RecurrenceValue | null) => void
+  onChange: (v: WhenValue) => void
 }
 
-type Mode = 'none' | 'calendar' | 'completion'
+type Mode = 'none' | 'once' | 'calendar' | 'completion'
 type MonthlyKind = 'day' | 'weekday'
 
 const FREQS: Freq[] = ['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY']
@@ -78,7 +81,7 @@ interface EditorState {
   anchorTouched: boolean
 }
 
-function initialState(value: RecurrenceValue | null, today: string): EditorState {
+function initialState(value: WhenValue, today: string): EditorState {
   const base: EditorState = {
     mode: 'none',
     freq: 'WEEKLY',
@@ -98,7 +101,13 @@ function initialState(value: RecurrenceValue | null, today: string): EditorState
     anchorTime: null,
     anchorTouched: false,
   }
-  if (!value) return base
+  if (value.kind === 'none') return base
+  if (value.kind === 'once') {
+    const anchorDate = value.occurrenceDate.slice(0, 10)
+    const t = value.occurrenceDate.slice(11, 16)
+    const anchorTime = t === '00:00' ? null : t
+    return { ...base, mode: 'once', anchorDate, anchorTime, anchorTouched: true }
+  }
   let r: Rule
   try {
     r = parseRule(value.rrule)
@@ -204,7 +213,7 @@ function seededCompletionDate(today: string, after: number, unit: Unit): string 
   }
 }
 
-export function RepeatFields({ value, today, onChange }: RepeatFieldsProps) {
+export function WhenFields({ value, today, onChange }: WhenFieldsProps) {
   const [s, setS] = useState<EditorState>(() => initialState(value, today))
   const set = (patch: Partial<EditorState>): void =>
     setS((cur) => ({ ...cur, ...patch }))
@@ -216,24 +225,36 @@ export function RepeatFields({ value, today, onChange }: RepeatFieldsProps) {
       ? seededCompletionDate(today, s.after, s.unit)
       : s.anchorDate
 
-  const result = useMemo<RecurrenceValue | null>(() => {
-    if (s.mode === 'none') return null
+  const result = useMemo<WhenValue>(() => {
+    if (s.mode === 'none') return { kind: 'none' }
+    if (s.mode === 'once') {
+      return {
+        kind: 'once',
+        occurrenceDate: makeDateTime(effAnchorDate, s.anchorTime ?? '00:00'),
+      }
+    }
     const rule = buildRule(s)
-    if (!rule) return null
+    if (!rule) return { kind: 'none' }
     let rrule: string
     try {
       rrule = ruleToString(rule)
       parseRule(rrule) // canonical-only guard; never emit a string we cannot parse
     } catch {
-      return null
+      return { kind: 'none' }
     }
     return {
+      kind: 'repeat',
       rrule,
       occurrenceDate: makeDateTime(effAnchorDate, s.anchorTime ?? '00:00'),
     }
   }, [s, effAnchorDate])
 
-  const sig = result ? `${result.rrule}|${result.occurrenceDate}` : 'none'
+  const sig =
+    result.kind === 'none'
+      ? 'none'
+      : result.kind === 'once'
+        ? `once|${result.occurrenceDate}`
+        : `${result.rrule}|${result.occurrenceDate}`
   useEffect(() => {
     onChange(result)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -247,11 +268,12 @@ export function RepeatFields({ value, today, onChange }: RepeatFieldsProps) {
     })
 
   return (
-    <div className="space-y-3" aria-label="Repeat">
-      <div className="flex gap-1" role="tablist" aria-label="Repeat mode">
+    <div className="space-y-3" aria-label="When">
+      <div className="flex flex-wrap gap-1" role="tablist" aria-label="When mode">
         {(
           [
-            ['none', 'Does not repeat'],
+            ['none', 'No date'],
+            ['once', 'On a date'],
             ['calendar', 'On a schedule'],
             ['completion', 'After I complete it'],
           ] as [Mode, string][]
@@ -271,6 +293,17 @@ export function RepeatFields({ value, today, onChange }: RepeatFieldsProps) {
           </button>
         ))}
       </div>
+
+      {s.mode === 'once' && (
+        <AnchorRow
+          label="On"
+          helper="The day — and, if you want, the time — this happens."
+          date={effAnchorDate}
+          time={s.anchorTime}
+          onDate={(d) => set({ anchorDate: d, anchorTouched: true })}
+          onTime={(t) => set({ anchorTime: t })}
+        />
+      )}
 
       {s.mode === 'calendar' && (
         <div className="space-y-2">

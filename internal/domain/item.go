@@ -37,12 +37,12 @@ type Item struct {
 	DelegatedTo  string
 	SortKey      float64
 	SourceItemID *string
-	// M5 scheduling fields. All are explicit-null on the wire. defer_date and
-	// due_date are civil YYYY-MM-DD; occurrence_date is civil YYYY-MM-DDTHH:MM;
-	// rrule is a canonical FREQ=… (mode 1) or AFTER=… (mode 2) string; series_id
-	// is a soft grouping key (a UUIDv7), never a foreign key.
+	// M5/M10 scheduling fields. All are explicit-null on the wire. defer_date is
+	// civil YYYY-MM-DD; occurrence_date is civil YYYY-MM-DDTHH:MM — either a
+	// one-off ("this happens on") when rrule is nil, or the anchor of a repeat
+	// when it is not; rrule is a canonical FREQ=… (mode 1) or AFTER=… (mode 2)
+	// string; series_id is a soft grouping key (a UUIDv7), never a foreign key.
 	DeferDate      *string
-	DueDate        *string
 	Rrule          *string
 	SeriesID       *string
 	OccurrenceDate *string

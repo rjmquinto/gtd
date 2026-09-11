@@ -123,6 +123,42 @@ export class GtdDB extends Dexie {
             if (r.occurrence_date === undefined) r.occurrence_date = null
           })
       })
+    // Version 4 (M10): the retired deadline field is removed — the column,
+    // the wire field, and this mirror key. `.stores({...})` is
+    // BYTE-IDENTICAL to v3: every key is carried forward (removing a key
+    // from a version drops that index), and the removed field was never an
+    // index anyway. The upgrade does exactly one thing: delete the key on
+    // every items row (see the `.modify` below). It is the most dangerous
+    // code in the client on the same terms as v2/v3: it MUST NOT touch
+    // updated_at / created_at / deleted_at / live / server_seq, MUST NOT
+    // add/remove/modify any outbox entry, MUST NOT call ensureClock /
+    // writeOp / anything in mutate.ts, MUST NOT touch projects, and — the
+    // M10-specific clause — MUST NOT write occurrence_date. The server
+    // already migrated the old deadline value into occurrence_date;
+    // replicating that transform here would be a second, independent
+    // migration of the same fact, which is exactly the divergence this
+    // design exists to prevent. Those values arrive through the ordinary
+    // change feed instead. `toWireRow` only strips `live`, so a mirror row
+    // that kept the retired key would push a dead field forever.
+    this.version(4)
+      .stores({
+        items:
+          'id, live, status, [live+status], project_id, [live+project_id], [live+status+project_id], series_id',
+        projects: 'id, live, status, [live+status]',
+        contexts: 'id, live, name',
+        item_contexts:
+          'id, live, item_id, context_id, [item_id+context_id], [live+item_id], [live+context_id]',
+        outbox: '++seq, kind, id, [kind+id]',
+        meta: 'key',
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table('items')
+          .toCollection()
+          .modify((r: Record<string, unknown>) => {
+            delete r.due_date
+          })
+      })
   }
 }
 
@@ -182,7 +218,6 @@ export function emptyRow(kind: Kind, id: string): MirrorRow {
         source_item_id: null,
         completed_at: null,
         defer_date: null,
-        due_date: null,
         rrule: null,
         series_id: null,
         occurrence_date: null,

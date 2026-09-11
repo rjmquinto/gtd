@@ -2,14 +2,14 @@
 // end to end through <Clarify> to Dexie.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Clarify } from './Clarify'
 import { db } from '../../db/schema'
 import { localToday } from '../../db/queries'
 import { addDays } from '../../domain/dates'
 import { describeRule } from '../dates/describeRule'
-import { seedContext, seedItem, settle } from '../../test/seed'
+import { seedContext, seedItem, settle, ts } from '../../test/seed'
 
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn())
@@ -33,7 +33,7 @@ function setDate(label: string, value: string): void {
 }
 
 describe('clarify organize panel — dates & recurrence', () => {
-  it('clarifyOrganizePanelHasFiveControls', async () => {
+  it('organizePanelHasFourControls', async () => {
     await seedItem({ id: 'x', title: 'branch' })
     render(<Clarify />)
     await openOrganize()
@@ -41,11 +41,9 @@ describe('clarify organize panel — dates & recurrence', () => {
     expect(screen.getByLabelText('Contexts')).toBeInTheDocument()
     expect(screen.getByLabelText('Project')).toBeInTheDocument()
     const defer = screen.getByLabelText('Defer until')
-    const due = screen.getByLabelText('Due')
     expect(defer).toHaveAttribute('type', 'date')
-    expect(due).toHaveAttribute('type', 'date')
     expect(defer.className).toContain('text-base')
-    expect(due.className).toContain('text-base')
+    expect(screen.queryByLabelText('Due')).toBeNull()
     expect(
       screen.getByRole('tab', { name: 'On a schedule' }),
     ).toBeInTheDocument()
@@ -65,7 +63,6 @@ describe('clarify organize panel — dates & recurrence', () => {
     const r = await db.items.get('x')
     expect(r!.status).toBe('next_action')
     expect(r!.defer_date).toBe('2026-04-01')
-    expect(r!.due_date).toBeNull()
     expect(r!.rrule).toBeNull()
     expect(await db.outbox.where('id').equals('x').count()).toBe(1)
   })
@@ -267,18 +264,246 @@ describe('clarify organize panel — dates & recurrence', () => {
     expect(screen.getByLabelText('Defer until')).toHaveFocus()
 
     await userEvent.click(screen.getByText('Organize'))
-    await userEvent.keyboard('u')
-    expect(screen.getByLabelText('Due')).toHaveFocus()
-
-    await userEvent.click(screen.getByText('Organize'))
     await userEvent.keyboard('r')
-    expect(
-      screen.getByRole('tab', { name: 'Does not repeat' }),
-    ).toHaveFocus()
+    expect(screen.getByRole('tab', { name: 'No date' })).toHaveFocus()
 
     // a literal 'd' typed into the focused date input does nothing else
     screen.getByLabelText('Defer until').focus()
     await userEvent.keyboard('d')
     expect((await db.items.get('x'))!.status).toBe('inbox')
+  })
+
+  it('organizePanelRFocusesTheWhenControl', async () => {
+    await seedItem({ id: 'x', title: 'branch' })
+    render(<Clarify />)
+    await openOrganize()
+
+    await userEvent.click(screen.getByText('Organize'))
+    await userEvent.keyboard('r')
+    expect(screen.getByRole('tab', { name: 'No date' })).toHaveFocus()
+  })
+
+  it('organizePanelHasNoUKey', async () => {
+    await seedItem({ id: 'x', title: 'branch' })
+    render(<Clarify />)
+    await openOrganize()
+
+    await userEvent.click(screen.getByText('Organize'))
+    const before = document.activeElement
+    await userEvent.keyboard('u')
+    // nothing happens: no focus move, no write
+    expect(document.activeElement).toBe(before)
+    expect((await db.items.get('x'))!.status).toBe('inbox')
+  })
+})
+
+// M10 regression: an untouched When control used to seed unconditionally at
+// { kind: 'none' } and commitOrganize wrote it unconditionally too, so
+// re-clarifying an item that cycled back to inbox (via undoClarify, which
+// preserves rrule/occurrence_date) silently wiped its schedule. This is
+// gap 5's exact defect surfacing in the organize panel rather than
+// InlineDateEditor.
+describe('clarify organize panel — an untouched panel keeps an existing schedule', () => {
+  it('anUntouchedOrganizePanelKeepsAnExistingSchedule', async () => {
+    await seedItem({
+      id: 'x',
+      title: 'branch',
+      status: 'inbox',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      series_id: 'x',
+      occurrence_date: '2026-03-02T00:00',
+    })
+    await seedContext('c1', '@home')
+
+    render(<Clarify />)
+    await openOrganize()
+    // touch ONLY the context
+    await userEvent.click(screen.getByRole('button', { name: '@home' }))
+    await commit()
+
+    const row = await db.items.get('x')
+    expect(row!.rrule).toBe('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO')
+    expect(row!.occurrence_date).toBe('2026-03-02T00:00')
+    expect(row!.series_id).toBe('x')
+    expect(row!.status).toBe('next_action')
+    const links = await db.item_contexts.where('item_id').equals('x').toArray()
+    expect(links).toHaveLength(1)
+  })
+
+  it('anUntouchedOrganizePanelKeepsAnExistingOneOff', async () => {
+    await seedItem({
+      id: 'x',
+      title: 'branch',
+      status: 'inbox',
+      rrule: null,
+      series_id: null,
+      occurrence_date: '2026-03-09T14:00',
+    })
+    await seedContext('c1', '@home')
+
+    render(<Clarify />)
+    await openOrganize()
+    await userEvent.click(screen.getByRole('button', { name: '@home' }))
+    await commit()
+
+    const row = await db.items.get('x')
+    expect(row!.occurrence_date).toBe('2026-03-09T14:00')
+    expect(row!.rrule).toBeNull()
+    expect(row!.series_id).toBeNull()
+    expect(row!.status).toBe('next_action')
+  })
+
+  // The defer field had the identical defect to the When control, pre-existing
+  // since M5: it was seeded as null regardless of the row and the commit always
+  // sent it, so an untouched field wrote defer_date = null. undoClarify keeps
+  // defer_date on the row, so clarify -> undo -> re-clarify silently lost it.
+
+  it('anUntouchedOrganizePanelKeepsAnExistingDeferDate', async () => {
+    await seedItem({ id: 'x', title: 'branch', status: 'inbox', defer_date: '2026-04-01' })
+    await seedContext('c1', '@home')
+
+    render(<Clarify />)
+    await openOrganize()
+    // The field must SHOW the row's defer date, not a blank one.
+    expect(screen.getByLabelText('Defer until')).toHaveValue('2026-04-01')
+    // touch ONLY the context
+    await userEvent.click(screen.getByRole('button', { name: '@home' }))
+    await commit()
+
+    const row = await db.items.get('x')
+    expect(row!.defer_date).toBe('2026-04-01')
+    expect(row!.status).toBe('next_action')
+  })
+
+  it('clearingTheDeferFieldInOrganizeStillClearsIt', async () => {
+    // The "unchanged" guard must not swallow a real edit — including the edit
+    // that clears the field, which is exactly the case a naive `!== null` gate
+    // used to make impossible on the delegate branch.
+    await seedItem({ id: 'x', title: 'branch', status: 'inbox', defer_date: '2026-04-01' })
+
+    render(<Clarify />)
+    await openOrganize()
+    setDate('Defer until', '')
+    await commit()
+
+    expect((await db.items.get('x'))!.defer_date).toBeNull()
+  })
+
+  it('changingTheDeferFieldInOrganizeStillWrites', async () => {
+    await seedItem({ id: 'x', title: 'branch', status: 'inbox', defer_date: '2026-04-01' })
+
+    render(<Clarify />)
+    await openOrganize()
+    setDate('Defer until', '2026-05-15')
+    await commit()
+
+    expect((await db.items.get('x'))!.defer_date).toBe('2026-05-15')
+  })
+
+  it('theClarifyUndoClarifyRoundTripKeepsTheDeferDateEndToEnd', async () => {
+    await seedItem({ id: 'x', title: 'branch', created_at: ts(1) })
+    // Keeps the queue non-empty so the undo verb ('u') stays reachable.
+    await seedItem({ id: 'y', title: 'other item', created_at: ts(2) })
+    await seedContext('c1', '@home')
+
+    render(<Clarify />)
+    await openOrganize()
+    setDate('Defer until', '2026-04-01')
+    await userEvent.click(screen.getByRole('button', { name: 'Commit' }))
+    await screen.findByText('other item')
+    await settle()
+    expect((await db.items.get('x'))!.defer_date).toBe('2026-04-01')
+
+    // undo: back to the inbox, defer date preserved
+    await userEvent.keyboard('u')
+    await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('inbox'))
+    expect((await db.items.get('x'))!.defer_date).toBe('2026-04-01')
+
+    // re-clarify touching only the context — the defer date must survive
+    await screen.findByText('branch')
+    await userEvent.keyboard('a')
+    await userEvent.keyboard('n')
+    await screen.findByLabelText('Organize')
+    await userEvent.click(screen.getByRole('button', { name: '@home' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Commit' }))
+    await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('next_action'))
+    await settle()
+
+    expect((await db.items.get('x'))!.defer_date).toBe('2026-04-01')
+  })
+
+  it('theClarifyUndoClarifyRoundTripKeepsTheScheduleEndToEnd', async () => {
+    await seedItem({ id: 'x', title: 'branch', created_at: ts(1) })
+    // A second item keeps the queue non-empty after "x" is clarified away, so
+    // the undo verb ('u') stays reachable — the same pattern
+    // clarifyUndoRestoresSourceAndRemovesSpawned uses.
+    await seedItem({ id: 'y', title: 'other item', created_at: ts(2) })
+    await seedContext('c1', '@home')
+
+    render(<Clarify />)
+    await openOrganize()
+
+    // give it a real schedule this time (a genuine change on a fresh item).
+    // The queue is NOT empty afterward (the "other item" clarify helper's
+    // shared `commit()` would wait for "inbox zero", which never comes) —
+    // that is deliberate: it is what keeps 'u' reachable for the undo step.
+    await userEvent.click(screen.getByRole('tab', { name: 'On a schedule' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Weekly' }))
+    setDate('Anchor date', '2026-03-02')
+    await userEvent.click(screen.getByRole('button', { name: 'Commit' }))
+    await screen.findByText('other item')
+    await settle()
+
+    const afterFirstClarify = await db.items.get('x')
+    expect(afterFirstClarify!.rrule).toBe('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO')
+    expect(afterFirstClarify!.occurrence_date).toBe('2026-03-02T00:00')
+    const seriesId = afterFirstClarify!.series_id
+    expect(seriesId).not.toBeNull()
+
+    // undo: back to inbox, schedule preserved (undoClarify only touches status)
+    await userEvent.keyboard('u')
+    await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('inbox'))
+    const afterUndo = await db.items.get('x')
+    expect(afterUndo!.rrule).toBe('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO')
+    expect(afterUndo!.occurrence_date).toBe('2026-03-02T00:00')
+    expect(afterUndo!.series_id).toBe(seriesId)
+
+    // re-clarify, touching only the context — the organize panel must seed
+    // from the row's REAL schedule, not from a blank slate.
+    await screen.findByText('branch')
+    await userEvent.keyboard('a')
+    await userEvent.keyboard('n')
+    await screen.findByLabelText('Organize')
+    await userEvent.click(screen.getByRole('button', { name: '@home' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Commit' }))
+    await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('next_action'))
+    await settle()
+
+    const row = await db.items.get('x')
+    expect(row!.rrule).toBe('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO')
+    expect(row!.occurrence_date).toBe('2026-03-02T00:00')
+    expect(row!.series_id).toBe(seriesId)
+  })
+
+  it('changingTheWhenControlInOrganizeStillWrites', async () => {
+    // The "unchanged" guard must not swallow a REAL edit: seed an existing
+    // repeat, then actually switch it to a one-off in the panel.
+    await seedItem({
+      id: 'x',
+      title: 'branch',
+      status: 'inbox',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      series_id: 'x',
+      occurrence_date: '2026-03-02T00:00',
+    })
+
+    render(<Clarify />)
+    await openOrganize()
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    await commit()
+
+    const row = await db.items.get('x')
+    expect(row!.rrule).toBeNull() // the repeat was genuinely dropped
+    expect(row!.occurrence_date).toBe('2026-03-02T00:00') // anchor carried over
   })
 })

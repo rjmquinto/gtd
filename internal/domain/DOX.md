@@ -47,23 +47,29 @@ hard — everything here is pure and deterministic.
   records which inbox item a clarify decomposition spawned this row from, may
   point at a row that does not exist, and nothing may reject a write because of
   it.
-- `Item` carries five M5 scheduling fields, all `*string`, all nullable:
-  `DeferDate`, `DueDate`, `Rrule`, `SeriesID`, `OccurrenceDate`. **`Project`
-  carries none of them** — M5 dates are items only; a project's deadline is its
-  next action's `DueDate`.
-  - `DeferDate` / `DueDate` are civil `YYYY-MM-DD` local days, **no time**. They
-    are compared against the device's local today, and a time on them would
-    demand a minute-resolution ticker to keep the badges honest.
+- `Item` carries **four** scheduling fields, all `*string`, all nullable:
+  `DeferDate`, `Rrule`, `SeriesID`, `OccurrenceDate`. **`Project` carries none
+  of them** — dates are items only. There is **no `DueDate`** and no deadline
+  concept anywhere: M10 removed it, and nothing in this product can make a row
+  "overdue" (`TestItemHasNoDueDateField` pins the struct).
+  - `DeferDate` is a civil `YYYY-MM-DD` local day, **no time**. It is compared
+    against the device's local today, and a time on it would demand a
+    minute-resolution ticker to keep the defer filter honest.
   - `OccurrenceDate` is a civil `YYYY-MM-DDTHH:MM` local **wall-clock** datetime
     — no zone offset, no seconds, and **no bare-date form** (a date-only chore
-    stores `T00:00`). One canonical form, because `"2026-03-09"` sorts *before*
-    `"2026-03-09T00:00"` under byte comparison and two accepted forms would
-    interleave correctly only by accident.
+    or appointment stores `T00:00`). One canonical form, because `"2026-03-09"`
+    sorts *before* `"2026-03-09T00:00"` under byte comparison and two accepted
+    forms would interleave correctly only by accident.
+  - **`OccurrenceDate` without an `Rrule` is a one-off** — "this happens on
+    Tuesday at 14:00", as distinct from "defer until Tuesday". It needs no field
+    and no rule of its own: the rule ⇒ anchor implication below is
+    one-directional, so a lone anchor was always legal. With an `Rrule` it is
+    the anchor of a series.
   - `SeriesID` is a **soft grouping key**, not a foreign key, on the same terms
     as `SourceItemID`: it may dangle, nothing cascades on it, and `../store`
     excludes it from `checkParents`.
-  - Nullable, never empty-string: `''` sorts below every real date and would
-    silently make every undated item overdue.
+  - Nullable, never empty-string: `''` sorts below every real date, so an
+    undated row would sort as the earliest-dated one.
 - **The recurrence mode is the rule string's first token, never a stored
   column.** `FREQ=…` is calendar-anchored, `AFTER=…` is completion-anchored, and
   `ParseRule` dispatches on that prefix before reading anything else. A
@@ -139,16 +145,18 @@ hard — everything here is pure and deterministic.
   `±Inf`): a NaN makes `ActionLess` non-total and the derived next action
   nondeterministic across devices. Every failure wraps `ErrValidation` so
   callers use `errors.Is`.
-- `ValidateItemDates` checks the five M5 fields: each non-nil date parses under
-  `ParseDate`, `occurrence_date` under `ParseDateTime` (**a bare `YYYY-MM-DD` is
-  rejected here** — the one place a stale client trips), `series_id` is UUID
-  text, and a non-nil `rrule` parses under `ParseRule` **and requires both
-  `series_id` and `occurrence_date`** (neither mode can mint without a series
-  and an anchor). **No relation is enforced between `defer_date` and
-  `due_date`** — a defer after the due date is unusual but legal, and on the
-  sync path a rejection is an `invalid` that never clears the outbox entry.
-  `validate.go` therefore imports `github.com/google/uuid` (within this
-  package's allowed set) for the `series_id` check.
+- `ValidateItemDates(deferDate, rrule, seriesID, occurrenceDate *string)`
+  checks the four fields: `defer_date` parses under `ParseDate`,
+  `occurrence_date` under `ParseDateTime` (**a bare `YYYY-MM-DD` is rejected
+  here** — the one place a stale client trips), `series_id` is UUID text, and a
+  non-nil `rrule` parses under `ParseRule` **and requires both `series_id` and
+  `occurrence_date`** (neither mode can mint without a series and an anchor).
+  **The implication is one-directional**: an anchor never requires a rule, which
+  is what makes the one-off legal. The arity went from five to four in M10 by
+  deleting a parameter, which was safe only because the compiler breaks every
+  call site on an arity change — do not restore the slot as an ignored `_`.
+  `validate.go` imports `github.com/google/uuid` (within this package's allowed
+  set) for the `series_id` check.
 - **Recurrence has two modes and they are different functions, not one function
   with a flag** (`recurrence.go`). Both grammars are parsed **canonical-only**:
   lowercase, reordered keys, whitespace, leading zeros (`INTERVAL=01`), `+1`, a
@@ -280,6 +288,13 @@ hard — everything here is pure and deterministic.
   `TestRuneCountAgreesOnAstralScalars` retires the old "untested astral
   boundary" note by measuring it; `TestTextFixtureServerAgrees` drives the
   40-row shared `textFixture`, feeding `raw` and asserting `stored`.
+- `ValidateItemDates` coverage (`recurrence_test.go`): the accept/reject table
+  at four columns (`TestValidateItemDatesTableAfterDueDateRemoval` — the
+  surviving rows' verdicts unchanged), plus three named pins:
+  `TestValidateItemDatesAcceptsAnOccurrenceWithNoRule` (the one-off is legal),
+  `TestValidateItemDatesStillRequiresAnAnchorForARule` (with and without a
+  `series_id`) and `TestValidateItemDatesRejectsABareDateOccurrence`.
+  `item_test.go`'s `TestItemHasNoDueDateField` reflects over `Item`.
 - **Six files here are ported to TypeScript and must not drift**: `hlc.go` ->
   `web/src/sync/hlc.ts`, `transitions.go` -> `web/src/domain/transitions.ts`,
   `actions.go` -> `web/src/domain/actions.ts`, `dates.go` ->
@@ -289,7 +304,10 @@ hard — everything here is pure and deterministic.
   as the Go test (the HLC golden vectors, the 7x7 matrix, the action-order
   fixture, the date parse/arithmetic tables, `mode1Fixture` +
   `mode2Fixture` + both grammar tables, and the 40-row `textFixture`). Change a
-  fixture on both sides or on neither.
+  fixture on both sides or on neither. **Removing `due_date` touched no pair:**
+  no shared fixture ever contained a due date (the only Go table that did, the
+  `ValidateItemDates` table, is Go-only), so there are six pairs before M10 and
+  six after, with no fixture edited on either side.
   - The validate pair is the one **one-directional** port: the client must never
     accept what the server would reject; the reverse (client stricter) is a
     spurious UI error, never a stuck row. The TypeScript side therefore also
@@ -320,9 +338,10 @@ hard — everything here is pure and deterministic.
   `../../web/src/domain/actions.ts`.
 - **Entity model** — the item / project / context / item_context structs and
   their sync columns, plus the M4 detail fields (`DelegatedTo`, `SortKey`,
-  `SourceItemID`) and the M5 scheduling fields (`DeferDate`, `DueDate`,
-  `Rrule`, `SeriesID`, `OccurrenceDate` — items only). Start: `item.go`. Files:
-  `project.go`, `context.go`, `item_context.go`.
+  `SourceItemID`) and the four scheduling fields (`DeferDate`, `Rrule`,
+  `SeriesID`, `OccurrenceDate` — items only; an anchor with no rule is a
+  one-off). Start: `item.go`. Files: `project.go`, `context.go`,
+  `item_context.go`.
 - **Civil dates** — the timezone-free `Date` / `DateTime` types and every piece
   of calendar arithmetic the scheduling rules need, hand-rolled so the client
   can be behaviour-identical. Start: `dates.go`. Ported to
@@ -334,8 +353,9 @@ hard — everything here is pure and deterministic.
   Start: `recurrence.go`. Files: `dates.go`. Ported to
   `../../web/src/domain/recurrence.ts`.
 - **Validation** — trim-and-bound checks shared by every write path, including
-  the `delegated_to` bound, the finite-`SortKey` guard, and the M5 date /
-  datetime / rule shape checks with their rule-requires-an-anchor rule. Start:
+  the `delegated_to` bound, the finite-`SortKey` guard, and the date /
+  datetime / rule shape checks with their one-directional rule-requires-an-anchor
+  rule. Start:
   `validate.go`. Files: `errors.go`, `dates.go`, `recurrence.go`. Ported to
   `../../web/src/domain/validate.ts`; the storage-shape half lives in
   `../store/sync_apply.go`.

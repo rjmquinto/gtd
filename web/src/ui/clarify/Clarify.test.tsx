@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Clarify } from './Clarify'
 import { db } from '../../db/schema'
@@ -163,6 +163,37 @@ describe('Clarify — organize panel', () => {
     const links = await db.item_contexts.where('item_id').equals('x').toArray()
     expect(links).toHaveLength(1)
     expect(links[0].context_id).toBe('c1')
+    await screen.findByText(/inbox zero/i)
+    await settle()
+  })
+
+  it('clarifyCommitsAOneOffInOneTransaction', async () => {
+    await seedItem({ id: 'x', title: 'dentist' })
+    await seedContext('c1', '@home')
+    const txSpy = vi.spyOn(db, 'transaction')
+
+    render(<Clarify />)
+    await screen.findByText('dentist')
+    await userEvent.keyboard('a')
+    await userEvent.keyboard('n')
+    await screen.findByLabelText('Organize')
+
+    await userEvent.click(screen.getByRole('button', { name: '@home' }))
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    fireEvent.change(screen.getByLabelText('On date'), { target: { value: '2026-03-09' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Commit' }))
+
+    await waitFor(async () =>
+      expect((await db.items.get('x'))!.status).toBe('next_action'),
+    )
+    const item = await db.items.get('x')
+    expect(item!.occurrence_date).toBe('2026-03-09T00:00')
+    expect(item!.rrule).toBeNull()
+    const links = await db.item_contexts.where('item_id').equals('x').toArray()
+    expect(links).toHaveLength(1)
+    expect(links[0].context_id).toBe('c1')
+    expect(txSpy).toHaveBeenCalledTimes(1) // one applyLocal transaction
+    expect(fetch).not.toHaveBeenCalled()
     await screen.findByText(/inbox zero/i)
     await settle()
   })

@@ -47,15 +47,16 @@ package mirrors it), the merge semantics of `POST /api/sync`
   - `src/db/` — the Dexie mirror, the only two paths that write it, and
     `queries.ts`, the only path that reads it for a screen.
   - `src/sync/` — the HLC port, the wire types, the fetch client, the loop.
-    **Untouched by M5** — the loop, the client and the HLC did not change.
+    The loop, the client and the HLC are unchanged since M6; M10's only edit
+    here is removing `due_date` from `WireItem` in `types.ts`.
   - `src/domain/` — the `transitions`, `actions`, `dates`, `recurrence` and
     `validate` ports of `internal/domain`. Pure: no Dexie, no React, no fetch,
     no imports at all in `validate.ts`, and (for the two M5 files) **no `Date`
     at all**.
   - `src/ui/` — presentational components and the screens. **Its own DOX
-    boundary** — see `src/ui/DOX.md`. `src/ui/dates/` (the date and repeat
-    controls, the badges, and `useToday`) is a grouping folder inside it with no
-    doc of its own.
+    boundary** — see `src/ui/DOX.md`. `src/ui/dates/` (the defer field, the
+    four-mode When control, the badges, and `useToday`) is a grouping folder
+    inside it with no doc of its own.
   - `src/storage/` — `navigator.storage` interaction.
   - `src/pwa/` — service-worker registration and update policy.
   - `src/test/` — vitest setup, shared fixtures and the M4 `seed.ts` helpers.
@@ -166,7 +167,7 @@ field under 500 ms, cold, offline). The order is the contract:
    recurrence code is off the cold-start path on the same terms**: neither
    `App.tsx` nor `Capture.tsx` statically imports `domain/dates`,
    `domain/recurrence` or anything under `ui/dates/` — every consumer sits
-   inside an already-lazy screen, and `RepeatFields`, `InlineDateEditor` and
+   inside an already-lazy screen, and `WhenFields`, `InlineDateEditor` and
    `useToday` build as their own chunks. `recurrenceNotOnTheCapturePath`
    asserts it.
 7. **`TabBar` and `GlobalKeys` are the two permitted static screen-adjacent
@@ -365,6 +366,10 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
 - **`src/ui/dates/describeRule.ts` is deliberately NOT a port.** Go never renders
   a rule, so only the machine grammar is fixture-shared; the human wording is
   TypeScript-only and free to change without touching Go.
+- **M10 removed `due_date` and touched no pair.** No shared fixture ever
+  contained a due date — `src/domain/` never mentioned one — so it is six pairs
+  before and six after, with no fixture edited on either side. Do not go
+  looking for a TypeScript twin of the Go-only `ValidateItemDates` table.
 
 ### Local writes: one path only
 - **`src/db/mutate.ts` is the only path that writes a local mutation.** Every
@@ -437,10 +442,63 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   `captureShared` (the share target, which additionally reads and writes
   `meta.last_share` in the same transaction). `captureShared` is a second entry
   into the one write path, **not a second write path** — never duplicate the
-  HLC/outbox/`meta.hlc` logic to add a third. M5's `setItemDates`,
-  `setRecurrence`, `undoComplete` and the recurrence mint all build a
-  `LocalOp[]` and go through `applyLocal` like everything else, and so does M7's
-  `delegateItem(id, to)` and M8's `undoDelete(refs)`.
+  HLC/outbox/`meta.hlc` logic to add a third. `setItemDates`, `setWhen`,
+  `undoComplete` and the recurrence mint all build a `LocalOp[]` and go through
+  `applyLocal` like everything else, and so does M7's `delegateItem(id, to)` and
+  M8's `undoDelete(refs)`.
+- **`setWhen(id, w: WhenValue)` is the one entry point that edits the "when"
+  fact** — it replaced `setRecurrence` in M10. `WhenValue` is `{kind:'none'}`
+  (clears `rrule` **and** `occurrence_date`; `series_id` kept as provenance),
+  `{kind:'once', occurrenceDate}` (a one-off: the anchor, `rrule: null`, no
+  `series_id` write) or `{kind:'repeat', rrule, occurrenceDate}` (`series_id`
+  defaults to the item's own id on first set, never overwritten). It validates
+  and **throws before** the transaction opens. The only other writers of
+  `occurrence_date` are `clarifyToNextAction` (the same `WhenValue`, inside the
+  status-change transaction) and `mintOps` (the successor) —
+  `mutateExportsNoSetRecurrence` pins it. `WhenValue` is declared in
+  `mutate.ts`, not `ui/` (which `mutate.ts` may not import) and not
+  `src/domain/` (ports only). M10 added no transaction site, `clock.now()`,
+  `meta.hlc` write or `upsertOutboxEntry` call: the 1 / 2 / 1 counts hold.
+- **An untouched organize panel writes nothing to a date field.** Both the When
+  control and the defer field are **seeded from the row**, and each is sent to
+  `clarifyToNextAction` / the delegate branch **only when it differs from its
+  seed** (`OrganizeSelection.when?` and `.deferDate?` are both
+  present-only-when-changed). The reason is a real path, not an edge case:
+  `undoClarify` only flips `status` back to `inbox` and **keeps** `rrule`,
+  `occurrence_date` and `defer_date` on the row, so *clarify with a schedule →
+  undo → re-clarify touching only the context* is ordinary use. With an
+  unseeded panel that sequence silently wiped the schedule and the defer date.
+  - The When half was an M10 regression — the pre-M10 Repeat control wrote a
+    rule only when touched; `WhenFields` was first seeded as `{kind:'none'}`. It
+    was briefly recorded here as "known and accepted" and was then fixed before
+    1.4.0 shipped, because it is the same defect the review had ruled blocking
+    for `InlineDateEditor` (gap 5).
+  - The defer half was **pre-existing since M5** and fixed alongside it: the
+    field was seeded `null` and always committed.
+  - Seeding alone is not enough. `WhenFields` re-emits its seed from a
+    mount-time effect, so "onChange fired" never means "the user touched it" —
+    the comparison against the seed (`sameWhen`, and plain equality for the
+    defer string) is the only reliable signal.
+  - The delegate branch now gates on `deferDate !== undefined`, not `!== null`.
+    The old gate skipped an untouched field correctly but made it impossible to
+    **clear** a defer date through delegate; both branches now have identical
+    semantics.
+  - `seededWhen` / `sameWhen` live in `src/ui/dates/whenSeed.ts`, a module with
+    zero runtime imports, not in `InlineDateEditor.tsx` — exporting plain
+    functions from a component file breaks react-refresh's boundary
+    (`only-export-components`) and dragged that component into the clarify
+    chunk. Every host of `WhenFields` must reuse them rather than re-derive.
+  - Pinned by both mutation directions: reinstating the original bug fails the
+    untouched and undo-round-trip tests; a guard that swallows every write fails
+    the changing/clearing tests. Tests (full names, so they grep):
+    - `anUntouchedOrganizePanelKeepsAnExistingSchedule`
+    - `anUntouchedOrganizePanelKeepsAnExistingOneOff`
+    - `anUntouchedOrganizePanelKeepsAnExistingDeferDate`
+    - `theClarifyUndoClarifyRoundTripKeepsTheScheduleEndToEnd`
+    - `theClarifyUndoClarifyRoundTripKeepsTheDeferDateEndToEnd`
+    - `changingTheWhenControlInOrganizeStillWrites`
+    - `changingTheDeferFieldInOrganizeStillWrites`
+    - `clearingTheDeferFieldInOrganizeStillClearsIt`
 - **`applyLocal` is exported, but only so the tests can drive `assertStorable`
   and the transaction semantics directly.** It is not an invitation for a screen
   to assemble its own ops: `src/ui/` still writes through the named entry points
@@ -505,9 +563,16 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   instance (`status` not `done`/`trash`, live) whose `occurrence_date` date part
   is **on or after today**. It catches reopen-and-recomplete, completing from two
   screens, and any device that pulled a sibling's instance before acting. A
-  stale **overdue** open instance does **not** block — a forgotten occurrence
+  stale **past-dated** open instance does **not** block — a forgotten occurrence
   must never silently stall a series. It cannot catch a true simultaneous
   offline race and does not pretend to.
+- **Nothing mints unless `rrule`, `occurrence_date` and `series_id` are all
+  set.** So a one-off completes with `{ mintedId: null, spawned: [] }` and its
+  undo tombstones nothing — and so does a row that *was* recurring
+  (`series_id` kept, `rrule` cleared). Such a row still counts in
+  `openInstancesOfSeries` / `duplicateSeriesIds` and can be badged beside a
+  live sibling; that is correct (it is still a member of the series), so do not
+  "fix" it by clearing `series_id`, which would destroy provenance.
 - **`today` comes from `queries.localToday()`, never from `completed_at`.**
   `completed_at` is an HLC (UTC ms plus a logical counter); a calendar day taken
   from it is off by a day near midnight for anyone not on UTC, which would
@@ -518,9 +583,9 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   march the series to the end of its project every cycle, and it is what lets
   the project's next-action slot re-derive to the new instance with **no promote
   write**. Status is always `next_action`; `source_item_id` records the
-  completed instance; `due_date` and `defer_date` keep their whole-day offsets
-  from the occurrence. The id is a plain `uuidv7()`, and so is each re-minted
-  context link.
+  completed instance; `defer_date` keeps its whole-day offset from the
+  occurrence (there is no other date to carry). The id is a plain `uuidv7()`,
+  and so is each re-minted context link.
 - **Undo tombstones only what the mint actually wrote — and a caller must build
   `spawnedIds` from `spawned`, never from `mintedId`.** `setItemStatus` reports
   **every** row the mint created: the minted item *and* its re-minted context
@@ -593,11 +658,12 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   and a per-group query would have to re-derive the leader per group.
 - Every read filters the indexed `live` flag; a tombstoned row and a `trash`-
   status row are two different exclusions and both are asserted.
-- The surface is `localToday`, the `isDeferred` / `isOverdue` / `isDueToday`
-  predicates, `inboxQueue`, `inboxDeferred`, `engageList`, `overdueCount`,
-  `openInstancesOfSeries`, `seriesOpenCounts`, `duplicateSeriesIds`,
-  `projectActions`, `leadingNextActionId`, `projectSummaries`,
-  `contextsForItems` and `liveContexts`.
+- The surface is `localToday`, the `isDeferred` predicate, `inboxQueue`,
+  `inboxDeferred`, `engageList`, `openInstancesOfSeries`, `seriesOpenCounts`,
+  `duplicateSeriesIds`, `projectActions`, `leadingNextActionId`,
+  `projectSummaries`, `contextsForItems` and `liveContexts`. There is no
+  overdue or due-today predicate and no overdue count
+  (`queriesExportsNoOverduePredicate`).
 - **`localToday(now = new Date())` is the ONE place the client reads the wall
   clock for date purposes.** It derives `YYYY-MM-DD` from **local** components —
   never `toISOString().slice(0,10)`, which is UTC and is off by a day for half
@@ -605,20 +671,31 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   argument, which is why `inboxQueue(today)` and `engageList(f, today)` require
   it: a query module that reads the clock is untestable and would force fake
   timers into every screen test.
-- **Date boundaries are strict and asserted**: `defer_date === today` is **not**
-  deferred (it has arrived); `due_date === today` is **not** overdue (it is due
-  today). Both are plain string compares — `YYYY-MM-DD` sorts lexically as it
-  sorts chronologically, which is the whole reason for the format.
-- **`occurrence_date`'s time never makes anything overdue**, in either mode.
-  Minute-resolution overdue would need a minute-resolution ticker. The time
-  surfaces in exactly two places: **sort order within a day** (the `next` and
+- **The defer boundary is strict and asserted**: `defer_date === today` is
+  **not** deferred (it has arrived). A plain string compare — `YYYY-MM-DD`
+  sorts lexically as it sorts chronologically, which is the whole reason for
+  the format.
+- **Nothing is ever overdue, and an occurrence's time never makes anything
+  overdue** — which stays literally true because M10 deleted the only thing
+  that ever produced an overdue state. Minute-resolution overdue would need a
+  minute-resolution ticker, and a date-only variant would re-import the whole
+  boundary problem to give back a feature the user removed. The time surfaces
+  in exactly two places: **sort order within a day** (the `next` and
   `scheduled` lists) and **row display**.
+- **The sort is the surfacing.** The `next` list sorts
+  `(occurrence_date ?? '9999-12-31T00:00', created_at, id)`, so a one-off whose
+  day has passed is a live, non-deferred `next_action` at the **top** of the
+  list — the job the overdue badge used to do — while undated rows keep M4's
+  oldest-first order among themselves (`engageUndatedOrderIsUnchangedFromM4`
+  passes unmodified). No red, amber or "late" styling for a past occurrence
+  either; that would be overdue under another name.
 - Deferred rows are dropped from `next` and `waiting`, kept in `someday` (the
   review list — an item invisible everywhere is an item you will believe you
-  lost), and are the *point* of `scheduled`. The `next` list sorts
-  `(due_date ?? '9999-12-31', occurrence_date ?? …, created_at, id)`, so overdue
-  floats to the top while undated rows keep M4's oldest-first order among
-  themselves.
+  lost), and are the *point* of `scheduled`. `scheduled` admits
+  `isDeferred(r, today) || occurrence_date !== null` — **date-blind** on the
+  occurrence, so a past one-off is in `scheduled` as well as at the top of
+  `next` — and sorts on `defer_date ?? dateOf(occurrence_date)`, then
+  `occurrence_date`, then `(created_at, id)`.
 - **The engage leader is computed BEFORE the context filter.** `engageList`
   derives each project's leading next action over its **full** live
   `next_action` set, then applies the context intersect, then keeps
@@ -751,7 +828,7 @@ un-tombstoning load-bearing, so an exempted tombstone would store a row a later
   after `cursor = 0` but before the final page resumes in re-enqueue mode. The
   server side is unchanged — see `internal/api/DOX.md`.
 
-### Dexie schema (version 3)
+### Dexie schema (version 4)
 ```
 items:         'id, live, status, [live+status], project_id,
                 [live+project_id], [live+status+project_id], series_id'
@@ -762,9 +839,13 @@ item_contexts: 'id, live, item_id, context_id, [item_id+context_id],
 outbox:        '++seq, kind, id, [kind+id]'
 meta:          'key'
 ```
-**Still version 3 after M7 and M8** — neither milestone stores a new field
-(`delegated_to` has been a column since v2; M8 stores nothing at all) and neither
-adds an index, so there is no `db.version(4)` and no fourth upgrade function.
+**Version 4 (M10) is the first bump since M5, and its `.stores()` is
+byte-identical to v3** — the only change is a field removed, and `due_date` was
+never an index. The v4 upgrade does exactly one thing: `delete r.due_date` on
+every `items` row. The key has to go, not merely be ignored: `toWireRow` strips
+only `live`, so a mirror row that kept it would push a dead key forever. For the
+same reason `emptyRow('item')` no longer carries it, or a row first built from
+an op would reintroduce it after the upgrade cleaned the rest.
 
 Mirror rows are the wire row plus `live`. Any schema change needs a new
 `db.version(n)` with an upgrade function — never edit an earlier version in
@@ -794,14 +875,27 @@ project" case must be queried as `[live+status]` plus a JS
 
 **Every upgrade function is the most dangerous code in the client.** v2
 backfills `delegated_to: ''`, `sort_key: 0`, `source_item_id: null` on items and
-`source_item_id: null` on projects; v3 backfills `defer_date`, `due_date`,
-`rrule`, `series_id` and `occurrence_date` to `null` on items and **touches
-`projects` not at all**. Both MUST NOT touch `updated_at`, `created_at`,
-`deleted_at`, `live` or `server_seq`, MUST NOT add or modify any `outbox` entry,
-and MUST NOT call `ensureClock`, `writeOp` or anything in `mutate.ts`. If either
-stamped an HLC and enqueued, every device would push its entire mirror on
-upgrade and the last device to upgrade would win LWW on every row in the
-database. They are schema fixes, not mutations.
+`source_item_id: null` on projects; v3 backfills the five M5 date keys to `null`
+on items; v4 deletes `due_date` from items. v3 and v4 **touch `projects` not at
+all**. All three MUST NOT touch `updated_at`, `created_at`, `deleted_at`, `live`
+or `server_seq`, MUST NOT add or modify any `outbox` entry, and MUST NOT call
+`ensureClock`, `writeOp` or anything in `mutate.ts`. If one stamped an HLC and
+enqueued, every device would push its entire mirror on upgrade and the last
+device to upgrade would win LWW on every row in the database. They are schema
+fixes, not mutations.
+- **v4 additionally MUST NOT write `occurrence_date`.** The server's migration
+  `00005` already carried each due date into `occurrence_date`; those values
+  reach the mirror through the ordinary change feed. Replicating the transform
+  here would be a second, independent migration of the same fact — the
+  divergence the whole design exists to prevent (`v4UpgradeDoesNotWriteOccurrenceDate`).
+- **Known and deliberate: v3's `due_date` backfill line is now inert.** Opening
+  `GtdDB` always runs on to v4, which deletes the key, so the backfill is not
+  observable and deleting the line would fail nothing. It stays because an
+  earlier version is never edited in place. `v3UpgradeBackfillsDateDefaults`'s
+  `due_date` assertion was accordingly retargeted to `'due_date' in row ===
+  false`. That line and v4's `delete r.due_date` are the **only two** lines in
+  `schema.ts` that may name `due_date` — `noDueDateAnywhereInTheClient` permits
+  exactly two there and fails on a third.
 
 `meta` keys: `node_id` (this device's causal identity — 16 hex, minted once,
 deliberately **unrelated to the auth token** so a re-login does not change the
@@ -886,9 +980,10 @@ The client is now the full GTD loop: capture, an inbox list, the one-item-at-a-
 time clarify flow, engage lists filtered by context, projects with a derived
 single next action **whose actions can be delegated (`waiting_for`, with a who)
 or parked (`someday`) in place**, context management, and **dates and
-recurrence** — defer and due dates, a four-tab Engage list including the
-`scheduled` tickler, and two-mode repeating tasks that mint their own next
-instance on completion. The weekly review is v2.
+recurrence** — defer dates, one-off dated items, a four-tab Engage list
+including the `scheduled` tickler, and two-mode repeating tasks that mint their
+own next instance on completion. There is no due date and no overdue anything.
+The weekly review is v2.
 
 **M7 (action kinds inside a project) is client-only and is entirely inside
 `src/ui/` plus one new `mutate.ts` export.** No Go production file, no
@@ -902,8 +997,8 @@ or `.sql` edit in that milestone's name means the design drifted.
 **M8 (safe completion and undo) is client-only on the same terms**, and lives in
 `src/ui/` plus one new `mutate.ts` export (`undoDelete`), one op flag
 (`restore`) and three additive return types. **`src/db/queries.ts` changed by
-zero lines**, the schema is still v3, and there is no new server endpoint, wire
-change, keyboard verb, Dexie index or port pair.
+zero lines**, and there was no schema bump, server endpoint, wire change,
+keyboard verb, Dexie index or port pair.
 What it leans on that nothing leaned on before is **un-tombstoning**, which has
 always worked — `applyItem` copies `deleted_at` verbatim, `upsert` is a pure
 lexical LWW compare, `toMirrorRow` derives `live` from `deleted_at`, and
@@ -924,8 +1019,23 @@ trailing `U+2026` and its full text lands in the row's note or outcome; a field
 edit that is blank or unstorable now throws and is surfaced inline instead of
 failing silently; and a whitespace-only share writes nothing.
 
+**M10 (one-off dates) is the first milestone to remove a shipped feature**, and
+the first client change that needs a Dexie bump since M5. It adds the one-off —
+an `occurrence_date` with no `rrule` — through one control (`WhenFields`, four
+tabs) and one entry point (`setWhen`); and it deletes `due_date` from the wire
+type, the mirror (v4), `emptyRow`, the queries (`isOverdue`, `isDueToday`,
+`overdueCount`), the badges, the Engage header count and the organize panel's
+`u` key — with **nothing** in their place, because the `next` sort now does the
+job. `queries.ts` legitimately changed (M7 and M8 held it at zero lines).
+No new endpoint, no new port pair, no `KEYMAP` change. Two compatibility facts:
+a stale client's `due_date` is accepted and dropped by the server (see
+`../internal/api/DOX.md`), and a device still running a pre-M10 build renders a
+gray `Due undefined` chip on rows it pulls until it is relaunched onto the new
+service worker — cosmetic, accepted, and why the deploy runbook in
+`../docs/operations.md` ends with "relaunch every installed client".
+
 There is **no scheduler, no cron, no server job, no notification and no
-reminder** anywhere in this. Defer and due are query-time filters; the mint runs
+reminder** anywhere in this. Defer is a query-time filter; the mint runs
 on a completion tap, which is a user action, not a timer. `useToday` is a render
 trigger — one `setTimeout` to the next local midnight plus a `visibilitychange`
 listener — that writes nothing, stamps no HLC, touches no Dexie table and issues
@@ -940,7 +1050,7 @@ frequencies, a `BYMONTHDAY` below `-1`, a multi-ordinal `BYDAY`, a 5th-of-month
 ordinal, and a yearly ordinal weekday. Switching a rule's mode **discards** the
 other mode's qualifiers rather than translating them — there is no honest
 mapping from "2nd Tuesday" to "every N days". Dates carry no timezone offset and
-no seconds, and no time of day appears on `defer_date` or `due_date`.
+no seconds, and no time of day appears on `defer_date`.
 
 Explicitly **not** built: any time-available or energy field or filter — those
 were considered for M4 and **cut, not deferred**. There is no `energy` or
@@ -1054,19 +1164,20 @@ file/image sharing, the Badging API.
   `updated_at`/`created_at`/`deleted_at`/`live`/`server_seq` untouched, with
   `projects` not touched at all; the `series_id` index holding **only** recurring
   rows; `localToday` using local components and provably differing from
-  `toISOString()`; the deferred and overdue **boundaries** (`=== today` is
-  neither); the occurrence time never making anything overdue;
-  `engageUndatedOrderIsUnchangedFromM4`;
+  `toISOString()`; the deferred **boundary** (`deferredBoundaryIsUnchanged` —
+  `=== today` is not deferred); `engageUndatedOrderIsUnchangedFromM4`
+  (**unmodified** by M10 — the proof that dropping the sort's first term moved
+  nothing for undated rows);
   `deferredLeaderStillLeadsButIsFilteredFromEngage`;
   `openInstancesAndDuplicateFlagUseDifferentPredicates`; the **six-case
   `mintGuardBehaviour` table run in both modes**; the mint carrying `sort_key`
-  verbatim and the due/defer offsets across a catch-up jump;
+  verbatim and the defer offset across a catch-up jump;
   `completionModeDoesNotDeriveTheDateFromCompletedAt`; the completion and the
   mint **rolling back as one** with zero fetches; and
   `undoCompleteTombstonesOnlyWhatItMinted` in both the minted and the
   guard-suppressed case.
-- The M5 screen suite must keep asserting: the organize panel's **five**
-  controls with no minutes/energy control; the Repeat control emitting a
+- The M5 screen suite must keep asserting: the organize panel's controls
+  (**four** since M10) with no minutes/energy control; the repeat modes emitting a
   **canonical** string for every shape (weekly, ordinal weekday, last weekday,
   last day of month, yearly, completion) with the UI never hand-building it; the
   mode toggle discarding the other mode's qualifiers; a time landing in the
@@ -1147,6 +1258,40 @@ file/image sharing, the Badging API.
   reading the code; and the rejection assertions check the error `reason` but
   never its `detail`, so they cannot distinguish the trimmed domain gate from
   the as-stored gate. Tighten both if either gate is ever changed.
+- The M10 suite must keep asserting, because each maps to a way removing a
+  field or adding the one-off silently breaks. The **v4 upgrade**
+  (`src/db/schema.test.ts`, opened against a **real v3** database):
+  `v4UpgradeDeletesDueDateFromEveryItemRow` (`'due_date' in row === false`),
+  `v4UpgradeLeavesTheSyncColumnsUntouched` (items **and** projects),
+  `v4UpgradeLeavesTheOutboxByteIdentical` (`seq`/`attempts`/`last_error`
+  included, zero entries added or removed), `v4UpgradeDoesNotWriteOccurrenceDate`,
+  `v4UpgradeTouchesProjectsNotAtAll`, `v4UpgradeStampsNoHlc`, and
+  `emptyRowItemHasNoDueDateKey`; `wireItemTypeHasNoDueDate`
+  (`src/sync/types.test.ts`). The read path (`queries.test.ts`):
+  `sortNextKeysOnOccurrenceThenCreated` (time-of-day ordering within a day,
+  then undated by `(created_at, id)`), `aPastOneOffSortsToTheTopOfNext` (**what
+  replaces the overdue badge**), `aPastOneOffIsStillInScheduled`,
+  `scheduledNoLongerAdmitsARowOnADueDateAlone`,
+  `scheduledKeyFallsBackToTheOccurrenceDay` and `queriesExportsNoOverduePredicate`.
+  The write path (`mutate.test.ts`): the `setWhen…` set (once writes the anchor
+  and no rule with `series_id` unchanged; none clears rule **and** anchor and
+  keeps `series_id`; repeat seeds `series_id` from the item id and never
+  overwrites one; a bad value throws with **zero** writes, **zero** outbox
+  entries and `meta.hlc` unmoved); `completingAOneOffMintsNothing`,
+  `completingAOneOffThatWasOnceRecurringMintsNothing` and
+  `undoCompleteOfAOneOffTombstonesNothing` (a strictly greater `updated_at`, no
+  tombstone anywhere); `mintCarriesTheDeferOffsetAndNoDueDate`;
+  `setItemDatesTakesNoDueDate`; and `mutateExportsNoSetRecurrence`. The
+  completeness gate: `noDueDateAnywhereInTheClient` (`App.test.tsx`) — zero
+  `due_date`, `dueDate`, `isOverdue`, `isDueToday`, `overdueCount`,
+  `RepeatFields` or `RecurrenceValue` in any non-test file under `src/`, with
+  the two-line `schema.ts` exception above.
+  Watch item, recorded so it is not mistaken for coverage:
+  `mutateExportsNoSetRecurrence` scans for the object-literal form
+  `occurrence_date:` only, so a `set.occurrence_date = …` assignment outside
+  `setWhen` / `clarifyToNextAction` / `mintOps` would pass it
+  (`clarifyToNextAction` itself uses that form). Tighten it if a fourth writer
+  is ever proposed.
 - The capture-path suite must keep asserting, because each maps to a way the
   500 ms budget or the share path silently breaks: all four startup steps at
   **zero** calls at the moment `render()` returns — **on `/` and on a deep
@@ -1215,6 +1360,17 @@ file/image sharing, the Badging API.
   - Capture latency is **not** re-run for M8 either: `App.tsx`, `Capture.tsx` and
     `main.tsx` are untouched, and the two new modules are leaves that add no
     dependency edge to the entry chunk (+1,862 B, +0.64%).
+- Not automated, M10 (filed as **M-18**, **M-19** and **M-20** in
+  `docs/operations.md`):
+  - M-18 is the migration on the live deployment, and its first step — the
+    pre-flight count — must run against the **old** build.
+  - M-19: a one-off end to end on the phone, offline — the `On <date>, 2pm`
+    badge, the row in Scheduled and in Next in date order, completion minting
+    **no** second instance, and the undo bar restoring it.
+  - Capture latency is **not** re-run for M10: `App.tsx`, `Capture.tsx`,
+    `main.tsx`, `TabBar` and `GlobalKeys` are untouched, every changed module
+    sits in an already-lazy chunk or in `ui/dates/`, and the five first-commit
+    pins passed unmodified.
 - **Not automated, and the checks that actually decide the milestone** — run on
   the real tunnel hostname, not localhost, and record the latency number here:
   - Lighthouse PWA audit: installable, offline `start_url` 200, no
@@ -1242,11 +1398,11 @@ file/image sharing, the Badging API.
 ## Feature Map
 - **Frontend embed bridge** — exposes the built `dist/` tree to the Go server.
   Start: `web.go`. Files: `dist/`.
-- **Local mirror and the single write path** — the Dexie schema (v3), the `live`
+- **Local mirror and the single write path** — the Dexie schema (v4), the `live`
   flag, and the one transaction (`writeOp`) that writes a row plus its outbox
   reference, entered from `applyLocal` and `captureShared`; plus the M4 entry
   points (clarify verbs, decomposition, undo, promote/move, project and context
-  cascades), the M5 ones (`setItemDates`, `setRecurrence`, `undoComplete`), M7's
+  cascades), the date ones (`setItemDates`, `setWhen`, `undoComplete`), M7's
   `delegateItem` (which `clarifyDelegate` now aliases) and M8's `undoDelete`
   plus the `restore` op flag — the one way a row is ever un-tombstoned.
   Start: `src/db/mutate.ts`. Files: `src/db/schema.ts`, `src/db/meta.ts`.
@@ -1259,9 +1415,10 @@ file/image sharing, the Badging API.
   (`openInstancesOfSeries`, `duplicateSeriesIds`).
 - **Read-only mirror queries** — the single path every screen reads through: the
   inbox queue and its deferred group, the engage list (leader-before-context,
-  then the deferred filter, then the due-date sort), the `scheduled` tickler, the
-  overdue count, a project's ordered actions, the derived leader, project
-  summaries with the stalled flag, the series predicates, and context lookups.
+  then the deferred filter, then the occurrence-first sort that floats a past
+  one-off to the top), the date-blind `scheduled` tickler, a project's ordered
+  actions, the derived leader, project summaries with the stalled flag, the
+  series predicates, and context lookups.
   `localToday` is the client's one wall-clock read. Start: `src/db/queries.ts`.
   Files: `src/domain/actions.ts`, `src/domain/dates.ts`.
 - **TypeScript ports of `internal/domain`** — the HLC codec, the status
@@ -1339,14 +1496,17 @@ file/image sharing, the Badging API.
   `src/ui/project/ActionRow.tsx`, `src/ui/project/ProjectDetail.tsx`,
   `src/ui/ItemList.tsx`, `src/db/mutate.ts` (`undoDelete`, `restore`),
   `internal/api/sync_convergence_test.go`. Detail in ./src/ui, ../internal/api.
-- **Dates and recurrence (client surface)** — the defer/due date fields with
-  their one-tap chips, the two-mode Repeat control that serialises a canonical
-  rule string, the overdue / due-today / deferred / repeats / duplicate-series
-  badges, the inline editor mounted from an Engage row and a project action row,
-  and `useToday` — the midnight + visibility render trigger that makes a defer
-  date arrive without a job. Start: `src/ui/dates/RepeatFields.tsx`. Files:
-  `src/ui/dates/`, `src/domain/recurrence.ts`, `src/domain/dates.ts`,
-  `src/db/queries.ts`, `src/db/mutate.ts`, `src/routes.ts`. Detail in ./src/ui.
+- **Dates, one-offs and recurrence (client surface)** — the defer field with
+  its one-tap chips, the four-mode When control (`No date` / `On a date` /
+  `On a schedule` / `After I complete it`) that reports a `WhenValue` and
+  serialises any rule through the port, the `setWhen` entry point, the
+  deferred / `On <date>` / repeats / duplicate-series badges, the inline editor
+  mounted from an Engage row and a project action row, and `useToday` — the
+  midnight + visibility render trigger that makes a defer date arrive without a
+  job. Start: `src/ui/dates/WhenFields.tsx`. Files: `src/ui/dates/`,
+  `src/domain/recurrence.ts`, `src/domain/dates.ts`, `src/db/queries.ts`,
+  `src/db/mutate.ts` (`setWhen`, `WhenValue`), `src/db/schema.ts` (v4),
+  `src/routes.ts`. Detail in ./src/ui.
 - **Instant-capture boot path** — the pre-React boot shell in `index.html`, the
   synchronous handoff of its typed value and caret into React, and the load
   order that keeps IndexedDB, the clock, `persist()`, SW registration and the
@@ -1367,4 +1527,5 @@ file/image sharing, the Badging API.
 
 ## Child DOX Index
 - src/ui/ — the React component and screen layer: what a screen may touch, the
-  keyboard verb table, and the first-commit / lazy-screen rules.
+  row and undo contracts, the keyboard verb table, the date / When controls,
+  and the first-commit / lazy-screen rules.

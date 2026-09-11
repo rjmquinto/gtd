@@ -132,7 +132,7 @@ export function ActionRow({
           )}
           {!done && (
             <MenuButton onClick={() => onPanel('dates')}>
-              Dates: defer, due, repeat…
+              Dates: defer, when…
             </MenuButton>
           )}
           <MenuButton onClick={onDelete}>Delete</MenuButton>

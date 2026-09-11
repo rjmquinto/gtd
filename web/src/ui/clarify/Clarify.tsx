@@ -15,7 +15,7 @@ import {
   clarifyToTrash,
   linkContext,
   setItemDates,
-  setRecurrence,
+  setWhen,
   undoClarify,
   updateItemText,
   type DecomposeChild,
@@ -154,21 +154,17 @@ export function Clarify() {
         contextIds: sel.contextIds,
         projectId: sel.projectId,
         deferDate: sel.deferDate,
-        dueDate: sel.dueDate,
-        recurrence: sel.recurrence,
+        when: sel.when,
       })
     } else {
       await clarifyDelegate(item.id, who)
       for (const ctx of sel.contextIds) await linkContext(item.id, ctx)
       if (sel.projectId) await attachToProject(item.id, sel.projectId)
-      if (sel.deferDate !== null || sel.dueDate !== null) {
-        await setItemDates(item.id, {
-          deferDate: sel.deferDate,
-          dueDate: sel.dueDate,
-        })
+      if (sel.deferDate !== undefined) {
+        await setItemDates(item.id, { deferDate: sel.deferDate })
       }
-      if (sel.recurrence) {
-        await setRecurrence(item.id, sel.recurrence)
+      if (sel.when && sel.when.kind !== 'none') {
+        await setWhen(item.id, sel.when)
       }
     }
     setUndoEntry(makeEntry(item))
@@ -392,6 +388,7 @@ export function Clarify() {
 
       {level === 'organize' && (
         <OrganizePanel
+          item={current}
           today={today}
           onCommit={(sel) => {
             void commitOrganize(current, sel)

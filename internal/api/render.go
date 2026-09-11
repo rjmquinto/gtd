@@ -21,7 +21,6 @@ type itemDTO struct {
 	SortKey        float64      `json:"sort_key"`
 	SourceItemID   *string      `json:"source_item_id"`
 	DeferDate      *string      `json:"defer_date"`
-	DueDate        *string      `json:"due_date"`
 	RRule          *string      `json:"rrule"`
 	SeriesID       *string      `json:"series_id"`
 	OccurrenceDate *string      `json:"occurrence_date"`
@@ -96,7 +95,6 @@ func (s *server) itemDTOWithContexts(ctx context.Context, it domain.Item) (itemD
 		SortKey:        it.SortKey,
 		SourceItemID:   it.SourceItemID,
 		DeferDate:      it.DeferDate,
-		DueDate:        it.DueDate,
 		RRule:          it.Rrule,
 		SeriesID:       it.SeriesID,
 		OccurrenceDate: it.OccurrenceDate,

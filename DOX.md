@@ -256,11 +256,12 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M9 complete — **v1 was reached at M6; M7, M8 and M9 are increments on top
-of it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
+M0–M10 complete — **v1 was reached at M6; M7–M10 are increments on top of
+it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
-(action kinds inside a project), M8 (safe completion and undo) and M9
-(validation parity) are all in. The server has
+(action kinds inside a project), M8 (safe completion and undo), M9
+(validation parity) and M10 (one-off dates, and the removal of `due_date`) are
+all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -287,10 +288,11 @@ IndexedDB through one query module and writes through the one existing mutation
 path; M4 added **no** server endpoint.
 
 M5 added dates and recurrence, and — like M4 — **no server endpoint, no route
-and no scheduler**. Items carry `defer_date` and `due_date` (civil
-`YYYY-MM-DD` local days) plus `rrule`, `series_id` and `occurrence_date`
-(`YYYY-MM-DDTHH:MM` local wall time, no zone); defer and due are **query-time
-filters**, so there is no cron and no server job anywhere. Recurrence has **two
+and no scheduler**. Items carry `defer_date` (a civil `YYYY-MM-DD` local day)
+plus `rrule`, `series_id` and `occurrence_date` (`YYYY-MM-DDTHH:MM` local wall
+time, no zone); defer is a **query-time filter**, so there is no cron and no
+server job anywhere. (M5 also shipped a `due_date`; M10 removed it — below.)
+Recurrence has **two
 modes**, disambiguated by the rule string's first token: calendar-anchored
 (`FREQ=…` — "2nd Tuesday of every month", "last Friday", "October 14 every two
 years") rolls forward past missed occurrences to the next lattice point on or
@@ -384,6 +386,31 @@ can never fail a table CHECK. That was the last path by which one bad row could
 reachable with plain ASCII. Still zero production lines in `internal/domain`,
 no migration, no wire-format change, no Dexie `db.version()` bump, zero lines of
 `queries.ts` and no new endpoint.
+
+M10 is **the first milestone to remove a shipped feature, the first data
+migration, and the first irreversible change.** It adds the **one-off** — "this
+happens on Tuesday at 14:00", as distinct from "defer until Tuesday" — which is
+nothing more than an `occurrence_date` with no `rrule`: already legal, already
+in the `scheduled` tickler, already mint-free on completion (`mintOps` needs
+`rrule`, `occurrence_date` **and** `series_id`). What was missing was a way to
+set and clear it: one four-tab When control and one `setWhen` entry point, so
+exactly one thing writes the field, plus a REST clear path. And it **removes
+`due_date` entirely** — column, wire field, domain field, the overdue and
+due-today badges and the Engage overdue count — with **nothing** in their
+place: a one-off whose day has passed sorts to the top of Next, which is the
+job the badge was doing, and *"an occurrence's time never makes anything
+overdue"* stays literally true because nothing makes anything overdue.
+Migration `00005` **migrates before it drops** (every due date becomes
+`occurrence_date = <due>T00:00`), gives each migrated row a fresh `server_seq`
+from the counter and leaves its `updated_at` alone — the reasoning, and the
+counter-versus-`MAX(items.server_seq)` trap the review caught, are in
+`internal/store/DOX.md`. Its Down restores the column's shape only. The deploy
+runbook, including a pre-flight count that must run against the **old** build,
+is in `docs/operations.md`. The wire is accept-and-drop in both directions (no
+`DisallowUnknownFields` — a rejection would make a row undeletable), Dexie went
+to `db.version(4)`, and the six port pairs are untouched because no shared
+fixture ever held a due date. Still no scheduler, cron, server job, reminder or
+new endpoint.
 
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
@@ -554,9 +581,11 @@ and branch protection requiring the four PR checks).
   ./web/src/ui.
 - **Manual verification** — the curl/Lighthouse end-to-end checks that are not
   in the automated gate (they need a live origin and Chrome), run with
-  `make verify HOST=<origin>`, plus the M-1…M-17 manual checklist in
+  `make verify HOST=<origin>`, plus the M-1…M-20 manual checklist in
   `docs/operations.md` (M-7 capture latency and M-13 the restore drill both now
-  **pass** — 2026-09-05 and 2026-09-09; M-14 and M-16 need a phone). Start: `scripts/verify.sh`. Files: `docs/operations.md`, `Makefile`.
+  **pass** — 2026-09-05 and 2026-09-09; M-14, M-16 and M-19 need a phone; M-18
+  is the M10 migration on the live deployment). Start: `scripts/verify.sh`.
+  Files: `docs/operations.md`, `Makefile`.
 - **CI / release** — Gitea Actions: four required PR checks (version bump, Go
   build/vet/test, web type-check/lint/test, and a committed-`web/dist` drift
   guard) and, on push to main, the full gate followed by a Docker image push to
@@ -576,18 +605,30 @@ and branch protection requiring the four PR checks).
   `web/src/pwa/`, `web/src/ui/ShareTarget.tsx`, `internal/api/static.go`. Detail
   in ./web, ./internal/api.
 
-- **Dates & recurrence** — defer and due dates as pure query-time filters, a
-  `scheduled` tickler list, overdue surfacing, and two-mode repeating tasks
-  (calendar-anchored with roll-forward, completion-anchored from the actual
-  completion day) whose next instance is minted client-side in the same
-  transaction as the completion. Entirely client-side over the mirror: **no
-  scheduler, no cron, no server job, no reminders**; the server stores and
-  shape-validates five strings. Start: `internal/domain/recurrence.go`. Files:
-  `internal/domain/dates.go`, `internal/store/migrations/00004_dates.sql`,
+- **Dates, one-offs & recurrence** — defer dates as a pure query-time filter,
+  one-off dated items (an `occurrence_date` with no rule), a date-blind
+  `scheduled` tickler list, a Next list sorted by occurrence so past-dated work
+  floats to the top, and two-mode repeating tasks (calendar-anchored with
+  roll-forward, completion-anchored from the actual completion day) whose next
+  instance is minted client-side in the same transaction as the completion. One
+  When control and one `setWhen` own the whole "when" fact. **No due date, no
+  overdue state, no scheduler, no cron, no server job, no reminders**; the
+  server stores and shape-validates four strings. Start:
+  `internal/domain/recurrence.go`. Files: `internal/domain/dates.go`,
+  `internal/domain/validate.go`, `internal/store/migrations/00004_dates.sql`,
   `web/src/domain/`, `web/src/db/mutate.ts`, `web/src/db/queries.ts`,
   `web/src/ui/dates/`. Detail in ./internal/domain, ./internal/store, ./web.
+- **`due_date` retirement** — the removal of a shipped field end to end: migration
+  `00005` (migrate into `occurrence_date`, fresh `server_seq` from the counter,
+  `updated_at` untouched, then `DROP COLUMN`; irreversible), accept-and-drop on
+  both wire decoders, the Dexie v4 upgrade that deletes the mirror key without
+  replicating the migration, and source scans on both sides that keep the name
+  from coming back. Start: `internal/store/migrations/00005_retire_due_date.sql`.
+  Files: `internal/store/sync_apply.go`, `internal/api/sync.go`,
+  `internal/api/retire_due_date_convergence_test.go`, `web/src/db/schema.ts`,
+  `docs/operations.md`. Detail in ./internal/store, ./internal/api, ./web.
 
-_v1 is complete (M0–M6); M7, M8 and M9 are increments on top of it. Next: the
+_v1 is complete (M0–M6); M7–M10 are increments on top of it. Next: the
 weekly review workflow — v2, which is where a "recently completed" list
 belongs, along with putting the status verbs (`w` / `s` / Move) into Engage's
 expander. M8 already removed the `⋯` ambiguity: it is an action menu on a
@@ -604,7 +645,14 @@ scalar count, so adding it to one side *is* the bug it would claim to fix; a
 `blocked` outbox state and an outbox-health surface (the right eventual answer
 to a stuck `invalid` row, and its own milestone); a repair sweep over existing
 rows; a toast or banner for truncation; and `Intl.Segmenter` grapheme-aware
-truncation — the server counts scalars, so the client must too._
+truncation — the server counts scalars, so the client must too. From M10: any
+form of "overdue" (on `occurrence_date`, date-only, as a colour or as a count);
+migrating `due_date` into `defer_date` (it would hide every dated row until its
+day); keeping `due_date` on the wire as an always-null key "for one release";
+a client-side replica of the data migration; a separate "Happens on" field
+beside Defer; a new tab or route for one-offs; `ClearSeriesID`; any
+time-of-day filter, reminder or notification; and a repair sweep for rows a
+stale client writes after the deploy (the key is dropped on arrival)._
 
 ## Child DOX Index
 
@@ -612,11 +660,13 @@ truncation — the server counts scalars, so the client must too._
   HTTP lifecycle, and the `backup` / `version` / `help` subcommands.
 - internal/domain/ — GTD entities, the status state machine, the derived
   single-next-action rule, IDs, the hybrid logical clock, civil dates, the two
-  recurrence grammars, and validation. No DB or HTTP imports.
-- internal/store/ — SQLite: pragmas, goose migrations, the per-entity query
-  layer, the `server_seq` counter, the tombstone/cascade rules, and the sync
-  engine (change feed, merge-apply, and the storage-shape gate that keeps a
-  CHECK constraint from ever being what catches a bad row).
+  recurrence grammars, and validation (including the one-directional
+  rule ⇒ anchor rule that makes a one-off legal). No DB or HTTP imports.
+- internal/store/ — SQLite: pragmas, goose migrations (including the one
+  data-changing, irreversible migration, `00005`), the per-entity query layer,
+  the `server_seq` counter, the tombstone/cascade rules, and the sync engine
+  (change feed, merge-apply, and the storage-shape gate that keeps a CHECK
+  constraint from ever being what catches a bad row).
 - internal/auth/ — the security perimeter: argon2id, per-device tokens, login
   rate limiting, first-run account bootstrap.
 - internal/api/ — HTTP surface: the REST endpoints, auth middleware, error

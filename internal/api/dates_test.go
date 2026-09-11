@@ -15,7 +15,6 @@ func recurringItemBody(extra map[string]any) map[string]any {
 		"series_id":       domain.NewID(),
 		"occurrence_date": "2026-03-09T14:00",
 		"defer_date":      "2026-03-06",
-		"due_date":        "2026-03-09",
 	}
 	for k, v := range extra {
 		if v == nil {
@@ -34,7 +33,6 @@ func TestSyncItemRowCarriesDateFields(t *testing.T) {
 
 	want := map[string]string{
 		"defer_date":      "2026-03-06",
-		"due_date":        "2026-03-09",
 		"rrule":           "FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU",
 		"occurrence_date": "2026-03-09T14:00",
 	}
@@ -45,6 +43,132 @@ func TestSyncItemRowCarriesDateFields(t *testing.T) {
 	}
 	if row["series_id"] != created["series_id"] {
 		t.Errorf("series_id = %v, want %v", row["series_id"], created["series_id"])
+	}
+}
+
+// TestSyncItemRowHasNoDueDateKey pins that the wire drops due_date entirely —
+// not even as an explicit null — while the four surviving scheduling fields
+// stay explicit keys.
+func TestSyncItemRowHasNoDueDateKey(t *testing.T) {
+	a := newAPI(t)
+	created := createItem(t, a, recurringItemBody(nil))
+	row := syncItemRowByID(t, a, created["id"].(string))
+	if _, ok := row["due_date"]; ok {
+		t.Errorf("sync item row still has a due_date key: %v", row["due_date"])
+	}
+	for _, k := range []string{"defer_date", "rrule", "series_id", "occurrence_date"} {
+		if _, ok := row[k]; !ok {
+			t.Errorf("sync item row missing %q", k)
+		}
+	}
+}
+
+// TestRestItemDTOHasNoDueDateKey is the same pin on the REST surface.
+func TestRestItemDTOHasNoDueDateKey(t *testing.T) {
+	a := newAPI(t)
+	created := createItem(t, a, recurringItemBody(nil))
+	rec := a.auth(t, http.MethodGet, "/api/items/"+created["id"].(string), nil)
+	var dto map[string]any
+	mustDecode(t, rec, &dto)
+	if _, ok := dto["due_date"]; ok {
+		t.Errorf("REST item DTO still has a due_date key: %v", dto["due_date"])
+	}
+	for _, k := range []string{"defer_date", "rrule", "series_id", "occurrence_date"} {
+		if _, ok := dto[k]; !ok {
+			t.Errorf("REST item DTO missing %q", k)
+		}
+	}
+}
+
+// TestSyncIgnoresADueDateFromAStaleClient pins §3.5: a stray due_date key on
+// a pushed row is accepted and dropped, never rejected — a rejection is
+// `invalid`, which never clears the outbox entry and (validateChange running
+// before deleted_at is read) makes the row undeletable.
+func TestSyncIgnoresADueDateFromAStaleClient(t *testing.T) {
+	a := newAPI(t)
+	id := domain.NewID()
+	now := "0000000000C8-0000-0000000000000001"
+	row := map[string]any{
+		"id": id, "title": "stale push", "note": "", "status": "next_action",
+		"project_id": nil, "delegated_to": "", "sort_key": 0, "source_item_id": nil,
+		"defer_date": nil, "due_date": "2026-03-09", "rrule": nil, "series_id": nil,
+		"occurrence_date": nil, "completed_at": nil,
+		"created_at": now, "updated_at": now, "deleted_at": nil, "server_seq": 0,
+	}
+	rec := a.auth(t, http.MethodPost, "/api/sync", map[string]any{
+		"changes": []map[string]any{{"kind": "item", "row": row}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/sync: %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Applied  []map[string]any `json:"applied"`
+		Rejected []map[string]any `json:"rejected"`
+	}
+	mustDecode(t, rec, &out)
+	if len(out.Rejected) != 0 {
+		t.Fatalf("rejected = %+v, want none", out.Rejected)
+	}
+	// Every field the client pushed, byte-identical on the round trip except
+	// due_date (dropped) and server_seq (always server-assigned).
+	wantFields := map[string]any{
+		"id": id, "title": "stale push", "note": "", "status": "next_action",
+		"project_id": nil, "delegated_to": "", "sort_key": float64(0), "source_item_id": nil,
+		"defer_date": nil, "rrule": nil, "series_id": nil,
+		"occurrence_date": nil, "completed_at": nil,
+		"created_at": now, "updated_at": now, "deleted_at": nil,
+	}
+	checkFields := func(t *testing.T, label string, r map[string]any) {
+		t.Helper()
+		for k, want := range wantFields {
+			if got := r[k]; got != want {
+				t.Errorf("%s[%q] = %v, want %v", label, k, got, want)
+			}
+		}
+		if _, ok := r["due_date"]; ok {
+			t.Errorf("%s still has due_date: %v", label, r["due_date"])
+		}
+	}
+
+	found := false
+	for _, c := range out.Applied {
+		r, _ := c["row"].(map[string]any)
+		if r["id"] == id {
+			found = true
+			checkFields(t, "applied row", r)
+		}
+	}
+	if !found {
+		t.Fatal("row not in applied")
+	}
+
+	// The feed agrees.
+	feed := syncItemRowByID(t, a, id)
+	checkFields(t, "feed row", feed)
+}
+
+// TestRestIgnoresADueDateOnCreateAndPatch pins the same behaviour on the REST
+// surface: no 400, no 422, nothing stored.
+func TestRestIgnoresADueDateOnCreateAndPatch(t *testing.T) {
+	a := newAPI(t)
+	rec := a.auth(t, http.MethodPost, "/api/items", map[string]any{"title": "x", "due_date": "2026-03-09"})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	var created map[string]any
+	mustDecode(t, rec, &created)
+	if _, ok := created["due_date"]; ok {
+		t.Errorf("created DTO has due_date: %v", created["due_date"])
+	}
+
+	rec = a.auth(t, http.MethodPatch, "/api/items/"+created["id"].(string), map[string]any{"due_date": "2026-04-01"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch: %d %s", rec.Code, rec.Body)
+	}
+	var patched map[string]any
+	mustDecode(t, rec, &patched)
+	if _, ok := patched["due_date"]; ok {
+		t.Errorf("patched DTO has due_date: %v", patched["due_date"])
 	}
 }
 
@@ -65,7 +189,7 @@ func TestSyncItemRowCarriesBothRuleGrammars(t *testing.T) {
 func TestDateFieldsAreExplicitNullNotAbsent(t *testing.T) {
 	a := newAPI(t)
 	created := createItem(t, a, map[string]any{"title": "no dates"})
-	keys := []string{"defer_date", "due_date", "rrule", "series_id", "occurrence_date"}
+	keys := []string{"defer_date", "rrule", "series_id", "occurrence_date"}
 
 	row := syncItemRowByID(t, a, created["id"].(string))
 	for _, k := range keys {
@@ -102,7 +226,7 @@ func TestSyncProjectRowHasNoDateFields(t *testing.T) {
 	var p map[string]any
 	mustDecode(t, rec, &p)
 	row := syncProjectRowByID(t, a, p["id"].(string))
-	for _, k := range []string{"defer_date", "due_date", "rrule", "series_id", "occurrence_date"} {
+	for _, k := range []string{"defer_date", "rrule", "series_id", "occurrence_date"} {
 		if _, ok := row[k]; ok {
 			t.Errorf("project sync row has %q — M5 dates are items only", k)
 		}
@@ -113,7 +237,7 @@ func TestCreateItemAcceptsDateFields(t *testing.T) {
 	a := newAPI(t)
 	body := recurringItemBody(nil)
 	dto := createItem(t, a, body)
-	for _, k := range []string{"defer_date", "due_date", "rrule", "series_id", "occurrence_date"} {
+	for _, k := range []string{"defer_date", "rrule", "series_id", "occurrence_date"} {
 		if dto[k] != body[k] {
 			t.Errorf("DTO %s = %v, want %v", k, dto[k], body[k])
 		}
@@ -144,7 +268,7 @@ func assert422(t *testing.T, a *testAPI, body map[string]any) {
 }
 
 func TestCreateItemRejectsMalformedDate(t *testing.T) {
-	assert422(t, newAPI(t), map[string]any{"title": "x", "due_date": "2026-13-01"})
+	assert422(t, newAPI(t), map[string]any{"title": "x", "defer_date": "2026-13-01"})
 }
 
 func TestCreateItemRejectsBareDateOccurrence(t *testing.T) {
@@ -172,7 +296,7 @@ func TestCreateItemRejectsRRuleWithoutAnchor(t *testing.T) {
 
 func TestPatchItemClearsDeferDate(t *testing.T) {
 	a := newAPI(t)
-	created := createItem(t, a, map[string]any{"title": "x", "defer_date": "2026-04-01", "due_date": "2026-04-10"})
+	created := createItem(t, a, map[string]any{"title": "x", "defer_date": "2026-04-01"})
 	id := created["id"].(string)
 
 	rec := a.auth(t, http.MethodPatch, "/api/items/"+id, map[string]any{"defer_date": nil})
@@ -190,8 +314,108 @@ func TestPatchItemClearsDeferDate(t *testing.T) {
 	if dto["defer_date"] != nil {
 		t.Fatalf("defer_date reappeared: %v", dto["defer_date"])
 	}
-	if dto["due_date"] != "2026-04-10" {
-		t.Fatalf("due_date = %v, want untouched 2026-04-10", dto["due_date"])
+	if dto["title"] != "x2" {
+		t.Fatalf("title = %v, want x2", dto["title"])
+	}
+}
+
+// TestPatchClearsOccurrenceDateOnExplicitNull pins the M10 clear path. The
+// row is seeded as a FORMERLY recurring one-off (series_id set, rrule
+// already cleared) rather than a plain one-off with both already null — a
+// version of this test on an all-null row would pass even if the clear path
+// zeroed series_id too (E12: that would silently destroy provenance).
+func TestPatchClearsOccurrenceDateOnExplicitNull(t *testing.T) {
+	a := newAPI(t)
+	created := createItem(t, a, map[string]any{
+		"title": "one-off", "occurrence_date": "2026-03-09T14:00",
+		"rrule": "AFTER=14;UNIT=DAY", "series_id": domain.NewID(),
+	})
+	id := created["id"].(string)
+	seriesID := created["series_id"]
+
+	// Clear the rule first — a formerly recurring row, series_id preserved.
+	rec := a.auth(t, http.MethodPatch, "/api/items/"+id, map[string]any{"rrule": nil})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch clear rrule: %d %s", rec.Code, rec.Body)
+	}
+
+	rec = a.auth(t, http.MethodPatch, "/api/items/"+id, map[string]any{"occurrence_date": nil})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch clear: %d %s", rec.Code, rec.Body)
+	}
+	var dto map[string]any
+	mustDecode(t, rec, &dto)
+	if dto["occurrence_date"] != nil {
+		t.Fatalf("occurrence_date = %v, want null", dto["occurrence_date"])
+	}
+	if dto["rrule"] != nil {
+		t.Fatalf("rrule = %v, want null (already cleared)", dto["rrule"])
+	}
+	if dto["series_id"] != seriesID {
+		t.Fatalf("series_id = %v, want unchanged %v (provenance)", dto["series_id"], seriesID)
+	}
+}
+
+// TestPatchOmittingOccurrenceDateDoesNotClearIt pins that the clear-wins
+// convention only fires on an explicit null, never on an absent key.
+func TestPatchOmittingOccurrenceDateDoesNotClearIt(t *testing.T) {
+	a := newAPI(t)
+	created := createItem(t, a, map[string]any{"title": "one-off", "occurrence_date": "2026-03-09T14:00"})
+	id := created["id"].(string)
+
+	rec := a.auth(t, http.MethodPatch, "/api/items/"+id, map[string]any{"note": "x"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch: %d %s", rec.Code, rec.Body)
+	}
+	var dto map[string]any
+	mustDecode(t, rec, &dto)
+	if dto["occurrence_date"] != "2026-03-09T14:00" {
+		t.Fatalf("occurrence_date = %v, want unchanged", dto["occurrence_date"])
+	}
+}
+
+// TestPatchARuleWithNoAnchorIsStill422 pins that post-patch validation still
+// runs correctly after datePatchTouched lost its due_date key.
+func TestPatchARuleWithNoAnchorIsStill422(t *testing.T) {
+	a := newAPI(t)
+	created := createItem(t, a, map[string]any{"title": "x"})
+	id := created["id"].(string)
+	assert422Patch(t, a, id, map[string]any{"rrule": "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO"})
+}
+
+func assert422Patch(t *testing.T, a *testAPI, id string, body map[string]any) {
+	t.Helper()
+	rec := a.auth(t, http.MethodPatch, "/api/items/"+id, body)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d body %s, want 422", rec.Code, rec.Body)
+	}
+}
+
+// TestSyncAcceptsAOneOffOccurrenceWithNoRule pins the new feature at the wire
+// level: an occurrence_date with no rrule/series_id round-trips and a
+// re-push is a duplicate.
+func TestSyncAcceptsAOneOffOccurrenceWithNoRule(t *testing.T) {
+	a := newAPI(t)
+	created := createItem(t, a, map[string]any{"title": "one-off", "occurrence_date": "2026-03-09T14:00"})
+	id := created["id"].(string)
+
+	got := syncItemRowByID(t, a, id)
+	if got["occurrence_date"] != "2026-03-09T14:00" || got["rrule"] != nil || got["series_id"] != nil {
+		t.Fatalf("row = %+v, want occurrence_date set, rrule/series_id nil", got)
+	}
+
+	rec := a.auth(t, http.MethodPost, "/api/sync", map[string]any{
+		"changes": []map[string]any{{"kind": "item", "row": got}},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/sync: %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Rejected []map[string]any `json:"rejected"`
+	}
+	mustDecode(t, rec, &out)
+	if len(out.Rejected) != 1 || out.Rejected[0]["reason"] != "duplicate" {
+		t.Fatalf("rejected = %+v, want one duplicate", out.Rejected)
 	}
 }
 

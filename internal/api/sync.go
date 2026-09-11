@@ -25,7 +25,6 @@ type syncItemRow struct {
 	SortKey        float64 `json:"sort_key"`
 	SourceItemID   *string `json:"source_item_id"`
 	DeferDate      *string `json:"defer_date"`      // YYYY-MM-DD
-	DueDate        *string `json:"due_date"`        // YYYY-MM-DD
 	RRule          *string `json:"rrule"`           // FREQ=… (mode 1) or AFTER=… (mode 2)
 	SeriesID       *string `json:"series_id"`       // soft grouping key, not a FK
 	OccurrenceDate *string `json:"occurrence_date"` // YYYY-MM-DDTHH:MM, local wall time
@@ -281,7 +280,6 @@ func fromDomainItem(it domain.Item) syncItemRow {
 		ProjectID: it.ProjectID, DelegatedTo: it.DelegatedTo, SortKey: it.SortKey,
 		SourceItemID:   it.SourceItemID,
 		DeferDate:      it.DeferDate,
-		DueDate:        it.DueDate,
 		RRule:          it.Rrule,
 		SeriesID:       it.SeriesID,
 		OccurrenceDate: it.OccurrenceDate,
@@ -297,7 +295,6 @@ func (r syncItemRow) toDomain() domain.Item {
 		ProjectID: r.ProjectID, DelegatedTo: r.DelegatedTo, SortKey: r.SortKey,
 		SourceItemID:   r.SourceItemID,
 		DeferDate:      r.DeferDate,
-		DueDate:        r.DueDate,
 		Rrule:          r.RRule,
 		SeriesID:       r.SeriesID,
 		OccurrenceDate: r.OccurrenceDate,

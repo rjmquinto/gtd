@@ -177,6 +177,16 @@ func TestMigration00003PreservesExistingRows(t *testing.T) {
 		}
 		want = append(want, snap{id, ua, ua, int64(200 + i)})
 	}
+	// The counter must reflect the seeded rows' server_seq before Up — exactly
+	// the invariant every real write maintains (nextSeq always bumps the
+	// counter before assigning it). Left inconsistent, 00005's self-correcting
+	// `max(value, MAX(items.server_seq))` statement (unconditional, and no
+	// part of this fixture has a due_date to migrate) would raise the counter
+	// to match these rows' seq — a false positive that has nothing to do with
+	// 00003.
+	if _, err := db.Exec(`UPDATE counters SET value = 201 WHERE name = 'server_seq'`); err != nil {
+		t.Fatal(err)
+	}
 	counterBefore := counterValue(t, db)
 
 	if err := goose.Up(db.DB, "migrations"); err != nil {
@@ -184,7 +194,7 @@ func TestMigration00003PreservesExistingRows(t *testing.T) {
 	}
 
 	if got := counterValue(t, db); got != counterBefore {
-		t.Errorf("counters.server_seq changed across 00003: %d -> %d", counterBefore, got)
+		t.Errorf("counters.server_seq changed across 00003+00004+00005: %d -> %d", counterBefore, got)
 	}
 	for _, w := range want {
 		table := "items"
@@ -247,12 +257,17 @@ func TestMigrationIdempotentReopen(t *testing.T) {
 		t.Fatalf("idx_items_project_next count = %d after reopen, want 1", n)
 	}
 	// A re-run of 00004 would fail on ALTER ADD COLUMN; a clean reopen proves it
-	// did not, and the five M5 columns exist exactly once.
+	// did not, and the four surviving M5/M10 columns exist exactly once. A
+	// re-run of 00005's DROP COLUMN would likewise fail (there'd be no column
+	// left to drop), so due_date staying gone is part of the same proof.
 	cols := itemColumns(t, db2)
-	for _, c := range []string{"defer_date", "due_date", "rrule", "series_id", "occurrence_date"} {
+	for _, c := range []string{"defer_date", "rrule", "series_id", "occurrence_date"} {
 		if !cols[c] {
 			t.Fatalf("column %q missing after reopen", c)
 		}
+	}
+	if cols["due_date"] {
+		t.Fatal("due_date present after reopen — 00005 did not stay applied")
 	}
 }
 

@@ -34,6 +34,55 @@ async function makeV2(name: string): Promise<Dexie> {
   return d
 }
 
+// The exact v3 schema, frozen — a real v3 install is what the v4 upgrade must
+// open cleanly.
+const V3_STORES = {
+  items:
+    'id, live, status, [live+status], project_id, [live+project_id], [live+status+project_id], series_id',
+  projects: 'id, live, status, [live+status]',
+  contexts: 'id, live, name',
+  item_contexts:
+    'id, live, item_id, context_id, [item_id+context_id], [live+item_id], [live+context_id]',
+  outbox: '++seq, kind, id, [kind+id]',
+  meta: 'key',
+}
+
+async function makeV3(name: string): Promise<Dexie> {
+  const d = new Dexie(name)
+  d.version(1).stores(V1_STORES)
+  d.version(2).stores(V2_STORES)
+  d.version(3).stores(V3_STORES)
+  await d.open()
+  return d
+}
+
+// A v3 item row — has the M4 keys AND all five M5 date keys, due_date
+// included. That is the fixture the v4 upgrade must clean up.
+function v3Item(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'i-' + dbCounter + '-' + Math.random().toString(36).slice(2),
+    title: 't',
+    note: 'n',
+    status: 'inbox',
+    project_id: null,
+    delegated_to: '',
+    sort_key: 0,
+    source_item_id: null,
+    completed_at: null,
+    defer_date: null,
+    due_date: null,
+    rrule: null,
+    series_id: null,
+    occurrence_date: null,
+    created_at: '000000000001-0000-00000000000000AA',
+    updated_at: '000000000002-0000-00000000000000AA',
+    deleted_at: null,
+    server_seq: 5,
+    live: 1,
+    ...over,
+  }
+}
+
 // A v2 item row — has the M4 keys but NONE of the five M5 date keys.
 function v2Item(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -266,9 +315,17 @@ describe('db/schema — v3 upgrade', () => {
     const v3 = new GtdDB(name)
     await v3.open()
     try {
+      // due_date's v3 backfill-to-null is no longer observable AS null
+      // through GtdDB: M10's v4 upgrade deletes the key outright the moment
+      // this same Open reaches it, so by the time this loop runs the key is
+      // gone, not null. Asserting its absence here pins the FULL v2->v4
+      // chain end to end (the v4-specific tests below all start from a real
+      // v3 fixture, not from this v2->head path), rather than silently
+      // dropping the due_date coverage from this test.
       for (const it of await v3.items.toArray()) {
+        const row = it as unknown as Record<string, unknown>
         expect(it.defer_date).toBeNull()
-        expect(it.due_date).toBeNull()
+        expect('due_date' in row).toBe(false)
         expect(it.rrule).toBeNull()
         expect(it.series_id).toBeNull()
         expect(it.occurrence_date).toBeNull()
@@ -381,19 +438,158 @@ describe('db/schema — v3 upgrade', () => {
     expect(indexed.map((r) => r.id).sort()).toEqual(['r1', 'r2', 'r3'])
   })
 
-  it('emptyItemRowHasFiveNullDateFields', () => {
+  it('emptyRowItemHasNoDueDateKey', () => {
     // A freshly-minted item row (the base every LocalOp builds on) must carry
-    // the five M5 date columns as explicit null — never absent, never '' —
-    // matching the wire contract (§2.4) and the Dexie v3 shape.
+    // the four surviving scheduling columns as explicit null — never absent,
+    // never '' — matching the wire contract, and NO due_date key at all: an
+    // op against an id not in the mirror builds from this, so forgetting to
+    // remove it here would leave the key on newly-created rows even after the
+    // v4 upgrade cleaned the existing ones.
     const row = emptyRow('item', 'x') as unknown as Record<string, unknown>
-    for (const k of ['defer_date', 'due_date', 'rrule', 'series_id', 'occurrence_date']) {
+    expect('due_date' in row).toBe(false)
+    for (const k of ['defer_date', 'rrule', 'series_id', 'occurrence_date']) {
       expect(k in row).toBe(true)
       expect(row[k]).toBeNull()
     }
     // projects gain none of them.
     const p = emptyRow('project', 'p') as unknown as Record<string, unknown>
-    for (const k of ['defer_date', 'due_date', 'rrule', 'series_id', 'occurrence_date']) {
+    for (const k of ['defer_date', 'rrule', 'series_id', 'occurrence_date']) {
       expect(k in p).toBe(false)
+    }
+  })
+})
+
+describe('db/schema — v4 upgrade', () => {
+  it('v4UpgradeDeletesDueDateFromEveryItemRow', async () => {
+    const name = freshName()
+    const v3 = await makeV3(name)
+    await v3.table('items').bulkAdd([
+      v3Item({ id: 'a', due_date: '2026-03-09' }),
+      v3Item({ id: 'b', due_date: null }),
+      v3Item({ id: 'c', due_date: '2026-04-01', occurrence_date: '2026-04-05T09:00' }),
+    ])
+    v3.close()
+
+    const v4 = new GtdDB(name)
+    await v4.open()
+    try {
+      const rows = (await v4.items.toArray()) as unknown as Record<string, unknown>[]
+      expect(rows.length).toBe(3)
+      for (const it of rows) {
+        expect('due_date' in it).toBe(false)
+      }
+    } finally {
+      v4.close()
+    }
+  })
+
+  it('v4UpgradeLeavesTheSyncColumnsUntouched', async () => {
+    const name = freshName()
+    const v3 = await makeV3(name)
+    const items = [
+      v3Item({ deleted_at: '000000000009-0000-00000000000000AA', live: 0, server_seq: 3 }),
+      v3Item({ server_seq: 7, due_date: '2026-03-09' }),
+    ]
+    const projects = [v1Project({ server_seq: 11 })]
+    await v3.table('items').bulkAdd(items)
+    await v3.table('projects').bulkAdd(projects)
+    v3.close()
+
+    const v4 = new GtdDB(name)
+    await v4.open()
+    try {
+      for (const before of items) {
+        const after = await v4.items.get(before.id as string)
+        for (const k of ['updated_at', 'created_at', 'deleted_at', 'live', 'server_seq'] as const) {
+          expect(after![k]).toEqual(before[k])
+        }
+      }
+      const p = await v4.projects.get(projects[0].id as string)
+      for (const k of ['updated_at', 'created_at', 'deleted_at', 'live', 'server_seq'] as const) {
+        expect(p![k]).toEqual(projects[0][k])
+      }
+    } finally {
+      v4.close()
+    }
+  })
+
+  it('v4UpgradeLeavesTheOutboxByteIdentical', async () => {
+    const name = freshName()
+    const v3 = await makeV3(name)
+    await v3.table('items').bulkAdd([v3Item(), v3Item({ due_date: '2026-03-09' })])
+    const e1 = {
+      kind: 'item', id: 'x1',
+      updated_at: '000000000002-0000-00000000000000AA', attempts: 2, last_error: 'boom',
+    }
+    const e2 = {
+      kind: 'project', id: 'x2',
+      updated_at: '000000000003-0000-00000000000000AA', attempts: 0, last_error: null,
+    }
+    await v3.table('outbox').add(e1)
+    await v3.table('outbox').add(e2)
+    const before = await v3.table('outbox').orderBy('seq').toArray()
+    v3.close()
+
+    const v4 = new GtdDB(name)
+    await v4.open()
+    try {
+      const after = await v4.outbox.orderBy('seq').toArray()
+      expect(after).toEqual(before)
+    } finally {
+      v4.close()
+    }
+  })
+
+  it('v4UpgradeDoesNotWriteOccurrenceDate', async () => {
+    const name = freshName()
+    const v3 = await makeV3(name)
+    await v3.table('items').add(
+      v3Item({ id: 'x', due_date: '2026-03-09', occurrence_date: null }),
+    )
+    v3.close()
+
+    const v4 = new GtdDB(name)
+    await v4.open()
+    try {
+      const row = await v4.items.get('x')
+      expect(row!.occurrence_date).toBeNull()
+    } finally {
+      v4.close()
+    }
+  })
+
+  it('v4UpgradeTouchesProjectsNotAtAll', async () => {
+    const name = freshName()
+    const v3 = await makeV3(name)
+    const projects = [v1Project({ server_seq: 21 }), v1Project({ server_seq: 22 })]
+    await v3.table('projects').bulkAdd(projects)
+    v3.close()
+
+    const v4 = new GtdDB(name)
+    await v4.open()
+    try {
+      for (const before of projects) {
+        const after = await v4.projects.get(before.id as string)
+        expect(after).toEqual(before)
+      }
+    } finally {
+      v4.close()
+    }
+  })
+
+  it('v4UpgradeStampsNoHlc', async () => {
+    const name = freshName()
+    const v3 = await makeV3(name)
+    await v3.table('items').bulkAdd([v3Item(), v3Item({ due_date: '2026-03-09' })])
+    await v3.table('meta').add({ key: 'hlc', value: '000000000005-0000-00000000000000AA' })
+    v3.close()
+
+    const v4 = new GtdDB(name)
+    await v4.open()
+    try {
+      expect((await v4.meta.get('hlc'))!.value).toBe('000000000005-0000-00000000000000AA')
+    } finally {
+      v4.close()
     }
   })
 })
@@ -411,7 +607,6 @@ function makeItem(over: Record<string, unknown> = {}): ItemRow {
     source_item_id: null,
     completed_at: null,
     defer_date: null,
-    due_date: null,
     rrule: null,
     series_id: null,
     occurrence_date: null,

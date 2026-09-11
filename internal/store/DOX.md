@@ -17,7 +17,9 @@ and the merge-apply). This is the only package that issues SQL.
   `const BackupTimeFormat = "20060102T150405Z"`. See "Backup and snapshots"
   below.
 - `migrations/*.sql` — goose migration files, embedded via `//go:embed`. Applied
-  in order on every `Open`; must be idempotent to re-run.
+  in order on every `Open`; must be idempotent to re-run (goose's version row is
+  the guard — `00005` cannot re-run at all, because its Up drops the column it
+  reads).
 - `seq.go` — `(*DB).withTx` and `nextSeq`: the transaction helper and the global
   change counter every write funnels through.
 - `sync.go` — `Kind`, the `Change` tagged union, `(*DB).Changes` (the paged
@@ -33,13 +35,14 @@ and the merge-apply). This is the only package that issues SQL.
   each with `NewXStore(db)` and `Create` / `Get` / `List` / `Update` /
   `SoftDelete` (or `Link` / `Unlink` / `ListForItem` for the join table), plus
   the `ItemFilter` / `ProjectFilter` and `ItemPatch` / `ProjectPatch` /
-  `ContextPatch` argument structs. `ItemPatch` carries the five M5 columns plus
-  **three** clear flags — `ClearDeferDate`, `ClearDueDate`, `ClearRRule`. There
-  is deliberately **no `ClearSeriesID` and no `ClearOccurrenceDate`**: clearing
-  a rule leaves the series membership and the schedule anchor as provenance, and
-  `ValidateItemDates` constrains only the forward direction (rule ⇒ anchor).
-  **`ItemFilter` gains nothing** — the server never filters by date, series or
-  mode.
+  `ContextPatch` argument structs. `ItemPatch` carries the four scheduling
+  columns plus **three** clear flags — `ClearDeferDate`, `ClearRRule`,
+  `ClearOccurrenceDate`. `ClearOccurrenceDate` exists because a one-off (an
+  anchor with no rule) is settable, and a state the UI can enter must be one it
+  can leave. There is deliberately **no `ClearSeriesID`**: clearing a rule or an
+  anchor leaves series membership as provenance, and `ValidateItemDates`
+  constrains only the forward direction (rule ⇒ anchor). **`ItemFilter` has no
+  date field** — the server never filters by date, series or mode.
 - The `account` and `tokens` schema lives in `migrations/` here, but the code
   that reads and writes those tables belongs to `../auth`.
 - Not owned: domain rules and status transitions (`../domain`), HTTP concerns
@@ -59,8 +62,14 @@ and the merge-apply). This is the only package that issues SQL.
   invisible to every other device forever. `00003_clarify.sql` is four
   `ALTER TABLE ... ADD COLUMN`s with constant defaults for exactly this reason,
   which also leaves `server_seq` and `updated_at` untouched on every existing
-  row (a migration must never look like a change event, or every device
-  re-pulls its whole mirror).
+  row (a **schema-only** migration must never look like a change event, or
+  every device re-pulls its whole mirror). **`ALTER TABLE ... DROP COLUMN` is
+  not the forbidden rebuild**: it never drops the table and never fires an FK
+  action. SQLite refuses it on a PK, UNIQUE, indexed, CHECK-, partial-index-,
+  generated- or FK-referenced column, so a column can only be dropped this way
+  if none of those applies — check before relying on it. Every migration that
+  adds or drops a column carries the anti-cascade test: `items` **and**
+  `item_contexts` row counts unchanged across Up **and** Down.
 - **`00003` Down order is load-bearing**: `DROP INDEX idx_items_project_next`
   must come **before** the `DROP COLUMN`s, because the index references
   `sort_key`. Reversed, SQLite fails with
@@ -74,6 +83,71 @@ and the merge-apply). This is the only package that issues SQL.
   **Because 00004 creates no index, its Down has no ordering constraint** —
   the five `DROP COLUMN`s may be permuted freely, unlike 00003's. Say so in the
   file rather than letting someone "tidy" the order later and assume it matters.
+  (`due_date` no longer exists at head — `00005` dropped it — so
+  `TestMigration00004DownOrderIsNotLoadBearing`'s raw permutation covers the
+  remaining four.)
+- **`00005_retire_due_date.sql` is the first migration that changes data, and
+  it is irreversible.** It **migrates before it drops**: every row with a
+  `due_date` and no `occurrence_date` gets `occurrence_date = due_date ||
+  'T00:00'` — every such row, `done`, `trash` and tombstoned included, because a
+  row skipped here loses its value the moment the column goes — and only then
+  `ALTER TABLE items DROP COLUMN due_date`. A row that already had an
+  `occurrence_date` keeps it and loses its due date; that is the one value the
+  migration cannot preserve. Five statements, one goose transaction (the
+  counter and the row seqs must commit together):
+  1. Stage the matching ids with `row_number() OVER (ORDER BY id)` in a
+     **`TEMP TABLE`, not a CTE** — a CTE may be re-evaluated mid-`UPDATE`, when
+     already-updated rows no longer match and every later ordinal shifts.
+  2. `UPDATE` the rows: carry the value across and give each its **own**
+     `server_seq` = *counter* + *ordinal*. **`updated_at`, `created_at`,
+     `deleted_at` and `status` are not in the `SET` list.**
+  3. Raise the counter: `max(value, MAX(items.server_seq))` — self-correcting,
+     and a no-op when nothing matched.
+  4. `DROP TABLE` the temp table. 5. `DROP COLUMN due_date`.
+
+  **Both halves of step 2 are load-bearing, in opposite directions:**
+  - **A fresh `server_seq`, or no client ever sees the change.** The feed is
+    `WHERE server_seq > ?`; a migrated row left at its old seq is invisible to
+    every client whose cursor is past it — which is all of them.
+  - **The old `updated_at`, or the migration beats every concurrent offline
+    edit.** A migration cannot mint an HLC (HLCs come from the process `Clock`,
+    not SQL), and a bumped one would win LWW against a device that renamed that
+    task offline before the deploy — and `applyItem`'s `UPDATE` is **whole-row**,
+    so the rename would be silently lost. Left alone, that device's push wins
+    instead and the row simply ends with no date. See "Sync engine" for the
+    same-HLC window this creates and how it closes.
+
+  **The block comes from the counter, never from `MAX(items.server_seq)`.**
+  This is the trap in this file, and it is the "simplification" someone will
+  want to make. The counter is global across all four synced tables, so it sits
+  **above** the items maximum whenever the last write touched a project, a
+  context or a link — the everyday case. A block based on the items maximum then
+  lands *at or below* seqs already issued, i.e. behind the cursor of every fully
+  synced client, and the migrated rows never reach them. It survived the whole
+  suite until the review caught it; `TestMigration00005GivesEachMigratedRowItsOwnServerSeq`
+  and `TestConvergeMigratedRowReachesAClientAtAnOldCursor` now fail on exactly
+  that mutation, because their fixtures put a project write above the items.
+
+  **It is self-neutralising and was kept on purpose.** With nothing to migrate,
+  the temp table is empty, the `UPDATE` touches nothing, the counter statement is
+  a no-op — no row rewritten, no seq moved, no change event
+  (`TestMigration00005DoesNotTouchTheCounterWhenNothingMigrates`). The user
+  reported zero production rows with a `due_date`; the migrating `UPDATE` stays
+  anyway, because the migration outlives that claim — it also runs against the
+  dev database, every pre-M10 backup, and the restore drill (M-13), whose whole
+  shape is "run the current binary against an older file". **Rejected, so it is
+  not re-proposed:** a bare `DROP COLUMN` plus a `RAISE(ABORT)` guard refusing a
+  non-empty column. It turns "an old backup is restored" into "the server will
+  not boot", and under `compose.yml`'s `restart: unless-stopped` that is a silent
+  crash loop — trading silent data loss for a silent outage.
+
+  **The Down restores the shape, not the data**: `ADD COLUMN due_date TEXT`, NULL
+  on every row, and the migrated `occurrence_date` values are not undone (the
+  Down cannot tell them from typed ones). Down-then-Up is stable — the second Up
+  matches nothing. The only recovery is a file restore, which is why the deploy
+  runbook in `../../docs/operations.md` requires a `gtdd backup` and a pre-flight
+  count taken **against the old build** (after the deploy the wire has no
+  `due_date` key and the count reads zero vacuously).
 - **Every migration shifts every single-`goose.Down` test by one step.**
   `goose.Down` reverts exactly one migration, so a test that Downs once to reach
   schema *N* silently starts testing *N+1* the moment a new migration lands —
@@ -81,10 +155,13 @@ and the merge-apply). This is the only package that issues SQL.
   place**: `downTo(t, db, target)` in `migrate_test.go` loops `goose.Down` until
   `goose.GetDBVersion` reports `target`, failing on any error, and **`downToErr`
   (its T-free core) rejects a `target` above the current version** rather than
-  no-op'ing — a wrong target must be loud. Every 00003 and 00004 down test is
-  converted onto it (`downTo(…, 2)` for the 00003 tests, `downTo(…, 3)` for
-  00004), so a new migration needs no per-test audit — just the right `target`.
-  Do not add a hand-counted `goose.Down` chain again.
+  no-op'ing — a wrong target must be loud. Every down test is on it
+  (`downTo(…, 2)` for 00003, `downTo(…, 3)` for 00004, `downTo(…, 4)` for
+  00005), so a new migration needs no per-test audit — just the right `target`.
+  Do not add a hand-counted `goose.Down` chain again. A `downTo(…, 3)`-then-Up
+  test now replays **two** migrations on the way back, so its fixture must be
+  deliberately free of anything a later migration transforms
+  (`TestMigration00004PreservesExistingRows` is due-date-free on purpose).
 - Fixed pragmas on open: `journal_mode=WAL`, `foreign_keys=ON`,
   `busy_timeout=5000`, `synchronous=NORMAL`. DSN sets `_txlock=immediate` so a
   write transaction takes its lock at `BEGIN`. `Apply` additionally sets
@@ -160,13 +237,15 @@ carries `source_item_id TEXT` (migration `00003_clarify.sql`). There is **no
 `energy` and no `time_minutes` column** — those were considered for M4 and
 **cut, not deferred**; do not add them back speculatively.
 
-`items` also carries the five M5 scheduling columns, all nullable `TEXT`
-(migration `00004_dates.sql`): `defer_date` and `due_date` (`YYYY-MM-DD` local
-days), `occurrence_date` (`YYYY-MM-DDTHH:MM` local wall time, no zone, no
-seconds, **never a bare date**), `rrule` (canonical `FREQ=…` or `AFTER=…`) and
-`series_id`. **`projects` carries none of them** — M5 dates are items only.
-Nullable and never empty-string: `''` sorts below every real date and would
-silently make every undated item overdue.
+`items` also carries **four** scheduling columns, all nullable `TEXT`
+(migration `00004_dates.sql`; `00005` dropped the fifth, `due_date`):
+`defer_date` (`YYYY-MM-DD` local day), `occurrence_date` (`YYYY-MM-DDTHH:MM`
+local wall time, no zone, no seconds, **never a bare date**), `rrule`
+(canonical `FREQ=…` or `AFTER=…`) and `series_id`. An `occurrence_date` with
+no `rrule` is a **one-off**; with one it is a series anchor. **`projects`
+carries none of them** — dates are items only. Nullable and never
+empty-string: `''` sorts below every real date, so an undated row would sort as
+the earliest-dated one.
 
 - **`series_id` has no `REFERENCES` clause and is excluded from `checkParents`**,
   on exactly the same terms as `source_item_id`: it is a soft grouping key that
@@ -174,7 +253,7 @@ silently make every undated item overdue.
   rejection would wedge a whole completion over a bookkeeping field.
 - **The store is mode-agnostic and mints nothing.** It never inspects which
   recurrence mode a rule is in, never rolls a series forward, never computes a
-  completion interval and never dedupes a series. It stores five strings. The
+  completion interval and never dedupes a series. It stores four strings. The
   mint is client-side, inside the same transaction as the completion.
 
 - **`source_item_id` has no `REFERENCES` clause and is deliberately excluded
@@ -217,6 +296,10 @@ silently make every undated item overdue.
 - **Every row a write touches gets its own fresh `server_seq`**, including
   cascaded rows. A cascade that reuses one seq for several rows, or leaves a
   touched row's seq alone, silently hides those rows from the next pull.
+- **Anything that assigns seqs without `nextSeq` must reserve its block above
+  the counter and then raise the counter past it** — never base the block on
+  one table's `MAX(server_seq)`, which can sit below the counter. Only migration
+  `00005` does this today; see "Database".
 
 ### Sync engine
 
@@ -244,6 +327,21 @@ real constraint failure does).
   `updated_at` **>** stored → update every column; **==** → `duplicate`, zero
   writes; **<** → `stale`, zero writes. `duplicate`/`stale` doing nothing is
   what makes a re-pushed batch idempotent (counter included).
+- **Migration `00005` is the one controlled place where two different row
+  contents carry the same HLC** — the server's migrated row versus a stale
+  client's pre-migration copy. It converges through existing machinery, not new
+  code: a stale client pushing its copy back gets `duplicate` with the
+  **server's** row attached (`rejectWithStored`), which the client's loop adopts;
+  a client that has not pushed adopts the migrated row on its next pull, because
+  a local row only wins when **strictly** newer. A client with a **strictly
+  newer** pending edit wins whole-row and the row ends with no date — the
+  accepted cost of not bumping `updated_at`, and why the runbook says sync every
+  device first when the pre-flight count is non-zero. Pinned by
+  `TestConvergeMigratedRowReachesAClientAtAnOldCursor`,
+  `TestConvergeStaleClientPushesTheOldRowAndAdoptsTheMigratedOne` and
+  `TestConvergeAPendingOfflineEditBeatsTheMigration` in
+  `../api/retire_due_date_convergence_test.go`. Do not add a second such
+  migration without the same analysis.
 - The stored-row lookup (`getForSync`) **includes tombstones**. Using the
   tombstone-filtering `Get` would treat a re-sent row for a deleted id as a
   fresh insert (PK violation) and silently drop the tombstone.
@@ -288,12 +386,18 @@ real constraint failure does).
   **that row only**; a CHECK constraint must never be what catches these. For
   `KindItem` it also calls
   `domain.ValidateItemDetail(DelegatedTo, SortKey)` and
-  `domain.ValidateItemDates(DeferDate, DueDate, Rrule, SeriesID,
-  OccurrenceDate)`, so an over-long `delegated_to`, a non-finite `sort_key`, a
-  malformed date, a bare-date `occurrence_date`, a non-canonical or **mixed**
-  rule, or a rule with no anchor is a per-row `invalid` here. A malformed date
-  or rule is a **normal per-row `invalid`, never a batch 400** — both are JSON
-  strings and always decode, unlike the non-finite `sort_key` case.
+  `domain.ValidateItemDates(DeferDate, Rrule, SeriesID, OccurrenceDate)`, so an
+  over-long `delegated_to`, a non-finite `sort_key`, a malformed date, a
+  bare-date `occurrence_date`, a non-canonical or **mixed** rule, or a rule with
+  no anchor is a per-row `invalid` here. A malformed date or rule is a **normal
+  per-row `invalid`, never a batch 400** — both are JSON strings and always
+  decode, unlike the non-finite `sort_key` case. A **retired** key a stale
+  client still sends (`due_date`, and `energy`/`time_minutes` before it) never
+  reaches this function: `json.Unmarshal` drops it, there being no
+  `DisallowUnknownFields`, and the row applies normally
+  (`TestApplyAcceptsARowCarryingAStrayDueDateKey`). Rejecting it would be an
+  `invalid` that never clears — and, since this gate runs before `deleted_at`
+  is read, a row that can never be deleted either.
 - **Adding a status is a two-sided change.** The `items.status` and
   `projects.status` CHECKs in `00002_domain.sql` enumerate the same values as
   `domain.Status.Valid()` / `ProjectStatus.Valid()`. A value that `Valid()`
@@ -312,12 +416,26 @@ real constraint failure does).
   and the migration is the real gate. **The obligation this leaves:** whoever
   adds a status updates the mirror here and the CHECK in a migration. Recorded
   in `../domain/DOX.md` too, next to the enum.
-- **`applyItem` and `applyProject` hand-write their `UPDATE` column lists.**
-  Adding a synced column means editing those statements as well as the `*Cols`
-  constants — the `INSERT`s pick the column up from the constant automatically,
-  the `UPDATE`s do not, and a missed one silently drops that field on every
-  merge. `applyItem`'s `UPDATE` carries all five M5 columns;
-  `TestApplyItemUpdatesEveryDateColumn` is the guard.
+- **`applyItem` and `applyProject` (and `ItemStore.Create` / `Update`)
+  hand-write their column lists — a hazard class, not a one-off.** The
+  `INSERT`s take their column names from the `*Cols` constants but hand-count
+  their `?` placeholders and argument lists; the `UPDATE ... SET` lists and
+  `scanItem`'s bindings are entirely by hand. Both directions fail:
+  - **Adding** a column and missing a list silently drops that field on every
+    merge.
+  - **Removing** a column and leaving its name in a list is a SQL error inside
+    `Apply`'s single transaction — an HTTP **500**, the whole batch rolled back,
+    and the client's 5xx backoff retrying the same doomed batch forever (stall
+    mechanism 3, reachable by *any* push, not a crafted row). This is what M10's
+    `due_date` removal risked.
+  So any column change edits `itemCols`, the `Create` and `Apply` `INSERT`
+  placeholders and args, both `UPDATE` lists and `scanItem` in one change.
+  `applyItem`'s `UPDATE` carries all four scheduling columns;
+  `TestApplyItemUpdatesEveryDateColumn` is the guard and its **nil-error**
+  assertion is the point — a returned error *is* the 500.
+  `../api/retire_due_date_scan_test.go` (`TestNoDueDateAnywhereInGo`) keeps the
+  retired name out of every non-test `.go`/`.sql` file except `00004` and
+  `00005`.
 - **Referential integrity**: rows are dependency-sorted
   (`contexts → projects → items → item_contexts`) *and* `checkParents`
   pre-validates each FK against the batch-plus-DB (a tombstoned parent
@@ -405,14 +523,36 @@ real constraint failure does).
   tests because it asserts a different claim); Up leaves every pre-existing row's
   `created_at`, `updated_at`, `deleted_at` and `server_seq` byte-identical and
   `counters.server_seq` unmoved; no CHECK references any of the five. It also
-  covers the five round-tripping through `Create`/`Get`/`Update` in **both rule
-  grammars**, `ClearRRule` leaving `series_id` and `occurrence_date` intact,
+  covers the four surviving columns round-tripping through `Create`/`Get`/
+  `Update` in **both rule grammars** (`TestItemUpdateWritesAllFourColumns`),
+  `ClearRRule` leaving `series_id` and `occurrence_date` intact,
+  `TestItemPatchClearsOccurrenceDate` (NULLs the anchor, leaves `rrule` and
+  `series_id` untouched, one fresh `server_seq`), `TestItemPatchHasNoDueDateFields`
+  (reflection: no `DueDate`/`ClearDueDate`, `ClearOccurrenceDate` present),
   `ItemFilter` still having no date field, `series_id` accepting a dangling id,
-  and `Apply` updating all five, rejecting a malformed date / bare-date
-  occurrence / malformed rule in either grammar / mixed grammar / rule-without-
-  anchor as a per-row `invalid`, **not** treating `series_id` as a parent, and
-  writing **exactly one row** for a completed recurring instance in either mode
-  (the store never mints).
+  and `Apply` updating all four with a **nil error**, rejecting a malformed
+  date / bare-date occurrence / malformed rule in either grammar / mixed grammar
+  / rule-without-anchor as a per-row `invalid`, **not** treating `series_id` as
+  a parent, and writing **exactly one row** for a completed recurring instance
+  in either mode (the store never mints).
+- `retire_due_date_test.go` covers migration 00005 against real due-dated rows —
+  **do not delete these because production has none**; they are what keeps a
+  dormant branch trustworthy. It must keep asserting: a row with a due date and
+  no occurrence migrated to `<due>T00:00`, one with both keeping its occurrence,
+  and no `due_date` column afterwards; `created_at`, `updated_at`, `deleted_at`
+  and `status` **byte-identical** on every row; each migrated row a **distinct**
+  seq strictly above the pre-migration counter, non-migrating rows' seqs
+  unchanged, and the counter equal to the maximum assigned — **with the counter
+  seeded above the items maximum by a later project write** (the fixture is the
+  test: equal counters would let a `MAX(items.server_seq)` block pass); the
+  counter and every row untouched when nothing matches; tombstoned and `done`
+  rows migrated with `deleted_at`/`status`/`completed_at` unchanged; the
+  anti-cascade row counts across Up **and** `downTo(…, 4)`; the Down restoring
+  the column NULL on every row while leaving the migrated occurrences;
+  Down-then-Up matching nothing; and the `items` index set unchanged.
+- `sync_apply_test.go`'s `TestApplyAcceptsARowCarryingAStrayDueDateKey`: a
+  pushed item carrying `due_date` is `applied`, nil error, nothing stored, every
+  other column intact.
 - Tombstone durability is asserted with raw SQL (row still present,
   `deleted_at` non-NULL, `server_seq` bumped) for items, projects, and
   contexts. Swapping any `SoftDelete` for a hard `DELETE` must fail the suite —
@@ -477,10 +617,18 @@ real constraint failure does).
   `migrations/00002_domain.sql`. The client half is
   `../../web/src/domain/validate.ts`.
 - **Item persistence** — item CRUD, status/project filters, the M4 detail
-  columns (`delegated_to`, `sort_key`, `source_item_id`), the M5 scheduling
-  columns (`defer_date`, `due_date`, `rrule`, `series_id`, `occurrence_date`)
-  with their three clear flags, and the soft-delete cascade onto context links.
-  Start: `items.go`. Files: `migrations/00004_dates.sql`.
+  columns (`delegated_to`, `sort_key`, `source_item_id`), the four scheduling
+  columns (`defer_date`, `rrule`, `series_id`, `occurrence_date`) with their
+  three clear flags, and the soft-delete cascade onto context links. Start:
+  `items.go`. Files: `migrations/00004_dates.sql`,
+  `migrations/00005_retire_due_date.sql`.
+- **`due_date` retirement** — the one data-changing migration: carries every
+  due date into `occurrence_date` at `T00:00`, gives each migrated row a fresh
+  `server_seq` from a block above the counter while leaving its `updated_at`
+  alone, then drops the column; irreversible, self-neutralising when nothing
+  matches. Start: `migrations/00005_retire_due_date.sql`. Files:
+  `retire_due_date_test.go`, `../api/retire_due_date_convergence_test.go`,
+  `../../docs/operations.md` (the deploy runbook).
 - **Project persistence** — project CRUD plus the child-item listing in
   next-action order (`sort_key, created_at, id`) and the delete-nulls-children
   cascade. Start: `projects.go`.
