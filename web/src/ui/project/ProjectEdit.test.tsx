@@ -304,11 +304,17 @@ describe('M11 — project view row Edit panel', () => {
 
     const txSpy = vi.spyOn(db, 'transaction')
     await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    // Save's onClick is fire-and-forget; wait for it to actually finish
+    // before counting transactions — otherwise a mutation that splits the
+    // item op and the link ops into two separate applyLocal calls can read
+    // as "1" simply because the second call hasn't happened yet.
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Editing other' })).toBeNull(),
+    )
 
     expect(txSpy).toHaveBeenCalledTimes(1)
     expect(await db.outbox.where('kind').equals('item').count()).toBe(1)
     expect(await db.outbox.where('kind').equals('item_context').count()).toBe(1)
-    expect(screen.queryByRole('group', { name: 'Editing other' })).toBeNull()
     expect(
       screen.getByRole('group', { name: 'Action menu for other retitled' }),
     ).toBeInTheDocument()
@@ -427,6 +433,11 @@ describe('M11 — project view row Edit panel', () => {
     expect(await group.findByRole('alert')).toHaveTextContent(/at most 100 characters/)
     expect(await db.contexts.count()).toBe(contextsBefore)
     expect(await db.outbox.count()).toBe(0)
+    // Text kept, panel open.
+    expect(
+      group.getByPlaceholderText<HTMLInputElement>('Filter or create a context…').value,
+    ).toBe(longName)
+    expect(screen.getByRole('group', { name: 'Editing other' })).toBeInTheDocument()
   })
 
   it('projectEditPanelIsOneOfOne', async () => {
@@ -446,7 +457,12 @@ describe('M11 — project view row Edit panel', () => {
     someButton.focus()
     fireEvent.keyDown(document.body, { key: 'w' })
 
-    await screen.findByLabelText('Waiting for who')
+    // Scoped to "other"'s row — a focused-row bug (`w` targeting the first
+    // row regardless of focus) would still satisfy an unscoped
+    // findByLabelText, since "lead" is also an open next_action row that can
+    // show the same "Waiting for who" label.
+    const otherRow = screen.getByText('other').closest('li')!
+    await within(otherRow).findByLabelText('Waiting for who')
     expect(screen.queryByRole('group', { name: 'Editing other' })).toBeNull()
     expect(await db.outbox.count()).toBe(0)
   })
@@ -464,11 +480,17 @@ describe('M11 — project view row Edit panel', () => {
     const checkbox = screen.getByRole('checkbox', { name: 'Complete other' })
     expect(checkbox).toBeDisabled()
 
-    document.body.focus()
+    // Blur the title field so isTyping() is false and the Space key actually
+    // reaches ProjectDetail's key handler — document.body.focus() is a no-op
+    // while an <input> holds focus, which let this test pass even with the
+    // Space-skip guard removed.
+    ;(document.activeElement as HTMLElement).blur()
+    expect(document.activeElement).toBe(document.body)
     fireEvent.keyDown(document.body, { key: ' ' })
     await settle()
     expect((await db.items.get('R'))!.status).toBe('next_action')
     expect(group.getByLabelText('Title')).toHaveValue('unsaved title')
+    expect(screen.queryByRole('status')).toBeNull() // no UndoBar
 
     await userEvent.click(checkbox)
     expect((await db.items.get('R'))!.status).toBe('next_action')
@@ -529,6 +551,10 @@ describe('M11 — project view row Edit panel', () => {
 
     await screen.findByText('saved by enter')
     expect(screen.queryByRole('group', { name: /Editing/ })).toBeNull()
+    // The menu is back.
+    expect(
+      screen.getByRole('group', { name: 'Action menu for saved by enter' }),
+    ).toBeInTheDocument()
     const rAfter = (await db.items.get('R'))!
     expect(rAfter.sort_key).toBe(rBefore!.sort_key)
     expect(await import('../../db/queries').then((m) => m.leadingNextActionId('P'))).toBe('L')

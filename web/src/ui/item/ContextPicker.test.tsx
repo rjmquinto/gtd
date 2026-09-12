@@ -2,8 +2,8 @@
 // it can be shared with the new row Edit panel.
 
 import { useState } from 'react'
-import { describe, expect, it } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ContextPicker } from './ContextPicker'
 import { db } from '../../db/schema'
@@ -63,32 +63,53 @@ describe('ContextPicker', () => {
   it('pickerCreateOffersOnlyForANewCanonicalName', async () => {
     await seedContext('home', '@home')
     render(<Harness />)
-    const input = screen.getByPlaceholderText('Filter or create a context…')
+    const input = screen.getByPlaceholderText<HTMLInputElement>(
+      'Filter or create a context…',
+    )
 
     await userEvent.type(input, '@home')
+    expect(input.value).toBe('@home')
     expect(screen.queryByRole('button', { name: /Create/ })).toBeNull()
 
     await userEvent.clear(input)
     await userEvent.type(input, '@HOME')
+    expect(input.value).toBe('@HOME')
     expect(screen.queryByRole('button', { name: /Create/ })).toBeNull()
 
     await userEvent.clear(input)
+    expect(input.value).toBe('')
     expect(screen.queryByRole('button', { name: /Create/ })).toBeNull()
 
     await userEvent.type(input, '@phone')
+    expect(input.value).toBe('@phone')
     expect(screen.getByRole('button', { name: 'Create “@phone”' })).toBeInTheDocument()
+
+    // W11a — a duplicate check that used String.prototype.trim() instead of
+    // the canonical trimSpace would NOT strip U+0085 (NEL) from either end,
+    // so this would wrongly fail to match the existing "@home" and offer a
+    // spurious Create. The raw, untrimmed text stays visible in the field.
+    await userEvent.clear(input)
+    fireEvent.change(input, { target: { value: '@home' } })
+    expect(input.value).toBe('@home')
+    expect(screen.queryByRole('button', { name: /Create/ })).toBeNull()
+
+    // W11b — a blank check that used .trim() === '' instead of the canonical
+    // isBlank would NOT treat a lone U+0085 as blank, so this would wrongly
+    // offer a Create for whitespace-only content.
+    await userEvent.clear(input)
+    fireEvent.change(input, { target: { value: '' } })
+    expect(input.value).toBe('')
+    expect(screen.queryByRole('button', { name: /Create/ })).toBeNull()
   })
 
   it('pickerCreateSelectsTheNewContextAndClearsTheQuery', async () => {
-    let created: string | undefined
+    const onCreated = vi.fn()
     render(
       <ContextPicker
         inputId="ctx"
         selected={new Set()}
         onToggle={() => {}}
-        onCreated={(id) => {
-          created = id
-        }}
+        onCreated={onCreated}
       />,
     )
     const input = screen.getByPlaceholderText<HTMLInputElement>(
@@ -97,9 +118,10 @@ describe('ContextPicker', () => {
     await userEvent.type(input, '@phone')
     await userEvent.click(screen.getByRole('button', { name: 'Create “@phone”' }))
 
-    await waitFor(() => expect(created).toBeDefined())
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
     const rows = await db.contexts.where('name').equals('@phone').toArray()
     expect(rows).toHaveLength(1)
+    expect(onCreated).toHaveBeenCalledWith(rows[0].id)
     expect(rows[0].live).toBe(1)
     expect(await db.outbox.where('kind').equals('context').count()).toBe(1)
     await waitFor(() => expect(input.value).toBe(''))

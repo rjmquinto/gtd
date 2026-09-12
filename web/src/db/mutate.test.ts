@@ -2103,6 +2103,7 @@ describe('M11 mutate.test.ts / editItem — the write path', () => {
   afterEach(() => vi.restoreAllMocks())
 
   it('editItemWritesContextAddsAndRemovesInOneTransaction', async () => {
+    vi.stubGlobal('fetch', vi.fn())
     await seedFixture()
     const lbBefore = await db.item_contexts.get('LB')
     const txSpy = vi.spyOn(db, 'transaction')
@@ -2131,10 +2132,12 @@ describe('M11 mutate.test.ts / editItem — the write path', () => {
       .sort()
       .at(-1)
     expect(await getMeta('hlc')).toBe(maxUpdatedAt)
+    expect(fetch).not.toHaveBeenCalled()
   })
 
   it('editItemWritesTitleNoteAndLinksInOneTransaction', async () => {
     await seedFixture()
+    const before = (await db.items.get('I'))!
     const txSpy = vi.spyOn(db, 'transaction')
 
     await editItem('I', {
@@ -2147,7 +2150,7 @@ describe('M11 mutate.test.ts / editItem — the write path', () => {
     const row = (await db.items.get('I'))!
     expect(row.title).toBe('Buy oat milk')
     expect(row.note).toBe('n1')
-    expect(row.updated_at > '00000000000000000000000000000000').toBe(true)
+    expect(row.updated_at > before.updated_at).toBe(true)
 
     const newLink = (await db.item_contexts.toArray()).find(
       (l) => l.context_id === 'C' && l.live === 1,
@@ -2169,14 +2172,21 @@ describe('M11 mutate.test.ts / editItem — the write path', () => {
     ]
     for (const edit of cases) {
       const txSpy = vi.spyOn(db, 'transaction')
-      const itemsBefore = await db.items.count()
-      const linksBefore = await db.item_contexts.count()
-      const outboxBefore = await db.outbox.count()
+      // Snapshot the actual rows and meta.hlc, not row counts — a mutation
+      // that overwrites an existing row in place (leaving the count
+      // unchanged) would otherwise pass silently.
+      const iBefore = await db.items.get('I')
+      const laBefore = await db.item_contexts.get('LA')
+      const lbBefore = await db.item_contexts.get('LB')
+      const hlcBefore = await getMeta('hlc')
+      const outboxBefore = await db.outbox.toArray()
       await editItem('I', edit)
       expect(txSpy, JSON.stringify(edit)).not.toHaveBeenCalled()
-      expect(await db.items.count()).toBe(itemsBefore)
-      expect(await db.item_contexts.count()).toBe(linksBefore)
-      expect(await db.outbox.count()).toBe(outboxBefore)
+      expect(await db.items.get('I')).toEqual(iBefore)
+      expect(await db.item_contexts.get('LA')).toEqual(laBefore)
+      expect(await db.item_contexts.get('LB')).toEqual(lbBefore)
+      expect(await getMeta('hlc')).toBe(hlcBefore)
+      expect(await db.outbox.toArray()).toEqual(outboxBefore)
       txSpy.mockRestore()
     }
   })
@@ -2246,10 +2256,23 @@ describe('M11 mutate.test.ts / editItem — the write path', () => {
 
   it('editItemOverlongTitleOrNoteThrowsWithZeroWrites', async () => {
     await seedFixture()
-    const outboxBefore = await db.outbox.count()
+    // Snapshot the actual rows and meta.hlc, not just outbox count.
+    const iBefore = await db.items.get('I')
+    const laBefore = await db.item_contexts.get('LA')
+    const lbBefore = await db.item_contexts.get('LB')
+    const hlcBefore = await getMeta('hlc')
+    const outboxBefore = await db.outbox.toArray()
+    const txSpy = vi.spyOn(db, 'transaction')
+
     await expect(editItem('I', { title: 'x'.repeat(501) })).rejects.toThrow(/at most 500/)
     await expect(editItem('I', { note: 'x'.repeat(100_001) })).rejects.toThrow(/at most 100000/)
-    expect(await db.outbox.count()).toBe(outboxBefore)
+
+    expect(txSpy).not.toHaveBeenCalled()
+    expect(await db.items.get('I')).toEqual(iBefore)
+    expect(await db.item_contexts.get('LA')).toEqual(laBefore)
+    expect(await db.item_contexts.get('LB')).toEqual(lbBefore)
+    expect(await getMeta('hlc')).toBe(hlcBefore)
+    expect(await db.outbox.toArray()).toEqual(outboxBefore)
   })
 
   it('aNoteOnlyEditOnALegacyOverlongTitleSucceeds', async () => {

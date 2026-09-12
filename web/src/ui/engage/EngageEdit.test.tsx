@@ -229,6 +229,14 @@ describe('M11 — Engage row Edit panel', () => {
 
     const txSpy = vi.spyOn(db, 'transaction')
     await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    // Save's onClick is fire-and-forget; wait for it to actually finish
+    // (the panel closes only after editItem resolves) before counting
+    // transactions — otherwise a mutation that splits the item op and the
+    // link ops into two separate applyLocal calls can read as "1" simply
+    // because the second call hasn't happened yet.
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull(),
+    )
 
     expect(txSpy).toHaveBeenCalledTimes(1)
     expect(await db.outbox.where('kind').equals('item_context').count()).toBe(2)
@@ -251,6 +259,9 @@ describe('M11 — Engage row Edit panel', () => {
     await userEvent.type(group.getByLabelText('Title'), 'Email Alex re: tiles')
     const txSpy = vi.spyOn(db, 'transaction')
     await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull(),
+    )
 
     expect(txSpy).toHaveBeenCalledTimes(1)
     const entries = await db.outbox.toArray()
@@ -273,6 +284,9 @@ describe('M11 — Engage row Edit panel', () => {
 
     const txSpy = vi.spyOn(db, 'transaction')
     await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull(),
+    )
 
     expect(txSpy).toHaveBeenCalledTimes(1)
     expect(await db.outbox.where('kind').equals('item').count()).toBe(1)
@@ -380,28 +394,44 @@ describe('M11 — Engage row Edit panel', () => {
     expect(await group.findByRole('alert')).toHaveTextContent(/at most 100 characters/)
     expect(await db.contexts.count()).toBe(contextsBefore)
     expect(await db.outbox.count()).toBe(outboxBefore)
+    // Text kept, panel open.
+    expect(
+      group.getByPlaceholderText<HTMLInputElement>('Filter or create a context…').value,
+    ).toBe(longName)
+    expect(screen.getByRole('group', { name: 'Editing Email Alex' })).toBeInTheDocument()
   })
 
   it('engageBlankTitleShowsAnErrorAndWritesNothing', async () => {
-    await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
-    const group = await openEdit()
+    // Two passes: a lone U+0085 (blank by the canonical rule, not by a plain
+    // .trim()) and a literal empty string.
+    for (const blankTitle of ['', '']) {
+      await db.items.clear()
+      await db.item_contexts.clear()
+      await db.contexts.clear()
+      await db.outbox.clear()
+      await seedFixture()
+      const { unmount } = render(<Engage filters={nextFilters} />)
+      await screen.findByText('Email Alex')
+      const group = await openEdit()
 
-    await userEvent.clear(group.getByLabelText('Title'))
-    await userEvent.click(group.getByRole('button', { name: '@errands' }))
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+      const title = group.getByLabelText<HTMLInputElement>('Title')
+      await userEvent.clear(title)
+      if (blankTitle) fireEvent.change(title, { target: { value: blankTitle } })
+      await userEvent.click(group.getByRole('button', { name: '@errands' }))
+      await userEvent.click(group.getByRole('button', { name: 'Save' }))
 
-    expect(await group.findByRole('alert')).toHaveTextContent(/title is required/)
-    expect(group.getByLabelText('Title')).toHaveValue('')
-    expect(group.getByRole('button', { name: '@errands' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    )
-    expect(await db.outbox.count()).toBe(0)
-    expect(
-      (await db.item_contexts.toArray()).filter((l) => l.context_id === 'errands'),
-    ).toHaveLength(0)
+      expect(await group.findByRole('alert')).toHaveTextContent(/title is required/)
+      expect(title.value).toBe(blankTitle)
+      expect(group.getByRole('button', { name: '@errands' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(await db.outbox.count()).toBe(0)
+      expect(
+        (await db.item_contexts.toArray()).filter((l) => l.context_id === 'errands'),
+      ).toHaveLength(0)
+      unmount()
+    }
   })
 
   it('engageOverlongTitleShowsAnErrorAndKeepsTheText', async () => {
@@ -727,11 +757,17 @@ describe('M11 — Engage row Edit panel', () => {
     await userEvent.click(xCheckbox)
     expect((await db.items.get('x'))!.status).toBe('next_action')
 
-    document.body.focus()
+    // Blur the title field so isTyping() is false and Enter actually reaches
+    // ActionList's key handler — document.body.focus() is a no-op while an
+    // <input> holds focus, which let this test pass even with the Edit-panel
+    // skip guard removed.
+    ;(document.activeElement as HTMLElement).blur()
+    expect(document.activeElement).toBe(document.body)
     fireEvent.keyDown(document.body, { key: 'Enter' })
     await settle()
     expect((await db.items.get('x'))!.status).toBe('next_action')
     expect(group.getByLabelText('Title')).toHaveValue('typed but unsaved')
+    expect(screen.queryByRole('status')).toBeNull() // no UndoBar
 
     const yCheckbox = screen.getByRole('checkbox', { name: 'Complete Second row' })
     await userEvent.click(yCheckbox)

@@ -634,6 +634,7 @@ func TestConvergeTitleEditVersusCompleteOfARecurringInstance(t *testing.T) {
 			}
 		}
 		assertMirrorsAgree(t, h, tok, a, b)
+		assertOutboxesEmpty(t, a, b)
 	}
 	t.Run("A later", func(t *testing.T) { run(t, true) })
 	t.Run("B later", func(t *testing.T) { run(t, false) })
@@ -688,6 +689,7 @@ func TestConvergeRetagVersusCompleteOfARecurringInstance(t *testing.T) {
 		t.Fatalf("series has %d items, want 2 (X and the twin)", seriesCount)
 	}
 	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
 }
 
 func TestConvergeTwoDevicesCompleteARecurringTaskAfterOneEdited(t *testing.T) {
@@ -757,4 +759,5 @@ func TestConvergeTwoDevicesCompleteARecurringTaskAfterOneEdited(t *testing.T) {
 		}
 	}
 	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
 }
