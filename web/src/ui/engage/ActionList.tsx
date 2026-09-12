@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type ContextRow } from '../../db/schema'
-import { contextsForItems, engageList, seriesOpenCounts } from '../../db/queries'
+import {
+  contextsForItems,
+  engageList,
+  pendingItemIds,
+  seriesOpenCounts,
+} from '../../db/queries'
 import { setItemStatus } from '../../db/mutate'
 import type { ItemRow } from '../../db/schema'
 import type { EngageFilters } from '../../routes'
@@ -12,6 +17,7 @@ import { UndoBar } from '../UndoBar'
 import { useUndo } from '../useUndo'
 import { isControl, isTyping } from '../keys'
 import { ContextChips } from '../item/ContextChips'
+import { InlineItemEditor } from '../item/InlineItemEditor'
 import { ROW_LINE, ROW_MAIN, ROW_META, ROW_TITLE } from '../item/rowLayout'
 
 interface ActionListProps {
@@ -20,15 +26,19 @@ interface ActionListProps {
   onClearFilters: () => void
 }
 
+type ExpandedPanel = { id: string; panel: 'dates' | 'edit' } | null
+
 // ActionList renders queries.engageList(filters, today). Each row: a leading
-// completion checkbox, an INERT title, the project chip, context chips, the
-// date badges (incl. the duplicate-series flag), the pending/synced badge, and
-// a "dates" expander for the inline date/repeat editor. The title is not a
+// completion checkbox, an INERT title, a fixed one-line meta row (date
+// badges, context chips, the status chip, the project chip), the
+// pending/synced badge, and `edit` + `dates` expanders. The title is not a
 // control — completion is the checkbox (and `Enter` on the focused row), both
-// through one `completeRow` helper. Completing raises the screen-local
-// UndoBar. There is no overdue count anywhere — M10 removed it and nothing
-// replaces it; a past-dated row sorts to the top of the Next list instead
-// (queries does that).
+// through one `completeRow` helper, and both are disabled/skipped while that
+// row's Edit panel is open (M11 §2.12) so an accidental completion can never
+// take unsaved text with it. Completing raises the screen-local UndoBar.
+// There is no overdue count anywhere — M10 removed it and nothing replaces
+// it; a past-dated row sorts to the top of the Next list instead (queries
+// does that).
 export function ActionList({ filters, today, onClearFilters }: ActionListProps) {
   const key = JSON.stringify(filters)
   const rows = useLiveQuery(() => engageList(filters, today), [key, today], [])
@@ -64,20 +74,24 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
     new Map<string, ContextRow[]>(),
   )
 
-  const pending = useLiveQuery(
-    async () => {
-      const entries = await db.outbox.where('kind').equals('item').toArray()
-      return new Set(entries.map((e) => e.id))
-    },
-    [],
-    new Set<string>(),
-  )
+  // pendingItemIds (not an inline outbox query) so a context-only edit — which
+  // writes no `item` outbox entry — still flips this badge (M11 §2.8).
+  const pending = useLiveQuery(pendingItemIds, [], new Set<string>())
 
   const [focus, setFocus] = useState(0)
-  const [expanded, setExpanded] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState<ExpandedPanel>(null)
   useEffect(() => {
     if (focus > rows.length - 1) setFocus(Math.max(0, rows.length - 1))
   }, [rows.length, focus])
+
+  // A row that leaves the list (a pull, a filter no longer matching) takes its
+  // panel with it, so a returning row never reopens with a panel showing
+  // (E23).
+  useEffect(() => {
+    if (expanded !== null && !rows.some((r) => r.id === expanded.id)) {
+      setExpanded(null)
+    }
+  }, [rows, expanded])
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -95,7 +109,11 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
         if (isControl(document.activeElement)) return
         e.preventDefault()
         const row = rows[focus]
-        if (row) void completeRow(row)
+        // A row whose Edit panel is open is skipped — its checkbox is
+        // disabled for the same reason (M11 §2.12).
+        if (row && !(expanded?.id === row.id && expanded.panel === 'edit')) {
+          void completeRow(row)
+        }
       }
     }
     document.addEventListener('keydown', onKey)
@@ -147,6 +165,7 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
                   className="h-6 w-6"
                   aria-label={`Complete ${r.title}`}
                   checked={false}
+                  disabled={expanded?.id === r.id && expanded.panel === 'edit'}
                   onChange={() => void completeRow(r)}
                 />
               </span>
@@ -181,16 +200,37 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
               </span>
               <button
                 type="button"
+                aria-label={`Edit ${r.title}`}
+                className="min-h-[2rem] shrink-0 rounded border px-2 text-xs"
+                onClick={() =>
+                  setExpanded((cur) =>
+                    cur?.id === r.id && cur.panel === 'edit'
+                      ? null
+                      : { id: r.id, panel: 'edit' },
+                  )
+                }
+              >
+                edit
+              </button>
+              <button
+                type="button"
                 aria-label={`Edit dates for ${r.title}`}
                 className="min-h-[2rem] shrink-0 rounded border px-2 text-xs"
                 onClick={() =>
-                  setExpanded((cur) => (cur === r.id ? null : r.id))
+                  setExpanded((cur) =>
+                    cur?.id === r.id && cur.panel === 'dates'
+                      ? null
+                      : { id: r.id, panel: 'dates' },
+                  )
                 }
               >
                 dates
               </button>
             </div>
-            {expanded === r.id && (
+            {expanded?.id === r.id && expanded.panel === 'edit' && (
+              <InlineItemEditor item={r} onClose={() => setExpanded(null)} />
+            )}
+            {expanded?.id === r.id && expanded.panel === 'dates' && (
               <InlineDateEditor
                 item={r}
                 today={today}

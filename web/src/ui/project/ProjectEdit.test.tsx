@@ -2,12 +2,12 @@
 // docs/m11-edit-contexts-design.md.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ProjectDetail } from './ProjectDetail'
 import { db } from '../../db/schema'
 import { ROW_LINE, ROW_META, ROW_TITLE } from '../item/rowLayout'
-import { seedContext, seedItem, seedLink, seedProject } from '../../test/seed'
+import { seedContext, seedItem, seedLink, seedProject, settle } from '../../test/seed'
 
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
@@ -131,5 +131,406 @@ describe('M11 §2.9 — project rows show context chips on a fixed one-line row'
     await within(row).findByText('@a')
     const metaLine = within(row).getByText('@a').closest('div')!
     expect(metaLine.className).toBe(ROW_META)
+  })
+})
+
+
+// ===========================================================================
+// M11 §7.9 — the row Edit panel in the project view
+// ===========================================================================
+
+describe('M11 — project view row Edit panel', () => {
+  async function seedFixture() {
+    await seedProject({ id: 'P', title: 'P', status: 'active' })
+    await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await seedItem({ id: 'R', title: 'other', status: 'next_action', project_id: 'P', sort_key: 2 })
+    await seedItem({ id: 'W', title: 'wait row', status: 'waiting_for', project_id: 'P', sort_key: 3 })
+    await seedItem({ id: 'S', title: 'someday row', status: 'someday', project_id: 'P', sort_key: 4 })
+    await seedItem({
+      id: 'D',
+      title: 'done row',
+      status: 'done',
+      project_id: 'P',
+      sort_key: 5,
+      completed_at: '1',
+    })
+    await seedContext('home', '@home')
+    await seedContext('errands', '@errands')
+    await seedContext('phone', '@phone')
+    await seedLink('l-r-home', 'R', 'home')
+    await seedLink('l-r-errands', 'R', 'errands')
+    await seedLink('l-d-home', 'D', 'home')
+  }
+
+  async function openMenuFor(title: string) {
+    // The ⋯ button TOGGLES; skip the click if the menu is already open, so
+    // callers can chain openEditFor(...) after a Save (which returns to the
+    // menu) without accidentally closing it.
+    if (screen.queryByRole('group', { name: `Action menu for ${title}` })) return
+    await userEvent.click(screen.getByRole('button', { name: `Actions for ${title}` }))
+  }
+
+  async function closeMenuFor(title: string) {
+    await userEvent.click(screen.getByRole('button', { name: `Actions for ${title}` }))
+  }
+
+  async function openEditFor(title: string) {
+    await openMenuFor(title)
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Edit: title, note, contexts…' }),
+    )
+    const group = within(screen.getByRole('group', { name: `Editing ${title}` }))
+    await settle()
+    return group
+  }
+
+  it('projectRowChipsFollowASaveWithTheRowLineUnchanged', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    const rRowBefore = screen.getByText('other').closest('li')!
+    const lineBefore = (rRowBefore.firstElementChild as HTMLElement).className
+    const titleBefore = within(rRowBefore).getByText('other')
+
+    const group = await openEditFor('other')
+    for (const name of ['@a', '@b', '@c']) {
+      const filter = group.getByPlaceholderText('Filter or create a context…')
+      await userEvent.clear(filter)
+      await userEvent.type(filter, name)
+      await userEvent.click(group.getByRole('button', { name: `Create “${name}”` }))
+    }
+    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await screen.findByRole('group', { name: `Action menu for other` })
+    await closeMenuFor('other')
+
+    const rRowAfter = screen.getByText('other').closest('li')!
+    const lineAfter = (rRowAfter.firstElementChild as HTMLElement).className
+    expect(lineAfter).toBe(lineBefore)
+    expect(within(rRowAfter).getByText('other').className).toContain(ROW_TITLE)
+    expect(titleBefore.className).toBe(within(rRowAfter).getByText('other').className)
+
+    const visible = (el: Element) =>
+      Array.from(el.childNodes)
+        .filter((n) => n.nodeType === Node.TEXT_NODE)
+        .map((n) => n.textContent)
+        .join('')
+    await waitFor(() => {
+      const chips = Array.from(rRowAfter.querySelectorAll('span')).filter(
+        (s) => s.textContent?.startsWith('@') || s.textContent?.startsWith('+'),
+      )
+      expect(chips.map(visible)).toEqual(['@a', '@b', '+3'])
+    })
+  })
+
+  it('projectRowMenuOffersEditOnEveryOpenStatus', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    for (const title of ['lead', 'other', 'wait row', 'someday row']) {
+      if (title === 'someday row') {
+        await userEvent.click(screen.getByText('Someday', { selector: 'summary' }))
+      }
+      await openMenuFor(title)
+      const menu = within(screen.getByRole('group', { name: `Action menu for ${title}` }))
+      const entries = Array.from(menu.getAllByRole('button')).map((b) => b.textContent)
+      const datesIdx = entries.indexOf('Dates: defer, when…')
+      const editIdx = entries.indexOf('Edit: title, note, contexts…')
+      const deleteIdx = entries.indexOf('Delete')
+      expect(datesIdx).toBeGreaterThanOrEqual(0)
+      expect(editIdx).toBe(datesIdx + 1)
+      expect(deleteIdx).toBe(editIdx + 1)
+      await closeMenuFor(title) // close it before the next iteration
+    }
+  })
+
+  it('projectDoneRowMenuHasNoEditEntry', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    await userEvent.click(screen.getByText('1 completed'))
+    await openMenuFor('done row')
+
+    const menu = within(screen.getByRole('group', { name: 'Action menu for done row' }))
+    expect(menu.queryByRole('button', { name: /Edit:/ })).toBeNull()
+    expect(menu.getByRole('button', { name: 'Reopen as next action' })).toBeInTheDocument()
+    expect(menu.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+  })
+
+  it('projectEditSaveIsOneTransactionAndReturnsToTheMenu', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    const group = await openEditFor('other')
+
+    await userEvent.clear(group.getByLabelText('Title'))
+    await userEvent.type(group.getByLabelText('Title'), 'other retitled')
+    await userEvent.type(group.getByLabelText('Note'), 'a note')
+    await userEvent.click(group.getByRole('button', { name: '@home' }))
+
+    const txSpy = vi.spyOn(db, 'transaction')
+    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+
+    expect(txSpy).toHaveBeenCalledTimes(1)
+    expect(await db.outbox.where('kind').equals('item').count()).toBe(1)
+    expect(await db.outbox.where('kind').equals('item_context').count()).toBe(1)
+    expect(screen.queryByRole('group', { name: 'Editing other' })).toBeNull()
+    expect(
+      screen.getByRole('group', { name: 'Action menu for other retitled' }),
+    ).toBeInTheDocument()
+  })
+
+  it('projectTitleEditChangesNoGroupLeaderOrOrder', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    const before = new Map<string, unknown>()
+    for (const id of ['L', 'R', 'W', 'S', 'D']) before.set(id, await db.items.get(id))
+    const projectBefore = await db.projects.get('P')
+    const headingsBefore = screen
+      .getAllByRole('heading')
+      .map((h) => h.textContent)
+
+    let group = await openEditFor('lead')
+    await userEvent.clear(group.getByLabelText('Title'))
+    await userEvent.type(group.getByLabelText('Title'), 'lead renamed')
+    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await screen.findByText('lead renamed')
+
+    await userEvent.click(screen.getByText('Someday', { selector: 'summary' }))
+    group = await openEditFor('someday row')
+    await userEvent.clear(group.getByLabelText('Title'))
+    await userEvent.type(group.getByLabelText('Title'), 'someday renamed')
+    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await screen.findByText('someday renamed')
+
+    expect(await import('../../db/queries').then((m) => m.leadingNextActionId('P'))).toBe('L')
+    const lAfter = (await db.items.get('L'))!
+    const sAfter = (await db.items.get('S'))!
+    const lBefore = before.get('L') as typeof lAfter
+    const sBefore = before.get('S') as typeof sAfter
+    expect(lAfter.status).toBe(lBefore.status)
+    expect(lAfter.sort_key).toBe(lBefore.sort_key)
+    expect(lAfter.project_id).toBe(lBefore.project_id)
+    expect(sAfter.status).toBe(sBefore.status)
+    expect(sAfter.sort_key).toBe(sBefore.sort_key)
+    expect(sAfter.project_id).toBe(sBefore.project_id)
+
+    for (const id of ['R', 'W', 'D']) {
+      expect(await db.items.get(id)).toEqual(before.get(id))
+    }
+    expect(await db.projects.get('P')).toEqual(projectBefore)
+
+    const headingsAfter = screen.getAllByRole('heading').map((h) => h.textContent)
+    expect(headingsAfter).toEqual(headingsBefore)
+    expect(screen.queryByText(/STALLED/)).toBeNull()
+  })
+
+  it('projectContextOnlyEditWritesNoItemRow', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    const wBefore = await db.items.get('W')
+    const othersBefore = new Map<string, unknown>()
+    for (const id of ['L', 'R', 'D']) othersBefore.set(id, await db.items.get(id))
+
+    const group = await openEditFor('wait row')
+    await userEvent.click(group.getByRole('button', { name: '@phone' }))
+    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+
+    expect(await db.items.get('W')).toEqual(wBefore)
+    for (const id of ['L', 'R', 'D']) {
+      expect(await db.items.get(id)).toEqual(othersBefore.get(id))
+    }
+    expect(screen.getByText('wait row')).toBeInTheDocument()
+    expect(screen.getByText('Waiting for')).toBeInTheDocument()
+  })
+
+  it('projectEditCancelReturnsToTheMenuAndWritesNothing', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    const group = await openEditFor('other')
+
+    await userEvent.clear(group.getByLabelText('Title'))
+    await userEvent.type(group.getByLabelText('Title'), 'discard me')
+    await userEvent.type(group.getByLabelText('Note'), 'discard')
+    await userEvent.click(group.getByRole('button', { name: '@home' }))
+
+    await userEvent.click(group.getByRole('button', { name: 'Cancel' }))
+
+    expect(screen.getByRole('group', { name: 'Action menu for other' })).toBeInTheDocument()
+    expect(await db.outbox.count()).toBe(0)
+    expect(screen.getByText('other')).toBeInTheDocument()
+  })
+
+  it('projectBlankTitleShowsAnErrorAndWritesNothing', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    const group = await openEditFor('other')
+
+    await userEvent.clear(group.getByLabelText('Title'))
+    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+
+    expect(await group.findByRole('alert')).toHaveTextContent(/title is required/)
+    expect(screen.getByRole('group', { name: 'Editing other' })).toBeInTheDocument()
+    expect(await db.outbox.count()).toBe(0)
+  })
+
+  it('projectCreateOverlongShowsAnError', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    const group = await openEditFor('other')
+
+    const longName = 'z'.repeat(101)
+    await userEvent.type(group.getByPlaceholderText('Filter or create a context…'), longName)
+    const contextsBefore = await db.contexts.count()
+    await userEvent.click(group.getByRole('button', { name: `Create “${longName}”` }))
+
+    expect(await group.findByRole('alert')).toHaveTextContent(/at most 100 characters/)
+    expect(await db.contexts.count()).toBe(contextsBefore)
+    expect(await db.outbox.count()).toBe(0)
+  })
+
+  it('projectEditPanelIsOneOfOne', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    await openEditFor('other')
+    await openMenuFor('lead')
+
+    expect(screen.queryByRole('group', { name: 'Editing other' })).toBeNull()
+    expect(screen.getByRole('group', { name: 'Action menu for lead' })).toBeInTheDocument()
+
+    fireEvent.keyDown(document.body, { key: 'j' })
+    const group = await openEditFor('other')
+    const someButton = group.getByRole('button', { name: '@phone' })
+    someButton.focus()
+    fireEvent.keyDown(document.body, { key: 'w' })
+
+    await screen.findByLabelText('Waiting for who')
+    expect(screen.queryByRole('group', { name: 'Editing other' })).toBeNull()
+    expect(await db.outbox.count()).toBe(0)
+  })
+
+  it('projectCompletionIsDisabledWhileTheRowsEditPanelIsOpen', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    fireEvent.keyDown(document.body, { key: 'j' })
+    const group = await openEditFor('other')
+    await userEvent.clear(group.getByLabelText('Title'))
+    await userEvent.type(group.getByLabelText('Title'), 'unsaved title')
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Complete other' })
+    expect(checkbox).toBeDisabled()
+
+    document.body.focus()
+    fireEvent.keyDown(document.body, { key: ' ' })
+    await settle()
+    expect((await db.items.get('R'))!.status).toBe('next_action')
+    expect(group.getByLabelText('Title')).toHaveValue('unsaved title')
+
+    await userEvent.click(checkbox)
+    expect((await db.items.get('R'))!.status).toBe('next_action')
+
+    await userEvent.click(group.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('checkbox', { name: 'Complete other' })).not.toBeDisabled()
+
+    fireEvent.keyDown(document.body, { key: ' ' })
+    await waitFor(async () => expect((await db.items.get('R'))!.status).toBe('done'))
+  })
+
+  it('projectSpaceOnAFocusedChipTogglesItAndCompletesNothing', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    fireEvent.keyDown(document.body, { key: 'j' })
+    const group = await openEditFor('other')
+    const phoneChip = group.getByRole('button', { name: '@phone' })
+    phoneChip.focus()
+    await userEvent.keyboard(' ')
+
+    expect(phoneChip).toHaveAttribute('aria-pressed', 'true')
+    expect((await db.items.get('R'))!.status).toBe('next_action')
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('projectEnterOnAFocusedChipTogglesItAndPromotesNothing', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    const rBefore = await db.items.get('R')
+
+    fireEvent.keyDown(document.body, { key: 'j' })
+    const group = await openEditFor('other')
+    const phoneChip = group.getByRole('button', { name: '@phone' })
+    phoneChip.focus()
+    await userEvent.keyboard('{Enter}')
+
+    expect(phoneChip).toHaveAttribute('aria-pressed', 'true')
+    const rAfter = (await db.items.get('R'))!
+    expect(rAfter.sort_key).toBe(rBefore!.sort_key)
+    expect(rAfter.status).toBe(rBefore!.status)
+    expect(await import('../../db/queries').then((m) => m.leadingNextActionId('P'))).toBe('L')
+  })
+
+  it('projectEnterInTheTitleFieldSavesAndPromotesNothing', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    const rBefore = await db.items.get('R')
+
+    fireEvent.keyDown(document.body, { key: 'j' })
+    const group = await openEditFor('other')
+    const title = group.getByLabelText('Title')
+    await userEvent.clear(title)
+    await userEvent.type(title, 'saved by enter{Enter}')
+
+    await screen.findByText('saved by enter')
+    expect(screen.queryByRole('group', { name: /Editing/ })).toBeNull()
+    const rAfter = (await db.items.get('R'))!
+    expect(rAfter.sort_key).toBe(rBefore!.sort_key)
+    expect(await import('../../db/queries').then((m) => m.leadingNextActionId('P'))).toBe('L')
+  })
+
+  it('projectAPanelOnARowThatBecomesDoneDisappears', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    await openEditFor('other')
+
+    await db.items.update('R', { status: 'done', completed_at: '1' })
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Editing other' })).toBeNull())
+
+    // R joined D in "completed" — 2 now.
+    await userEvent.click(screen.getByText(/completed/))
+    expect(screen.queryByRole('group', { name: 'Editing other' })).toBeNull()
+    expect(await db.outbox.count()).toBe(0)
+  })
+
+  it('projectViewEditIssuesZeroFetches', async () => {
+    await seedFixture()
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    let group = await openEditFor('other')
+    await userEvent.clear(group.getByLabelText('Title'))
+    await userEvent.type(group.getByLabelText('Title'), 'edited')
+    await userEvent.click(group.getByRole('button', { name: '@phone' }))
+    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await screen.findByText('edited')
+
+    group = await openEditFor('edited')
+    await userEvent.click(group.getByRole('button', { name: 'Cancel' }))
+
+    expect(fetch).not.toHaveBeenCalled()
   })
 })

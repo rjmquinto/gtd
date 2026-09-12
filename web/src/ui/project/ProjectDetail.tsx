@@ -215,7 +215,14 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
           // also complete the focused row.
           if (isControl(document.activeElement)) return
           e.preventDefault()
-          if (target) void completeRow(target)
+          // A row whose Edit panel is open is skipped — its checkbox is
+          // disabled for the same reason (M11 §2.12).
+          if (
+            target &&
+            !(openRow?.id === target.id && openRow.panel === 'edit')
+          ) {
+            void completeRow(target)
+          }
           break
         case '#':
           if (target) void deleteRow(target)

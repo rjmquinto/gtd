@@ -10,9 +10,10 @@ import { DateBadges } from '../dates/DateBadges'
 import { InlineDateEditor } from '../dates/InlineDateEditor'
 import { StatusBadge } from '../StatusBadge'
 import { ContextChips } from '../item/ContextChips'
+import { InlineItemEditor } from '../item/InlineItemEditor'
 import { ROW_LINE, ROW_MAIN, ROW_META, ROW_TITLE } from '../item/rowLayout'
 
-export type RowPanel = 'menu' | 'dates' | 'waiting'
+export type RowPanel = 'menu' | 'dates' | 'waiting' | 'edit'
 
 interface ActionRowProps {
   item: ItemRow
@@ -81,6 +82,7 @@ export function ActionRow({
             className="h-6 w-6"
             aria-label={`${done ? 'Reopen' : 'Complete'} ${item.title}`}
             checked={done}
+            disabled={panel === 'edit'}
             onChange={() => (done ? void promoteNextAction(item.id) : onComplete())}
           />
         </span>
@@ -147,6 +149,11 @@ export function ActionRow({
               Dates: defer, when…
             </MenuButton>
           )}
+          {!done && (
+            <MenuButton onClick={() => onPanel('edit')}>
+              Edit: title, note, contexts…
+            </MenuButton>
+          )}
           <MenuButton onClick={onDelete}>Delete</MenuButton>
         </div>
       )}
@@ -164,6 +171,10 @@ export function ActionRow({
           today={today}
           onClose={() => onPanel('menu')}
         />
+      )}
+
+      {panel === 'edit' && !done && (
+        <InlineItemEditor item={item} onClose={() => onPanel('menu')} />
       )}
     </li>
   )
