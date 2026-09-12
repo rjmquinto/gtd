@@ -216,7 +216,11 @@ function WaitingPanel({
           autoFocus
         />
       </label>
-      {error && <p className="text-xs text-red-700">{error}</p>}
+      {error && (
+        <p role="alert" className="text-xs text-red-700">
+          {error}
+        </p>
+      )}
       <div className="flex gap-2">
         <button
           type="submit"

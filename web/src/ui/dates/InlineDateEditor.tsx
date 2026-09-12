@@ -48,7 +48,11 @@ export function InlineDateEditor({ item, today, onClose }: InlineDateEditorProps
         <span className="text-xs text-gray-500">When</span>
         <WhenFields value={initialWhen} today={today} onChange={setW} />
       </div>
-      {error && <p className="text-xs text-red-700">{error}</p>}
+      {error && (
+        <p role="alert" className="text-xs text-red-700">
+          {error}
+        </p>
+      )}
       <div className="flex gap-2">
         <button
           type="button"
