@@ -88,12 +88,13 @@ every row they touch comes from `../store`.
   **no `recurrence_mode` field**: the mode is the `rrule` string's first token
   (`FREQ=` / `AFTER=`), and a separate field would duplicate it with no rule for
   resolving a disagreement.
-- **None of M4, M5, M7, M8 or M10 added a route, a status code or an error
+- **None of M4, M5, M7, M8, M10 or M11 added a route, a status code or an error
   shape.** M10 is the one wire-format change since M5: it **removed** `due_date`
   from both DTO sets. The clarify, engage, project, date/recurrence, one-off,
-  action-kind and safe-completion/undo screens are entirely client-side Dexie
-  reads over the mirror; the offline client reaches this data through
-  `/api/sync` only.
+  action-kind, safe-completion/undo and row-edit screens are entirely
+  client-side Dexie reads over the mirror; the offline client reaches this data
+  through `/api/sync` only. M11 changed no production Go at all — only the test
+  block described under Verification.
   `GET /api/items` gained no query parameter — an unknown one (`?energy=`,
   `?due_before=`, `?overdue=`, `?mode=`) is ignored, as ever, not an error.
 - **Un-delete needed no server change, and is now depended upon.** An undo is an
@@ -370,6 +371,47 @@ table, and without it Lighthouse flags the manifest.
   pair `TestSyncRejectsATombstoneForAnInvalidRow` /
   `TestRepairingTheTitleUnblocksTheTombstone`, which pin both the defect and its
   only recovery.
+- The M11 block (the end of `sync_convergence_test.go`, plus three cases in
+  `recurrence_convergence_test.go`) is **test-only** and pins what the client's
+  `editItem` leans on. Its one helper, `(*fakeClient).UnlinkContext`,
+  tombstones **every** live link for the pair, each at its own fresh HLC, as
+  `editItem`'s remove step does; `liveContextIDsFor` and `assertOutboxesEmpty`
+  read the result. **Every case asserts `assertMirrorsAgree` and both outboxes
+  empty — "no unresolved rejection", not "no rejection".** A same-row race's
+  loser legitimately gets a transient `stale`. In this rig an `invalid` or
+  `missing_parent` rejection keeps its outbox entry and `clock_drift` blocks
+  pushes, so an empty outbox after `reconcile` already rules out every
+  rejection that does not resolve. Probed at review: relabelling every LWW
+  loser `invalid` server-side left all 13 cases green, because the pull
+  supersedes a losing entry whatever its label — so the reason is **not**
+  re-pinned here; `internal/store/sync_test.go` and this package's
+  `sync_test.go` pin `stale`. The winner's exact fields are asserted in every
+  race. The cases that must never be weakened:
+  - the link lost-tombstone pair
+    `TestConvergeUnlinkBeatsAnEarlierRestoreOfTheSameLink` /
+    `TestConvergeRestoreBeatsAnEarlierUnlinkOfTheSameLink` (a tombstone is
+    ordered, not privileged);
+  - `TestConvergeContextOnlyEditNeverReopensACompletion` — a later retag leaves
+    the item `done` with the completer's `completed_at`, because a context-only
+    edit writes no item row;
+  - the title-versus-completion pair `TestConvergeTitleEditBeatsAnEarlierCompletion`
+    / `TestConvergeCompletionBeatsAnEarlierTitleEdit` (whole-row LWW, both
+    orders);
+  - `TestConvergeTwoDevicesRetagTheSameItemOffline` — a per-context merge: both
+    adds live, the shared removal tombstoned;
+  - `TestConvergeRetagVersusDeleteItem`, in both push orders — the new link
+    stays live under a tombstoned item;
+  - `TestConvergeRetagOntoAContextDeletedElsewhere` — the link keeps its
+    tombstoned context, and after a same-name recreate synced first,
+    `liveNameWinnerFor` repoints it;
+  - the mandatory recurring case
+    `TestConvergeTwoDevicesCompleteARecurringTaskAfterOneEdited` — exactly
+    three items in the series, the editor's successor carrying the new title,
+    note and exactly `@phone`, the other device's the old ones and exactly
+    `@home`, and two open instances on both mirrors.
+
+  `TestConvergeRetagVersusCompleteOfARecurringInstance` pins the limit the user
+  accepted: the successor keeps the pre-retag contexts.
 - `dates_test.go` guards the date wire surface: item rows carry the four fields
   in both DTO sets and as **explicit nulls** when unset, and **no** `due_date`
   key at all; project rows carry none; both rule grammars survive
