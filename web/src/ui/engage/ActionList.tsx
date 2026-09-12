@@ -11,6 +11,8 @@ import { StatusBadge } from '../StatusBadge'
 import { UndoBar } from '../UndoBar'
 import { useUndo } from '../useUndo'
 import { isControl, isTyping } from '../keys'
+import { ContextChips } from '../item/ContextChips'
+import { ROW_LINE, ROW_MAIN, ROW_META, ROW_TITLE } from '../item/rowLayout'
 
 interface ActionListProps {
   filters: EngageFilters
@@ -136,58 +138,58 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
           <li
             key={r.id}
             aria-current={i === focus ? 'true' : undefined}
-            className={
-              'flex flex-wrap items-center gap-2 py-2 ' +
-              (i === focus ? 'bg-gray-100' : '')
-            }
+            className={'py-2 ' + (i === focus ? 'bg-gray-100' : '')}
           >
-            <span className="flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center">
-              <input
-                type="checkbox"
-                className="h-6 w-6"
-                aria-label={`Complete ${r.title}`}
-                checked={false}
-                onChange={() => void completeRow(r)}
-              />
-            </span>
-            <span className="flex-1 text-base">{r.title}</span>
-            {r.project_id && (
-              <span className="rounded bg-blue-100 px-1 text-xs">
-                {projectTitle.get(r.project_id) ?? 'project'}
+            <div className={ROW_LINE}>
+              <span className="flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center">
+                <input
+                  type="checkbox"
+                  className="h-6 w-6"
+                  aria-label={`Complete ${r.title}`}
+                  checked={false}
+                  onChange={() => void completeRow(r)}
+                />
               </span>
-            )}
-            <StatusBadge item={r} />
-            {(contexts.get(r.id) ?? []).map((c) => (
-              <span key={c.id} className="rounded bg-gray-200 px-1 text-xs">
-                {c.name}
+              <div className={ROW_MAIN}>
+                <span className={ROW_TITLE} title={r.title}>
+                  {r.title}
+                </span>
+                <div className={ROW_META}>
+                  <DateBadges
+                    row={r}
+                    today={today}
+                    duplicateCount={
+                      r.series_id !== null ? seriesCounts.get(r.series_id) : undefined
+                    }
+                  />
+                  <ContextChips contexts={contexts.get(r.id) ?? []} />
+                  <StatusBadge item={r} />
+                  {r.project_id && (
+                    <span className="max-w-[8rem] shrink-0 truncate rounded bg-blue-100 px-1 text-xs">
+                      {projectTitle.get(r.project_id) ?? 'project'}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <span
+                className={
+                  'shrink-0 text-xs ' +
+                  (pending.has(r.id) ? 'text-amber-600' : 'text-green-600')
+                }
+              >
+                {pending.has(r.id) ? 'pending' : 'synced'}
               </span>
-            ))}
-            <DateBadges
-              row={r}
-              today={today}
-              duplicateCount={
-                r.series_id !== null ? seriesCounts.get(r.series_id) : undefined
-              }
-            />
-            <span
-              className={
-                pending.has(r.id)
-                  ? 'text-xs text-amber-600'
-                  : 'text-xs text-green-600'
-              }
-            >
-              {pending.has(r.id) ? 'pending' : 'synced'}
-            </span>
-            <button
-              type="button"
-              aria-label={`Edit dates for ${r.title}`}
-              className="min-h-[2rem] rounded border px-2 text-xs"
-              onClick={() =>
-                setExpanded((cur) => (cur === r.id ? null : r.id))
-              }
-            >
-              dates
-            </button>
+              <button
+                type="button"
+                aria-label={`Edit dates for ${r.title}`}
+                className="min-h-[2rem] shrink-0 rounded border px-2 text-xs"
+                onClick={() =>
+                  setExpanded((cur) => (cur === r.id ? null : r.id))
+                }
+              >
+                dates
+              </button>
+            </div>
             {expanded === r.id && (
               <InlineDateEditor
                 item={r}

@@ -92,3 +92,30 @@ describe('DateBadges — M10', () => {
     expect(pastChip.className).toBe(futureChip.className)
   })
 })
+
+// M11 §2.9/§4.12/§7.7 — the container no longer wraps: both Engage and the
+// project row are now a fixed one-line meta row, so this container growing
+// past its line would grow the row.
+describe('DateBadges — M11 one-line row', () => {
+  it('dateBadgesNeverWrap', () => {
+    const r = row({
+      defer_date: '2026-04-01',
+      occurrence_date: '2026-03-09T14:00',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+    })
+    const { container } = render(
+      <DateBadges row={r} today={TODAY} duplicateCount={2} />,
+    )
+    const wrapper = container.querySelector('span')!
+    expect(wrapper.className).toMatch(/\bwhitespace-nowrap\b/)
+    expect(wrapper.className).toMatch(/\bshrink-0\b/)
+    expect(wrapper.className).not.toMatch(/\bflex-wrap\b/)
+
+    // the badge spans' own classes are unchanged (the M10 badge pins hold)
+    const badges = Array.from(wrapper.querySelectorAll(':scope > span'))
+    expect(badges.length).toBeGreaterThan(0)
+    for (const b of badges) {
+      expect(b.className).toMatch(/^rounded px-1 text-xs /)
+    }
+  })
+})

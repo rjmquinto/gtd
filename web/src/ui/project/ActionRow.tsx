@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { ItemRow } from '../../db/schema'
+import type { ContextRow, ItemRow } from '../../db/schema'
 import {
   delegateItem,
   moveAction,
@@ -9,6 +9,8 @@ import {
 import { DateBadges } from '../dates/DateBadges'
 import { InlineDateEditor } from '../dates/InlineDateEditor'
 import { StatusBadge } from '../StatusBadge'
+import { ContextChips } from '../item/ContextChips'
+import { ROW_LINE, ROW_MAIN, ROW_META, ROW_TITLE } from '../item/rowLayout'
 
 export type RowPanel = 'menu' | 'dates' | 'waiting'
 
@@ -18,6 +20,7 @@ interface ActionRowProps {
   isLeader: boolean
   today: string
   duplicateCount?: number
+  contexts: ContextRow[]
   panel: RowPanel | null
   onPanel: (p: RowPanel | null) => void
   onFocus: () => void
@@ -45,6 +48,7 @@ export function ActionRow({
   isLeader,
   today,
   duplicateCount,
+  contexts,
   panel,
   onPanel,
   onFocus,
@@ -64,36 +68,44 @@ export function ActionRow({
     <li
       aria-current={focused ? 'true' : undefined}
       className={
-        'flex flex-wrap items-center gap-2 py-2 ' +
+        'py-2 ' +
         (focused ? 'bg-gray-100 ' : '') +
         (isLeader ? 'rounded border-l-4 border-black pl-2' : '')
       }
       onMouseEnter={onFocus}
     >
-      <span className="flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center">
-        <input
-          type="checkbox"
-          className="h-6 w-6"
-          aria-label={`${done ? 'Reopen' : 'Complete'} ${item.title}`}
-          checked={done}
-          onChange={() => (done ? void promoteNextAction(item.id) : onComplete())}
-        />
-      </span>
-      <span
-        className={'flex-1 text-base ' + (done ? 'text-gray-500 line-through' : '')}
-      >
-        {item.title}
-      </span>
-      <StatusBadge item={item} />
-      <DateBadges row={item} today={today} duplicateCount={duplicateCount} />
-      <button
-        type="button"
-        aria-label={`Actions for ${item.title}`}
-        className="min-h-[2rem] min-w-[2rem] rounded border px-2 text-xs"
-        onClick={() => onPanel(panel === 'menu' ? null : 'menu')}
-      >
-        ⋯
-      </button>
+      <div className={ROW_LINE}>
+        <span className="flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center">
+          <input
+            type="checkbox"
+            className="h-6 w-6"
+            aria-label={`${done ? 'Reopen' : 'Complete'} ${item.title}`}
+            checked={done}
+            onChange={() => (done ? void promoteNextAction(item.id) : onComplete())}
+          />
+        </span>
+        <div className={ROW_MAIN}>
+          <span
+            className={ROW_TITLE + (done ? ' text-gray-500 line-through' : '')}
+            title={item.title}
+          >
+            {item.title}
+          </span>
+          <div className={ROW_META}>
+            <DateBadges row={item} today={today} duplicateCount={duplicateCount} />
+            <ContextChips contexts={contexts} />
+            <StatusBadge item={item} />
+          </div>
+        </div>
+        <button
+          type="button"
+          aria-label={`Actions for ${item.title}`}
+          className="min-h-[2rem] min-w-[2rem] shrink-0 rounded border px-2 text-xs"
+          onClick={() => onPanel(panel === 'menu' ? null : 'menu')}
+        >
+          ⋯
+        </button>
+      </div>
 
       {panel === 'menu' && (
         <div

@@ -15,6 +15,11 @@
 // retired the deadline field entirely and nothing replaces it. A past
 // occurrence is not styled differently; the date itself is the signal, and
 // sortNext floats it to the top of the Next list.
+//
+// The container is `shrink-0 … whitespace-nowrap`, NOT `flex-wrap` (M11
+// §2.9): both consumers (Engage, project rows) are now a fixed one-line meta
+// row, so wrapping here would grow the row. The badge spans' own classes are
+// unchanged.
 
 import type { ItemRow } from '../../db/schema'
 import { isDeferred } from '../../db/queries'
@@ -103,7 +108,7 @@ export function DateBadges({ row, today, duplicateCount }: DateBadgesProps) {
 
   if (badges.length === 0) return null
   return (
-    <span className="flex flex-wrap gap-1">
+    <span className="flex shrink-0 gap-1 whitespace-nowrap">
       {badges.map((b) => (
         <span key={b.key} className={'rounded px-1 text-xs ' + b.className}>
           {b.text}

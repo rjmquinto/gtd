@@ -5,8 +5,10 @@ import userEvent from '@testing-library/user-event'
 import { App } from './App'
 import appSource from './App.tsx?raw'
 import captureSource from './ui/Capture.tsx?raw'
+import itemListSource from './ui/ItemList.tsx?raw'
 import actionRowSource from './ui/project/ActionRow.tsx?raw'
 import actionListSource from './ui/engage/ActionList.tsx?raw'
+import rowLayoutSource from './ui/item/rowLayout.ts?raw'
 import validateSource from './domain/validate.ts?raw'
 import { countRunes } from './domain/validate'
 import { db } from './db/schema'
@@ -350,6 +352,31 @@ describe('App.test.tsx / M4 boot budget — first commit and lazy screens', () =
     }
     expect(actionRowSource).toMatch(/from '\.\.\/StatusBadge'/)
     expect(actionListSource).toMatch(/from '\.\.\/StatusBadge'/)
+  })
+
+  it('bothRowsUseTheSharedRowLayout', () => {
+    // M11 §2.9/§7.10 — one row-line class-string set, shared by both screens.
+    for (const src of [actionListSource, actionRowSource]) {
+      expect(src).toMatch(
+        /import\s*\{[^}]*ROW_LINE[^}]*\}\s*from\s*['"]\.\.\/item\/rowLayout['"]/,
+      )
+      expect(src).toMatch(/\bROW_MAIN\b/)
+      expect(src).toMatch(/\bROW_TITLE\b/)
+      expect(src).toMatch(/\bROW_META\b/)
+      expect(src).toMatch(
+        /import\s*\{\s*ContextChips\s*\}\s*from\s*['"]\.\.\/item\/ContextChips['"]/,
+      )
+    }
+    expect(rowLayoutSource).not.toMatch(/^\s*import\s/m)
+  })
+
+  it('itemEditorIsNotOnTheCapturePath', () => {
+    // M11 §4.13/§7.10 — ui/item/ is reached only from the lazy clarify/,
+    // engage/ and project/ screens, never from the capture-path modules.
+    for (const src of [appSource, captureSource, itemListSource]) {
+      expect(src).not.toMatch(/from\s+['"][^'"]*\bui\/item\//)
+      expect(src).not.toMatch(/from\s+['"]\.\/item\//)
+    }
   })
 })
 
