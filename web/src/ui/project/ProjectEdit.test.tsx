@@ -59,14 +59,20 @@ describe('M11 §2.9 — project rows show context chips on a fixed one-line row'
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
 
+    // Leaf spans only — a naive `span` scan also matches the ContextChips
+    // names-group WRAPPER (itself a <span>, R1 gap 1), whose concatenated
+    // textContent also starts with '@'.
+    const leafChips = (root: ParentNode): HTMLElement[] =>
+      Array.from(root.querySelectorAll<HTMLElement>('span')).filter(
+        (s) => s.children.length === 0 && s.textContent?.startsWith('@'),
+      )
+
     const rRow = screen.getByText('other').closest('li')!
     await within(rRow).findByText('@errands')
     expect(within(rRow).getByText('@errands')).toBeInTheDocument()
     expect(within(rRow).getByText('@home')).toBeInTheDocument()
     // sorted: @errands before @home
-    const rChips = Array.from(rRow.querySelectorAll('span')).filter((s) =>
-      s.textContent?.startsWith('@'),
-    )
+    const rChips = leafChips(rRow)
     expect(rChips.map((c) => c.textContent)).toEqual(['@errands', '@home'])
 
     const lRow = screen.getByText('lead').closest('li')!
@@ -79,9 +85,7 @@ describe('M11 §2.9 — project rows show context chips on a fixed one-line row'
 
     for (const row of [rRow, dLi]) {
       expect(row.querySelector('button')?.textContent).not.toMatch(/^@/)
-      for (const chip of Array.from(row.querySelectorAll('span')).filter((s) =>
-        s.textContent?.startsWith('@'),
-      )) {
+      for (const chip of leafChips(row)) {
         expect(chip.tagName).toBe('SPAN')
         expect(chip).not.toHaveAttribute('role')
       }
@@ -131,6 +135,23 @@ describe('M11 §2.9 — project rows show context chips on a fixed one-line row'
     await within(row).findByText('@a')
     const metaLine = within(row).getByText('@a').closest('div')!
     expect(metaLine.className).toBe(ROW_META)
+
+    const visibleText = (el: Element): string =>
+      Array.from(el.childNodes)
+        .filter((n) => n.nodeType === Node.TEXT_NODE)
+        .map((n) => n.textContent)
+        .join('')
+    const chips = Array.from(metaLine.querySelectorAll('span'))
+      .map((s) => ({ el: s, text: visibleText(s) }))
+      .filter(({ text }) => text.startsWith('@') || text.startsWith('+'))
+    expect(chips.map((c) => c.text)).toEqual(['@a', '@b', '+3'])
+    // "+3" must sit directly in the meta line, never inside the shrinking
+    // names group (R1 gap 1).
+    expect(chips[chips.length - 1].el.parentElement).toBe(metaLine)
+
+    const dateBadgesContainer = metaLine.querySelector('span.whitespace-nowrap')!
+    expect(dateBadgesContainer.className).toMatch(/\bmin-w-0\b/)
+    expect(dateBadgesContainer.className).not.toMatch(/\bshrink-0\b/)
   })
 })
 
@@ -199,6 +220,16 @@ describe('M11 — project view row Edit panel', () => {
       await userEvent.clear(filter)
       await userEvent.type(filter, name)
       await userEvent.click(group.getByRole('button', { name: `Create “${name}”` }))
+      // The mirror write and the panel's re-render (onCreated -> the touched
+      // map) are two independent async sources with no ordering guarantee
+      // between them (the same race 17b7068 fixed in
+      // engageCreateInlineThenSave) — wait for the DOM before the next Create.
+      await waitFor(() =>
+        expect(group.getByRole('button', { name })).toHaveAttribute(
+          'aria-pressed',
+          'true',
+        ),
+      )
     }
     await userEvent.click(group.getByRole('button', { name: 'Save' }))
     await screen.findByRole('group', { name: `Action menu for other` })
@@ -210,16 +241,18 @@ describe('M11 — project view row Edit panel', () => {
     expect(within(rRowAfter).getByText('other').className).toContain(ROW_TITLE)
     expect(titleBefore.className).toBe(within(rRowAfter).getByText('other').className)
 
+    // Filter by DIRECT text, not full textContent — a naive `span` scan also
+    // matches the ContextChips names-group WRAPPER (R1 gap 1).
     const visible = (el: Element) =>
       Array.from(el.childNodes)
         .filter((n) => n.nodeType === Node.TEXT_NODE)
         .map((n) => n.textContent)
         .join('')
     await waitFor(() => {
-      const chips = Array.from(rRowAfter.querySelectorAll('span')).filter(
-        (s) => s.textContent?.startsWith('@') || s.textContent?.startsWith('+'),
-      )
-      expect(chips.map(visible)).toEqual(['@a', '@b', '+3'])
+      const chips = Array.from(rRowAfter.querySelectorAll('span'))
+        .map((s) => ({ el: s, text: visible(s) }))
+        .filter(({ text }) => text.startsWith('@') || text.startsWith('+'))
+      expect(chips.map((c) => c.text)).toEqual(['@a', '@b', '+3'])
     })
   })
 

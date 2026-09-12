@@ -95,19 +95,50 @@ describe('M11 §2.9 — the Engage row is a fixed one-line row', () => {
     await within(row).findByText('@a')
     const metaLine = within(row).getByText('waiting · ' + who).closest('div')!
     expect(metaLine.className).toBe(ROW_META)
-    const chips = Array.from(metaLine.querySelectorAll('span')).filter(
-      (s) => s.textContent?.startsWith('@') || s.textContent?.startsWith('+'),
-    )
+    // Filter by DIRECT text, not full textContent — the "+N" span's own
+    // direct text is "+4", but its full (recursive) textContent also
+    // includes its sr-only child's name list.
     const visibleText = (el: Element): string =>
       Array.from(el.childNodes)
         .filter((n) => n.nodeType === Node.TEXT_NODE)
         .map((n) => n.textContent)
         .join('')
-    expect(chips.map(visibleText)).toEqual(['@a', '@b', '+3'])
+    const chips = Array.from(metaLine.querySelectorAll('span'))
+      .map((s) => ({ el: s, text: visibleText(s) }))
+      .filter(({ text }) => text.startsWith('@') || text.startsWith('+'))
+    // Engage shows ONE chip plus "+(n-1)" — the project view shows two (E16
+    // becomes "Engage one chip +4, project two +3").
+    expect(chips.map((c) => c.text)).toEqual(['@a', '+4'])
+    // "+4" must sit directly in the meta line — there is no wrapper element
+    // to nest it inside (the architect's R1 gap-1 ruling).
+    const overflowChip = chips[chips.length - 1].el
+    expect(overflowChip.parentElement).toBe(metaLine)
+    // The "+N" overflow's sr-only child (found in a real browser to escape an
+    // unpositioned overflow-hidden ancestor and widen the whole page — R1
+    // gap 1 follow-up) must live inside ROW_META, which is `relative` (the
+    // containing block for its `position: absolute`) and `overflow-hidden`.
+    // jsdom cannot lay out or measure real overflow/scrollWidth, so the
+    // browser measurement itself is M-25 (docs/operations.md), not this test.
+    const srOnly = overflowChip.querySelector('.sr-only')!
+    expect(metaLine.contains(srOnly)).toBe(true)
+    expect(metaLine.className).toMatch(/\brelative\b/)
+    expect(metaLine.className).toMatch(/\boverflow-hidden\b/)
+
+    const dateBadgesContainer = metaLine.querySelector('span.whitespace-nowrap')!
+    expect(dateBadgesContainer.className).toMatch(/\bmin-w-0\b/)
+    expect(dateBadgesContainer.className).not.toMatch(/\bshrink-0\b/)
+
+    const statusSpan = within(metaLine).getByText('waiting · ' + who)
+    const statusWrapper = statusSpan.parentElement!
+    expect(statusWrapper.className).toMatch(/\bmin-w-0\b/)
+    expect(statusWrapper.className).toMatch(/\bshrink-\[10000\]/)
+    expect(statusWrapper.className).toMatch(/\btruncate\b/)
 
     const projectChip = within(metaLine).getByText('Kitchen renovation project')
     expect(projectChip.className).toMatch(/max-w-\[8rem\]/)
     expect(projectChip.className).toMatch(/\btruncate\b/)
+    expect(projectChip.className).toMatch(/\bmin-w-0\b/)
+    expect(projectChip.className).toMatch(/\bshrink-\[10000\]/)
 
     await settle()
   })

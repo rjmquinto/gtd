@@ -16,10 +16,16 @@
 // occurrence is not styled differently; the date itself is the signal, and
 // sortNext floats it to the top of the Next list.
 //
-// The container is `shrink-0 … whitespace-nowrap`, NOT `flex-wrap` (M11
-// §2.9): both consumers (Engage, project rows) are now a fixed one-line meta
-// row, so wrapping here would grow the row. The badge spans' own classes are
-// unchanged.
+// The container is `min-w-0 shrink … whitespace-nowrap`, NOT `flex-wrap`
+// (M11 §2.9): both consumers (Engage, project rows) are now a fixed one-line
+// meta row, so wrapping here would grow the row. `min-w-0` lets it actually
+// shrink inside a flex meta line instead of forcing the row wider — a real
+// browser measurement on an early R1 gap-1 fix (without this) showed dated
+// rows losing every context chip at every width. Give-way order among the
+// badges themselves: the primary (first) badge truncates last (`shrink`);
+// every later badge (a repeat rule, the duplicate count) shrinks first
+// (`shrink-[100]`). ContextChips' "+N" overflow (`shrink-0`) never shrinks —
+// it yields before nothing here.
 
 import type { ItemRow } from '../../db/schema'
 import { isDeferred } from '../../db/queries'
@@ -108,9 +114,20 @@ export function DateBadges({ row, today, duplicateCount }: DateBadgesProps) {
 
   if (badges.length === 0) return null
   return (
-    <span className="flex shrink-0 gap-1 whitespace-nowrap">
-      {badges.map((b) => (
-        <span key={b.key} className={'rounded px-1 text-xs ' + b.className}>
+    <span className="flex min-w-0 shrink gap-1 overflow-hidden whitespace-nowrap">
+      {badges.map((b, i) => (
+        <span
+          key={b.key}
+          className={
+            'rounded px-1 text-xs ' +
+            b.className +
+            // The primary (first) badge truncates rather than shrinks away —
+            // it is the one that matters most, so it gives way LAST among the
+            // date badges. Every later badge (a repeat rule, the duplicate
+            // count) shrinks more eagerly, before the primary badge does.
+            (i === 0 ? ' min-w-0 shrink truncate' : ' min-w-0 shrink-[100] truncate')
+          }
+        >
           {b.text}
         </span>
       ))}

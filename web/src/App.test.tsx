@@ -9,6 +9,7 @@ import itemListSource from './ui/ItemList.tsx?raw'
 import actionRowSource from './ui/project/ActionRow.tsx?raw'
 import actionListSource from './ui/engage/ActionList.tsx?raw'
 import rowLayoutSource from './ui/item/rowLayout.ts?raw'
+import { ROW_LINE, ROW_MAIN, ROW_META, ROW_TITLE, ROW_YIELD } from './ui/item/rowLayout'
 import validateSource from './domain/validate.ts?raw'
 import { countRunes } from './domain/validate'
 import { db } from './db/schema'
@@ -356,13 +357,36 @@ describe('App.test.tsx / M4 boot budget — first commit and lazy screens', () =
 
   it('bothRowsUseTheSharedRowLayout', () => {
     // M11 §2.9/§7.10 — one row-line class-string set, shared by both screens.
-    for (const src of [actionListSource, actionRowSource]) {
-      expect(src).toMatch(
-        /import\s*\{[^}]*ROW_LINE[^}]*\}\s*from\s*['"]\.\.\/item\/rowLayout['"]/,
+    // R1 gap 6: pin the LITERAL class strings (a rowLayout.ts edit that drops
+    // `truncate` / `whitespace-nowrap` / `min-h` would otherwise pass this
+    // test silently), and require every name to appear INSIDE the import
+    // braces — not merely somewhere in the file, which a stray comment could
+    // satisfy. Comments are stripped first for the same reason.
+    expect(ROW_LINE).toBe('flex min-h-[2.75rem] items-center gap-2')
+    expect(ROW_MAIN).toBe('flex min-w-0 flex-1 flex-col')
+    expect(ROW_TITLE).toBe('block truncate text-base')
+    expect(ROW_META).toBe(
+      'relative flex items-center gap-1 overflow-hidden whitespace-nowrap text-xs',
+    )
+    expect(ROW_YIELD).toBe('min-w-0 shrink-[10000] truncate')
+
+    const stripComments = (src: string): string =>
+      src
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/.*$/gm, '')
+
+    for (const raw of [actionListSource, actionRowSource]) {
+      const src = stripComments(raw)
+      const rowLayoutImport = src.match(
+        /import\s*\{([^}]*)\}\s*from\s*['"]\.\.\/item\/rowLayout['"]/,
       )
-      expect(src).toMatch(/\bROW_MAIN\b/)
-      expect(src).toMatch(/\bROW_TITLE\b/)
-      expect(src).toMatch(/\bROW_META\b/)
+      expect(rowLayoutImport, 'no rowLayout import found').not.toBeNull()
+      const names = rowLayoutImport![1]
+      for (const name of ['ROW_LINE', 'ROW_MAIN', 'ROW_TITLE', 'ROW_META', 'ROW_YIELD']) {
+        expect(names, `${name} missing from the rowLayout import braces`).toMatch(
+          new RegExp(`\\b${name}\\b`),
+        )
+      }
       expect(src).toMatch(
         /import\s*\{\s*ContextChips\s*\}\s*from\s*['"]\.\.\/item\/ContextChips['"]/,
       )

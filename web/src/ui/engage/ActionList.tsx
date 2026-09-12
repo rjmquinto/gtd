@@ -18,7 +18,7 @@ import { useUndo } from '../useUndo'
 import { isControl, isTyping } from '../keys'
 import { ContextChips } from '../item/ContextChips'
 import { InlineItemEditor } from '../item/InlineItemEditor'
-import { ROW_LINE, ROW_MAIN, ROW_META, ROW_TITLE } from '../item/rowLayout'
+import { ROW_LINE, ROW_MAIN, ROW_META, ROW_TITLE, ROW_YIELD } from '../item/rowLayout'
 
 interface ActionListProps {
   filters: EngageFilters
@@ -181,10 +181,16 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
                       r.series_id !== null ? seriesCounts.get(r.series_id) : undefined
                     }
                   />
-                  <ContextChips contexts={contexts.get(r.id) ?? []} />
-                  <StatusBadge item={r} />
+                  <ContextChips contexts={contexts.get(r.id) ?? []} max={1} />
+                  <span className={ROW_YIELD}>
+                    <StatusBadge item={r} />
+                  </span>
                   {r.project_id && (
-                    <span className="max-w-[8rem] shrink-0 truncate rounded bg-blue-100 px-1 text-xs">
+                    <span
+                      className={
+                        'max-w-[8rem] rounded bg-blue-100 px-1 text-xs ' + ROW_YIELD
+                      }
+                    >
                       {projectTitle.get(r.project_id) ?? 'project'}
                     </span>
                   )}

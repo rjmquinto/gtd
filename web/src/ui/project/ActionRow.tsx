@@ -11,7 +11,7 @@ import { InlineDateEditor } from '../dates/InlineDateEditor'
 import { StatusBadge } from '../StatusBadge'
 import { ContextChips } from '../item/ContextChips'
 import { InlineItemEditor } from '../item/InlineItemEditor'
-import { ROW_LINE, ROW_MAIN, ROW_META, ROW_TITLE } from '../item/rowLayout'
+import { ROW_LINE, ROW_MAIN, ROW_META, ROW_TITLE, ROW_YIELD } from '../item/rowLayout'
 
 export type RowPanel = 'menu' | 'dates' | 'waiting' | 'edit'
 
@@ -95,8 +95,10 @@ export function ActionRow({
           </span>
           <div className={ROW_META}>
             <DateBadges row={item} today={today} duplicateCount={duplicateCount} />
-            <ContextChips contexts={contexts} />
-            <StatusBadge item={item} />
+            <ContextChips contexts={contexts} max={2} />
+            <span className={ROW_YIELD}>
+              <StatusBadge item={item} />
+            </span>
           </div>
         </div>
         <button
