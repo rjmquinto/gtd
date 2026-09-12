@@ -1,8 +1,10 @@
 # M11 — Edit an action outside Clarify: title, note and contexts (design + test plan)
 
-Status: **design, revision R1, awaiting re-approval.** Branch
-`m11-edit-contexts`, off `main` at `753549d` (v1.4.4); ships as `VERSION`
-**1.5.0** (new user-visible capability, no breaking change).
+Status: **revision R2 — implemented.** R1 was approved; R2 (below) records what
+the test review and a real-browser measurement changed after implementation.
+Branch `m11-edit-contexts`, off `main` at `753549d` (v1.4.4), implemented
+through `6ea3585`; ships as `VERSION` **1.5.0** (new user-visible capability,
+no breaking change). M-25 passed.
 
 The user's requests, verbatim:
 
@@ -31,6 +33,146 @@ Mechanical consequences of those rulings:
   `applyLocal`.
 - The files move from `ui/contexts/` to **`ui/item/`**.
 - The manual checks are renumbered **M-22 to M-26**.
+
+## R2 — what the test review and the browser changed (after implementation)
+
+R2 reopens no user ruling. It records one design correction forced by
+measurement, one correction to the test plan, and the test-review fixes.
+
+### R2.1 The meta line's clip model is replaced
+
+**Supersedes:**
+- §2.9's "anything past the right edge is clipped, most important first";
+- §4.4's `ROW_META`;
+- §4.5's two-chip cap and chip class;
+- §4.12's `DateBadges` container;
+- the "two chips plus `+3`" wording of E16 and §7.7/§7.8.
+
+**What the browser showed on the R1 build (`17b7068`).** Headless Chromium with
+phone emulation:
+- **The page was 468 px wide at 360, 390 and 412 px** on Engage → Next. The
+  `+N`'s `sr-only` child (`position: absolute`) escaped `ROW_META`'s
+  `overflow-hidden`, because `ROW_META` was not its containing block.
+- **Dated rows lost every chip and the `+N` at every width.** The date badges
+  alone fill the 130 px Engage meta line.
+- The undated four-context row hid its `+2` at 360 px. The waiting row at
+  360 px hid `+3`, the who badge and the project chip.
+- Row heights held everywhere: 60 px, 61 with the divider.
+
+**A first fix was rejected before commit.** It put a shrinking names group ahead
+of the dates. By flex arithmetic that group collapses to zero width first,
+leaving "+2" on a task with four contexts — a false statement.
+
+**The ruling:**
+- **At least one context name stays readable whenever `+N` shows, and `+N`
+  never depends on layout.**
+  - Every visible chip has a 44 px floor.
+  - The chip count is fixed per screen: `ContextChips({ contexts, max })`, with
+    Engage `max={1}` (one chip plus `+(n−1)`) and the project view `max={2}`.
+  - Why one on Engage: at 360 px its meta line is 130 px. Two floored chips
+    (88 px) plus `+N` (about 22 px) plus the gaps leave a date nothing.
+- **Give-way order, first to last:**
+  1. the status badge and the Engage project chip (`ROW_YIELD`);
+  2. each chip, down to its floor;
+  3. `DateBadges`' later badges;
+  4. its first badge, which truncates.
+
+  `+N` never shrinks.
+
+**Classes, as shipped in `825149f`:**
+
+| Element | Classes |
+| --- | --- |
+| `ROW_META` | `relative flex items-center gap-1 overflow-hidden whitespace-nowrap text-xs` |
+| `ROW_YIELD` (new) | `min-w-0 shrink-[10000] truncate`: a span around `StatusBadge` on both rows, and on the Engage project chip (`max-w-[8rem] rounded bg-blue-100 px-1 text-xs` + `ROW_YIELD`) |
+| `DateBadges` container | `flex min-w-0 shrink gap-1 overflow-hidden whitespace-nowrap` |
+| first date badge | `rounded px-1 text-xs <colour> min-w-0 shrink truncate` |
+| later date badges | `rounded px-1 text-xs <colour> min-w-0 shrink-[100] truncate` |
+| context chip | `min-w-[2.75rem] shrink-[100] truncate rounded bg-gray-200 px-1 text-center text-xs` |
+| `+N` | `relative shrink-0 rounded bg-gray-200 px-1 text-xs`, with its `sr-only` list |
+
+There is no wrapper element: the chips and the `+N` are direct children of
+`ROW_META`. jsdom pins the structure and the literal strings
+(`chipsHonourTheCapAndKeepAReadableFloor`, `bothRowsUseTheSharedRowLayout`).
+The give-way order itself is decided only by M-25.
+
+**The tradeoff, as observed** (M-25 on `6ea3585`). It is worse than the ruling
+predicted, and accepted as it stands:
+- **On a dated Engage row, the single chip sits at its floor ("@co…") and the
+  primary date badge is truncated at every phone width, not only at 360 px.** A
+  one-off's "On Tue 15 Sep, 2pm" loses its time even at 412 px.
+- "Repeats every week on…" is cut at all widths; "Sat 12 Sep" only at 360 px.
+- The Engage Waiting row's project chip ("Kitchen") is truncated at all three
+  widths.
+
+Nothing on the row is false, and the full date and contexts are one tap away
+(`dates`, `edit`). The real remedy is width on the Engage row line — for
+example, replacing the `synced` word. That moves M4/M8 pins, so it is a user
+decision after M11, not a layout tweak.
+
+**M-25 result: PASS.**
+- **Set-up:** `6ea3585`, a fresh database, headless Chromium with phone
+  emulation, at 360, 390 and 412 px.
+- **Rows:**
+  - 4 contexts, undated;
+  - 4 contexts with a one-off;
+  - weekly, with 4 contexts;
+  - `waiting_for` with a 200-character who, a project and 5 contexts.
+- **Screens:** Engage Next (closed, and with an Edit panel open), Engage
+  Waiting, and a project.
+- **Results:**
+  - no sideways overflow anywhere (layout width = content width = device width);
+  - every `+N` fully inside its meta line;
+  - every visible chip ≥ 44 px — dated rows exactly at the floor, undated rows
+    66–67 px;
+  - every closed row 60 px (61 with the divider);
+  - a Save adding a context at 360 px moved no row;
+  - no page errors.
+- **WARNs:** the tradeoff above.
+- **Not covered:** the duplicate-count row, which needs two devices completing
+  offline.
+- **The same script on `17b7068`:** the page 468 px wide at every width; dated
+  rows lost every chip and the `+N`; the undated `+2` hidden at 360 px.
+
+### R2.2 §7.3's "no rejection" becomes "no unresolved rejection: both outboxes empty"
+
+A same-row race's loser legitimately receives a transient `stale`, so "no
+rejection" could not hold for:
+- the unlink/restore pair;
+- retag-versus-delete;
+- the title-versus-completion pair.
+
+In the `fakeClient` rig:
+- an `invalid` or `missing_parent` rejection keeps its outbox entry;
+- `clock_drift` blocks pushes.
+
+So an empty outbox after `reconcile` already rules out any rejection that does
+not resolve. A review probe relabelled every LWW loser `invalid` server-side,
+and all 13 cases stayed green: the pull supersedes a losing entry whatever its
+label. The reason is therefore left to the server-contract tests that already
+pin `stale` (`internal/store/sync_test.go`, `internal/api/sync_test.go`).
+
+### R2.3 Test-review fixes
+
+All landed in `6ea3585`, and each is proven by the mutation it now catches:
+- the canonical-trim cases type `U+0085` again: `@home` + `U+0085`, and a lone
+  `U+0085` for both the picker and the blank title;
+- UI transaction counts are read after the panel closes, not straight after the
+  Save click;
+- the project Space-skip test blurs explicitly. `document.body.focus()` is a
+  no-op, so focus stayed in the title field and `isTyping` hid the skip;
+- the `rowLayout` literals are pinned;
+- the recurrence convergence cases assert empty outboxes;
+- the who-form placement is asserted within R's row;
+- the project chip test waits for each created chip to read as pressed.
+
+**Unexplained flakes, being watched.** Each of these failed once under load:
+- `projectViewIssuesZeroFetches`;
+- `undoBarDoesNotSurviveLeavingTheScreen`;
+- a `ProjectActionKinds` case.
+
+None reproduced in ten clean full runs across `753549d`, `17b7068` and
+`6ea3585`. They are not called pre-existing.
 
 ---
 
@@ -301,6 +443,12 @@ an `item` entry.
 
 ### 2.9 Context chips on project rows — **decided: yes** — and one row layout for both screens
 
+> **Superseded in part by R2.1.** The one-line row, the 60 px arithmetic and the
+> meta-line order below stand. What changed: the clip model ("anything past the
+> right edge is clipped") became a give-way order in which `+N` never shrinks;
+> the chip cap became one on Engage and two in a project; `ROW_META` gained
+> `relative`; `ROW_YIELD` is new; and `DateBadges`' container shrinks.
+
 **Chips.** Project rows render the same inert context chips as Engage rows,
 through one presentational component, `ui/item/ContextChips.tsx`:
 - It renders `<span>`s only: no role, no handler, no tab stop.
@@ -543,6 +691,9 @@ export function isControl(el: Element | null): boolean
 
 ### 4.4 `web/src/ui/item/rowLayout.ts` — NEW, zero imports
 
+> **Superseded in part by R2.1:** `ROW_META` gained `relative`, and `ROW_YIELD`
+> (`min-w-0 shrink-[10000] truncate`) was added.
+
 ```ts
 export const ROW_LINE = 'flex min-h-[2.75rem] items-center gap-2'
 export const ROW_MAIN = 'flex min-w-0 flex-1 flex-col'
@@ -554,6 +705,13 @@ It is a module, not a component, for the same react-refresh reason as
 `whenSeed.ts`.
 
 ### 4.5 `web/src/ui/item/ContextChips.tsx` — NEW, presentational
+
+> **Superseded by R2.1:**
+> - The signature is `ContextChips({ contexts, max }: { contexts: ContextRow[]; max: 1 | 2 })`,
+>   with Engage `max={1}` and the project view `max={2}`.
+> - Every chip is `min-w-[2.75rem] shrink-[100] truncate rounded bg-gray-200 px-1 text-center text-xs`.
+> - `+N` is `relative shrink-0 rounded bg-gray-200 px-1 text-xs`.
+> - There is no wrapper element.
 
 ```ts
 export function ContextChips({ contexts }: { contexts: ContextRow[] }): JSX.Element | null
@@ -667,6 +825,11 @@ Save:
 - Space skips a `target` whose `openRow` is `{ id: target.id, panel: 'edit' }`.
 
 ### 4.12 `web/src/ui/dates/DateBadges.tsx` and `InlineDateEditor.tsx`
+
+> **Superseded in part by R2.1:**
+> - The container is `flex min-w-0 shrink gap-1 overflow-hidden whitespace-nowrap`.
+> - The first badge gets ` min-w-0 shrink truncate`, and each later badge
+>   ` min-w-0 shrink-[100] truncate`, both appended after the M10 classes.
 
 - `DateBadges`' container becomes `flex shrink-0 gap-1 whitespace-nowrap`; the
   badge spans are unchanged.
@@ -930,8 +1093,9 @@ The existing helpers are used as they are:
 - `setItemStatus` (`clarify_convergence_test.go`) for a plain completion;
 - `createRecurringInstance` and `completeInstance`, which re-mints live links.
 
-**Every case also asserts:** `assertMirrorsAgree`, **both outboxes empty**, and
-**no** rejection.
+**Every case also asserts:** `assertMirrorsAgree` and **no unresolved
+rejection: both outboxes empty.** (Corrected in R2.2 from "no rejection": a
+same-row race's loser legitimately receives a transient `stale`.)
 
 | Name | File | Scenario / starting state | Expected |
 | --- | --- | --- | --- |
