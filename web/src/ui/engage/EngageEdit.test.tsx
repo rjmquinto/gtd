@@ -317,9 +317,14 @@ describe('M11 — Engage row Edit panel', () => {
     expect(
       await db.item_contexts.where('context_id').equals(gym.id).count(),
     ).toBe(0)
-    expect(group.getByRole('button', { name: '@gym' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
+    // The mirror write and the panel's re-render (onCreated -> touched map)
+    // are two independent async sources with no ordering guarantee between
+    // them — wait for the DOM, not just the DB.
+    await waitFor(() =>
+      expect(group.getByRole('button', { name: '@gym' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
     )
 
     await userEvent.click(group.getByRole('button', { name: 'Save' }))
