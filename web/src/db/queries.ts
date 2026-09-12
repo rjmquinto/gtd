@@ -331,6 +331,28 @@ export async function contextsForItems(
   return result
 }
 
+// pendingItemIds — item ids with ANY unpushed change: an `item` outbox entry,
+// or an `item_context` outbox entry whose mirror link row names the item (a
+// pending tombstone included, since a removal is unpushed work too). An
+// `item_context` entry whose link row is absent contributes nothing and does
+// not throw. This exists because a context-only editItem() write (M11) writes
+// no `item` outbox entry at all — the Engage `pending` badge must still see
+// it, so it reads this instead of an inline `db.outbox` query.
+export async function pendingItemIds(): Promise<Set<string>> {
+  const out = new Set<string>()
+  const itemEntries = await db.outbox.where('kind').equals('item').toArray()
+  for (const e of itemEntries) out.add(e.id)
+  const linkEntries = await db.outbox
+    .where('kind')
+    .equals('item_context')
+    .toArray()
+  for (const e of linkEntries) {
+    const link = await db.item_contexts.get(e.id)
+    if (link) out.add(link.item_id)
+  }
+  return out
+}
+
 // liveContexts — every live context, alphabetical by name.
 export async function liveContexts(): Promise<ContextRow[]> {
   const rows = await db.contexts.where('live').equals(1).toArray()

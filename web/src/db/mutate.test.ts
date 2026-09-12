@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import mutateSource from './mutate.ts?raw'
-import { db, type ItemRow, type ProjectRow } from './schema'
+import { db, type ContextRow, type ItemContextRow, type ItemRow, type ProjectRow } from './schema'
 import { countRunes } from '../domain/validate'
 import { __resetClockForTests, getMeta } from './meta'
 import { leadingNextActionId, projectActions } from './queries'
@@ -20,6 +20,7 @@ import {
   deleteContext,
   deleteItem,
   deleteProject,
+  editItem,
   linkContext,
   moveAction,
   mutate,
@@ -2039,5 +2040,388 @@ describe('M9 mutate.test.ts / validation parity - the write path', () => {
     expect(row!.title).toBe('keep me')
     expect(row!.updated_at).toBe(before)
     expect(await db.outbox.count()).toBe(outboxBefore)
+  })
+})
+
+
+// ===========================================================================
+// M11 — editItem: the write path behind the row Edit panel (§7.4)
+// ===========================================================================
+
+describe('M11 mutate.test.ts / editItem — the write path', () => {
+  let m11seq = 0
+  function m11ts(): string {
+    m11seq++
+    return String(m11seq).padStart(14, '0') + '-0000-00000000000000BB'
+  }
+
+  function ctxRow(id: string, name: string, live: 0 | 1 = 1): ContextRow {
+    const at = m11ts()
+    return {
+      id,
+      name,
+      created_at: at,
+      updated_at: at,
+      deleted_at: live ? null : at,
+      server_seq: 0,
+      live,
+    }
+  }
+
+  function linkRow(
+    id: string,
+    itemId: string,
+    contextId: string,
+    live: 0 | 1 = 1,
+  ): ItemContextRow {
+    const at = m11ts()
+    return {
+      id,
+      item_id: itemId,
+      context_id: contextId,
+      created_at: at,
+      updated_at: at,
+      deleted_at: live ? null : at,
+      server_seq: 0,
+      live,
+    }
+  }
+
+  // Fixture (§7.4): a live next_action item I, contexts A-D, live links LA
+  // (I,A) and LB (I,B). fetch is stubbed globally in this project's setup.
+  async function seedFixture(over: Partial<ItemRow> = {}): Promise<void> {
+    await db.items.add(itemRow({ id: 'I', title: 'Buy milk', note: 'n0', status: 'next_action', ...over }))
+    await db.contexts.bulkAdd([
+      ctxRow('A', '@a'),
+      ctxRow('B', '@b'),
+      ctxRow('C', '@c'),
+      ctxRow('D', '@d'),
+    ])
+    await db.item_contexts.bulkAdd([linkRow('LA', 'I', 'A'), linkRow('LB', 'I', 'B')])
+  }
+
+  afterEach(() => vi.restoreAllMocks())
+
+  it('editItemWritesContextAddsAndRemovesInOneTransaction', async () => {
+    await seedFixture()
+    const lbBefore = await db.item_contexts.get('LB')
+    const txSpy = vi.spyOn(db, 'transaction')
+
+    await editItem('I', { contexts: { add: ['C', 'D'], remove: ['A'] } })
+
+    expect(txSpy).toHaveBeenCalledTimes(1)
+    expect((await db.item_contexts.get('LA'))!.live).toBe(0)
+    expect(await db.item_contexts.get('LB')).toEqual(lbBefore)
+
+    const live = (await db.item_contexts.toArray()).filter((l) => l.live === 1)
+    const liveCtx = live.map((l) => l.context_id).sort()
+    expect(liveCtx).toEqual(['B', 'C', 'D'])
+    for (const l of live.filter((l) => l.context_id === 'C' || l.context_id === 'D')) {
+      expect(l.id).not.toBe('LA')
+      expect(l.id).not.toBe('LB')
+    }
+
+    const entries = await db.outbox.toArray()
+    expect(entries).toHaveLength(3)
+    expect(entries.every((e) => e.kind === 'item_context')).toBe(true)
+    expect(await db.outbox.where('kind').equals('item').count()).toBe(0)
+
+    const maxUpdatedAt = (await db.item_contexts.toArray())
+      .map((r) => r.updated_at)
+      .sort()
+      .at(-1)
+    expect(await getMeta('hlc')).toBe(maxUpdatedAt)
+  })
+
+  it('editItemWritesTitleNoteAndLinksInOneTransaction', async () => {
+    await seedFixture()
+    const txSpy = vi.spyOn(db, 'transaction')
+
+    await editItem('I', {
+      title: 'Buy oat milk',
+      note: 'n1',
+      contexts: { add: ['C'], remove: [] },
+    })
+
+    expect(txSpy).toHaveBeenCalledTimes(1)
+    const row = (await db.items.get('I'))!
+    expect(row.title).toBe('Buy oat milk')
+    expect(row.note).toBe('n1')
+    expect(row.updated_at > '00000000000000000000000000000000').toBe(true)
+
+    const newLink = (await db.item_contexts.toArray()).find(
+      (l) => l.context_id === 'C' && l.live === 1,
+    )
+    expect(newLink).toBeDefined()
+
+    expect(await db.outbox.where('kind').equals('item').count()).toBe(1)
+    expect(await db.outbox.where('kind').equals('item_context').count()).toBe(1)
+  })
+
+  it('editItemWithNothingToDoOpensNoTransaction', async () => {
+    await seedFixture()
+    const cases: import('./mutate').ItemEdit[] = [
+      {},
+      { contexts: { add: ['B'], remove: [] } }, // B already live
+      { contexts: { add: [], remove: ['C'] } }, // C never linked
+      { title: 'Buy milk' },
+      { note: 'n0' },
+    ]
+    for (const edit of cases) {
+      const txSpy = vi.spyOn(db, 'transaction')
+      const itemsBefore = await db.items.count()
+      const linksBefore = await db.item_contexts.count()
+      const outboxBefore = await db.outbox.count()
+      await editItem('I', edit)
+      expect(txSpy, JSON.stringify(edit)).not.toHaveBeenCalled()
+      expect(await db.items.count()).toBe(itemsBefore)
+      expect(await db.item_contexts.count()).toBe(linksBefore)
+      expect(await db.outbox.count()).toBe(outboxBefore)
+      txSpy.mockRestore()
+    }
+  })
+
+  it('aContextOnlyEditDoesNotWriteTheItemRow', async () => {
+    await seedFixture()
+    const before = await db.items.get('I')
+
+    await editItem('I', { contexts: { add: ['C'], remove: ['A'] } })
+
+    expect(await db.items.get('I')).toEqual(before)
+    expect(await db.outbox.where('[kind+id]').equals(['item', 'I']).count()).toBe(0)
+  })
+
+  it('aTextOnlyEditWritesOnlyTheItemRow', async () => {
+    await seedFixture()
+    const laBefore = await db.item_contexts.get('LA')
+    const lbBefore = await db.item_contexts.get('LB')
+
+    await editItem('I', { title: 'x' })
+
+    const entries = await db.outbox.toArray()
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({ kind: 'item', id: 'I' })
+    expect(await db.item_contexts.get('LA')).toEqual(laBefore)
+    expect(await db.item_contexts.get('LB')).toEqual(lbBefore)
+  })
+
+  it('editItemStoresTheCanonicalTitleAndTheVerbatimNote', async () => {
+    await seedFixture()
+    await editItem('I', { title: '  Buy eggs', note: '  spaced  ' })
+    const row = (await db.items.get('I'))!
+    expect(row.title).toBe('Buy eggs')
+    expect(row.note).toBe('  spaced  ')
+  })
+
+  it('editItemElidesATextFieldEqualToTheStoredValue', async () => {
+    await seedFixture()
+    const before = await db.items.get('I')
+
+    await editItem('I', { title: 'Buy milk ', contexts: { add: ['C'], remove: [] } })
+
+    expect(await db.items.get('I')).toEqual(before)
+    expect(await db.outbox.where('[kind+id]').equals(['item', 'I']).count()).toBe(0)
+    const newLink = (await db.item_contexts.toArray()).find(
+      (l) => l.context_id === 'C' && l.live === 1,
+    )
+    expect(newLink).toBeDefined()
+  })
+
+  it('editItemBlankTitleThrowsWithZeroWrites', async () => {
+    await seedFixture()
+    for (const edit of [
+      { title: '', contexts: { add: ['C'], remove: ['A'] } },
+      { title: '' },
+    ]) {
+      const txSpy = vi.spyOn(db, 'transaction')
+      const itemsBefore = await db.items.count()
+      const linksBefore = await db.item_contexts.count()
+      await expect(editItem('I', edit)).rejects.toThrow(/title is required/)
+      expect(await db.items.count()).toBe(itemsBefore)
+      expect(await db.item_contexts.count()).toBe(linksBefore)
+      expect(txSpy).not.toHaveBeenCalled()
+      txSpy.mockRestore()
+    }
+  })
+
+  it('editItemOverlongTitleOrNoteThrowsWithZeroWrites', async () => {
+    await seedFixture()
+    const outboxBefore = await db.outbox.count()
+    await expect(editItem('I', { title: 'x'.repeat(501) })).rejects.toThrow(/at most 500/)
+    await expect(editItem('I', { note: 'x'.repeat(100_001) })).rejects.toThrow(/at most 100000/)
+    expect(await db.outbox.count()).toBe(outboxBefore)
+  })
+
+  it('aNoteOnlyEditOnALegacyOverlongTitleSucceeds', async () => {
+    const bigTitle = 'x'.repeat(600)
+    await seedFixture({ title: bigTitle })
+
+    await expect(editItem('I', { note: 'fixed' })).resolves.toBeUndefined()
+    const row = (await db.items.get('I'))!
+    expect(row.note).toBe('fixed')
+    expect(row.title).toBe(bigTitle)
+  })
+
+  it('editItemNeverUnTombstones', async () => {
+    await db.items.add(itemRow({ id: 'I', title: 'Buy milk', note: 'n0', status: 'next_action' }))
+    await db.contexts.bulkAdd([ctxRow('A', '@a')])
+    await db.item_contexts.add(linkRow('LA', 'I', 'A', 0))
+    const laBefore = await db.item_contexts.get('LA')
+
+    await editItem('I', { contexts: { add: ['A'], remove: [] } })
+
+    expect(await db.item_contexts.get('LA')).toEqual(laBefore)
+    const live = (await db.item_contexts.toArray()).filter((l) => l.live === 1)
+    expect(live).toHaveLength(1)
+    expect(live[0].id).not.toBe('LA')
+  })
+
+  it('editItemRemovesEveryLiveDuplicateOfAPair', async () => {
+    await db.items.add(itemRow({ id: 'I', title: 'Buy milk', note: 'n0', status: 'next_action' }))
+    await db.contexts.bulkAdd([ctxRow('A', '@a')])
+    await db.item_contexts.bulkAdd([linkRow('LA1', 'I', 'A'), linkRow('LA2', 'I', 'A')])
+    const txSpy = vi.spyOn(db, 'transaction')
+
+    await editItem('I', { contexts: { add: [], remove: ['A'] } })
+
+    expect((await db.item_contexts.get('LA1'))!.live).toBe(0)
+    expect((await db.item_contexts.get('LA2'))!.live).toBe(0)
+    expect(txSpy).toHaveBeenCalledTimes(1)
+    expect(await db.outbox.count()).toBe(2)
+
+    // A FRESH copy — both duplicates still live — adding the same context is
+    // idempotent: it is already linked, so there is nothing to write.
+    await db.item_contexts.clear()
+    await db.item_contexts.bulkAdd([linkRow('LA1', 'I', 'A'), linkRow('LA2', 'I', 'A')])
+    txSpy.mockClear()
+    const before = await db.item_contexts.toArray()
+    await editItem('I', { contexts: { add: ['A'], remove: [] } })
+    expect(await db.item_contexts.toArray()).toEqual(before)
+    expect(txSpy).not.toHaveBeenCalled()
+  })
+
+  it('editItemDropsAnAddForATombstonedContext', async () => {
+    await db.items.add(itemRow({ id: 'I', title: 'Buy milk', note: 'n0', status: 'next_action' }))
+    await db.contexts.bulkAdd([ctxRow('C', '@c'), ctxRow('Z', '@z', 0)])
+
+    await editItem('I', { contexts: { add: ['Z', 'C'], remove: [] } })
+    const live1 = (await db.item_contexts.toArray()).filter((l) => l.live === 1)
+    expect(live1.map((l) => l.context_id)).toEqual(['C'])
+
+    const txSpy = vi.spyOn(db, 'transaction')
+    await editItem('I', { contexts: { add: ['Z'], remove: [] } })
+    expect(txSpy).not.toHaveBeenCalled()
+    await editItem('I', { contexts: { add: ['no-such-id'], remove: [] } })
+    expect(txSpy).not.toHaveBeenCalled()
+    expect((await db.item_contexts.toArray()).filter((l) => l.live === 1)).toHaveLength(1)
+  })
+
+  it('editItemThrowsForAMissingOrTombstonedItem', async () => {
+    await seedFixture()
+    await expect(editItem('nope', { title: 'x' })).rejects.toThrow()
+
+    await db.items.add(
+      itemRow({ id: 'T', title: 'gone', status: 'next_action', deleted_at: m11ts(), live: 0 }),
+    )
+    const txSpy = vi.spyOn(db, 'transaction')
+    await expect(editItem('T', { title: 'x' })).rejects.toThrow()
+    expect(txSpy).not.toHaveBeenCalled()
+    expect(await db.outbox.count()).toBe(0)
+  })
+
+  it('editItemThrowsWhenAnIdIsInBothLists', async () => {
+    await seedFixture()
+    await expect(
+      editItem('I', { contexts: { add: ['C'], remove: ['C'] } }),
+    ).rejects.toThrow()
+    expect(await db.outbox.count()).toBe(0)
+  })
+
+  it('editItemDedupesRepeatedIds', async () => {
+    await seedFixture()
+    await editItem('I', { contexts: { add: ['C', 'C'], remove: ['A', 'A'] } })
+
+    expect((await db.item_contexts.get('LA'))!.live).toBe(0)
+    const cLinks = (await db.item_contexts.toArray()).filter(
+      (l) => l.context_id === 'C' && l.live === 1,
+    )
+    expect(cLinks).toHaveLength(1)
+    expect(await db.outbox.count()).toBe(2)
+  })
+
+  it('anEditIsAllOrNothing', async () => {
+    await seedFixture()
+    const itemBefore = await db.items.get('I')
+    const laBefore = await db.item_contexts.get('LA')
+    const hlcBefore = await getMeta('hlc')
+
+    let calls = 0
+    const origPut = db.item_contexts.put.bind(db.item_contexts)
+    vi.spyOn(db.item_contexts, 'put').mockImplementation((row, key) => {
+      calls++
+      if (calls === 2) throw new Error('boom')
+      return origPut(row, key)
+    })
+
+    await expect(
+      editItem('I', { title: 'x', contexts: { add: ['C', 'D'], remove: ['A'] } }),
+    ).rejects.toThrow()
+
+    expect(await db.items.get('I')).toEqual(itemBefore)
+    expect(await db.item_contexts.get('LA')).toEqual(laBefore)
+    expect(
+      (await db.item_contexts.toArray()).filter((l) => l.context_id === 'C' || l.context_id === 'D'),
+    ).toHaveLength(0)
+    expect(await db.outbox.count()).toBe(0)
+    expect(await getMeta('hlc')).toBe(hlcBefore)
+  })
+
+  it('linkAndUnlinkAreWrappersOverEditItem', () => {
+    const body = (name: string): string => {
+      const start = mutateSource.indexOf(`export async function ${name}(`)
+      expect(start, name).toBeGreaterThanOrEqual(0)
+      const end = mutateSource.indexOf('\n}\n', start)
+      return mutateSource.slice(start, end)
+    }
+    for (const name of ['linkContext', 'unlinkContext']) {
+      const src = body(name)
+      expect(src).toMatch(/editItem\(/)
+      expect(src).not.toMatch(/applyLocal\(/)
+      expect(src).not.toMatch(/db\.item_contexts/)
+    }
+  })
+
+  it('editThenCompleteCarriesTitleNoteAndContextsForward', async () => {
+    await seedFixture({
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrence_date: '2026-03-02T14:00',
+      series_id: 'I',
+    })
+
+    await editItem('I', {
+      title: 'Water plants',
+      note: 'n1',
+      contexts: { add: ['C'], remove: ['A', 'B'] },
+    })
+    const { mintedId, spawned } = await setItemStatus('I', 'done')
+
+    expect(mintedId).not.toBeNull()
+    const minted = await db.items.get(mintedId!)
+    expect(minted!.title).toBe('Water plants')
+    expect(minted!.note).toBe('n1')
+
+    const mintedLinks = (await db.item_contexts.toArray()).filter(
+      (l) => l.item_id === mintedId && l.live === 1,
+    )
+    expect(mintedLinks).toHaveLength(1)
+    expect(mintedLinks[0].context_id).toBe('C')
+
+    expect(spawned).toEqual(
+      expect.arrayContaining([
+        { kind: 'item', id: mintedId },
+        { kind: 'item_context', id: mintedLinks[0].id },
+      ]),
+    )
+    expect(spawned).toHaveLength(2)
   })
 })
