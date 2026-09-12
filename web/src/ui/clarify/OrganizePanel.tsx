@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type ItemRow } from '../../db/schema'
-import { liveContexts } from '../../db/queries'
-import { createContext, type WhenValue } from '../../db/mutate'
-import { isBlank } from '../../domain/validate'
+import type { WhenValue } from '../../db/mutate'
 import { DateField } from '../dates/DateFields'
 import { WhenFields } from '../dates/WhenFields'
 import { sameWhen, seededWhen } from '../dates/whenSeed'
 import { isTyping } from '../keys'
+import { ContextPicker } from '../item/ContextPicker'
 
 export interface OrganizeSelection {
   contextIds: string[]
@@ -32,14 +31,14 @@ interface OrganizePanelProps {
   onSkip: () => void
 }
 
-// The optional organize panel — FOUR controls, all optional: contexts (multi,
-// type-ahead that creates via mutate.createContext), project (attach to an
-// existing one), Defer until, and When (the four-mode date/repeat control). NO
+// The optional organize panel — FOUR controls, all optional: contexts (the
+// shared ContextPicker — multi, type-ahead, inline creation), project (attach
+// to an existing one), Defer until, and When (the four-mode date/repeat
+// control). NO
 // minutes control, NO energy control — those were cut. Panel-local keys: c / j
 // focus contexts / project, d / r focus defer / when, Enter commits, Esc skips
 // (nothing written). The L2 key handler is not mounted here, so d/r are free.
 export function OrganizePanel({ item, today, onCommit, onSkip }: OrganizePanelProps) {
-  const contexts = useLiveQuery(() => liveContexts(), [], [])
   const projects = useLiveQuery(
     () => db.projects.where('[live+status]').equals([1, 'active']).toArray(),
     [],
@@ -47,8 +46,6 @@ export function OrganizePanel({ item, today, onCommit, onSkip }: OrganizePanelPr
   )
   const [selCtx, setSelCtx] = useState<string[]>([])
   const [projectId, setProjectId] = useState('')
-  const [query, setQuery] = useState('')
-  const [ctxError, setCtxError] = useState('')
   // Seeded from the row, for the same reason as the When control below: the
   // field must show what the item actually has, and `commit` compares against
   // this seed so an untouched field writes nothing.
@@ -112,76 +109,21 @@ export function OrganizePanel({ item, today, onCommit, onSkip }: OrganizePanelPr
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [onCommit, onSkip])
 
-  const matches = contexts.filter((c) =>
-    c.name.toLowerCase().includes(query.trim().toLowerCase()),
-  )
-  const exact = contexts.some(
-    (c) => c.name.toLowerCase() === query.trim().toLowerCase(),
-  )
-
   function toggle(id: string) {
     setSelCtx((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))
-  }
-
-  async function createAndSelect() {
-    if (isBlank(query)) return
-    try {
-      const id = await createContext(query)
-      setSelCtx((s) => [...s, id])
-      setQuery('')
-      setCtxError('')
-    } catch (err) {
-      setCtxError(err instanceof Error ? err.message : String(err))
-    }
   }
 
   return (
     <div className="space-y-3 rounded border p-3" aria-label="Organize">
       <p className="text-sm font-medium">Organize</p>
 
-      <div className="space-y-1">
-        <label className="text-xs text-gray-500" htmlFor="organize-contexts">
-          Contexts
-        </label>
-        <input
-          id="organize-contexts"
-          ref={ctxRef}
-          className="w-full rounded border px-2 py-1 text-base"
-          placeholder="Filter or create a context…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <div className="flex flex-wrap gap-1">
-          {matches.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              aria-pressed={selCtx.includes(c.id)}
-              onClick={() => toggle(c.id)}
-              className={
-                'rounded-full border px-2 py-1 text-xs ' +
-                (selCtx.includes(c.id) ? 'bg-black text-white' : '')
-              }
-            >
-              {c.name}
-            </button>
-          ))}
-          {query.trim() !== '' && !exact && (
-            <button
-              type="button"
-              onClick={() => void createAndSelect()}
-              className="rounded-full border border-dashed px-2 py-1 text-xs"
-            >
-              Create “{query.trim()}”
-            </button>
-          )}
-        </div>
-        {ctxError && (
-          <p role="alert" className="text-xs text-red-700">
-            {ctxError}
-          </p>
-        )}
-      </div>
+      <ContextPicker
+        inputId="organize-contexts"
+        inputRef={ctxRef}
+        selected={new Set(selCtx)}
+        onToggle={toggle}
+        onCreated={(id) => setSelCtx((s) => [...s, id])}
+      />
 
       <div className="space-y-1">
         <label className="text-xs text-gray-500" htmlFor="organize-project">
