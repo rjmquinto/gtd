@@ -20,7 +20,7 @@ import { AddAction } from './AddAction'
 import { UndoBar } from '../UndoBar'
 import { useUndo } from '../useUndo'
 import { useToday } from '../dates/useToday'
-import { isTyping } from '../keys'
+import { isControl, isTyping } from '../keys'
 import { useRegisterPrimaryInput } from '../PrimaryInputContext'
 
 const STATUSES = ['active', 'someday', 'done', 'dropped']
@@ -193,9 +193,16 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
           if (target) void moveAction(target.id, 'down')
           break
         case 'Enter':
+          // A focused button (⋯, a menu entry, a panel chip…) owns its own
+          // Enter — promoting the focused row instead is the pre-existing bug
+          // this guard closes (M11 §2.7).
+          if (isControl(document.activeElement)) return
           if (target) void promoteNextAction(target.id)
           break
         case ' ':
+          // Same guard for Space — a focused button's own activation must not
+          // also complete the focused row.
+          if (isControl(document.activeElement)) return
           e.preventDefault()
           if (target) void completeRow(target)
           break

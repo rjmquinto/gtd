@@ -10,7 +10,7 @@ import { InlineDateEditor } from '../dates/InlineDateEditor'
 import { StatusBadge } from '../StatusBadge'
 import { UndoBar } from '../UndoBar'
 import { useUndo } from '../useUndo'
-import { isTyping } from '../keys'
+import { isControl, isTyping } from '../keys'
 
 interface ActionListProps {
   filters: EngageFilters
@@ -87,6 +87,10 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
         e.preventDefault()
         setFocus((f) => Math.max(f - 1, 0))
       } else if (e.key === 'Enter') {
+        // A focused button (a `dates`/`edit` expander, a filter tab, a menu
+        // item…) owns its own Enter — completing the highlighted row instead
+        // is the pre-existing bug this guard closes (M11 §2.7).
+        if (isControl(document.activeElement)) return
         e.preventDefault()
         const row = rows[focus]
         if (row) void completeRow(row)
