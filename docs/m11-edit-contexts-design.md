@@ -1,7 +1,11 @@
 # M11 — Edit an action outside Clarify: title, note and contexts (design + test plan)
 
-Status: **revision R2 — implemented.** R1 was approved; R2 (below) records what
-the test review and a real-browser measurement changed after implementation.
+Status: **revision R3 — specified, awaiting implementation.**
+- R1 was approved.
+- R2 (below) records what the test review and a real-browser measurement
+  changed after implementation.
+- R3 records the user's decision to drop "synced" from Engage rows, and the
+  sliver fix that decision needs.
 Branch `m11-edit-contexts`, off `main` at `753549d` (v1.4.4), implemented
 through `6ea3585`; ships as `VERSION` **1.5.0** (new user-visible capability,
 no breaking change). M-25 passed.
@@ -40,6 +44,11 @@ R2 reopens no user ruling. It records one design correction forced by
 measurement, one correction to the test plan, and the test-review fixes.
 
 ### R2.1 The meta line's clip model is replaced
+
+> **Partly superseded by R3.4.** The following are replaced by the protected
+> head and droppable tail: the `ROW_META` string, `ROW_YIELD`, the
+> `DateBadges` container, the tail order, and this section's observed WARNs.
+> The chip cap, the 44 px floor and `+N` stand.
 
 **Supersedes:**
 - §2.9's "anything past the right edge is clipped, most important first";
@@ -173,6 +182,377 @@ All landed in `6ea3585`, and each is proven by the mutation it now catches:
 
 None reproduced in ten clean full runs across `753549d`, `17b7068` and
 `6ea3585`. They are not called pre-existing.
+
+## R3 — Engage rows drop "synced"; the meta line becomes a protected head and a droppable tail
+
+**Decided by the user**, after the M-25 screenshots of `6ea3585`:
+- Engage rows show `pending` only while a change waits to sync, and nothing
+  once it has synced.
+- The goal is to give every Engage row line about 45 px more room.
+
+R3 specifies that change. It also specifies the sliver fix, which the extra
+width alone does not deliver. R3 stays inside M11 and 1.5.0.
+
+**Why.** The R2 tradeoff was worse on screen than R2.1 predicted:
+- At 360 px the dated rows show "On Tu…", which loses the date and not just the
+  time.
+- The weekly row shows "Sat…" followed by a lone glyph of the repeat badge.
+- At 412 px, "On Tue 15 Sep,…" still loses the time.
+- The Engage project chip is a 9–11 px fragment at every width.
+
+**How it was measured.** A harness renders the real built stylesheet in
+headless Chromium, with Roboto (Android's font) forced for phone metrics. It
+reproduces the coordinator's `6ea3585` meta-line widths to within 2 px:
+128/158/180 px against 130/160/182. A second run with the much wider DejaVu
+Sans gives the pessimistic bound. All figures below are Roboto.
+
+### R3.1 Scope
+
+- **Engage rows (`engage/ActionList.tsx`):** the word `synced` goes; `pending`
+  renders only for an id in `pendingItemIds()`.
+- **Project rows (`project/ActionRow.tsx`):** they never had a sync word, so
+  nothing changes there. They do take R3.4's meta-line structure, because
+  `rowLayout.ts` is shared and their status badge and secondary date badges
+  sliver in the same way.
+- **The capture strip (`ItemList.tsx`) keeps `pending` and `synced`,
+  deliberately.**
+  - It is the landing confirmation, and "did my capture reach the server?" is
+    exactly the question that strip answers.
+  - It does not use the shared row layout, and its rows have room to spare.
+  - `settle()` and `App.test.tsx` read its `pending`.
+- **The header `SyncStatus` is unchanged.** It stays the aggregate signal:
+  `N pending` and `synced <time>`.
+
+### R3.2 The `pending` word, and why pending → synced moves nothing
+
+**Markup:**
+`{pending.has(r.id) && <span className="shrink-0 text-xs text-amber-600">pending</span>}`.
+- It is a direct child of `ROW_LINE`, between `ROW_MAIN` and `edit`.
+- A synced row has **no element at all** — not an empty span, not a hidden one,
+  not `sr-only`.
+- `text-green-600` leaves `ActionList`.
+
+**Why nothing moves, by construction:**
+- **Height.** `ROW_LINE` is `min-h-[2.75rem] items-center`, and its height is
+  the 44 px checkbox wrapper. The word is a 16 px `text-xs` span, and
+  `ROW_META` is now a declared `h-4` (R3.4). Adding or removing the word
+  changes no height, so no other row moves.
+- **The buttons.** `ROW_MAIN` is `flex-1`, so it absorbs all free space. `edit`
+  and `dates` stay flush right, and the word takes its width from `ROW_MAIN`
+  only. Measured: `edit`'s x is identical pending and synced — 250, 280 and
+  302 px at 360, 390 and 412.
+- **What does change** is `ROW_MAIN`'s width: 52 px less while the row is
+  pending (the 44 px word plus its 8 px gap). The title truncates sooner and
+  the meta line gives way further. Accepted: online, pending lasts seconds;
+  offline, the rows showing it are exactly the ones the user touched.
+
+**What pins it:**
+- jsdom: `engagePendingToSyncedRemovesTheWordAndKeepsTheRowLine` (structure);
+- M-25: the measured pending → synced step (R3.6).
+
+### R3.3 Accessibility
+
+- **No `sr-only` "synced", and no per-row sync text of any kind.**
+  - Synced is the default state; the absence of `pending` is the signal.
+  - A screen reader used to hear "synced" once per row, which was noise.
+  - The aggregate state stays in `SyncStatus`. It is not a live region (only
+    its warnings are `role="alert"`), and R3 does not change that.
+- **`pending` is plain visible text**, read in row order. It gets no ARIA and
+  no live region.
+- **R3 adds no `sr-only` node to the row.** The row's only one remains the
+  `+N`'s list, inside a `relative` `+N` (R2.1).
+- **Standing rule for anyone adding row text later:** an `sr-only` box must sit
+  inside a positioned, `overflow-hidden` ancestor within the row, or it can
+  widen the page.
+
+### R3.4 The sliver fix: a protected head and a droppable tail
+
+**The evidence:**
+- **Dropping `synced` alone** widens the Engage meta line to 174/204/226 px,
+  but it leaves **8 slivers** across 360/390/412 px:
+  - the repeat badge and the duplicate count at 13–14 px;
+  - the Engage project chip at 8–12 px at every width.
+
+  This matches the coordinator's 8/11 px and 9–11 px.
+- **Wrapping only the date badges (an intermediate design) was rejected.** It
+  removed the slivers but left a ghost. Wrapped-away badges still count toward
+  their container's flex basis, so on the weekly row the container held about
+  34 px of blank space and pinned the chip at its floor.
+- **The structure below** has **zero slivers** in every measured row and state
+  (synced, pending, and the project row), under both Roboto and DejaVu. It has
+  no ghost, and every row stays 60 px with a 16 px meta line.
+
+**The structure.** `ROW_META` becomes a wrapping flex line that is exactly one
+line high:
+- **`ROW_HEAD` is the first child.** It holds the primary date badge, the chips
+  and `+N`. The first item on a flex line cannot wrap, so the head is always
+  shown.
+  - Inside the head, R2.1's order holds: chips shrink to their 44 px floor,
+    then the primary date truncates, and `+N` never shrinks.
+- **The tail items are the next children of `ROW_META`, in this order:** the
+  status wrapper, the Engage project chip, then the secondary date badges (the
+  repeat rule, then the duplicate count).
+  - Line breaking places them in that order while they fit on line 1. The first
+    that doesn't fit, **and every item after it**, wraps onto line 2 — which a
+    16 px, `overflow-hidden` `ROW_META` never shows.
+  - Line breaking happens before shrinking. So a dropped item claims no width
+    (no ghost), and the head shrinks only when it alone overflows the line.
+- **So every tail item renders whole or not at all.** The one exception is the
+  status wrapper: it is placed at a 48 px basis and grows up to its content,
+  truncating a long who. It renders at 48 px or more, or not at all.
+- **The tail order changes on purpose.** R2.1 put the date badges first; R3
+  puts status and project first. A repeat rule is the least useful item on an
+  Engage row: by M10 the primary badge already distinguishes a one-off
+  ("On Tue…") from a repeat (bare "Tue…"). The measurement used the old order,
+  but freedom from slivers does not depend on the order, because every tail
+  item is whole-or-zero by construction.
+
+**The give-way order, first to last. `+N` never shrinks:**
+1. tail items drop whole, from the first one that doesn't fit onward, with the
+   status first truncating down to 48 px;
+2. chips shrink to their 44 px floor;
+3. the primary date truncates.
+
+**Classes:**
+
+| Element | Classes |
+| --- | --- |
+| `ROW_META` | `relative flex h-4 flex-wrap items-center gap-x-1 overflow-hidden whitespace-nowrap text-xs` |
+| `ROW_HEAD` (new, `rowLayout.ts`) | `flex min-w-0 items-center gap-1 overflow-hidden` |
+| primary date badge (`<DateBadges part="head">`) | `rounded px-1 text-xs <colour> min-w-0 shrink truncate` |
+| context chip | unchanged: `min-w-[2.75rem] shrink-[100] truncate rounded bg-gray-200 px-1 text-center text-xs` |
+| `+N` | unchanged: `relative shrink-0 rounded bg-gray-200 px-1 text-xs` |
+| `ROW_STATUS` (new, `rowLayout.ts`; wraps `<StatusBadge>`) | `min-w-0 grow basis-[3rem] max-w-max truncate empty:hidden` |
+| Engage project chip | `max-w-[8rem] shrink-0 truncate rounded bg-blue-100 px-1 text-xs` |
+| secondary date badges (`<DateBadges part="tail">`) | `rounded px-1 text-xs <colour> shrink-0` |
+| `ROW_YIELD` | **removed** |
+
+**Notes on the classes:**
+- **`empty:hidden`.** `StatusBadge` returns `null` for most statuses. An empty
+  wrapper would otherwise take a gap and a line slot; `display: none` removes
+  it from layout.
+- **`max-w-max`.** It stops the status growing past its content, so a short
+  `someday` leaves no blank.
+- **`gap-x-1`, not `gap-1`.** There is no row gap.
+- **`h-4`** is `1rem`, which is `text-xs`'s line height. The meta line is now
+  16 px by declaration, not by content, which hardens the 60 px arithmetic.
+- **`+N` inside `ROW_HEAD`.** `ROW_HEAD` is `overflow-hidden`, and `+N` stays
+  `relative`, so its `sr-only` list stays contained. `ROW_META` stays
+  `relative` (R2.1).
+
+**The `DateBadges` API.** `DateBadges({ row, today, duplicateCount, part = 'all' })`,
+with `part?: 'head' | 'tail' | 'all'`.
+- No mode renders a container element: it returns bare badge spans as a
+  fragment, or `null`.
+- `'head'` is the first badge: the deferral if the row is deferred, otherwise
+  the occurrence.
+- `'tail'` is the rest. `'all'` is both, in order — head classes on the first,
+  tail classes on the rest.
+- `'all'` exists so the M10 tests, and any consumer that isn't a row, keep
+  working unchanged.
+
+**The rows:**
+- **Engage:** `ROW_META` > [`ROW_HEAD` > (`DateBadges part="head"`,
+  `ContextChips max={1}`)], `ROW_STATUS` > `StatusBadge`, the project chip (when
+  the row has a project), `DateBadges part="tail"`.
+- **Project:** the same, with `max={2}` and no project chip.
+
+**The sliver criterion, which M-25 uses.**
+- **Definition.** No visible meta-line item — `+N` excluded — has a visible
+  width *w* with **0 < *w* < 16 px**.
+- **How *w* is measured.** It is the item's border box, clipped by every
+  `overflow: hidden` ancestor up to and including `ROW_META`. An item whose top
+  is at or below a clipping ancestor's bottom (a wrapped, hidden line) has
+  *w* = 0.
+- **What counts as a meta-line item:** every date badge, every chip, the status
+  wrapper and the project chip.
+- **The threshold** matches the coordinator's 16 px.
+- **By construction the product does better:**
+  - tail items render at their natural width, the status at 48 px or more, and
+    chips at 44 px or more;
+  - the primary date is at least 48 px at every tested width. Its worst case is
+    a pending one-off at 360 px.
+
+### R3.5 Tests
+
+The implementer writes these.
+
+**Existing tests that change:**
+1. **`engagePendingBadgeShowsForAnOfflineContextEdit`**
+   (`engage/EngageEdit.test.tsx`) — the only test anywhere that pins
+   `synced`.
+   - Its first assertion, `await within(row).findByText('synced')`, becomes:
+     once the row renders and after `settle()`,
+     `within(row).queryByText('synced')` and `within(row).queryByText('pending')`
+     are both `null`.
+   - The rest is unchanged: Save, then `findByText('pending')`.
+2. **`engageRowTitleTruncatesAndMetaLineNeverWraps`** (`EngageEdit.test.tsx`):
+   - **`+N`'s parent** was `ROW_META`. It is now the `ROW_HEAD` span, which is
+     `ROW_META`'s `firstElementChild`, with `className === ROW_HEAD`.
+   - **The `span.whitespace-nowrap` container assertions are removed** — there
+     is no container. Instead: the primary date badge is inside `ROW_HEAD` and
+     has `min-w-0`, `shrink` and `truncate`.
+   - **Status wrapper:** `min-w-0` / `shrink-[10000]` / `truncate` become
+     `className === ROW_STATUS`.
+   - **Project chip:** `min-w-0` / `shrink-[10000]` become: has
+     `max-w-[8rem]`, `shrink-0` and `truncate` and not `min-w-0`; it is a direct
+     child of `ROW_META`; and its `previousElementSibling` is the status wrapper.
+   - `metaLine.className === ROW_META` stays, against the constant's new value.
+   - **The name stays:** the visible line still never wraps. The second flex
+     line is the drop mechanism, and is never visible.
+3. **`projectRowTitleTruncatesAndMetaLineNeverWraps`** (`ProjectEdit.test.tsx`):
+   the same two structural changes — `+N`'s parent is `ROW_HEAD`, and the
+   container assertions become "the primary badge is inside `ROW_HEAD`".
+4. **`dateBadgesNeverWrap`** (`dates/DateBadges.test.tsx`) is **deleted**. The
+   no-wrap container it tests no longer exists. It is replaced by
+   `dateBadgesSplitIntoAHeadBadgeAndWholeTailBadges` (below).
+5. **`bothRowsUseTheSharedRowLayout`** (`App.test.tsx`):
+   - literal pins: `ROW_META` takes its new string;
+     `ROW_HEAD === 'flex min-w-0 items-center gap-1 overflow-hidden'`;
+     `ROW_STATUS === 'min-w-0 grow basis-[3rem] max-w-max truncate empty:hidden'`;
+   - the `ROW_YIELD` pin and its import go;
+   - the names required inside both rows' import braces become `ROW_LINE`,
+     `ROW_MAIN`, `ROW_TITLE`, `ROW_META`, `ROW_HEAD` and `ROW_STATUS`;
+   - new: `rowLayoutSource` does not contain `ROW_YIELD`.
+
+**Must pass unmodified:**
+- the M10 `DateBadges` tests (`oneOffBadgeReadsOnDate`,
+  `recurringBadgeKeepsTheBareChipBesideRepeats`, `oneOffAtMidnightRendersDateOnly`
+  and `noOverdueOrDueBadgeAnywhere`), which render the default `part="all"`;
+- `chipsHonourTheCapAndKeepAReadableFloor`,
+  `chipsCapAtTwoWithAnAccessibleOverflow` and
+  `projectRowChipsFollowASaveWithTheRowLineUnchanged`;
+- every §7 case not listed above.
+
+**New cases:**
+
+| Name | File | Scenario | Expected |
+| --- | --- | --- | --- |
+| `engageSyncedRowShowsNoStatusWord` | `engage/EngageEdit.test.tsx` | X seeded with 3 contexts and no outbox entry; render, then `settle()` | X's listitem contains no `synced` and no `pending`. `ROW_LINE`'s element children are exactly [the checkbox wrapper, the `ROW_MAIN` div, `edit`, `dates`]. No element in the row has `text-green-600`. The row's only `.sr-only` is inside the `+2` span |
+| `engagePendingRowShowsPendingBeforeTheExpanders` | same | X has an `item` outbox entry; Y has only an `item_context` entry for one of its links; Z has none | X and Y each show `pending`: a `SPAN` whose class is exactly `shrink-0 text-xs text-amber-600`, whose parent is `ROW_LINE`, and whose `nextElementSibling` is the `Edit <title>` button. Z shows no word |
+| `engagePendingToSyncedRemovesTheWordAndKeepsTheRowLine` | same | X pending (an `item` entry). Record the `<li>`'s and `ROW_LINE`'s `className`, and `edit`'s and `dates`' `className`. Delete X's outbox entry, as a push's compare-and-clear does | `pending` disappears (`waitFor`), and no `synced` appears. The `<li>` and `ROW_LINE` `className`s are byte-identical. `ROW_LINE` has exactly 4 element children, and its last two are `edit` then `dates`, with unchanged `className`s |
+| `engageMetaLineIsAProtectedHeadAndADroppableTail` | same | Engage → Waiting: X is `waiting_for` (who `Alex`), recurring weekly, with a second open instance seeded (duplicate count 2), in project `Kitchen`, with 3 contexts | `ROW_META`'s element children, in order: the `ROW_HEAD` span; the `ROW_STATUS` span containing `waiting · Alex`; the `Kitchen` chip; the `Repeats …` badge; the `Repeating: 2 open — keep one` badge. `ROW_HEAD`'s children, in order: the occurrence badge (no `On ` prefix, class ending `min-w-0 shrink truncate`), one chip, then `+2`. Each tail date badge has `shrink-0` and neither `truncate` nor `min-w-0` |
+| `engageStatusWrapperIsEmptyWithoutAStatus` | same | a `next_action` row in project `Kitchen` | The `ROW_STATUS` span exists, has **zero** child nodes and carries `empty:hidden`, and its `nextElementSibling` is the project chip. jsdom has no CSS; M-25 verifies it takes no space |
+| `projectMetaLineIsAProtectedHeadAndADroppableTail` | `project/ProjectEdit.test.tsx` | a project row: `waiting_for` (who `Alex`), recurring weekly, 4 contexts | `ROW_META`'s children, in order: `ROW_HEAD` (the occurrence badge, `@a`, `@b`, `+2`); `ROW_STATUS` (`waiting · Alex`); the repeat badge (`shrink-0`). There is no project chip on a project row |
+| `projectRowsHaveNoSyncWord` | same | render the §7.9 fixture | No `synced` and no `pending` text anywhere in the project detail's rows (the scope pin) |
+| `dateBadgesSplitIntoAHeadBadgeAndWholeTailBadges` | `dates/DateBadges.test.tsx` | a deferred, recurring row with `duplicateCount={2}` | `part="head"` renders exactly one element, the `Deferred until …` badge, with no wrapper (`container.firstElementChild` is the badge itself) and class `rounded px-1 text-xs bg-blue-100 text-blue-800 min-w-0 shrink truncate`. `part="tail"` renders the occurrence, repeat and duplicate badges in that order, each ending `shrink-0` and containing neither `truncate` nor `min-w-0`. The default `part` renders all four, in order. A row with exactly one badge renders `null` for `tail`. Every badge keeps the `^rounded px-1 text-xs ` prefix |
+| `captureStripStillShowsSyncedAndPending` | `ItemList.test.tsx` | a captured item with an outbox entry; then the entry is deleted | It reads `pending` (class includes `text-amber-600`), then `synced` (`text-green-600`). This pins the R3.1 scope boundary |
+
+jsdom pins structure only. The give-way order, the absence of slivers, and
+pending → synced moving nothing are decided by M-25.
+
+### R3.6 M-25 — the new lines
+
+The implementer copies these into `docs/operations.md`'s M-25 row.
+
+**Rows.** Keep the R2 set:
+- 4 contexts, no dates;
+- 4 contexts with the one-off `On Tue 15 Sep, 2pm`;
+- weekly, with 4 contexts;
+- `waiting_for` with a 200-character who, a project and 5 contexts.
+
+Add:
+- a next action in a project, with 4 contexts — the empty status wrapper beside
+  a project chip;
+- the one-off and weekly rows in a **pending** state: go offline, edit a
+  context, measure; go online, let the row sync, measure again.
+
+The duplicate-count row still needs two devices completing offline, so it stays
+a hand check.
+
+**FAIL on any of:**
+- anything R2 fails on: sideways overflow; a `+N` not fully inside its meta
+  line; a visible chip narrower than 44 px; a closed row that isn't 60 px (61
+  with the divider); a Save that moves any row;
+- any Engage row showing `synced`;
+- a synced Engage row showing any status word;
+- a pending row not showing `pending`;
+- a **sliver**: any meta-line item, `+N` excluded, with 0 < visible width
+  < 16 px (definition in R3.4);
+- the pending → synced transition moving any row's top or height, or any `edit`
+  or `dates` button's x, by more than 0.5 px;
+- the project next-action row's status wrapper taking any width — proof that
+  `empty:hidden` made it into the build;
+- **expected fits missing on synced rows**, each with at least 15 px of margin
+  in the arithmetic below:
+  - the one-off's `On Tue 15 Sep, 2pm` not in full at 390 or 412 px;
+  - `Sat 12 Sep` not in full on the weekly row at any width.
+
+**WARN — expected, so record it but don't block:**
+- the one-off's date truncated at 360 px synced, about 15 px short
+  ("On Tue 15 Sep, 2…");
+- the chip at its floor on the one-off row at 360 px, and short of full at
+  390 px;
+- any date truncated on a pending row — at 360 px pending, the date box is
+  about 48 px ("On Tu…", "Sat 1…");
+- the secondary date badges (repeat rule, duplicate count) absent from Engage
+  rows at all three widths, and absent from project rows wherever they don't
+  fit;
+- the status truncated (still at least 48 px), or the project chip absent, on
+  narrow waiting rows.
+
+**The arithmetic.** Roboto natural widths (`text-xs`, `px-1`):
+
+| Label | Width |
+| --- | --- |
+| `On Tue 15 Sep, 2pm` | 115 px |
+| `Sat 12 Sep` | 66 px |
+| `Repeats every week on Sat` | 150 px |
+| `Repeating: 2 open — keep one` | 168 px |
+| `@computer` | 71 px |
+| `+3` | 22 px |
+| `Kitchen` | 49 px |
+| `synced` (bare) | 38 px |
+| `pending` (bare) | 44 px |
+
+Gaps inside `ROW_META` and `ROW_HEAD` are 4 px.
+
+- **The Engage meta line:**
+  - synced: 128/158/180 (`6ea3585`) + 46 (the word 38 + gap 8) =
+    **174/204/226 px**;
+  - pending: 174/204/226 − 52 (the word 44 + gap 8) = **122/152/174 px**.
+- **One-off, one chip, `+3`.** The head needs 115 + 4 + 44 + 4 + 22 = **189 px**
+  with the chip at its floor, and 115 + 4 + 71 + 4 + 22 = **216 px** with the
+  chip in full.
+  - 360 px: 174 < 189, so the date gets 174 − 74 = 100 px (truncated — WARN).
+  - 390 px: 204 ≥ 189, so the date is in full; the chip gets 204 − 145 = 59 px
+    (WARN).
+  - 412 px: 226 ≥ 216, so the date and the chip are both in full.
+  - **So yes:** with one chip plus `+3`, the one-off shows in full at 390 and
+    412 px, and truncates at 360 px.
+- **Weekly.** The head is 66 + 4 + 71 + 4 + 22 = 167 ≤ 174, so `Sat 12 Sep` and
+  `@computer` are in full at all three widths. The repeat badge would need
+  167 + 4 + 150 = 321 px, so it drops at all three.
+- **Waiting** (5 contexts, a 200-character who, `Kitchen`). The head is
+  71 + 4 + 22 = 97 px; the tail needs the status's 48 + 4 + 49 = 101 px.
+  - 360 px: 174 − 97 − 4 = 73 px, so the status shows alone, truncated.
+  - 390 px: 103 px, so the status gets 50 px and `Kitchen` 49 px.
+  - 412 px: 125 px, so the status gets 72 px, plus `Kitchen`.
+- The harness measured every figure above to within 1 px. The coordinator's
+  font measured 2 px wider than the Roboto replica on `6ea3585`, which is why
+  every FAIL-level fit carries at least 15 px of margin.
+
+### R3.7 What R3 supersedes, and what it keeps
+
+**Superseded:**
+- R2.1's `ROW_META` string;
+- `ROW_YIELD`;
+- the `DateBadges` container and its per-badge shrink classes;
+- the tail order (date badges before status and project);
+- "every chip and `+N` are direct children of `ROW_META`" — they are now in
+  `ROW_HEAD`;
+- R2.1's observed WARN list for dated Engage rows.
+
+**Kept:** the per-screen chip cap, the 44 px floor, `+N` as
+`relative shrink-0`, `ROW_META` as `relative`, the 60 px arithmetic, and "jsdom
+pins structure; M-25 decides".
+
+**DOX follow-up after implementation.** The final DOX pass must correct:
+- the closeout's "row-width question open for the user after M11" (root
+  `DOX.md`);
+- the accepted-WARN text in `web/src/ui/DOX.md`, `web/DOX.md` and R2.1;
+- the one-line-row section, for the head/tail structure, the removed
+  `ROW_YIELD`, and Engage's sync word.
 
 ---
 
