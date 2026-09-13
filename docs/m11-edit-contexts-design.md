@@ -1,11 +1,13 @@
 # M11 — Edit an action outside Clarify: title, note and contexts (design + test plan)
 
-Status: **revision R3 — specified, awaiting implementation.**
+Status: **revision R4 — specified, awaiting implementation.**
 - R1 was approved.
 - R2 (below) records what the test review and a real-browser measurement
   changed after implementation.
 - R3 records the user's decision to drop "synced" from Engage rows, and the
-  sliver fix that decision needs.
+  sliver fix that decision needs. It is implemented in `f3260de`.
+- R4 adds the user's repeat marker, and the chip shrink factor that keeps a date
+  whole. That factor also fixes a sub-pixel truncation in R3 as built.
 Branch `m11-edit-contexts`, off `main` at `753549d` (v1.4.4), implemented
 through `6ea3585`; ships as `VERSION` **1.5.0** (new user-visible capability,
 no breaking change). M-25 passed.
@@ -184,6 +186,13 @@ None reproduced in ten clean full runs across `753549d`, `17b7068` and
 `6ea3585`. They are not called pre-existing.
 
 ## R3 — Engage rows drop "synced"; the meta line becomes a protected head and a droppable tail
+
+> **Amended by R4:**
+> - The chip factor is `shrink-[100000]`, not `shrink-[100]`.
+> - "In full" is defined at sub-pixel precision.
+> - `ROW_HEAD` leads with a repeat marker on repeating rows.
+> - R3 as built (`f3260de`) fails its own one-off-at-390 line by 0.2 px. R4.4 is
+>   the fix.
 
 **Decided by the user**, after the M-25 screenshots of `6ea3585`:
 - Engage rows show `pending` only while a change waits to sync, and nothing
@@ -553,6 +562,253 @@ pins structure; M-25 decides".
 - the accepted-WARN text in `web/src/ui/DOX.md`, `web/DOX.md` and R2.1;
 - the one-line-row section, for the head/tail structure, the removed
   `ROW_YIELD`, and Engage's sync word.
+
+## R4 — a repeat marker, and the chip shrink factor that keeps the date whole
+
+**Decided by the user:** *"Add a ↻ marker: a small repeat icon beside the date
+on repeating rows, always visible; the full rule stays in the dates panel."*
+
+Under R3, the repeat badge needs about 321 px, so it drops cleanly from every
+phone-width row. A repeating task then shows its date with no sign that it
+repeats.
+
+R4 adds the marker. Measuring it exposed a defect already present in R3 as built
+(`f3260de`), and R4 fixes that as well. It stays inside M11 and 1.5.0.
+
+**Method.** The same harness as R3: the real built stylesheet in headless
+Chromium with Roboto. It now compares each date badge's rendered width with its
+own unconstrained width to three decimals, and takes screenshots.
+
+### R4.1 The marker: element and accessibility
+
+**An inline SVG, not the U+21BB glyph.** Roboto's Latin subset has no U+21BB.
+A fallback font would then decide the glyph's width and look, and on some
+devices its emoji-style presentation. An SVG gives a deterministic
+16 × 16 px box. The paths are Lucide's `rotate-cw` (ISC licence).
+
+```tsx
+<span role="img" aria-label={label} className={marker}>
+  <svg viewBox="0 0 24 24" className="h-3 w-3" fill="none" stroke="currentColor"
+       strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round"
+       aria-hidden="true" focusable="false">
+    <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+    <path d="M21 3v5h-5" />
+  </svg>
+</span>
+```
+
+**The class string (`marker`):**
+- normal: `inline-flex h-4 w-4 shrink-0 items-center justify-center text-gray-600`;
+- duplicated series (R4.2): the same, with `text-amber-700` instead of
+  `text-gray-600`.
+
+**Contrast.** Against white, gray-600 is about 7.6:1 and amber-700 about 5:1,
+both above the 3:1 non-text floor; gray-600 holds on a focused `bg-gray-100`
+row as well. `text-gray-400` stays banned.
+
+**The accessible name carries the rule:** `label = 'Repeats ' + describeRule(rrule)`,
+for example "Repeats every week on Monday". The visible row has lost the rule,
+so a screen-reader user gets it without opening the panel.
+- **No `title` attribute.** Beside an `aria-label`, `title` becomes the
+  accessible description, and the rule would be read twice. A desktop user reads
+  the rule in the `dates` panel; that is the accepted cost.
+- **No `sr-only` text**, so there is no absolutely positioned box, and
+  `ROW_HEAD` (which is not positioned) has nothing to leak.
+- **Not a control:** no tab stop, no handler, no button role. It is display,
+  like the chips. The row body is never a control.
+
+**Where it lives.** Inside `DateBadges.tsx`, as internal JSX — nothing new is
+exported, per the react-refresh rule.
+- It renders as the **first** element of `part="head"`, and of `part="all"`,
+  whenever `row.rrule !== null`.
+- `part="tail"` never renders it.
+- `DateBadges` already imports `describeRule`.
+- Both rows already put `<DateBadges part="head">` inside `ROW_HEAD`, so
+  **neither row changes**.
+
+### R4.2 Which rows
+
+- **Every row with `rrule !== null`**, in calendar (`FREQ=…`) and completion
+  (`AFTER=…`) mode alike. That includes a deferred repeating row, where the
+  marker precedes "Deferred until …", and a completed repeating row in a
+  project's "completed" block.
+- **No marker** on a one-off (`rrule === null`, "On …"). The same holds for a
+  row that *was* recurring (`series_id` kept, `rrule` cleared), even when it has
+  a duplicate count. That row keeps only the tail's duplicate badge: rare, and
+  accepted.
+- **The duplicate-count case.**
+  - When `duplicateCount > 1` and the row has a rule, the marker turns amber —
+    the duplicate badge's own colour.
+  - Its name becomes `Repeats <rule> — N open, keep one`.
+  - Why: the 168 px duplicate badge drops from every phone-width row under R3,
+    and this is the only signal of it left on a phone.
+  - Colour is not the only carrier. The name states it, and the tail badge still
+    shows it wherever it fits.
+
+### R4.3 Screens
+
+**Engage and project rows** — the only consumers of `DateBadges`. Both get the
+marker through `part="head"`, with no row edit.
+
+### R4.4 Placement, sizing — and the sub-pixel defect it exposed
+
+**Placement and size.**
+- The marker is `ROW_HEAD`'s **first child**, immediately before the primary
+  date. Markers therefore line up in a column at the start of every meta line,
+  whatever the date's length.
+- It is `shrink-0` with a declared 16 px box, so its visible width is exactly
+  **16 px** in every measured row, width and state. It meets the 16 px sliver
+  rule (which fails 0 < *w* < 16) and is **not** an exception to it.
+- It cannot be clipped. It is the head's first item, and the head's minimum is
+  16 + 4 + 0 + 4 + 44 + 4 + 22 = 94 px, below the narrowest line of 122 px (a
+  pending row at 360 px).
+
+**The defect.** Flex shrinking is proportional, and `text-overflow: ellipsis`
+fires on **any** overflow. With the date at `shrink` (factor 1) and the chip at
+`shrink-[100]`, the date gives up a fraction of a pixel whenever the chip
+absorbs a deficit. So it truncates while the chip is still above its floor.
+Measured on R3's classes:
+- the weekly row at 360 px with the marker: 65.875 of 66 px, drawn "Sat 12 S…";
+- **the one-off at 390 px, with no marker — R3 as built:** 114.797 of 115 px,
+  drawn "On Tue 15 Sep, 2p…". This breaks R3.6's FAIL line "`On Tue 15 Sep, 2pm`
+  in full at 390".
+
+An integer `scrollWidth`/`clientWidth` comparison cannot see this. The ellipsis
+is visible in the screenshots.
+
+**The fix: the chip's shrink factor goes from `shrink-[100]` to
+`shrink-[100000]`.** The chip class becomes
+`min-w-[2.75rem] shrink-[100000] truncate rounded bg-gray-200 px-1 text-center text-xs`.
+- The date's share of any deficit is then below (the date's width ÷ 100000).
+  For any date up to 150 px, that is at most 0.0015 px, which is under a layout
+  unit (1/64 px in Chromium and WebKit, 1/60 px in Gecko). It resolves to zero.
+- Measured: every date is whole wherever a chip can still give. A date truncates
+  only once every chip in its head is at the 44 px floor — the R2/R3 give-way
+  contract, now exact.
+- **Rejected: a date factor of `shrink-[0.001]`.** Per the flexbox spec, when
+  the remaining flex factors sum to less than 1, only that fraction of the
+  deficit is distributed. Once the chip is at its floor the date barely shrinks
+  (96.969 of 97 px), and the head overflows and clips `+N`.
+
+### R4.5 The head arithmetic
+
+Roboto, measured with R4's classes. The meta line is 174/204/226 px synced and
+122/152/174 px pending. The marker plus its gap is 20 px. The chip has 27 px of
+slack (71 → 44).
+
+| Row (date width) | Head at full width | 360 px | 390 px | 412 px |
+| --- | --- | --- | --- | --- |
+| Weekly `Sat 12 Sep` (66) | 16+4+66+4+71+4+22 = **187** | deficit 13 ≤ 27: chip 58, **date full** | full | full |
+| Weekly, pending | — | chip 44, date 28 (`Sa…`) | chip 44, date 58 | chip 58, date full |
+| Repeat with a time `Tue 15 Sep, 2pm` (97) | 218 (191 at the floor) | chip 44, date 80 | **date full**, chip 57 | all full |
+| Completion mode `Mon 14 Sep` (72) | 193 | chip 52, date full | full | full |
+| Long repeat `Fri 25 Dec, 11:30pm` (116) | 237 | date 80 | date 110 | date full, chip 60 |
+| Deferred repeat `Deferred until 2026-10-01` (145) | 266 | date 80 | date 110 | date 132 |
+| One-off `On Tue 15 Sep, 2pm` (115), no marker | 216 | date 100 | **date full** (R3 as built: 114.797) | full |
+
+**So:**
+- **"Sat 12 Sep" still fits in full at every width, synced, with the chip giving
+  way to 58 px at 360.** That leaves 14 px of margin above the chip floor —
+  R3's 34 px, less the marker's 20.
+- **The one-off is in full at 390 and 412 px only with the R4.4 fix.**
+
+### R4.6 Tests
+
+**Existing tests that change:**
+1. **`dateBadgesSplitIntoAHeadBadgeAndWholeTailBadges`**
+   (`dates/DateBadges.test.tsx`). Its row is recurring (deferred, weekly, and a
+   duplicate count of 2), so:
+   - `part="head"` now renders **two** elements: children[0] is the marker
+     (`role="img"`, amber); children[1] is the `Deferred until …` badge, with
+     its class literal unchanged;
+   - the default `part` renders five children: the marker first, then the four
+     badges (the text-content list compares `children.slice(1)`);
+   - the one-badge `part="tail"` → `null` check is unchanged.
+2. **`engageMetaLineIsAProtectedHeadAndADroppableTail`**
+   (`engage/EngageEdit.test.tsx`). Its row is recurring with a duplicate count
+   of 2.
+   - `headChildren` becomes [marker, the occurrence badge, `@a`, `+2`], length 4
+     (was 3), and every index shifts by one.
+   - New: the marker has `role="img"`, contains `text-amber-700`, and its
+     accessible name ends `— 2 open, keep one`.
+3. **`projectMetaLineIsAProtectedHeadAndADroppableTail`**
+   (`project/ProjectEdit.test.tsx`). The row is recurring, so the marker is
+   `headChildren[0]` and the indices shift. New: the marker is gray, and its name
+   is `Repeats ` + the rule's `describeRule` text.
+
+**Must pass unmodified:**
+- the M10 `DateBadges` tests. `noOverdueOrDueBadgeAnywhere` uses one-offs only,
+  and `recurringBadgeKeepsTheBareChipBesideRepeats` queries by text; the marker
+  has no text and no `.rounded` class;
+- `chipsHonourTheCapAndKeepAReadableFloor` — no test pins `shrink-[100]`;
+- `bothRowsUseTheSharedRowLayout`, because `rowLayout.ts` is untouched;
+- every R3 case not listed above.
+
+**New cases:**
+
+| Name | File | Scenario | Expected |
+| --- | --- | --- | --- |
+| `repeatMarkerLeadsTheHeadOnEveryRepeatingRow` | `dates/DateBadges.test.tsx` | (a) `FREQ=WEEKLY;INTERVAL=1;BYDAY=MO` at `2026-03-09T14:00`; (b) `AFTER=14;UNIT=DAY`; (c) a deferred row with rule (a); (d) a one-off; (e) `rrule: null`, `series_id` set, `duplicateCount={2}` | (a)–(c): `part="head"` children are [the marker, the primary badge], and `getByRole('img', { name: 'Repeats ' + describeRule(rule) })` resolves. (c)'s primary badge is `Deferred until …`. (d) and (e): no `role="img"` in any `part`. `part="tail"` never contains the marker |
+| `repeatMarkerIsANamedImageAndNotAControl` | same | rule (a), `part="head"` | The class is exactly `inline-flex h-4 w-4 shrink-0 items-center justify-center text-gray-600`. Empty text content. No `title`, no `tabindex`, and no role other than `img`. Exactly one `svg` child, with `aria-hidden="true"` and `focusable="false"`. No `.sr-only` descendant. A source scan of `DateBadges.tsx` finds no `on[A-Z]\w*=` |
+| `repeatMarkerTurnsAmberAndNamesTheDuplicate` | same | rule (a) with `duplicateCount` 2, then 1, then undefined | With 2: the class has `text-amber-700` and not `text-gray-600`, and the name is `Repeats every week on Monday — 2 open, keep one`. With 1 and with undefined: gray, and the plain name |
+| `engageRepeatingRowShowsTheMarkerBeforeTheDate` | `engage/EngageEdit.test.tsx` | Next: a weekly row W with 3 contexts, and a one-off row O | W's `ROW_HEAD` children are [`img` named `Repeats every week on …`, the occurrence badge, the chip, `+2`]. O's `ROW_HEAD` contains no `role="img"` |
+| `projectRepeatingRowShowsTheMarkerBeforeTheDate` | `project/ProjectEdit.test.tsx` | an open weekly row, and a `done` weekly row in "completed" | Both heads start with the named `img`, and the done row's marker is inert (no control) |
+| `chipShrinkFactorKeepsTheDateWholeUntilTheFloor` | `item/ContextChips.test.tsx` | 5 contexts, `max={2}` | Every chip's class contains `shrink-[100000]` and not `shrink-[100] `. jsdom cannot measure a sub-pixel ellipsis, so the literal is the pin and M-25 decides |
+
+### R4.7 M-25 — the new lines
+
+The implementer copies these into `docs/operations.md` M-25, with the R3 lines.
+
+**Rows.** Add:
+- a completion-mode repeating row with 4 contexts;
+- a repeating row with a time (`Tue 15 Sep, 2pm`) and 4 contexts;
+- a completed repeating row in a project.
+
+**The definition of "in full", now normative.** A badge is in full when its
+rendered width is at least its natural (unconstrained) width minus 0.01 px — no
+ellipsis painted. Integer `scrollWidth`/`clientWidth` comparisons miss a 0.2 px
+truncation and must not be used. Every R3 "in full" line uses this definition.
+
+**FAIL on any of:**
+- a repeating row (`rrule` set) without the marker at 360, 390 or 412 px,
+  synced or pending, on Engage or a project;
+- a marker whose visible width is not exactly 16 px (±0.5), or that is not
+  `ROW_HEAD`'s first child;
+- a marker on a non-repeating row;
+- **a date badge truncated while any chip in the same head is above its 44 px
+  floor.** This is the direct check for the R4.4 defect;
+- the R3 fit lines, restated with the marker and the definition above:
+  - `On Tue 15 Sep, 2pm` in full at 390 and 412 px;
+  - `Sat 12 Sep` in full on the weekly row at every width, synced — 14 px of
+    chip slack at 360;
+- everything else R3.6 fails on: the sliver rule (the marker passes it),
+  overflow, `+N`, the 44 px floor, 60/61 px rows, and pending → synced moving
+  nothing.
+
+**WARN — expected, so record it but don't block:**
+- a repeating date with a time truncated at 360 px, and possibly at 390 px in a
+  font wider than Roboto (it clears by under 1 px);
+- the weekly chip at 58 px at 360;
+- the completion-mode row's chip at 52 px at 360;
+- a deferred repeating row's `Deferred until …` truncated at every phone width;
+- pending repeating rows: the date about 28 px at 360 ("Sa…") and about 58 px
+  at 390.
+
+### R4.8 What R4 supersedes
+
+- R2.1's and R3.4's chip class: `shrink-[100]` becomes `shrink-[100000]`.
+- R3.4's give-way wording ("chips shrink to their floor, then the date
+  truncates") is now exact; before, it held only to within a pixel.
+- R3.5's three head assertions (above).
+- R3.6's "in full" lines, which gain the sub-pixel definition.
+- **R3 as built (`f3260de`) fails R3.6's one-off-at-390 line by 0.2 px.** R4.4
+  is its fix.
+
+**DOX follow-up after implementation, in addition to R3.7's:**
+- record the marker (element, name, amber duplicate, which rows);
+- record the chip factor, with the sub-pixel lesson: proportional shrink plus
+  `text-overflow: ellipsis`, and why a flex factor below 1 is wrong;
+- record the sub-pixel "in full" definition.
 
 ---
 
