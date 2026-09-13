@@ -400,8 +400,46 @@ against `make run` locally or the tunnel host.
 | M-22 | **Edit offline on the phone (M11):** physical Android, installed PWA, airplane mode. Engage → Next, a task tagged `@home`. Tap `edit`: confirm the **soft keyboard does not open**. Change the title, add a two-line note, untick `@home`, tick `@errands`, and create `@phone` inline. Save. Confirm the row shows the new title (truncated if long) and the chips `@errands @phone`, and reads `pending`. Reconnect. Confirm all of it on the desktop client within one sync interval, with the badge back to `synced`. | phone |
 | M-23 | **Filtered edit on the phone (M11):** Engage filtered to `@home`, three or more rows. Open the middle row's `edit`, untick `@home`, tick `@errands`, retitle it. Confirm **nothing in the list moves** while you edit, and that the row's checkbox is disabled. Save. The row leaves, the rows below close the gap, and no other row changes state. Clear the filter: the row is there with its new title and `@errands`. | phone |
 | M-24 | **Project view on the phone (M11):** open a project and confirm context chips on its rows (at most two plus `+N`). On a *waiting for* row: `⋯` → *Edit: title, note, contexts…* → retitle and retag → Save. Confirm the menu returns, the row stays in *Waiting for*, and the Next action slot and stalled state are unchanged. On a completed row, `⋯` offers no Edit. | phone |
-| M-25 | **Row height and width are fixed (M11):** run it twice — in headless Chromium, and on the phone (by eye). **Viewports:** 360, 390 and 412px. **Rows:** on Engage (Next and Waiting, closed and with an Edit panel open) and in one project — 4 contexts with no dates; 4 contexts with a one-off date; a recurring row with 4 contexts and a duplicate count; a `waiting_for` row with a 200-character who, a project and 5 contexts. **FAILS** on any of: `+N` not fully inside the meta line (width > 0, left ≥ the line's left, right ≤ its right); a row with ≥1 context where a visible chip is narrower than 44px (the readable floor); `document.documentElement.scrollWidth > window.innerWidth`, or `innerWidth` not equal to the device width (no sideways overflow, no zoomed-out page — a `position: absolute` `sr-only` node escaping an unpositioned `overflow-hidden` ancestor caused exactly this before the M11 fix); a closed row that isn't 60px (61 with the divider); a Save that moves any row. **WARNS**, without blocking, on a truncated primary date badge (expected on dated Engage rows at 360px) or a chip truncated to its floor. Editing a middle row from 1 context to 5, and from a short title to a 500-character one, then Save, must move that row's height and every other row's `top` by **0 px**. Record the measurements here, as 1.4.1's were. | headless Chromium + phone |
+| M-25 | **Row height and width are fixed (M11, R3):** run it twice — in headless Chromium, and on the phone (by eye). **Viewports:** 360, 390 and 412px. **Rows:** on Engage (Next and Waiting, closed and with an Edit panel open) and in one project — 4 contexts with no dates; 4 contexts with the one-off `On Tue 15 Sep, 2pm`; a weekly row with 4 contexts; a `waiting_for` row with a 200-character who, a project and 5 contexts; a next action in a project with 4 contexts (the empty status wrapper beside its project chip); the one-off and weekly rows in a **pending** state — go offline, edit a context, measure; go online, let the row sync, measure again. The duplicate-count row still needs two devices completing offline, so it stays a hand check. **FAILS** on any of: sideways overflow (`document.documentElement.scrollWidth > window.innerWidth`, or `innerWidth` not equal to the device width); a `+N` not fully inside the meta line; a row with ≥1 context where a visible chip is narrower than 44px (the readable floor); a closed row that isn't 60px (61 with the divider); a Save that moves any row; any Engage row showing `synced`; a synced Engage row showing any status word; a pending row not showing `pending`; a **sliver** — any meta-line item, `+N` excluded, with 0 < visible width < 16px; the pending → synced transition moving any row's top or height, or any `edit`/`dates` button's x, by more than 0.5px; the project next-action row's status wrapper taking any width (proof `empty:hidden` did not make it into the build); an expected fit missing on a synced row, each with at least 15px of margin — the one-off's `On Tue 15 Sep, 2pm` not in full at 390 or 412px, or `Sat 12 Sep` not in full on the weekly row at any width. **WARNS**, without blocking: the one-off's date truncated at 360px synced (about 15px short — `On Tue 15 Sep, 2…`); the chip at its floor on the one-off row at 360px, short of full at 390px; any date truncated on a pending row (at 360px pending the date box is about 48px — `On Tu…`, `Sat 1…`); the secondary date badges (repeat rule, duplicate count) absent from Engage rows at all three widths, and absent from project rows wherever they don't fit; the status truncated (still at least 48px), or the project chip absent, on narrow waiting rows. See *M-25 arithmetic (R3)* below for the widths behind the FAIL/WARN split. Record the measurements here, as 1.4.1's were. | headless Chromium + phone |
 | M-26 | **Two devices, offline (M11):** two browser profiles against `make run`. (1) *Contexts merge* — A retags X `@home`→`@errands`; B retags X `@home`→`@phone`. Online: both show X with `@errands` and `@phone`, and both outboxes are empty. (2) *Title versus completion* — A retitles Y and B completes Y, with A's edit last. Online: both show Y **open** with A's title — the documented whole-row rule. (3) *Repeating task* — A retags recurring Z while B completes Z. Online: Z's next instance lacks A's tag on both. **Accepted by the user.** | two devices |
+
+### M-25 arithmetic (R3)
+
+Roboto natural widths (`text-xs`, `px-1`), used to derive the FAIL/WARN split
+above. Gaps inside `ROW_META` and `ROW_HEAD` are 4px.
+
+| Label | Width |
+| --- | --- |
+| `On Tue 15 Sep, 2pm` | 115px |
+| `Sat 12 Sep` | 66px |
+| `Repeats every week on Sat` | 150px |
+| `Repeating: 2 open — keep one` | 168px |
+| `@computer` | 71px |
+| `+3` | 22px |
+| `Kitchen` | 49px |
+| `synced` (bare) | 38px |
+| `pending` (bare) | 44px |
+
+The Engage meta line's available width: synced 128/158/180px (`6ea3585`) + 46
+(the word 38 + gap 8) = **174/204/226px**; pending: 174/204/226 − 52 (the word
+44 + gap 8) = **122/152/174px**.
+
+- **One-off, one chip, `+3`.** The head needs 115 + 4 + 44 + 4 + 22 = 189px
+  with the chip at its floor, and 115 + 4 + 71 + 4 + 22 = 216px with the chip
+  in full. At 360px (174 available) the date truncates to 100px (WARN); at
+  390px (204 available) the date is in full and the chip gets 59px (WARN); at
+  412px (226 available) both are in full.
+- **Weekly.** The head is 66 + 4 + 71 + 4 + 22 = 167px ≤ 174, so `Sat 12 Sep`
+  and `@computer` are in full at all three widths. The repeat badge would need
+  321px, so it drops at all three (WARN).
+- **Waiting** (5 contexts, a 200-character who, `Kitchen`). The head is
+  71 + 4 + 22 = 97px; the tail needs the status's 48 + 4 + 49 = 101px. At
+  360px the status shows alone, truncated; at 390px it gets 50px plus
+  `Kitchen`'s 49px in full; at 412px it gets 72px plus `Kitchen`.
+
+The harness measures every figure above to within 1px. The coordinator's font
+measured 2px wider than the Roboto replica on `6ea3585`, which is why every
+FAIL-level fit above carries at least 15px of margin.
 
 M-7 and M-13 are the two that decide whether the release is good: the capture
 budget is the reason the project exists, and M-13 proves `gtdd backup` is a

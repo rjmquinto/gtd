@@ -6,7 +6,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { ProjectDetail } from './ProjectDetail'
 import { db } from '../../db/schema'
-import { ROW_LINE, ROW_META, ROW_TITLE } from '../item/rowLayout'
+import { ROW_HEAD, ROW_LINE, ROW_META, ROW_STATUS, ROW_TITLE } from '../item/rowLayout'
 import { seedContext, seedItem, seedLink, seedProject, settle } from '../../test/seed'
 
 beforeEach(() => {
@@ -136,22 +136,125 @@ describe('M11 §2.9 — project rows show context chips on a fixed one-line row'
     const metaLine = within(row).getByText('@a').closest('div')!
     expect(metaLine.className).toBe(ROW_META)
 
+    // ROW_HEAD is ROW_META's protected first child — it never wraps.
+    const head = metaLine.firstElementChild as HTMLElement
+    expect(head.className).toBe(ROW_HEAD)
+
     const visibleText = (el: Element): string =>
       Array.from(el.childNodes)
         .filter((n) => n.nodeType === Node.TEXT_NODE)
         .map((n) => n.textContent)
         .join('')
-    const chips = Array.from(metaLine.querySelectorAll('span'))
+    const chips = Array.from(head.querySelectorAll('span'))
       .map((s) => ({ el: s, text: visibleText(s) }))
       .filter(({ text }) => text.startsWith('@') || text.startsWith('+'))
     expect(chips.map((c) => c.text)).toEqual(['@a', '@b', '+3'])
-    // "+3" must sit directly in the meta line, never inside the shrinking
-    // names group (R1 gap 1).
-    expect(chips[chips.length - 1].el.parentElement).toBe(metaLine)
+    // "+3" must sit directly inside ROW_HEAD — there is no wrapper element
+    // to nest it inside (the architect's R1 gap-1 ruling).
+    expect(chips[chips.length - 1].el.parentElement).toBe(head)
 
-    const dateBadgesContainer = metaLine.querySelector('span.whitespace-nowrap')!
-    expect(dateBadgesContainer.className).toMatch(/\bmin-w-0\b/)
-    expect(dateBadgesContainer.className).not.toMatch(/\bshrink-0\b/)
+    // R is deferred, so the head's first child is the primary (deferred)
+    // date badge, followed by the two chips and "+N".
+    const primaryBadge = head.firstElementChild as HTMLElement
+    expect(primaryBadge.textContent).toBe('Deferred until 2099-01-01')
+    expect(primaryBadge.className).toMatch(/\bmin-w-0\b/)
+    expect(primaryBadge.className).toMatch(/\bshrink\b/)
+    expect(primaryBadge.className).toMatch(/\btruncate\b/)
+    expect(head.children).toHaveLength(4)
+  })
+
+  it('projectMetaLineIsAProtectedHeadAndADroppableTail', async () => {
+    await seedProject({ id: 'P', title: 'P', status: 'active' })
+    await seedItem({
+      id: 'L',
+      title: 'lead',
+      status: 'next_action',
+      project_id: 'P',
+      sort_key: 1,
+    })
+    await seedItem({
+      id: 'R',
+      title: 'row r',
+      status: 'waiting_for',
+      delegated_to: 'Alex',
+      project_id: 'P',
+      sort_key: 2,
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrence_date: '2026-03-09T14:00',
+    })
+    for (const [id, name] of [
+      ['c1', '@a'],
+      ['c2', '@b'],
+      ['c3', '@c'],
+      ['c4', '@d'],
+    ] as const) {
+      await seedContext(id, name)
+      await seedLink(`l-${id}`, 'R', id)
+    }
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    const row = (await screen.findByText('row r')).closest('li')!
+    await within(row).findByText('@a')
+    const metaLine = within(row).getByText('waiting · Alex').closest('div')!
+    const metaChildren = Array.from(metaLine.children) as HTMLElement[]
+
+    const head = metaChildren[0]
+    expect(head.tagName).toBe('SPAN')
+    const status = metaChildren[1]
+    expect(status.className).toBe(ROW_STATUS)
+    expect(status.textContent).toBe('waiting · Alex')
+    const repeatBadge = metaChildren[2]
+    expect(repeatBadge.textContent).toMatch(/^Repeats/)
+    // No project chip on a project row.
+    expect(metaChildren).toHaveLength(3)
+
+    const headChildren = Array.from(head.children) as HTMLElement[]
+    expect(headChildren[0].textContent).not.toMatch(/^On /)
+    expect(headChildren[0].className).toMatch(/min-w-0 shrink truncate$/)
+    expect(headChildren[1].textContent).toBe('@a')
+    expect(headChildren[2].textContent).toBe('@b')
+    expect(headChildren[3].textContent?.startsWith('+2')).toBe(true)
+    expect(headChildren).toHaveLength(4)
+
+    expect(repeatBadge.className).toMatch(/\bshrink-0\b/)
+    expect(repeatBadge.className).not.toMatch(/\btruncate\b/)
+    expect(repeatBadge.className).not.toMatch(/\bmin-w-0\b/)
+  })
+
+  it('projectRowsHaveNoSyncWord', async () => {
+    await seedProject({ id: 'P', title: 'P', status: 'active' })
+    await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await seedItem({ id: 'R', title: 'other', status: 'next_action', project_id: 'P', sort_key: 2 })
+    await seedItem({ id: 'W', title: 'wait row', status: 'waiting_for', project_id: 'P', sort_key: 3 })
+    await seedItem({ id: 'S', title: 'someday row', status: 'someday', project_id: 'P', sort_key: 4 })
+    await seedItem({
+      id: 'D',
+      title: 'done row',
+      status: 'done',
+      project_id: 'P',
+      sort_key: 5,
+      completed_at: '1',
+    })
+    await seedContext('home', '@home')
+    await seedLink('l-r-home', 'R', 'home')
+    await db.outbox.add({
+      kind: 'item',
+      id: 'R',
+      updated_at: (await db.items.get('R'))!.updated_at,
+      attempts: 0,
+      last_error: null,
+    })
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    await userEvent.click(screen.getByText('1 completed'))
+    await screen.findByText('done row')
+    await settle()
+
+    expect(screen.queryByText('synced')).toBeNull()
+    expect(screen.queryByText('pending')).toBeNull()
   })
 })
 

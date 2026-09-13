@@ -14,7 +14,7 @@ import { Engage } from './Engage'
 import { GlobalKeys } from '../GlobalKeys'
 import { PrimaryInputProvider } from '../PrimaryInputContext'
 import { db, type ContextRow } from '../../db/schema'
-import { ROW_LINE, ROW_META, ROW_TITLE } from '../item/rowLayout'
+import { ROW_HEAD, ROW_LINE, ROW_META, ROW_STATUS, ROW_TITLE } from '../item/rowLayout'
 import { seedContext, seedItem, seedLink, seedProject, settle } from '../../test/seed'
 import { signIn } from '../../test/helpers'
 import type { EngageFilters } from '../../routes'
@@ -95,6 +95,11 @@ describe('M11 §2.9 — the Engage row is a fixed one-line row', () => {
     await within(row).findByText('@a')
     const metaLine = within(row).getByText('waiting · ' + who).closest('div')!
     expect(metaLine.className).toBe(ROW_META)
+
+    // ROW_HEAD is ROW_META's protected first child — it never wraps.
+    const head = metaLine.firstElementChild as HTMLElement
+    expect(head.className).toBe(ROW_HEAD)
+
     // Filter by DIRECT text, not full textContent — the "+N" span's own
     // direct text is "+4", but its full (recursive) textContent also
     // includes its sr-only child's name list.
@@ -103,47 +108,237 @@ describe('M11 §2.9 — the Engage row is a fixed one-line row', () => {
         .filter((n) => n.nodeType === Node.TEXT_NODE)
         .map((n) => n.textContent)
         .join('')
-    const chips = Array.from(metaLine.querySelectorAll('span'))
+    const chips = Array.from(head.querySelectorAll('span'))
       .map((s) => ({ el: s, text: visibleText(s) }))
       .filter(({ text }) => text.startsWith('@') || text.startsWith('+'))
     // Engage shows ONE chip plus "+(n-1)" — the project view shows two (E16
     // becomes "Engage one chip +4, project two +3").
     expect(chips.map((c) => c.text)).toEqual(['@a', '+4'])
-    // "+4" must sit directly in the meta line — there is no wrapper element
+    // "+4" must sit directly inside ROW_HEAD — there is no wrapper element
     // to nest it inside (the architect's R1 gap-1 ruling).
     const overflowChip = chips[chips.length - 1].el
-    expect(overflowChip.parentElement).toBe(metaLine)
+    expect(overflowChip.parentElement).toBe(head)
     // The "+N" overflow's sr-only child (found in a real browser to escape an
     // unpositioned overflow-hidden ancestor and widen the whole page — R1
-    // gap 1 follow-up) must live inside ROW_META, which is `relative` (the
-    // containing block for its `position: absolute`) and `overflow-hidden`.
+    // gap 1 follow-up) must live inside ROW_HEAD, which is `overflow-hidden`.
     // jsdom cannot lay out or measure real overflow/scrollWidth, so the
     // browser measurement itself is M-25 (docs/operations.md), not this test.
     const srOnly = overflowChip.querySelector('.sr-only')!
-    expect(metaLine.contains(srOnly)).toBe(true)
+    expect(head.contains(srOnly)).toBe(true)
     expect(metaLine.className).toMatch(/\brelative\b/)
-    expect(metaLine.className).toMatch(/\boverflow-hidden\b/)
+    expect(head.className).toMatch(/\boverflow-hidden\b/)
 
-    const dateBadgesContainer = metaLine.querySelector('span.whitespace-nowrap')!
-    expect(dateBadgesContainer.className).toMatch(/\bmin-w-0\b/)
-    expect(dateBadgesContainer.className).not.toMatch(/\bshrink-0\b/)
+    // The primary date badge is the head's first child.
+    const primaryBadge = head.firstElementChild as HTMLElement
+    expect(primaryBadge.className).toMatch(/\bmin-w-0\b/)
+    expect(primaryBadge.className).toMatch(/\bshrink\b/)
+    expect(primaryBadge.className).toMatch(/\btruncate\b/)
 
     const statusSpan = within(metaLine).getByText('waiting · ' + who)
     const statusWrapper = statusSpan.parentElement!
-    expect(statusWrapper.className).toMatch(/\bmin-w-0\b/)
-    expect(statusWrapper.className).toMatch(/\bshrink-\[10000\]/)
-    expect(statusWrapper.className).toMatch(/\btruncate\b/)
+    expect(statusWrapper.className).toBe(ROW_STATUS)
 
     const projectChip = within(metaLine).getByText('Kitchen renovation project')
-    expect(projectChip.className).toMatch(/max-w-\[8rem\]/)
+    expect(projectChip.className).toMatch(/\bmax-w-\[8rem\]/)
+    expect(projectChip.className).toMatch(/\bshrink-0\b/)
     expect(projectChip.className).toMatch(/\btruncate\b/)
-    expect(projectChip.className).toMatch(/\bmin-w-0\b/)
-    expect(projectChip.className).toMatch(/\bshrink-\[10000\]/)
+    expect(projectChip.className).not.toMatch(/\bmin-w-0\b/)
+    expect(projectChip.parentElement).toBe(metaLine)
+    expect(projectChip.previousElementSibling).toBe(statusWrapper)
 
     await settle()
   })
 })
 
+// ===========================================================================
+// R3 — Engage drops "synced"; the meta line is a protected head and a
+// droppable tail
+// ===========================================================================
+
+describe('R3 — Engage rows drop "synced"', () => {
+  it('engageSyncedRowShowsNoStatusWord', async () => {
+    await seedItem({ id: 'x', title: 'X', status: 'next_action' })
+    for (const [id, name] of [
+      ['c1', '@a'],
+      ['c2', '@b'],
+      ['c3', '@c'],
+    ] as const) {
+      await seedContext(id, name)
+      await seedLink(`l-${id}`, 'x', id)
+    }
+    render(<Engage filters={nextFilters} />)
+    const row = (await screen.findByText('X')).closest('li')!
+    await settle()
+
+    expect(within(row).queryByText('synced')).toBeNull()
+    expect(within(row).queryByText('pending')).toBeNull()
+
+    const line = row.firstElementChild as HTMLElement
+    const children = Array.from(line.children) as HTMLElement[]
+    expect(children.map((c) => c.tagName)).toEqual(['SPAN', 'DIV', 'BUTTON', 'BUTTON'])
+    expect(children[2]).toHaveAccessibleName('Edit X')
+    expect(children[3]).toHaveAccessibleName('Edit dates for X')
+
+    for (const el of Array.from(row.querySelectorAll<HTMLElement>('*'))) {
+      expect(el.className).not.toMatch(/\btext-green-600\b/)
+    }
+    const srOnlyNodes = row.querySelectorAll('.sr-only')
+    expect(srOnlyNodes).toHaveLength(1)
+    expect(srOnlyNodes[0].parentElement!.textContent?.startsWith('+2')).toBe(true)
+  })
+
+  it('engagePendingRowShowsPendingBeforeTheExpanders', async () => {
+    await seedItem({ id: 'x', title: 'X', status: 'next_action' })
+    await seedItem({ id: 'y', title: 'Y', status: 'next_action' })
+    await seedItem({ id: 'z', title: 'Z', status: 'next_action' })
+    await seedContext('home', '@home')
+    await seedLink('ly', 'y', 'home')
+
+    await db.outbox.add({
+      kind: 'item',
+      id: 'x',
+      updated_at: (await db.items.get('x'))!.updated_at,
+      attempts: 0,
+      last_error: null,
+    })
+    await db.outbox.add({
+      kind: 'item_context',
+      id: 'ly',
+      updated_at: (await db.item_contexts.get('ly'))!.updated_at,
+      attempts: 0,
+      last_error: null,
+    })
+
+    render(<Engage filters={nextFilters} />)
+    await screen.findByText('X')
+    await screen.findByText('Y')
+    await screen.findByText('Z')
+    await settle()
+
+    for (const title of ['X', 'Y']) {
+      const row = screen.getByText(title).closest('li')!
+      const pending = within(row).getByText('pending')
+      expect(pending.tagName).toBe('SPAN')
+      expect(pending.className).toBe('shrink-0 text-xs text-amber-600')
+      expect(pending.parentElement).toBe(row.firstElementChild)
+      expect(pending.nextElementSibling).toHaveAccessibleName(`Edit ${title}`)
+    }
+    const zRow = screen.getByText('Z').closest('li')!
+    expect(within(zRow).queryByText('pending')).toBeNull()
+    expect(within(zRow).queryByText('synced')).toBeNull()
+  })
+
+  it('engagePendingToSyncedRemovesTheWordAndKeepsTheRowLine', async () => {
+    await seedItem({ id: 'x', title: 'X', status: 'next_action' })
+    await db.outbox.add({
+      kind: 'item',
+      id: 'x',
+      updated_at: (await db.items.get('x'))!.updated_at,
+      attempts: 0,
+      last_error: null,
+    })
+
+    render(<Engage filters={nextFilters} />)
+    const row = (await screen.findByText('X')).closest('li')! as HTMLElement
+    await screen.findByText('pending')
+    const line = row.firstElementChild as HTMLElement
+    const liClassBefore = row.className
+    const lineClassBefore = line.className
+    const editBefore = screen.getByRole('button', { name: 'Edit X' })
+    const datesBefore = screen.getByRole('button', { name: 'Edit dates for X' })
+    const editClassBefore = editBefore.className
+    const datesClassBefore = datesBefore.className
+
+    // Mirror a push's compare-and-clear: the outbox entry goes, nothing else.
+    await db.outbox.where('[kind+id]').equals(['item', 'x']).delete()
+
+    await waitFor(() => expect(within(row).queryByText('pending')).toBeNull())
+    expect(within(row).queryByText('synced')).toBeNull()
+    expect(row.className).toBe(liClassBefore)
+    expect(line.className).toBe(lineClassBefore)
+    const childrenAfter = Array.from(line.children) as HTMLElement[]
+    expect(childrenAfter).toHaveLength(4)
+    expect(childrenAfter[2]).toHaveAccessibleName('Edit X')
+    expect(childrenAfter[3]).toHaveAccessibleName('Edit dates for X')
+    expect(childrenAfter[2].className).toBe(editClassBefore)
+    expect(childrenAfter[3].className).toBe(datesClassBefore)
+  })
+
+  it('engageMetaLineIsAProtectedHeadAndADroppableTail', async () => {
+    await seedProject({ id: 'P', title: 'Kitchen' })
+    await seedItem({
+      id: 'x',
+      title: 'X',
+      status: 'waiting_for',
+      delegated_to: 'Alex',
+      project_id: 'P',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrence_date: '2026-03-09T14:00',
+      series_id: 'series-x',
+    })
+    // A second open instance of the same series — the duplicate count.
+    await seedItem({
+      id: 'x2',
+      title: 'X2',
+      status: 'next_action',
+      series_id: 'series-x',
+      occurrence_date: '2026-03-16T14:00',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+    })
+    for (const [id, name] of [
+      ['c1', '@a'],
+      ['c2', '@b'],
+      ['c3', '@c'],
+    ] as const) {
+      await seedContext(id, name)
+      await seedLink(`l-${id}`, 'x', id)
+    }
+
+    render(<Engage filters={{ list: 'waiting', contextIds: [] }} />)
+    const row = (await screen.findByText('X')).closest('li')!
+    await within(row).findByText('@a')
+    const metaLine = within(row).getByText('waiting · Alex').closest('div')!
+    const metaChildren = Array.from(metaLine.children) as HTMLElement[]
+
+    const head = metaChildren[0]
+    expect(head.tagName).toBe('SPAN')
+    const status = metaChildren[1]
+    expect(status.textContent).toBe('waiting · Alex')
+    const projectChip = metaChildren[2]
+    expect(projectChip.textContent).toBe('Kitchen')
+    const repeatBadge = metaChildren[3]
+    expect(repeatBadge.textContent).toMatch(/^Repeats/)
+    const dupBadge = metaChildren[4]
+    expect(dupBadge.textContent).toBe('Repeating: 2 open — keep one')
+    expect(metaChildren).toHaveLength(5)
+
+    const headChildren = Array.from(head.children) as HTMLElement[]
+    expect(headChildren[0].textContent).not.toMatch(/^On /)
+    expect(headChildren[0].className).toMatch(/min-w-0 shrink truncate$/)
+    expect(headChildren[1].textContent).toBe('@a')
+    expect(headChildren[2].textContent?.startsWith('+2')).toBe(true)
+    expect(headChildren).toHaveLength(3)
+
+    for (const b of [repeatBadge, dupBadge]) {
+      expect(b.className).toMatch(/\bshrink-0\b/)
+      expect(b.className).not.toMatch(/\btruncate\b/)
+      expect(b.className).not.toMatch(/\bmin-w-0\b/)
+    }
+  })
+
+  it('engageStatusWrapperIsEmptyWithoutAStatus', async () => {
+    await seedProject({ id: 'P', title: 'Kitchen' })
+    await seedItem({ id: 'x', title: 'X', status: 'next_action', project_id: 'P' })
+
+    render(<Engage filters={nextFilters} />)
+    const row = (await screen.findByText('X')).closest('li')!
+    const projectChip = await within(row).findByText('Kitchen')
+    const status = projectChip.previousElementSibling as HTMLElement
+    expect(status.className).toMatch(/\bempty:hidden\b/)
+    expect(status.childNodes).toHaveLength(0)
+    expect(status.nextElementSibling).toBe(projectChip)
+  })
+})
 
 // ===========================================================================
 // M11 §7.8 — the row Edit panel on Engage
@@ -826,7 +1021,10 @@ describe('M11 — Engage row Edit panel', () => {
     render(<Engage filters={nextFilters} />)
     await screen.findByText('Email Alex')
     const row = screen.getByText('Email Alex').closest('li')!
-    await within(row).findByText('synced')
+    await settle()
+    // R3: synced is the default, unmarked state — neither word shows.
+    expect(within(row).queryByText('synced')).toBeNull()
+    expect(within(row).queryByText('pending')).toBeNull()
 
     const group = await openEdit()
     await userEvent.click(group.getByRole('button', { name: '@errands' }))

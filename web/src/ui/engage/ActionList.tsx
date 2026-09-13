@@ -18,7 +18,7 @@ import { useUndo } from '../useUndo'
 import { isControl, isTyping } from '../keys'
 import { ContextChips } from '../item/ContextChips'
 import { InlineItemEditor } from '../item/InlineItemEditor'
-import { ROW_LINE, ROW_MAIN, ROW_META, ROW_TITLE, ROW_YIELD } from '../item/rowLayout'
+import { ROW_HEAD, ROW_LINE, ROW_MAIN, ROW_META, ROW_STATUS, ROW_TITLE } from '../item/rowLayout'
 
 interface ActionListProps {
   filters: EngageFilters
@@ -29,16 +29,18 @@ interface ActionListProps {
 type ExpandedPanel = { id: string; panel: 'dates' | 'edit' } | null
 
 // ActionList renders queries.engageList(filters, today). Each row: a leading
-// completion checkbox, an INERT title, a fixed one-line meta row (date
-// badges, context chips, the status chip, the project chip), the
-// pending/synced badge, and `edit` + `dates` expanders. The title is not a
-// control — completion is the checkbox (and `Enter` on the focused row), both
-// through one `completeRow` helper, and both are disabled/skipped while that
-// row's Edit panel is open (M11 §2.12) so an accidental completion can never
-// take unsaved text with it. Completing raises the screen-local UndoBar.
-// There is no overdue count anywhere — M10 removed it and nothing replaces
-// it; a past-dated row sorts to the top of the Next list instead (queries
-// does that).
+// completion checkbox, an INERT title, a fixed one-line meta row (a
+// protected head — the primary date badge, context chips — then a droppable
+// tail — the status chip, the project chip, secondary date badges), an
+// optional `pending` word (R3: synced is the default, unmarked state — no
+// "synced" text anywhere on the row), and `edit` + `dates` expanders. The
+// title is not a control — completion is the checkbox (and `Enter` on the
+// focused row), both through one `completeRow` helper, and both are
+// disabled/skipped while that row's Edit panel is open (M11 §2.12) so an
+// accidental completion can never take unsaved text with it. Completing
+// raises the screen-local UndoBar. There is no overdue count anywhere — M10
+// removed it and nothing replaces it; a past-dated row sorts to the top of
+// the Next list instead (queries does that).
 export function ActionList({ filters, today, onClearFilters }: ActionListProps) {
   const key = JSON.stringify(filters)
   const rows = useLiveQuery(() => engageList(filters, today), [key, today], [])
@@ -174,36 +176,38 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
                   {r.title}
                 </span>
                 <div className={ROW_META}>
+                  <span className={ROW_HEAD}>
+                    <DateBadges
+                      row={r}
+                      today={today}
+                      duplicateCount={
+                        r.series_id !== null ? seriesCounts.get(r.series_id) : undefined
+                      }
+                      part="head"
+                    />
+                    <ContextChips contexts={contexts.get(r.id) ?? []} max={1} />
+                  </span>
+                  <span className={ROW_STATUS}>
+                    <StatusBadge item={r} />
+                  </span>
+                  {r.project_id && (
+                    <span className="max-w-[8rem] shrink-0 truncate rounded bg-blue-100 px-1 text-xs">
+                      {projectTitle.get(r.project_id) ?? 'project'}
+                    </span>
+                  )}
                   <DateBadges
                     row={r}
                     today={today}
                     duplicateCount={
                       r.series_id !== null ? seriesCounts.get(r.series_id) : undefined
                     }
+                    part="tail"
                   />
-                  <ContextChips contexts={contexts.get(r.id) ?? []} max={1} />
-                  <span className={ROW_YIELD}>
-                    <StatusBadge item={r} />
-                  </span>
-                  {r.project_id && (
-                    <span
-                      className={
-                        'max-w-[8rem] rounded bg-blue-100 px-1 text-xs ' + ROW_YIELD
-                      }
-                    >
-                      {projectTitle.get(r.project_id) ?? 'project'}
-                    </span>
-                  )}
                 </div>
               </div>
-              <span
-                className={
-                  'shrink-0 text-xs ' +
-                  (pending.has(r.id) ? 'text-amber-600' : 'text-green-600')
-                }
-              >
-                {pending.has(r.id) ? 'pending' : 'synced'}
-              </span>
+              {pending.has(r.id) && (
+                <span className="shrink-0 text-xs text-amber-600">pending</span>
+              )}
               <button
                 type="button"
                 aria-label={`Edit ${r.title}`}

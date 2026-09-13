@@ -16,17 +16,19 @@
 // occurrence is not styled differently; the date itself is the signal, and
 // sortNext floats it to the top of the Next list.
 //
-// The container is `min-w-0 shrink … whitespace-nowrap`, NOT `flex-wrap`
-// (M11 §2.9): both consumers (Engage, project rows) are now a fixed one-line
-// meta row, so wrapping here would grow the row. `min-w-0` lets it actually
-// shrink inside a flex meta line instead of forcing the row wider — a real
-// browser measurement on an early R1 gap-1 fix (without this) showed dated
-// rows losing every context chip at every width. Give-way order among the
-// badges themselves: the primary (first) badge truncates last (`shrink`);
-// every later badge (a repeat rule, the duplicate count) shrinks first
-// (`shrink-[100]`). ContextChips' "+N" overflow (`shrink-0`) never shrinks —
-// it yields before nothing here.
-
+// R3.4 — `part` splits the badges for the protected-head/droppable-tail row
+// (rowLayout.ts's ROW_HEAD / ROW_META). Neither part renders a container
+// element: this always returns bare badge spans (a Fragment) or null, so the
+// caller places them directly. `'head'` is the primary badge — the deferral
+// if the row is deferred, otherwise the occurrence — and it TRUNCATES
+// (`min-w-0 shrink truncate`) rather than disappearing, because it is the
+// most useful item on the row. `'tail'` is every later badge (a repeat rule,
+// the duplicate count); each is `shrink-0` — whole or dropped by ROW_META's
+// line-wrap, never partially shown, because a wrapped-away badge would
+// otherwise still claim its flex-basis width (a "ghost" gap) if it were
+// merely shrunk instead. `'all'` (the default) renders every badge in one
+// fragment, head classes on the first and tail classes on the rest, so
+// existing non-row consumers (and the M10 tests) are unchanged.
 import type { ItemRow } from '../../db/schema'
 import { isDeferred } from '../../db/queries'
 import { describeRule } from './describeRule'
@@ -69,15 +71,38 @@ function formatOccurrence(occ: string): string {
   return `${base}, ${t}`
 }
 
+interface Badge {
+  key: string
+  text: string
+  className: string
+}
+
+const HEAD_SUFFIX = ' min-w-0 shrink truncate'
+const TAIL_SUFFIX = ' shrink-0'
+
+function badgeSpan(b: Badge, suffix: string): JSX.Element {
+  return (
+    <span key={b.key} className={'rounded px-1 text-xs ' + b.className + suffix}>
+      {b.text}
+    </span>
+  )
+}
+
 interface DateBadgesProps {
   row: ItemRow
   today: string
   /** open-instance count for this row's series, when > 1 (the duplicate flag). */
   duplicateCount?: number
+  part?: 'head' | 'tail' | 'all'
 }
 
-export function DateBadges({ row, today, duplicateCount }: DateBadgesProps) {
-  const badges: { key: string; text: string; className: string }[] = []
+export function DateBadges({
+  row,
+  today,
+  duplicateCount,
+  part = 'all',
+}: DateBadgesProps): JSX.Element | null {
+  const badges: Badge[] = []
 
   if (isDeferred(row, today)) {
     badges.push({
@@ -113,24 +138,18 @@ export function DateBadges({ row, today, duplicateCount }: DateBadgesProps) {
   }
 
   if (badges.length === 0) return null
+
+  if (part === 'head') {
+    return badgeSpan(badges[0], HEAD_SUFFIX)
+  }
+  if (part === 'tail') {
+    const tail = badges.slice(1)
+    if (tail.length === 0) return null
+    return <>{tail.map((b) => badgeSpan(b, TAIL_SUFFIX))}</>
+  }
   return (
-    <span className="flex min-w-0 shrink gap-1 overflow-hidden whitespace-nowrap">
-      {badges.map((b, i) => (
-        <span
-          key={b.key}
-          className={
-            'rounded px-1 text-xs ' +
-            b.className +
-            // The primary (first) badge truncates rather than shrinks away —
-            // it is the one that matters most, so it gives way LAST among the
-            // date badges. Every later badge (a repeat rule, the duplicate
-            // count) shrinks more eagerly, before the primary badge does.
-            (i === 0 ? ' min-w-0 shrink truncate' : ' min-w-0 shrink-[100] truncate')
-          }
-        >
-          {b.text}
-        </span>
-      ))}
-    </span>
+    <>
+      {badges.map((b, i) => badgeSpan(b, i === 0 ? HEAD_SUFFIX : TAIL_SUFFIX))}
+    </>
   )
 }

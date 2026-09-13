@@ -93,31 +93,59 @@ describe('DateBadges — M10', () => {
   })
 })
 
-// M11 §2.9/§4.12/§7.7 — the container no longer wraps: both Engage and the
-// project row are now a fixed one-line meta row, so this container growing
-// past its line would grow the row.
-describe('DateBadges — M11 one-line row', () => {
-  it('dateBadgesNeverWrap', () => {
-    // A row with a deferral, a one-off, and a duplicate-series count.
+// R3.4 — DateBadges no longer renders a container at all: `part` selects
+// which bare badge spans come back, so the caller (ROW_HEAD / ROW_META) can
+// place the primary badge in the protected head and the rest in the
+// droppable tail.
+describe('DateBadges — R3 head/tail split', () => {
+  it('dateBadgesSplitIntoAHeadBadgeAndWholeTailBadges', () => {
+    // A deferred, recurring row with a duplicate count: four badges —
+    // deferred (head), occurrence, repeat, duplicate (tail, in that order).
     const r = row({
-      defer_date: '2026-04-01',
+      defer_date: '2099-01-01',
       occurrence_date: '2026-03-09T14:00',
-      rrule: null,
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
     })
-    const { container } = render(
-      <DateBadges row={r} today={TODAY} duplicateCount={2} />,
-    )
-    const wrapper = container.querySelector('span')!
-    expect(wrapper.className).toMatch(/\bwhitespace-nowrap\b/)
-    expect(wrapper.className).toMatch(/\bmin-w-0\b/)
-    expect(wrapper.className).not.toMatch(/\bshrink-0\b/)
-    expect(wrapper.className).not.toMatch(/\bflex-wrap\b/)
 
-    // the badge spans' own classes are unchanged (the M10 badge pins hold)
-    const badges = Array.from(wrapper.querySelectorAll(':scope > span'))
-    expect(badges.length).toBeGreaterThan(0)
-    for (const b of badges) {
+    const head = render(<DateBadges row={r} today={TODAY} duplicateCount={2} part="head" />)
+    expect(head.container.children).toHaveLength(1)
+    const headBadge = head.container.firstElementChild!
+    expect(headBadge.textContent).toBe('Deferred until 2099-01-01')
+    expect(headBadge.className).toBe(
+      'rounded px-1 text-xs bg-blue-100 text-blue-800 min-w-0 shrink truncate',
+    )
+    head.unmount()
+
+    const tail = render(<DateBadges row={r} today={TODAY} duplicateCount={2} part="tail" />)
+    const tailBadges = Array.from(tail.container.children)
+    expect(tailBadges.map((b) => b.textContent)).toEqual([
+      'Mon 9 Mar, 2pm',
+      'Repeats every week on Monday',
+      'Repeating: 2 open — keep one',
+    ])
+    for (const b of tailBadges) {
+      expect(b.className).toMatch(/\bshrink-0\b/)
+      expect(b.className).not.toMatch(/\btruncate\b/)
+      expect(b.className).not.toMatch(/\bmin-w-0\b/)
       expect(b.className).toMatch(/^rounded px-1 text-xs /)
     }
+    tail.unmount()
+
+    const all = render(<DateBadges row={r} today={TODAY} duplicateCount={2} />)
+    const allBadges = Array.from(all.container.children)
+    expect(allBadges.map((b) => b.textContent)).toEqual([
+      'Deferred until 2099-01-01',
+      'Mon 9 Mar, 2pm',
+      'Repeats every week on Monday',
+      'Repeating: 2 open — keep one',
+    ])
+    all.unmount()
+
+    // A row with exactly one badge renders null for tail.
+    const single = row({ occurrence_date: '2026-03-09T14:00', rrule: null })
+    const { container: singleTail } = render(
+      <DateBadges row={single} today={TODAY} part="tail" />,
+    )
+    expect(singleTail.firstChild).toBeNull()
   })
 })

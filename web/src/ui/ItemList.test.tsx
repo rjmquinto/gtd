@@ -5,7 +5,7 @@
 // UndoBar's own tests live in UndoBar.test.tsx.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { ItemList } from './ItemList'
 import itemListSource from './ItemList.tsx?raw'
@@ -221,6 +221,31 @@ describe('ItemList — named controls and undo', () => {
 
     expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument()
     expect(screen.queryByText('Nothing captured yet.')).toBeNull()
+    await settle()
+  })
+
+  // R3 only touches the Engage and project rows' shared meta line — this
+  // strip is not one of the shared row components, so both words stay.
+  it('captureStripStillShowsSyncedAndPending', async () => {
+    await seedItem({ id: 'x', title: 'buy milk', status: 'inbox' })
+    await db.outbox.add({
+      kind: 'item',
+      id: 'x',
+      updated_at: (await db.items.get('x'))!.updated_at,
+      attempts: 0,
+      last_error: null,
+    })
+
+    render(<ItemList />)
+    const row = (await screen.findByText('buy milk')).closest('li')!
+    const pendingWord = await within(row).findByText('pending')
+    expect(pendingWord.className).toMatch(/\btext-amber-600\b/)
+
+    // Mirror a push's compare-and-clear.
+    await db.outbox.where('[kind+id]').equals(['item', 'x']).delete()
+
+    const syncedWord = await within(row).findByText('synced')
+    expect(syncedWord.className).toMatch(/\btext-green-600\b/)
     await settle()
   })
 
