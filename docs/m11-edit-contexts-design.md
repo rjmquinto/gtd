@@ -1,6 +1,7 @@
 # M11 — Edit an action outside Clarify: title, note and contexts (design + test plan)
 
-Status: **revision R4 — specified, awaiting implementation.**
+Status: **revision R4 — implemented in `b9b3069`; the test review passed and
+M-25 passed** (R4.9).
 - R1 was approved.
 - R2 (below) records what the test review and a real-browser measurement
   changed after implementation.
@@ -809,6 +810,102 @@ truncation and must not be used. Every R3 "in full" line uses this definition.
 - record the chip factor, with the sub-pixel lesson: proportional shrink plus
   `text-overflow: ellipsis`, and why a flex factor below 1 is wrong;
 - record the sub-pixel "in full" definition.
+
+### R4.9 As built, reviewed and measured
+
+**Built:**
+- R3 in `f3260de` (701 web tests);
+- R4 in `b9b3069` (707 web tests, gate green).
+
+The source matches R3.4 and R4.1–R4.4 exactly.
+
+**Test review: PASS.**
+- Every R3 and R4 named case is present under its exact name.
+- `dateBadgesNeverWrap` was deleted, as R3.5 specified.
+- `bothRowsUseTheSharedRowLayout` changed only as R3.5 specified.
+- Unmodified, as required: the M10 `DateBadges` tests,
+  `chipsHonourTheCapAndKeepAReadableFloor`, and the capture-path tests.
+- **Mutations — every one caught.** The implementer's own proofs, plus 19 of
+  the architect's:
+  - the pending word after the expanders;
+  - `empty:hidden` dropped;
+  - the project chip without `shrink-0`;
+  - the marker's name without the rule;
+  - the amber dropped;
+  - the tail order reversed;
+  - `h-4` dropped;
+  - `ROW_HEAD` without `overflow-hidden`;
+  - the project row's tail removed;
+  - the head rendering every badge;
+  - the marker in the tail;
+  - the marker after the date, in `head` and in `all`;
+  - a `title` on the marker;
+  - `aria-hidden` dropped;
+  - completion-mode rules excluded;
+  - a duplicate threshold of >0;
+  - the capture strip losing `synced`;
+  - the head date made `shrink-0`.
+- **Two notes, neither blocking:**
+  - `projectRepeatingRowShowsTheMarkerBeforeTheDate` asserts the marker's role,
+    not its name;
+  - `repeatMarkerLeadsTheHeadOnEveryRepeatingRow` asserts first position only
+    in its deferred case.
+
+  Both outcomes are pinned elsewhere: five tests catch the name-without-rule
+  mutation, and six catch the marker-after-date mutation.
+
+**M-25: PASS on `b9b3069`.**
+- **Set-up:** headless Chromium with phone emulation, a fresh database, 360,
+  390 and 412 px.
+- **Rows:**
+  - A: 4 contexts, no dates;
+  - B: 4 contexts, one-off `On Wed 16 Sep, 2pm`;
+  - C: weekly, 4 contexts, later 5;
+  - D: `waiting_for` with a 200-character who, project `Kitchen`, 5 contexts;
+  - E: a completion-mode repeat, 4 contexts;
+  - F: weekly with a time, `Mon 14 Sep, 2pm`, 4 contexts;
+  - G: weekly, 1 context, in `Kitchen`, completed in the project view — so the
+    project holds both the completed repeat and the minted next instance.
+- **Screens:** Engage Next (closed, with an Edit panel open, after a Save, and
+  pending), Engage Waiting, and the `Kitchen` project with its completed section
+  open.
+- **Every FAIL line was clear:**
+  - no sideways overflow (layout = content = device width);
+  - every `+N` fully inside;
+  - every chip at least 44 px;
+  - every closed row 60/61 px;
+  - no sliver under 16 px;
+  - no `synced` on Engage;
+  - the empty `ROW_STATUS` taking 0 px;
+  - a Save that adds a context moved no row;
+  - offline edit → `pending` → online → synced moved no row and no `edit`
+    button (≤ 0.5 px);
+  - the marker exactly 16 px and `ROW_HEAD`'s first child on every repeating
+    row (C, E, F, and both G rows, the completed one included), and absent on A,
+    B and D;
+  - no date cut while a chip in its head is above the floor (sub-pixel: an
+    unconstrained clone's width against the rendered width, 0.01 px tolerance);
+  - B's date in full at 390 and 412 px, and C's date in full at every width,
+    synced.
+- **WARNs, as predicted:**
+  - at 360 px, chips below full width — C at 54 px, E at 52 px, and F and B at
+    the 44 px floor;
+  - F's `Mon 14 Sep, 2pm` and B's `On Wed 16 Sep, 2pm` truncated at 360 px;
+  - F's and B's chips truncated at 390 px, with F's date in full there despite
+    under 1 px of predicted margin;
+  - dates on pending rows at 360 px.
+- **No page errors.**
+- **The R3 build (`f3260de`) failed the same upgraded script** on exactly what
+  R4 fixes: no marker on the weekly row at any width, and at 390 px B's date
+  "not in full" and "cut while a chip is above its floor". The earlier integer
+  width check had passed it.
+- **The visual check:** the markers line up in a column; the completed repeat
+  shows its struck-through title and its marker; every date is in full at
+  412 px.
+- **One cosmetic quirk, not new in M11:** on the keyboard-focused row, the gray
+  date pill blends into the gray row highlight.
+- **Not covered by the script:** the duplicate-count row, which needs two
+  devices completing offline. It stays a hand check.
 
 ---
 
