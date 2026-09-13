@@ -211,12 +211,18 @@ describe('M11 §2.9 — project rows show context chips on a fixed one-line row'
     expect(metaChildren).toHaveLength(3)
 
     const headChildren = Array.from(head.children) as HTMLElement[]
-    expect(headChildren[0].textContent).not.toMatch(/^On /)
-    expect(headChildren[0].className).toMatch(/min-w-0 shrink truncate$/)
-    expect(headChildren[1].textContent).toBe('@a')
-    expect(headChildren[2].textContent).toBe('@b')
-    expect(headChildren[3].textContent?.startsWith('+2')).toBe(true)
-    expect(headChildren).toHaveLength(4)
+    // R4: the repeat marker leads the head, gray (no duplicate here), ahead
+    // of the occurrence badge.
+    const marker = headChildren[0]
+    expect(marker).toHaveAttribute('role', 'img')
+    expect(marker.className).toMatch(/\btext-gray-600\b/)
+    expect(marker.getAttribute('aria-label')).toBe(repeatBadge.textContent)
+    expect(headChildren[1].textContent).not.toMatch(/^On /)
+    expect(headChildren[1].className).toMatch(/min-w-0 shrink truncate$/)
+    expect(headChildren[2].textContent).toBe('@a')
+    expect(headChildren[3].textContent).toBe('@b')
+    expect(headChildren[4].textContent?.startsWith('+2')).toBe(true)
+    expect(headChildren).toHaveLength(5)
 
     expect(repeatBadge.className).toMatch(/\bshrink-0\b/)
     expect(repeatBadge.className).not.toMatch(/\btruncate\b/)
@@ -255,6 +261,49 @@ describe('M11 §2.9 — project rows show context chips on a fixed one-line row'
 
     expect(screen.queryByText('synced')).toBeNull()
     expect(screen.queryByText('pending')).toBeNull()
+  })
+
+  it('projectRepeatingRowShowsTheMarkerBeforeTheDate', async () => {
+    await seedProject({ id: 'P', title: 'P', status: 'active' })
+    await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await seedItem({
+      id: 'W',
+      title: 'weekly row',
+      status: 'next_action',
+      project_id: 'P',
+      sort_key: 2,
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrence_date: '2026-03-09T14:00',
+    })
+    await seedItem({
+      id: 'D',
+      title: 'done weekly row',
+      status: 'done',
+      project_id: 'P',
+      sort_key: 3,
+      completed_at: '1',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrence_date: '2026-03-09T14:00',
+    })
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+
+    const openRow = (await screen.findByText('weekly row')).closest('li')!
+    const openBadge = within(openRow).getByText(/^Mon /)
+    const openHead = openBadge.parentElement as HTMLElement
+    expect(openHead.firstElementChild).toHaveAttribute('role', 'img')
+
+    await userEvent.click(screen.getByText('1 completed'))
+    const doneRow = (await screen.findByText('done weekly row')).closest('li')!
+    const doneBadge = within(doneRow).getByText(/^Mon /)
+    const doneHead = doneBadge.parentElement as HTMLElement
+    const doneMarker = doneHead.firstElementChild as HTMLElement
+    expect(doneMarker).toHaveAttribute('role', 'img')
+    // Inert: not a control — no tab stop, no button role, no handler.
+    expect(doneMarker.tagName).toBe('SPAN')
+    expect(doneMarker).not.toHaveAttribute('tabindex')
+    expect(doneMarker.querySelector('button')).toBeNull()
   })
 })
 

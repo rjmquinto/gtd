@@ -108,4 +108,23 @@ describe('ContextChips', () => {
     const children = Array.from(two.container.children)
     expect(children).toEqual([...twoChips, overflow])
   })
+
+  // R4.4 — the chip's shrink factor is 100000, not 100: jsdom cannot measure
+  // a sub-pixel ellipsis, so this pins the literal class only; M-25 (browser
+  // measurement) proves it keeps the primary date whole until the chip is at
+  // its 44px floor.
+  it('chipShrinkFactorKeepsTheDateWholeUntilTheFloor', () => {
+    const five = [
+      ctx('1', '@a'),
+      ctx('2', '@b'),
+      ctx('3', '@c'),
+      ctx('4', '@d'),
+      ctx('5', '@e'),
+    ]
+    const { container } = render(<ContextChips contexts={five} max={2} />)
+    for (const chip of namedChips(container)) {
+      expect(chip.className).toMatch(/\bshrink-\[100000\]/)
+      expect(chip.className).not.toContain('shrink-[100] ')
+    }
+  })
 })

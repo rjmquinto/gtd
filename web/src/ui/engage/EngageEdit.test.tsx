@@ -313,11 +313,17 @@ describe('R3 — Engage rows drop "synced"', () => {
     expect(metaChildren).toHaveLength(5)
 
     const headChildren = Array.from(head.children) as HTMLElement[]
-    expect(headChildren[0].textContent).not.toMatch(/^On /)
-    expect(headChildren[0].className).toMatch(/min-w-0 shrink truncate$/)
-    expect(headChildren[1].textContent).toBe('@a')
-    expect(headChildren[2].textContent?.startsWith('+2')).toBe(true)
-    expect(headChildren).toHaveLength(3)
+    // R4: the repeat marker leads the head, amber and named for the
+    // duplicated series, ahead of the occurrence badge.
+    const marker = headChildren[0]
+    expect(marker).toHaveAttribute('role', 'img')
+    expect(marker.className).toMatch(/\btext-amber-700\b/)
+    expect(marker.getAttribute('aria-label')).toMatch(/— 2 open, keep one$/)
+    expect(headChildren[1].textContent).not.toMatch(/^On /)
+    expect(headChildren[1].className).toMatch(/min-w-0 shrink truncate$/)
+    expect(headChildren[2].textContent).toBe('@a')
+    expect(headChildren[3].textContent?.startsWith('+2')).toBe(true)
+    expect(headChildren).toHaveLength(4)
 
     for (const b of [repeatBadge, dupBadge]) {
       expect(b.className).toMatch(/\bshrink-0\b/)
@@ -337,6 +343,47 @@ describe('R3 — Engage rows drop "synced"', () => {
     expect(status.className).toMatch(/\bempty:hidden\b/)
     expect(status.childNodes).toHaveLength(0)
     expect(status.nextElementSibling).toBe(projectChip)
+  })
+
+  it('engageRepeatingRowShowsTheMarkerBeforeTheDate', async () => {
+    await seedItem({
+      id: 'w',
+      title: 'W',
+      status: 'next_action',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrence_date: '2026-03-09T14:00',
+    })
+    for (const [id, name] of [
+      ['c1', '@a'],
+      ['c2', '@b'],
+      ['c3', '@c'],
+    ] as const) {
+      await seedContext(id, name)
+      await seedLink(`l-${id}`, 'w', id)
+    }
+    await seedItem({
+      id: 'o',
+      title: 'O',
+      status: 'next_action',
+      occurrence_date: '2026-03-10T09:00',
+      rrule: null,
+    })
+
+    render(<Engage filters={nextFilters} />)
+    const wRow = (await screen.findByText('W')).closest('li')!
+    await within(wRow).findByText('@a')
+    const wHead = (within(wRow).getByText('@a').closest('div')!
+      .firstElementChild) as HTMLElement
+    const wHeadChildren = Array.from(wHead.children) as HTMLElement[]
+    expect(wHeadChildren[0]).toHaveAttribute('role', 'img')
+    expect(wHeadChildren[0].getAttribute('aria-label')).toMatch(/^Repeats every week on /)
+    expect(wHeadChildren[1].textContent).not.toMatch(/^On /)
+    expect(wHeadChildren[2].textContent).toBe('@a')
+    expect(wHeadChildren[3].textContent?.startsWith('+2')).toBe(true)
+
+    const oRow = (await screen.findByText('O')).closest('li')!
+    const oMeta = within(oRow).getByText(/^On /).closest('div')!
+    expect(oMeta.querySelector('[role="img"]')).toBeNull()
   })
 })
 
