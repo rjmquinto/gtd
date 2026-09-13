@@ -135,3 +135,30 @@ export function isTyping(el: Element | null): boolean {
   if (ce === '' || ce === 'true') return true
   return false
 }
+
+// isControl — true when focus sits on an element that handles its own Enter
+// and Space (a button, a summary, a link, or an ARIA control role). A screen
+// verb bound to Enter or Space must yield to it (M11 §2.7): without this, Enter
+// on ANY focused button — a `dates` expander, a menu item, a filter tab — used
+// to fall through to the screen's own handler (e.g. Engage's "complete the
+// highlighted row"), so `/` then Enter on Engage completed a task instead of
+// focusing the filter bar. Text fields are isTyping's job, not this one.
+const CONTROL_ROLES: ReadonlySet<string> = new Set([
+  'button',
+  'tab',
+  'checkbox',
+  'radio',
+  'switch',
+  'menuitem',
+  'option',
+  'link',
+])
+
+export function isControl(el: Element | null): boolean {
+  if (!el) return false
+  const tag = el.tagName
+  if (tag === 'BUTTON' || tag === 'SUMMARY') return true
+  if (tag === 'A' && el.hasAttribute('href')) return true
+  const role = el.getAttribute('role')
+  return role !== null && CONTROL_ROLES.has(role)
+}

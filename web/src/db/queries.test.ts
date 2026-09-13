@@ -17,6 +17,7 @@ import {
   leadingNextActionId,
   localToday,
   openInstancesOfSeries,
+  pendingItemIds,
   projectActions,
   projectSummaries,
 } from './queries'
@@ -24,6 +25,7 @@ import {
   delegateItem,
   deleteContext,
   deleteItem,
+  editItem,
   setItemStatus,
   undoComplete,
   undoDelete,
@@ -653,5 +655,149 @@ describe('db/queries — M10 due_date removal', () => {
     expect(queriesSource).not.toContain('isDueToday')
     expect(queriesSource).not.toContain('overdueCount')
     expect(queriesSource).not.toContain('due_date')
+  })
+})
+
+
+// M11 — pendingItemIds (§7.5) and the read-side pins that follow from editItem.
+describe('db/queries — M11 pendingItemIds and editItem-neutral reads', () => {
+  it('pendingItemIdsCountsAPendingLinkAsItsItem', async () => {
+    await addItem({ id: 'I' })
+    await db.contexts.add({
+      id: 'A',
+      name: '@a',
+      created_at: ts(++seq),
+      updated_at: ts(seq),
+      deleted_at: null,
+      server_seq: 0,
+      live: 1,
+    })
+    await addLink('L', 'I', 'A')
+    await db.outbox.add({
+      kind: 'item_context',
+      id: 'L',
+      updated_at: ts(seq),
+      attempts: 0,
+      last_error: null,
+    })
+
+    expect(await pendingItemIds()).toEqual(new Set(['I']))
+  })
+
+  it('pendingItemIdsCountsAPendingLinkTombstone', async () => {
+    await addItem({ id: 'I' })
+    await db.contexts.add({
+      id: 'A',
+      name: '@a',
+      created_at: ts(++seq),
+      updated_at: ts(seq),
+      deleted_at: null,
+      server_seq: 0,
+      live: 1,
+    })
+    await addLink('L', 'I', 'A', 0)
+    await db.outbox.add({
+      kind: 'item_context',
+      id: 'L',
+      updated_at: ts(seq),
+      attempts: 0,
+      last_error: null,
+    })
+
+    expect(await pendingItemIds()).toContain('I')
+  })
+
+  it('pendingItemIdsStillCountsItemEntriesAndNothingElse', async () => {
+    await addItem({ id: 'J' })
+    await addItem({ id: 'K' })
+    await db.outbox.add({
+      kind: 'item',
+      id: 'J',
+      updated_at: ts(++seq),
+      attempts: 0,
+      last_error: null,
+    })
+    await db.outbox.add({
+      kind: 'context',
+      id: 'some-context',
+      updated_at: ts(++seq),
+      attempts: 0,
+      last_error: null,
+    })
+    // An item_context entry whose link row is absent contributes nothing and
+    // must not throw.
+    await db.outbox.add({
+      kind: 'item_context',
+      id: 'missing-link',
+      updated_at: ts(++seq),
+      attempts: 0,
+      last_error: null,
+    })
+
+    await expect(pendingItemIds()).resolves.toEqual(new Set(['J']))
+  })
+
+  it('engageFilterDropsARowOnceItsOnlyFilteredContextIsRemoved', async () => {
+    await addItem({ id: 'X', status: 'next_action' })
+    await db.contexts.bulkAdd([
+      { id: 'home', name: '@home', created_at: ts(++seq), updated_at: ts(seq), deleted_at: null, server_seq: 0, live: 1 },
+      { id: 'errands', name: '@errands', created_at: ts(++seq), updated_at: ts(seq), deleted_at: null, server_seq: 0, live: 1 },
+    ])
+    await addLink('L', 'X', 'home')
+
+    const homeFilter = { list: 'next' as const, contextIds: ['home'] }
+    const errandsFilter = { list: 'next' as const, contextIds: ['errands'] }
+    const unfiltered = { list: 'next' as const, contextIds: [] }
+    const today = localToday()
+
+    expect((await engageList(homeFilter, today)).map((r) => r.id)).toContain('X')
+
+    await editItem('X', { contexts: { add: ['errands'], remove: ['home'] } })
+
+    expect((await engageList(homeFilter, today)).map((r) => r.id)).not.toContain('X')
+    expect((await engageList(unfiltered, today)).map((r) => r.id)).toContain('X')
+    expect((await engageList(errandsFilter, today)).map((r) => r.id)).toContain('X')
+  })
+
+  it('aTitleEditNeverReordersAnyList', async () => {
+    const today = localToday()
+    for (const list of ['next', 'waiting', 'someday'] as const) {
+      const status = list === 'next' ? 'next_action' : list === 'waiting' ? 'waiting_for' : 'someday'
+      await addItem({ id: `${list}-1`, status })
+      await addItem({ id: `${list}-2`, status })
+      await addItem({ id: `${list}-3`, status })
+    }
+    await addItem({ id: 'sched-1', status: 'next_action', occurrence_date: '2026-01-01T00:00' })
+    await addItem({ id: 'sched-2', status: 'next_action', occurrence_date: '2026-02-01T00:00' })
+    await addItem({ id: 'sched-3', status: 'next_action', occurrence_date: '2026-03-01T00:00' })
+    await addProject({ id: 'P' })
+    await addItem({ id: 'proj-1', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await addItem({ id: 'proj-2', status: 'next_action', project_id: 'P', sort_key: 2 })
+    await addItem({ id: 'proj-3', status: 'next_action', project_id: 'P', sort_key: 3 })
+
+    const before: Record<string, string[]> = {
+      next: (await engageList({ list: 'next', contextIds: [] }, today)).map((r) => r.id),
+      waiting: (await engageList({ list: 'waiting', contextIds: [] }, today)).map((r) => r.id),
+      someday: (await engageList({ list: 'someday', contextIds: [] }, today)).map((r) => r.id),
+      scheduled: (await engageList({ list: 'scheduled', contextIds: [] }, today)).map((r) => r.id),
+      project: (await projectActions('P')).map((r) => r.id),
+    }
+
+    for (const title of ['AAA', 'zzz']) {
+      await editItem('next-2', { title })
+      await editItem('waiting-2', { title })
+      await editItem('someday-2', { title })
+      await editItem('sched-2', { title })
+      await editItem('proj-2', { title })
+
+      const after: Record<string, string[]> = {
+        next: (await engageList({ list: 'next', contextIds: [] }, today)).map((r) => r.id),
+        waiting: (await engageList({ list: 'waiting', contextIds: [] }, today)).map((r) => r.id),
+        someday: (await engageList({ list: 'someday', contextIds: [] }, today)).map((r) => r.id),
+        scheduled: (await engageList({ list: 'scheduled', contextIds: [] }, today)).map((r) => r.id),
+        project: (await projectActions('P')).map((r) => r.id),
+      }
+      expect(after).toEqual(before)
+    }
   })
 })

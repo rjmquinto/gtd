@@ -1020,37 +1020,117 @@ export async function deleteContext(id: string): Promise<void> {
   ])
 }
 
-// linkContext NEVER un-tombstones. If a live link exists it is a no-op;
-// otherwise it inserts a NEW row with a NEW UUIDv7, so a remove and a re-add
-// survive as separate changes (matching the store's rule).
+// ===========================================================================
+// M11 — editItem: the ONE entry point behind the row Edit panel (Engage and
+// the project view). Title, note and contexts are all optional and present
+// only when the user actually changed them; contexts carry only the ids the
+// user touched — never a replacement set. Save writes CHANGED-ONLY: a
+// context-only edit writes link rows only and never touches the item row (so
+// it cannot collide with another device's completion), and an untouched title
+// and note write no item row at all.
+// ===========================================================================
+
+export interface ContextChange {
+  add: string[] // link these (a live link already there is left alone)
+  remove: string[] // unlink these (EVERY live link for the pair is tombstoned)
+}
+
+export interface ItemEdit {
+  title?: string
+  note?: string
+  contexts?: ContextChange
+}
+
+// editItem, in order. Every validation and every read happens BEFORE the
+// transaction opens (there may be none at all — see step 5).
+//   1. Validate the text (checkItemText — throws on a blank/over-long title or
+//      an over-long note) and reject an id that appears in both add and
+//      remove. Either way: zero writes.
+//   2. Throw if the item is missing or tombstoned. Zero writes.
+//   3. Item op: keep a present text field only if its canonical value differs
+//      from the value stored NOW. If any field remains, emit ONE item op.
+//   4. Context ops: tombstone EVERY live link whose context_id is in `remove`
+//      (deduped); for `add` (deduped), skip an id already live and drop one
+//      whose context is missing or tombstoned, then emit a new link op per
+//      remaining id with a fresh uuidv7().
+//   5. No ops at all -> return. No ensureClock, no transaction, no
+//      scheduleSync (that happens inside applyLocal, which is never reached).
+//   6. Otherwise ONE applyLocal: the item op first, then removes, then adds.
+//      A context-only edit emits NO item op.
+export async function editItem(itemId: string, edit: ItemEdit): Promise<void> {
+  const checked = checkItemText({ title: edit.title, note: edit.note })
+  const addIds = new Set(edit.contexts?.add ?? [])
+  const removeIds = new Set(edit.contexts?.remove ?? [])
+  for (const id of addIds) {
+    if (removeIds.has(id)) {
+      throw new Error(`editItem: context ${id} is in both add and remove`)
+    }
+  }
+
+  const cur = await db.items.get(itemId)
+  if (!cur || cur.live !== 1) {
+    throw new Error(`editItem: item ${itemId} not found`)
+  }
+
+  const itemSet: Record<string, unknown> = {}
+  if (checked.title !== undefined && checked.title !== cur.title) {
+    itemSet.title = checked.title
+  }
+  if (checked.note !== undefined && checked.note !== cur.note) {
+    itemSet.note = checked.note
+  }
+
+  const liveLinks = await db.item_contexts
+    .where('[live+item_id]')
+    .equals([1, itemId])
+    .toArray()
+
+  const removeOps: LocalOp[] = liveLinks
+    .filter((l) => removeIds.has(l.context_id))
+    .map((l) => ({ kind: 'item_context' as const, id: l.id, tombstone: true }))
+
+  const alreadyLinked = new Set(liveLinks.map((l) => l.context_id))
+  const idsToAdd = [...addIds].filter((id) => !alreadyLinked.has(id))
+  const addOps: LocalOp[] = []
+  if (idsToAdd.length > 0) {
+    const contexts = await db.contexts.bulkGet(idsToAdd)
+    idsToAdd.forEach((id, i) => {
+      const c = contexts[i]
+      if (c && c.live === 1) {
+        addOps.push({
+          kind: 'item_context',
+          id: uuidv7(),
+          set: { item_id: itemId, context_id: id },
+        })
+      }
+    })
+  }
+
+  const ops: LocalOp[] = []
+  if (Object.keys(itemSet).length > 0) {
+    ops.push({ kind: 'item', id: itemId, set: itemSet })
+  }
+  ops.push(...removeOps, ...addOps)
+
+  if (ops.length === 0) return
+  await applyLocal(ops)
+}
+
+// linkContext and unlinkContext are one-line wrappers over editItem — one
+// implementation of link/unlink, the same precedent as M7's
+// clarifyDelegate -> delegateItem. Both are strictly safer than before:
+// linkContext on a dead item now throws instead of writing an orphan link,
+// and unlinkContext tombstones every live duplicate, not just the first.
 export async function linkContext(
   itemId: string,
   contextId: string,
 ): Promise<void> {
-  const live = await db.item_contexts
-    .where('[item_id+context_id]')
-    .equals([itemId, contextId])
-    .filter((l) => l.live === 1)
-    .first()
-  if (live) return
-  await applyLocal([
-    {
-      kind: 'item_context',
-      id: uuidv7(),
-      set: { item_id: itemId, context_id: contextId },
-    },
-  ])
+  await editItem(itemId, { contexts: { add: [contextId], remove: [] } })
 }
 
 export async function unlinkContext(
   itemId: string,
   contextId: string,
 ): Promise<void> {
-  const live = await db.item_contexts
-    .where('[item_id+context_id]')
-    .equals([itemId, contextId])
-    .filter((l) => l.live === 1)
-    .first()
-  if (!live) return
-  await applyLocal([{ kind: 'item_context', id: live.id, tombstone: true }])
+  await editItem(itemId, { contexts: { add: [], remove: [contextId] } })
 }

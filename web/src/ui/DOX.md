@@ -8,7 +8,7 @@ actually driven by a human, on a phone with a thumb or on a desktop with
 single-key verbs.
 
 ## Ownership
-Owns everything under `src/ui/`. Seven sub-folders, each a **grouping folder with
+Owns everything under `src/ui/`. Eight sub-folders, each a **grouping folder with
 no doc of its own** — they add no contract this doc does not already state:
 
 - `nav/` — the five-tab bar.
@@ -23,10 +23,19 @@ no doc of its own** — they add no contract this doc does not already state:
   (`WhenFields.tsx`: no date / a one-off / two repeat modes), the badge set,
   the inline editor those two are mounted in outside clarify, the
   TypeScript-only `describeRule` wording, and the `useToday` render trigger.
+- `item/` (M11) — what Engage and the project view share about one action row:
+  `rowLayout.ts` (the one-line row class strings, zero imports — a module, not
+  a component, for the react-refresh reason `whenSeed.ts` records),
+  `ContextChips.tsx` (the inert capped chip strip), `ContextPicker.tsx` (the
+  context type-ahead and toggle chips, also used by Clarify's organize panel)
+  and `InlineItemEditor.tsx` (the row Edit panel). Imported only from the lazy
+  `clarify/`, `engage/` and `project/` screens — never from the capture path
+  (`itemEditorIsNotOnTheCapturePath`).
 
 Loose files at this level: the pre-M4 components `Capture.tsx`, `ItemList.tsx`,
 `Login.tsx`, `ShareTarget.tsx`, `SyncStatus.tsx`; the M6 global keyboard
-layer `keys.ts` (pure `KEYMAP` + `isTyping` + chord constants, zero imports),
+layer `keys.ts` (pure `KEYMAP` + `isTyping` + M11's `isControl` + chord
+constants, zero imports),
 `GlobalKeys.tsx` (the capture-phase listener), `ShortcutHelp.tsx` (the lazy `?`
 overlay) and `PrimaryInputContext.tsx` (the `/`-target registry);
 `StatusBadge.tsx`, the shared `waiting · <who>` / `someday` chip; and the M8
@@ -123,6 +132,181 @@ Concretely, for every row component in this folder:
 - Rejected, so it is not re-proposed: giving the big inert region a *safe* use
   (tap the title, open the date editor). The same title does nothing in the
   project view, and "tap the words, get a picker" is its own surprise.
+
+### The one-line row — Engage and the project view (M11)
+Both working lists render one fixed row, built from the class strings in
+`item/rowLayout.ts`:
+
+```
+<li class="py-2 …focus/leader classes…">
+  <div ROW_LINE>                flex min-h-[2.75rem] items-center gap-2
+    [checkbox wrapper 44×44]
+    <div ROW_MAIN>              flex min-w-0 flex-1 flex-col
+      <span ROW_TITLE title=…>  block truncate text-base   (24 px)
+      <div ROW_META>            relative flex h-4 flex-wrap items-center gap-x-1 overflow-hidden whitespace-nowrap text-xs (16 px)
+        <span ROW_HEAD>         flex min-w-0 items-center gap-1 overflow-hidden
+          [↻ marker, repeating rows] [primary date] [chip(s)] [+N]
+        [ROW_STATUS > StatusBadge] [project chip, Engage only] [secondary date badges]
+    [pending — Engage, only while a change waits]  …trailing controls, each shrink-0…
+  …the open panel (dates / edit / menu / who), below the line…
+```
+
+- **60 px by construction.**
+  - The 24 px title line plus the 16 px meta line is 40 px, inside the 44 px
+    line the checkbox sets; add `py-2`.
+  - So every closed row is 60 px (61 px with the `divide-y` border), whatever
+    its title length, chip count or badges. That is the height `UndoBar` is
+    sized to.
+  - A Save that retitles or retags changes only text inside a clipped line,
+    never a class, so it moves no row.
+  - jsdom cannot measure this (1.4.1 shipped a shift with a green suite). It is
+    M-25, measured in headless Chromium, and it passed on 1.5.0.
+- **The literal strings are pinned** (`bothRowsUseTheSharedRowLayout`), not just
+  the imports. Every row test compares against the imported constant, so a
+  constant that lost `truncate` or `whitespace-nowrap` used to pass on both
+  screens.
+- **The meta line is a protected head and a droppable tail (R3).**
+  - **The head.** `ROW_HEAD` is `ROW_META`'s first child. The first item on a
+    flex line can never wrap, so the head always shows. It holds, in order:
+    the ↻ marker (repeating rows only); the primary date badge (the deferral
+    if the row is deferred, otherwise the occurrence); the chip(s); `+N`.
+  - **The tail** is `ROW_META`'s remaining children, in this order:
+    - `ROW_STATUS` (`min-w-0 grow basis-[3rem] max-w-max truncate empty:hidden`),
+      wrapping `StatusBadge`;
+    - on Engage only, the project chip
+      (`max-w-[8rem] shrink-0 truncate rounded bg-blue-100 px-1 text-xs`);
+    - `DateBadges`' secondary badges — the repeat rule and the duplicate count
+      (`shrink-0`).
+  - **How the tail drops.** Tail items are placed while they fit on line 1. The
+    first one that doesn't — and every item after it — wraps onto line 2. A
+    16 px (`h-4`), `overflow-hidden` `ROW_META` never shows line 2. So every
+    tail item is whole or absent; the status shows at 48 px or more, or not at
+    all. Line breaking happens before shrinking, so a dropped item claims no
+    width.
+  - **Rejected, and measured:**
+    - letting tail items shrink left 8–13 px glyph fragments — the project chip
+      showed one at every phone width;
+    - wrapping only the date badges inside their own container left a blank
+      ghost gap, because wrapped-away items still count toward that
+      container's flex basis.
+  - **`DateBadges({ …, part: 'head' | 'tail' | 'all' })`** renders bare spans,
+    with no container element. The rows put `part="head"` inside `ROW_HEAD`, and
+    `part="tail"` after the status and the project chip. `ROW_YIELD` is gone.
+- **Trailing controls.**
+  - Engage: `pending` (only while a change waits — see below), `edit`, then
+    `dates`; `edit` uses `dates`' class string exactly.
+  - Project row: `⋯`.
+- **The give-way order on a narrow phone, first to last.** `+N` and the marker
+  never shrink.
+  1. Tail items drop whole, from the first that doesn't fit onward. The status
+     first truncates down to 48 px.
+  2. Each chip (`min-w-[2.75rem] shrink-[100000] truncate … text-center`)
+     shrinks to its **44 px floor**, and never below it.
+  3. The primary date badge (`min-w-0 shrink truncate`) truncates.
+
+  Do not "simplify" this back to clipping at the right edge in DOM order. The
+  date badges alone fill a narrow Engage line, and that model lost every chip
+  and its `+N` on every dated row at every phone width (measured on the R1
+  build).
+- **The chip factor is `shrink-[100000]`, and the number is load-bearing
+  (R4).**
+  - **Why.** Flex shrink is proportional, and `text-overflow: ellipsis` fires on
+    any overflow at all. At `shrink-[100]` the date gave up a fraction of a
+    pixel whenever a chip absorbed a deficit. So at 390 px a one-off drew as
+    "On Tue 15 Sep, 2p…" while its chip still had room.
+  - **At 100000** the date's share of any deficit is under 0.0015 px, below a
+    layout unit. A date now truncates only once every chip in its head is at
+    the floor.
+  - **Do not lower the factor.** And do not instead give the date a factor
+    below 1: flex factors that sum below 1 distribute only part of the deficit,
+    so the head overflows and clips `+N`.
+  - **"In full" means in full to the sub-pixel:** the rendered width is at
+    least the natural width minus 0.01 px. An integer
+    `scrollWidth`/`clientWidth` check misses a 0.2 px ellipsis, so M-25 measures
+    at sub-pixel precision.
+- **The chip count is fixed per screen, never by layout, so `+N` is always
+  true.**
+  - `ContextChips({ contexts, max })`: Engage passes `max={1}` (one chip plus
+    `+(n−1)`), the project view `max={2}`.
+  - **The arithmetic that keeps Engage at one.** At 360 px the Engage meta line
+    is 174 px synced and 122 px pending. Two floored chips (88 px), `+N` (about
+    22 px), the marker (20 px with its gap) and the gaps would leave a
+    repeating row's date about 30 px, even when synced.
+  - A layout-dependent count is rejected. A chip squeezed to zero width under a
+    `+2` makes a four-context task read as having two.
+  - There is no wrapper element: the chips and `+N` are direct children of
+    `ROW_HEAD`.
+  - Chips are sorted `(name, id)` and are inert `<span>`s — no role, no
+    handler, no tab stop.
+  - The `+N` is `relative shrink-0` and carries an `sr-only` list of the hidden
+    names.
+- **The repeat marker (R4, the user's decision).**
+  - **Which rows.** Every row with an `rrule` — calendar and completion modes,
+    deferred repeats, and completed repeats in a project.
+  - **What it is.** The head's first child: a ↻ drawn as an inline SVG (Lucide
+    `rotate-cw`, ISC licence), in
+    `inline-flex h-4 w-4 shrink-0 items-center justify-center text-gray-600`.
+  - **Its name.** It is `role="img"`, named `Repeats <describeRule text>`, so a
+    screen reader still gets the rule the row no longer shows. It has no `title`
+    (which would read the rule twice) and no `sr-only` text, and it is not a
+    control.
+  - **A duplicated series** (`duplicateCount > 1`) turns it `text-amber-700`,
+    and its name gains `— N open, keep one`. On a phone this is the only
+    duplicate signal left, because the duplicate badge always drops.
+  - **No marker** on a one-off, or on a row whose rule was cleared.
+  - **Size.** Exactly 16 px, so it meets the sliver rule, and the markers line
+    up in a column. `DateBadges` renders it inside `head` and `all`, so neither
+    row references it.
+- **Engage shows `pending` only while a change waits (R3, the user's
+  decision).**
+  - **Markup:**
+    `{pending.has(r.id) && <span className="shrink-0 text-xs text-amber-600">pending</span>}`,
+    in `ROW_LINE` just before `edit`. A synced row has no status element at all:
+    not hidden, not empty, not `sr-only`.
+  - **What it bought.** About 46 px of Engage meta line: 174/204/226 px synced
+    at 360/390/412 px, and 122/152/174 px while pending.
+  - **Nothing moves.** Pending → synced moves no row, because the height is the
+    checkbox's and `ROW_META` is `h-4`. It moves no button either: `ROW_MAIN`
+    is `flex-1`, so `edit` and `dates` stay flush right. Measured.
+  - **No per-row "synced" for screen readers either.** The header `SyncStatus`
+    carries the aggregate.
+  - **Scope.** The capture strip (`ItemList`) keeps both `pending` and `synced`
+    on purpose, because it is the landing confirmation. Project rows never had a
+    sync word.
+- **`ROW_META` is `relative`, and must stay so.**
+  - Tailwind's `sr-only` is `position: absolute`, and `overflow-hidden` clips
+    only the descendants whose containing block it is.
+  - On an unpositioned `ROW_META`, the `+N`'s `sr-only` text escaped to its
+    static position and made the whole page 468 px wide at every phone width,
+    so the document scrolled sideways. jsdom cannot see this either.
+  - The `+N` span is `relative` too, so the component contains its own
+    `sr-only` child wherever it is mounted.
+  - Rule: any `sr-only` inside an `overflow-hidden` box needs a positioned
+    ancestor inside that box.
+- **The sliver rule.** No visible meta-line item, `+N` excluded, may be between
+  0 and 16 px wide.
+  - Visible width is the item's box, clipped by every `overflow-hidden`
+    ancestor up to and including `ROW_META`.
+  - An item wrapped onto the hidden second line counts as 0.
+  - The head/tail structure guarantees the rule; M-25 measures it.
+- **Accepted, as measured by M-25 on `b9b3069`:**
+  - **At 360 px** a dated Engage row's chip gives way: weekly 54 px,
+    completion-mode 52 px, a one-off or a timed repeat at the 44 px floor. A
+    date with a time is truncated (`Mon 14 Sep, 2pm`, `On Wed 16 Sep, 2pm`).
+  - **At 390 px** those dates are in full and their chips truncated.
+  - **At 412 px** everything is in full.
+  - **Pending rows** truncate their dates at 360 px.
+  - **The secondary date badges** drop from Engage rows at every phone width.
+    The marker says the row repeats, and the `dates` panel has the rule.
+  - **A long `waiting · <who>`** truncates.
+  - **Cosmetic, and not new in M11:** on the keyboard-focused row, the gray date
+    pill blends into the gray row highlight.
+
+  Nothing on the row is ever false, and the detail is one tap away (`dates`,
+  `edit`).
+- `DateBadges` has only these two consumers. Its badge spans keep their M10
+  class prefix (`rounded px-1 text-xs <colour>`) with the part suffix appended,
+  so the M10 badge pins hold.
 
 ### The undo contract
 - **The bar's height is a contract, not styling.** It appears in place of a row
@@ -289,6 +473,23 @@ mounted once in the `full` gate) sits above every screen handler:
   `ActionList.tsx`, `Clarify.tsx` and `ProjectDetail.tsx` and the inline check in
   `OrganizePanel.tsx`. `Esc` is the only key allowed through while typing, and
   it only blurs.
+- **Enter and Space yield to a focused control (M11).**
+  - `isControl(el)` in `keys.ts` is pure and zero-import. It is true for a
+    `button`, a `summary`, an `a[href]`, or an element whose `role` is `button`,
+    `tab`, `checkbox`, `radio`, `switch`, `menuitem`, `option` or `link`.
+  - Engage's `Enter` and the project view's `Enter` and `Space` return early
+    when it holds for `document.activeElement`. So a focused button's own
+    activation runs, and no screen verb does.
+  - The bug it closed: before M11, Enter on *any* focused button — a `dates`
+    expander, a filter tab — cancelled the button's own activation and
+    completed the highlighted Engage row (or promoted, and with Space completed,
+    the focused project row). `/` then Enter completed a task.
+  - Letter verbs still fire with a button focused, exactly as they always did.
+  - Text fields are `isTyping`'s job, not `isControl`'s.
+  - `KEYMAP` is unchanged (`keymapIsUnchangedByM11`).
+- **A completion key skips a row whose Edit panel is open** (Engage `Enter`,
+  project `Space`), for the same reason that row's checkbox is disabled — see
+  "The row Edit panel" below.
 - Deliberate: on `/` (Capture) the capture field holds focus from the first
   frame, so `g`-chords and `?` are unreachable there until `Esc` or a click
   away. The capture field must never lose a keystroke to a shortcut.
@@ -314,8 +515,8 @@ disabled while `isTyping()`:
 | Project detail | `a` `[` `]` `j` `k` | add / move up / move down / focus down / focus up |
 | | `Enter` | make the focused row the next action — **also un-waits, un-parks and reopens** |
 | | `w` / `s` | waiting for someone (opens the row's inline who panel) / park as someday |
-| | `space` `#` | complete / delete the focused row |
-| Engage | `j` `k` `Enter` `1`–`9` (+ global `/`) | down / up / complete / toggle context 1–9; `/` focuses the filter bar |
+| | `space` `#` | complete (skipped while that row's Edit panel is open) / delete the focused row |
+| Engage | `j` `k` `Enter` `1`–`9` (+ global `/`) | down / up / complete (skipped while that row's Edit panel is open) / toggle context 1–9; `/` focuses the filter bar |
 
 - **Clarify's `?` is deleted** — its `level === 'help'` state and inline "Key
   help" panel are gone; `?` is the global overlay everywhere.
@@ -376,8 +577,8 @@ disabled while `isTyping()`:
   with nothing pending would fail, and the only way to satisfy it would be to
   give `u` an effect when there is nothing to undo. Clarify's `u` is documented
   because an undo entry is always reachable in that flow; the precedent does not
-  transfer. `keymapIsUnchangedByM8` and `keymapIsUnchangedByM10` pin that no
-  scope gained or lost a key.
+  transfer. `keymapIsUnchangedByM8`, `keymapIsUnchangedByM10` and
+  `keymapIsUnchangedByM11` pin that no scope gained or lost a key.
 - Known edge, recorded not fixed: pressing `?` while the overlay is already open
   *via the More button* (so `GlobalKeys`'s own `helpOpen` is false) also opens
   `GlobalKeys`'s copy — both are capture-phase `document` listeners. This can put
@@ -449,10 +650,16 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     `orderActions` filters to `next_action`, so `moveAction` would find
     `idx === -1` and write nothing, and a control that provably does nothing is
     worse than no control.
-  - **A project action row renders no context chips** — by design; context chips
-    are an Engage-row feature. So a project-view test may assert that a restored
-    action's *links* came back live in the mirror, but never that "the chips
-    render again": there are none to render.
+  - **Project rows show context chips (M11)**: two plus `+N`, inert, through
+    `item/ContextChips.tsx`. `ProjectDetail` runs one `contextsForItems` live
+    query over every action, completed ones included, and passes each row its
+    list. A `done` row shows its chips and offers no Edit.
+  - **The `⋯` menu on an open row gains `Edit: title, note, contexts…`**, after
+    `Dates: defer, when…` and before `Delete`. A `done` row's menu stays exactly
+    *Reopen as next action* + *Delete* (the M7 pin). `openRow.panel` is
+    `'menu' | 'dates' | 'waiting' | 'edit'`. The Edit panel renders only on a
+    non-`done` row, so a row that goes `done` by a pull drops it. Save and Cancel
+    return to the menu.
   - **`ActionRow` performs no completion and no deletion itself.** It takes
     `onComplete` / `onDelete` props; `ProjectDetail` owns `completeRow` /
     `deleteRow`, which are also what `Space` and `#` call, so there is exactly
@@ -528,14 +735,24 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   shared by the checkbox and the `Enter` key so the two can never diverge. An
   Engage row renders `StatusBadge` beside its project chip, which is the only
   place `delegated_to` is visible outside the project view.
-  - **The expander's glyph is the word `dates`, not `⋯`.** Its `aria-label`
-    stays `Edit dates for <title>`. `⋯` now has exactly one meaning app-wide —
-    the project row's action menu — and Engage's control says what it does,
-    matching the menu's spelled-out `Dates: defer, when…`.
-  - The expander still contains **only** the defer/When editor: no `w`, no `s`,
-    no Move, no Delete. Putting the status verbs into Engage is a much wider
-    surface and is still the natural v2 unification;
+  - **Two word expanders, `edit` then `dates` (M11), never `⋯`.**
+    - They share one class string.
+    - `edit`'s `aria-label` is `Edit <title>` and it opens the row Edit panel
+      (below). `dates`' stays `Edit dates for <title>`.
+    - `⋯` still has exactly one meaning app-wide — the project row's action
+      menu.
+    - `expanded` is `{ id, panel: 'dates' | 'edit' } | null`, so one panel is
+      open list-wide. It is cleared when its row leaves the list, so a returning
+      row never reopens with a panel showing.
+  - `dates` still contains **only** the defer/When editor: no `w`, no `s`, no
+    Move, no Delete. Putting the status verbs into Engage is a much wider surface
+    and is still the natural v2 unification;
     `engageEllipsisStillOpensOnlyTheDateEditor` pins the scope line.
+  - **The `pending` word reads `queries.pendingItemIds()`**, which counts a
+    pending link change as its item. A context-only edit writes no `item` outbox
+    entry, so the inline `item`-only query it replaced would have shown nothing
+    while a retag sat unpushed. Since R3 a synced row shows no word at all (see
+    "The one-line row"), so `pending` is the row's only sync signal.
   - **There is no overdue count** in either header, and nothing replaces it: a
     past-dated one-off sorts to the top of Next (`../db/queries.ts`), which is
     the job the count was doing. No past-date colour either — the chip stays
@@ -546,6 +763,57 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     to the v2 weekly review. Its shape when it lands: `EngageList` gains
     `'done'`, `statusForList` maps it, and the sort is `(completed_at desc, id)`
     — the `[live+status]` key already serves it, so no new index.
+- **The row Edit panel (`item/InlineItemEditor.tsx`, M11) — Engage and the
+  project view.** Title, note and contexts, one Save, one Cancel. Each rule
+  below is pinned:
+  - **Staged, and changed-only.**
+    - Title and note are seeded **once, at mount**, and never re-seeded from the
+      `item` prop, which a pull can change.
+    - A field is sent only when it differs from its seed, and `editItem` then
+      drops any field equal to the stored canonical value.
+    - Contexts are a `touched` intent map. An untouched chip follows the
+      **live** links, so a pull that lands mid-edit shows; Save sends only the
+      touched adds and removes.
+    - So a context-only Save writes link rows only; an untouched Save, or a
+      toggle on then off, writes nothing at all; and a pulled title the user
+      never touched survives the Save.
+  - **One Save = one `editItem` = one transaction.**
+    - No `db` import and no transaction of its own.
+    - No `autoFocus`: it would raise the phone keyboard over the chips on every
+      retag.
+    - Not a `<form>`: Enter in the context filter would submit it.
+  - **Enter by field.**
+    - Enter in the title field saves, unless `nativeEvent.isComposing`.
+    - Enter in the note is a newline.
+    - Enter in the context filter does nothing.
+  - **`Esc` only blurs** (the global layer) and keeps the text. **Cancel is the
+    only close** — a documented `Esc` would fail
+    `documentedScreenKeysAllHaveAnEffect`.
+  - **A failed Save** renders its message in the panel's `role="alert"`, keeps
+    every field and toggle, and keeps the panel open.
+  - **While a row's Edit panel is open**, its completion checkbox is `disabled`
+    and the screen's completion key skips that row. That is the one accidental
+    path that turns unsaved text into a vanished row.
+    - Deliberate navigation discards the staged edit, as Cancel does: another
+      panel, `j`/`k`, `w`, `#`, or a pull taking the row away.
+    - Dirty-aware navigation is cut: it would repeal "no handler needs to know
+      the panel exists".
+  - **No undo.** An edit takes an explicit open, change and Save, loses no item,
+    and its inverse is the same panel.
+  - **Nothing moves while editing**, because nothing is written. On a filtered
+    Engage list, a Save that removes the filtered context drops the row in the
+    same commit that closes the panel — no sticky row, no notice. A title or
+    note edit never changes any list's membership or order.
+  - **The context picker is shared** (`item/ContextPicker.tsx`, also Clarify's
+    organize panel).
+    - A visible `Contexts` label, and 44 px toggle chips with `aria-pressed`.
+    - `Create “…”` is offered only when no live context matches after the
+      **canonical** `trimSpace`, not `.trim()`: `@home` + `U+0085` is not a new
+      name, and a lone `U+0085` is blank.
+    - Its only write is `createContext`. Cancel after a Create leaves the
+      context in place, as Clarify's Skip does.
+  - **Never on a `done` row** (Reopen first). `inbox`, `reference` and `trash`
+    rows are not listed on these screens.
 - **Date and When controls.** A defer `DateField` and `WhenFields` mount in
   exactly three places — the clarify organize panel, a project action row
   (`⋯` → `Dates: defer, when…`), and the Engage `dates` expander — via
@@ -599,7 +867,10 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `engage/EngageSafeCompletion.test.tsx`, `project/ProjectSafeCompletion.test.tsx`
   and `ItemList.test.tsx` (that component had **no** test file at all from M0 to
   M8), the M10 files `dates/WhenFields.test.tsx` and `dates/DateBadges.test.tsx`,
-  and the M4/M5/M7/M8/M10 blocks in `../App.test.tsx`.
+  the M11 files `engage/EngageEdit.test.tsx`, `project/ProjectEdit.test.tsx`,
+  `item/ContextPicker.test.tsx` and `item/ContextChips.test.tsx` (plus M11
+  blocks in `dates/DateBadges.test.tsx`, `clarify/Clarify.test.tsx` and
+  `keys.test.ts`), and the M4/M5/M7/M8/M10/M11 blocks in `../App.test.tsx`.
 - Tests that must keep asserting, because each maps to a way a screen silently
   breaks the contracts above: every clarify branch writing exactly the entity and
   status in the table above; a skip writing **nothing**; the skip set not
@@ -721,6 +992,126 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     contains "Left as someday" and the parked row's title, but not that the title
     sits *under* that heading. The behavioural assertion (the row is untouched)
     is exact; the residual risk is cosmetic only.
+- The M11 tests that must keep asserting, because each maps to a way a row edit
+  silently loses data or a row silently breaks its layout. Each was proven by
+  mutation at review; the seven mutations that first survived were closed in
+  `6ea3585`.
+  - **`engage/EngageEdit.test.tsx`:**
+    - `engageContextOnlySaveWritesOnlyLinksInOneTransaction` — two
+      `item_context` entries, **zero** `item`, the item row byte-identical;
+    - `engageTitleNoteAndContextsSaveIsOneTransaction`;
+    - `engageToggleOnThenOffWritesNothing` and
+      `engageUntouchedSaveWritesNothing` — transaction spy 0;
+    - `engagePullWhileOpenNeverOverwritesAnUntouchedField` — the pulled title
+      survives, one outbox entry, the pulled rows byte-identical;
+    - `engageBlankTitleShowsAnErrorAndWritesNothing` — a lone `U+0085`
+      included, and **no link** written either;
+    - `engageEnterWhileComposingDoesNotSave`;
+    - `engageEditPanelDoesNotTakeFocus`;
+    - `engageCompletionIsDisabledWhileTheRowsEditPanelIsOpen`;
+    - the §2.7 trio: `enterOnAFocusedFilterTabCompletesNothing` (**the
+      pre-existing bug, pinned**),
+      `engageEnterOnAFocusedChipTogglesItAndCompletesNothing` and
+      `engageEnterOnSaveSavesAndCompletesNothing`;
+    - `engagePendingBadgeShowsForAnOfflineContextEdit`;
+    - `engageAPanelWhoseRowLeftDoesNotReopenWhenItReturns`;
+    - `engageRowTitleTruncatesAndMetaLineNeverWraps`;
+    - `engageEditIssuesZeroFetches`.
+  - **`project/ProjectEdit.test.tsx`:**
+    - `projectContextOnlyEditWritesNoItemRow`;
+    - `projectEditSaveIsOneTransactionAndReturnsToTheMenu`;
+    - `projectCompletionIsDisabledWhileTheRowsEditPanelIsOpen`;
+    - `projectSpaceOnAFocusedChipTogglesItAndCompletesNothing` and
+      `projectEnterOnAFocusedChipTogglesItAndPromotesNothing`;
+    - `projectDoneRowMenuHasNoEditEntry`;
+    - `projectAPanelOnARowThatBecomesDoneDisappears`;
+    - `projectEditPanelIsOneOfOne` — the who form inside R's own row;
+    - `projectRowTitleTruncatesAndMetaLineNeverWraps`;
+    - `projectRowChipsFollowASaveWithTheRowLineUnchanged`;
+    - `datesAndWaitingPanelErrorsAreAlerts`;
+    - `projectViewEditIssuesZeroFetches`.
+  - **Shared components and scans:**
+    - `item/ContextChips.test.tsx`: `chipsHonourTheCapAndKeepAReadableFloor`
+      (Engage `@a` + `+4`, project `@a @b` + `+3`; every chip floored and not
+      `shrink-0`; `+N` is `relative shrink-0`; no wrapper),
+      `chipsCapAtTwoWithAnAccessibleOverflow`, `chipsAreSortedByNameThenId`
+      and `chipsAreInertSpans`;
+    - `item/ContextPicker.test.tsx`: `pickerCreateOffersOnlyForANewCanonicalName`.
+      It types `@home` + `U+0085` and a lone `U+0085`; **without them it passes
+      against `.trim()`**;
+    - `keys.test.ts`: `isControlRecognisesElementsThatOwnEnterAndSpace` and
+      `keymapIsUnchangedByM11`;
+    - `dates/DateBadges.test.tsx`: `dateBadgesNeverWrap`;
+    - `../App.test.tsx`: `bothRowsUseTheSharedRowLayout` (the literal strings)
+      and `itemEditorIsNotOnTheCapturePath`;
+    - `clarify/Clarify.test.tsx`: `organizePanelUsesTheSharedPicker`, which
+      strips comments before it scans.
+  - **Four test idioms the review found.** Each one let a mutation survive:
+    - read a UI transaction count only **after** the panel closes — right after
+      the Save click, the handler has not yet reached a second `applyLocal`;
+    - blur explicitly, and assert `document.activeElement === document.body`,
+      before pressing a screen key. `document.body.focus()` is a no-op and
+      leaves `isTyping` true;
+    - type the invisible character in a canonical-trim case — an empty string
+      passes against `.trim()`;
+    - pin a shared class constant by its literal value. A test that compares
+      against the imported constant still passes when the constant itself
+      regresses.
+
+    Also: after an inline Create, wait for the new chip to read as pressed
+    before Save. The mirror write and the re-render are independent async
+    sources.
+  - **jsdom pins only the row's structure and classes.** Whether `+N` is
+    visible, whether the page is wider than the phone, and whether a Save moves
+    a row are decided by M-25, in a real browser. All three bugs of this kind in
+    this app — 1.4.1's undo shift, M11's 468 px page and M11's hidden `+N` —
+    shipped, or nearly shipped, under a green suite.
+- **The R3/R4 tests that must keep asserting.** The implementer's mutations,
+  and 19 more from the architect's review, are all caught by them.
+  - **The sync word and scope:**
+    - `engageSyncedRowShowsNoStatusWord` — no `synced` and no `pending`; the row
+      line is exactly [checkbox, main, `edit`, `dates`];
+    - `engagePendingRowShowsPendingBeforeTheExpanders`, including a link-only
+      pending change;
+    - `engagePendingToSyncedRemovesTheWordAndKeepsTheRowLine`;
+    - `projectRowsHaveNoSyncWord`;
+    - `captureStripStillShowsSyncedAndPending`.
+  - **The head and tail:**
+    - `engageMetaLineIsAProtectedHeadAndADroppableTail` and
+      `projectMetaLineIsAProtectedHeadAndADroppableTail` — the exact child order
+      of `ROW_META` and `ROW_HEAD`;
+    - `engageStatusWrapperIsEmptyWithoutAStatus`;
+    - `dateBadgesSplitIntoAHeadBadgeAndWholeTailBadges`;
+    - the updated literal pins in `bothRowsUseTheSharedRowLayout`.
+  - **The marker:**
+    - `repeatMarkerLeadsTheHeadOnEveryRepeatingRow` — both rule modes, deferred,
+      and none on a one-off or a cleared rule;
+    - `repeatMarkerIsANamedImageAndNotAControl`;
+    - `repeatMarkerTurnsAmberAndNamesTheDuplicate`;
+    - `engageRepeatingRowShowsTheMarkerBeforeTheDate`;
+    - `projectRepeatingRowShowsTheMarkerBeforeTheDate`.
+  - **The chip factor:** `chipShrinkFactorKeepsTheDateWholeUntilTheFloor`. It
+    pins the literal only; M-25 proves the effect.
+  - **A fifth test idiom, from R4:** judge "in full" at sub-pixel precision in
+    the browser (the rendered width against an unconstrained clone's width,
+    0.01 px tolerance). An integer width check passed a visible 0.2 px ellipsis
+    on R3 as built.
+- **Watch item — unexplained flakes.** These tests have each failed under load
+  during M11 — during mutation runs alongside a full suite or a browser run, and
+  in one implementer run:
+  - `projectViewIssuesZeroFetches`, `deletingTheLeaderAndUndoingRestoresTheSlot`
+    and `spaceCompletesAndRaisesTheUndoBar` (`ProjectSafeCompletion.test.tsx`);
+  - `undoBarDoesNotSurviveLeavingTheScreen` (`EngageSafeCompletion.test.tsx`);
+  - `focusFollowsTheRowAcrossAStatusChange` and one other case in
+    `ProjectActionKinds.test.tsx`;
+  - `engageCreateInlineThenSave` and `engageEditIssuesZeroFetches`
+    (`EngageEdit.test.tsx`).
+
+  Each failed beside a mutation it could not see. None reproduced in any clean
+  full run — ten across `753549d`, `17b7068` and `6ea3585`, and the gate on
+  `b9b3069` — and the cause is unknown. The common factor is CPU load. Do not
+  record them as pre-existing, and do not retry-wrap them: capture the failing
+  output the next time one fires.
 - **React `act(...)` warnings: the baseline is zero and the suite fails on one**
   (the `console.error` collector in `src/test/setup.ts`; mechanism in
   `../../DOX.md`). A new warning is a real defect, not noise to absorb.
@@ -768,10 +1159,40 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   panel, the decomposition sub-flow and its resumable draft, and single-level
   undo. Start: `clarify/Clarify.tsx`. Files: `clarify/ClarifyItem.tsx`,
   `clarify/Decompose.tsx`, `clarify/OrganizePanel.tsx`,
-  `clarify/useClarifyQueue.ts`, `clarify/draft.ts`.
-- **Engage lists** — next-action / waiting / someday, filtered by context, with
-  the leader rule applied to the next list. Start: `engage/Engage.tsx`. Files:
-  `engage/FilterBar.tsx`, `engage/ActionList.tsx`, `engage/useEngageFilters.ts`.
+  `clarify/useClarifyQueue.ts`, `clarify/draft.ts`, `item/ContextPicker.tsx`
+  (the organize panel's contexts block).
+- **Engage lists** — next-action / waiting / someday / scheduled, filtered by
+  context, with the leader rule applied to the next list. Each row has `edit`
+  and `dates` expanders, and shows `pending` only while a change waits to sync
+  (link changes included), with nothing once synced. Start:
+  `engage/Engage.tsx`. Files: `engage/FilterBar.tsx`, `engage/ActionList.tsx`,
+  `engage/useEngageFilters.ts`, `../db/queries.ts` (`pendingItemIds`).
+- **One-line rows and context chips (M11)** — the one fixed 60 px row that
+  Engage and the project view share.
+  - A truncated title sits over a one-line meta line made of a **protected
+    head** (the ↻ marker on repeating rows, the primary date, the chips, `+N`)
+    and a **droppable tail** (status, the Engage project chip, the secondary
+    date badges). Tail items render whole or not at all, so the line never
+    shows a glyph fragment.
+  - Inside the head, chips shrink to a 44 px floor before the date truncates.
+    The chip factor is large enough that a date never loses a sub-pixel to an
+    ellipsis while a chip can still give way.
+  - The chip count is fixed per screen (Engage 1, project 2), and `ROW_META`
+    is positioned, so an `sr-only` node cannot widen the page.
+
+  Start: `item/rowLayout.ts`. Files: `item/ContextChips.tsx`,
+  `dates/DateBadges.tsx`, `engage/ActionList.tsx`, `project/ActionRow.tsx`,
+  `project/ProjectDetail.tsx` (the chips query).
+- **Row Edit panel (M11)** — edit an action's title, note and contexts from an
+  Engage row (`edit`) or a project row (`⋯` → `Edit: title, note, contexts…`).
+  It is staged, and Save sends only the changed fields in one `editItem`
+  transaction, so a context-only Save writes link rows only. There is no
+  autofocus, it is not a form, Enter in the title saves, and completion is
+  disabled for that row while it is open. It creates contexts inline through
+  the shared picker, and has no undo. Start: `item/InlineItemEditor.tsx`.
+  Files: `item/ContextPicker.tsx`, `engage/ActionList.tsx`,
+  `project/ActionRow.tsx`, `project/ProjectDetail.tsx`, `keys.ts`
+  (`isControl`), `../db/mutate.ts` (`editItem`). Detail in ../../DOX.md.
 - **Projects and the single next action** — the project list with its per-row
   stalled badge and the pinned "Needs a next action (N)" section, and the detail
   view with the derived next-action slot, reordering and completion. Start:
@@ -800,9 +1221,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   place `delegated_to` is ever rendered. Start: `StatusBadge.tsx`. Files:
   `project/ActionRow.tsx`, `engage/ActionList.tsx`.
 - **Global keyboard layer** — the capture-phase keydown listener, the `KEYMAP`
-  source of truth, the lazy `?` overlay, and the `/`-target registry. Start:
-  `GlobalKeys.tsx`. Files: `keys.ts`, `ShortcutHelp.tsx`,
-  `PrimaryInputContext.tsx`.
+  source of truth, the lazy `?` overlay, the `/`-target registry, and (M11)
+  `isControl`, which makes the screens' Enter/Space verbs yield to a focused
+  button. Start: `GlobalKeys.tsx`. Files: `keys.ts`, `ShortcutHelp.tsx`,
+  `PrimaryInputContext.tsx`, `engage/ActionList.tsx`,
+  `project/ProjectDetail.tsx`.
 - **Contexts and settings** — context CRUD with the cascading delete, the
   device/settings surface, and the touch-reachable "Keyboard shortcuts" entry
   that opens the lazy `ShortcutHelp`. Start: `more/More.tsx`. Files:
@@ -810,7 +1233,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
 - **Date and When controls** — the defer field with its one-tap chips, the
   four-mode When control (no date / a one-off / calendar repeat / completion
   repeat) that reports a `WhenValue` and serialises any rule through the port,
-  the deferred / `On <date>` / repeats / duplicate-series badges, the human rule
+  the deferred / `On <date>` / repeats / duplicate-series badges and the ↻
+  repeat marker (split by `part` into a row's head and tail), the human rule
   wording, and the inline editor that mounts the first two outside clarify and
   writes the When value only when it differs from the seed. Start:
   `dates/WhenFields.tsx`. Files: `dates/DateFields.tsx`, `dates/DateBadges.tsx`,

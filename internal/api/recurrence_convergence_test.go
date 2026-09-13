@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"gitea.internal.joshquinto.com/josh/gtd/internal/domain"
 )
@@ -559,4 +560,204 @@ func mustRejections(resp map[string]any) []string {
 		out = append(out, fmt.Sprint(r.(map[string]any)["reason"]))
 	}
 	return out
+}
+
+// ===========================================================================
+// M11 — editItem versus the recurrence mint (§7.3, §2.11). The mint reads
+// whatever the source row holds at the moment of completion, on that device's
+// own mirror — so an edit racing a completion on another device behaves
+// exactly like the pre-existing dates-edit-versus-completion race.
+// ===========================================================================
+
+func TestConvergeTitleEditVersusCompleteOfARecurringInstance(t *testing.T) {
+	run := func(t *testing.T, aLater bool) {
+		h, tok := convergeRig(t)
+		a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+		b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+		a.createRecurringInstance("X", "water plants", "S",
+			"FREQ=WEEKLY;INTERVAL=1;BYDAY=MO", "2026-03-09T09:00", nil)
+		a.Sync()
+		b.Sync()
+
+		a.GoOffline()
+		b.GoOffline()
+		var twin string
+		if aLater {
+			twin = b.completeInstance("X", "2026-03-09")
+			a.advanceWall(time.Minute)
+			a.EditItemTitle("X", "new")
+			a.SetItemFields("X", map[string]any{"note": "n"})
+		} else {
+			a.EditItemTitle("X", "new")
+			a.SetItemFields("X", map[string]any{"note": "n"})
+			b.advanceWall(time.Minute)
+			twin = b.completeInstance("X", "2026-03-09")
+		}
+		a.GoOnline()
+		b.GoOnline()
+		reconcile(a, b)
+
+		srv := serverState(t, h, tok)
+		if aLater {
+			if srv["item|X"]["status"] != "next_action" {
+				t.Fatalf("status = %v, want next_action (A's edit is later)", srv["item|X"]["status"])
+			}
+			if srv["item|X"]["title"] != "new" || srv["item|X"]["note"] != "n" {
+				t.Fatalf("X = %v, want title=new note=n", srv["item|X"])
+			}
+			if srv["item|"+twin] == nil || srv["item|"+twin]["deleted_at"] != nil {
+				t.Fatalf("twin %s should be live: %v", twin, srv["item|"+twin])
+			}
+			if srv["item|"+twin]["title"] != "water plants" || srv["item|"+twin]["note"] != "" {
+				t.Fatalf("twin = %v, want the pre-edit title/note", srv["item|"+twin])
+			}
+			for name, c := range map[string]*fakeClient{"A": a, "B": b} {
+				if open := c.openInstancesOf("S"); len(open) != 2 {
+					t.Fatalf("%s openInstancesOf(S) = %d, want 2", name, len(open))
+				}
+			}
+		} else {
+			if srv["item|X"]["status"] != "done" {
+				t.Fatalf("status = %v, want done (B's completion is later)", srv["item|X"]["status"])
+			}
+			if srv["item|X"]["title"] != "water plants" {
+				t.Fatalf("title = %v, want water plants — A's edit is lost", srv["item|X"]["title"])
+			}
+			if srv["item|"+twin]["title"] != "water plants" {
+				t.Fatalf("twin title = %v, want water plants", srv["item|"+twin]["title"])
+			}
+			for name, c := range map[string]*fakeClient{"A": a, "B": b} {
+				if open := c.openInstancesOf("S"); len(open) != 1 {
+					t.Fatalf("%s openInstancesOf(S) = %d, want 1", name, len(open))
+				}
+			}
+		}
+		assertMirrorsAgree(t, h, tok, a, b)
+		assertOutboxesEmpty(t, a, b)
+	}
+	t.Run("A later", func(t *testing.T) { run(t, true) })
+	t.Run("B later", func(t *testing.T) { run(t, false) })
+}
+
+func TestConvergeRetagVersusCompleteOfARecurringInstance(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateContext("home", "@home")
+	a.CreateContext("phone", "@phone")
+	a.createRecurringInstance("X", "water plants", "S",
+		"FREQ=WEEKLY;INTERVAL=1;BYDAY=MO", "2026-03-09T09:00", nil)
+	a.CreateLink("LH", "X", "home")
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.UnlinkContext("X", "home")
+	a.CreateLink("LP", "X", "phone")
+	twin := b.completeInstance("X", "2026-03-09")
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["status"] != "done" {
+		t.Fatalf("X status = %v, want done", srv["item|X"]["status"])
+	}
+	if srv["item_context|LH"]["deleted_at"] == nil {
+		t.Fatal("LH should be tombstoned")
+	}
+	if srv["item_context|LP"] == nil || srv["item_context|LP"]["deleted_at"] != nil {
+		t.Fatalf("LP should be live: %v", srv["item_context|LP"])
+	}
+	// The twin has exactly one live link, to @home — the OLD contexts, because
+	// B minted it from B's own mirror, which never saw A's retag. Accepted by
+	// the user (M11 §2.11, E32).
+	twinLinks := liveContextIDsFor(srv, twin)
+	if len(twinLinks) != 1 || twinLinks[0] != "home" {
+		t.Fatalf("twin's live contexts = %v, want [home]", twinLinks)
+	}
+	seriesCount := 0
+	for k, r := range srv {
+		if strings.HasPrefix(k, "item|") && r["series_id"] == seriesUUID("S") {
+			seriesCount++
+		}
+	}
+	if seriesCount != 2 {
+		t.Fatalf("series has %d items, want 2 (X and the twin)", seriesCount)
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
+}
+
+func TestConvergeTwoDevicesCompleteARecurringTaskAfterOneEdited(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateContext("home", "@home")
+	a.CreateContext("phone", "@phone")
+	a.createRecurringInstance("X", "water plants", "S",
+		"FREQ=WEEKLY;INTERVAL=1;BYDAY=MO", "2026-03-09T09:00", nil)
+	a.CreateLink("LH", "X", "home")
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.EditItemTitle("X", "new")
+	a.SetItemFields("X", map[string]any{"note": "n"})
+	a.UnlinkContext("X", "home")
+	a.CreateLink("LP", "X", "phone")
+	xPrime := a.completeInstance("X", "2026-03-09")
+	xDoublePrime := b.completeInstance("X", "2026-03-09")
+	if xPrime == "" || xDoublePrime == "" || xPrime == xDoublePrime {
+		t.Fatalf("expected two distinct minted ids, got %q and %q", xPrime, xDoublePrime)
+	}
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["status"] != "done" {
+		t.Fatalf("X status = %v, want done", srv["item|X"]["status"])
+	}
+	seriesLive := 0
+	for k, r := range srv {
+		if strings.HasPrefix(k, "item|") && r["series_id"] == seriesUUID("S") && r["deleted_at"] == nil {
+			seriesLive++
+		}
+	}
+	if seriesLive != 3 {
+		t.Fatalf("series has %d live items, want 3 (X, X′, X″)", seriesLive)
+	}
+	if srv["item|"+xPrime]["status"] != "next_action" || srv["item|"+xDoublePrime]["status"] != "next_action" {
+		t.Fatalf("both twins should be live next_action: %v / %v", srv["item|"+xPrime], srv["item|"+xDoublePrime])
+	}
+
+	if srv["item|"+xPrime]["title"] != "new" || srv["item|"+xPrime]["note"] != "n" {
+		t.Fatalf("X' = %v, want title=new note=n", srv["item|"+xPrime])
+	}
+	primeLinks := liveContextIDsFor(srv, xPrime)
+	if len(primeLinks) != 1 || primeLinks[0] != "phone" {
+		t.Fatalf("X' live contexts = %v, want [phone]", primeLinks)
+	}
+
+	if srv["item|"+xDoublePrime]["title"] != "water plants" || srv["item|"+xDoublePrime]["note"] != "" {
+		t.Fatalf("X'' = %v, want the old title/note", srv["item|"+xDoublePrime])
+	}
+	doublePrimeLinks := liveContextIDsFor(srv, xDoublePrime)
+	if len(doublePrimeLinks) != 1 || doublePrimeLinks[0] != "home" {
+		t.Fatalf("X'' live contexts = %v, want [home]", doublePrimeLinks)
+	}
+
+	for name, c := range map[string]*fakeClient{"A": a, "B": b} {
+		if open := c.openInstancesOf("S"); len(open) != 2 {
+			t.Fatalf("%s openInstancesOf(S) = %d, want 2", name, len(open))
+		}
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
 }

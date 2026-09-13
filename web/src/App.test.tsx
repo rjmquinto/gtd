@@ -5,8 +5,11 @@ import userEvent from '@testing-library/user-event'
 import { App } from './App'
 import appSource from './App.tsx?raw'
 import captureSource from './ui/Capture.tsx?raw'
+import itemListSource from './ui/ItemList.tsx?raw'
 import actionRowSource from './ui/project/ActionRow.tsx?raw'
 import actionListSource from './ui/engage/ActionList.tsx?raw'
+import rowLayoutSource from './ui/item/rowLayout.ts?raw'
+import { ROW_HEAD, ROW_LINE, ROW_MAIN, ROW_META, ROW_STATUS, ROW_TITLE } from './ui/item/rowLayout'
 import validateSource from './domain/validate.ts?raw'
 import { countRunes } from './domain/validate'
 import { db } from './db/schema'
@@ -350,6 +353,58 @@ describe('App.test.tsx / M4 boot budget — first commit and lazy screens', () =
     }
     expect(actionRowSource).toMatch(/from '\.\.\/StatusBadge'/)
     expect(actionListSource).toMatch(/from '\.\.\/StatusBadge'/)
+  })
+
+  it('bothRowsUseTheSharedRowLayout', () => {
+    // M11 §2.9/§7.10 — one row-line class-string set, shared by both screens.
+    // R1 gap 6: pin the LITERAL class strings (a rowLayout.ts edit that drops
+    // `truncate` / `whitespace-nowrap` / `min-h` would otherwise pass this
+    // test silently), and require every name to appear INSIDE the import
+    // braces — not merely somewhere in the file, which a stray comment could
+    // satisfy. Comments are stripped first for the same reason. R3.4 replaced
+    // ROW_YIELD and the old ROW_META with the protected-head/droppable-tail
+    // structure (ROW_HEAD, ROW_STATUS).
+    expect(ROW_LINE).toBe('flex min-h-[2.75rem] items-center gap-2')
+    expect(ROW_MAIN).toBe('flex min-w-0 flex-1 flex-col')
+    expect(ROW_TITLE).toBe('block truncate text-base')
+    expect(ROW_META).toBe(
+      'relative flex h-4 flex-wrap items-center gap-x-1 overflow-hidden whitespace-nowrap text-xs',
+    )
+    expect(ROW_HEAD).toBe('flex min-w-0 items-center gap-1 overflow-hidden')
+    expect(ROW_STATUS).toBe('min-w-0 grow basis-[3rem] max-w-max truncate empty:hidden')
+
+    const stripComments = (src: string): string =>
+      src
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/.*$/gm, '')
+
+    for (const raw of [actionListSource, actionRowSource]) {
+      const src = stripComments(raw)
+      const rowLayoutImport = src.match(
+        /import\s*\{([^}]*)\}\s*from\s*['"]\.\.\/item\/rowLayout['"]/,
+      )
+      expect(rowLayoutImport, 'no rowLayout import found').not.toBeNull()
+      const names = rowLayoutImport![1]
+      for (const name of ['ROW_LINE', 'ROW_MAIN', 'ROW_TITLE', 'ROW_META', 'ROW_HEAD', 'ROW_STATUS']) {
+        expect(names, `${name} missing from the rowLayout import braces`).toMatch(
+          new RegExp(`\\b${name}\\b`),
+        )
+      }
+      expect(src).toMatch(
+        /import\s*\{\s*ContextChips\s*\}\s*from\s*['"]\.\.\/item\/ContextChips['"]/,
+      )
+    }
+    expect(rowLayoutSource).not.toMatch(/^\s*import\s/m)
+    expect(rowLayoutSource).not.toMatch(/\bROW_YIELD\b/)
+  })
+
+  it('itemEditorIsNotOnTheCapturePath', () => {
+    // M11 §4.13/§7.10 — ui/item/ is reached only from the lazy clarify/,
+    // engage/ and project/ screens, never from the capture-path modules.
+    for (const src of [appSource, captureSource, itemListSource]) {
+      expect(src).not.toMatch(/from\s+['"][^'"]*\bui\/item\//)
+      expect(src).not.toMatch(/from\s+['"]\.\/item\//)
+    }
   })
 })
 

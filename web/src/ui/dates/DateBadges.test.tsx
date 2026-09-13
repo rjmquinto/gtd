@@ -5,6 +5,8 @@
 import { describe, expect, it } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { DateBadges } from './DateBadges'
+import { describeRule } from './describeRule'
+import dateBadgesSource from './DateBadges.tsx?raw'
 import type { ItemRow } from '../../db/schema'
 
 const TODAY = '2026-03-09'
@@ -90,5 +92,180 @@ describe('DateBadges — M10', () => {
     const pastChip = pastC.querySelector('span.rounded')!
     const futureChip = futureC.querySelector('span.rounded')!
     expect(pastChip.className).toBe(futureChip.className)
+  })
+})
+
+// R3.4 — DateBadges no longer renders a container at all: `part` selects
+// which bare badge spans come back, so the caller (ROW_HEAD / ROW_META) can
+// place the primary badge in the protected head and the rest in the
+// droppable tail.
+describe('DateBadges — R3 head/tail split', () => {
+  it('dateBadgesSplitIntoAHeadBadgeAndWholeTailBadges', () => {
+    // A deferred, recurring row with a duplicate count: four badges —
+    // deferred (head), occurrence, repeat, duplicate (tail, in that order).
+    const r = row({
+      defer_date: '2099-01-01',
+      occurrence_date: '2026-03-09T14:00',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+    })
+
+    const head = render(<DateBadges row={r} today={TODAY} duplicateCount={2} part="head" />)
+    // R4: the repeat marker leads the head, ahead of the primary badge.
+    expect(head.container.children).toHaveLength(2)
+    const marker = head.container.children[0]
+    expect(marker).toHaveAttribute('role', 'img')
+    expect(marker.className).toMatch(/\btext-amber-700\b/)
+    const headBadge = head.container.children[1]
+    expect(headBadge.textContent).toBe('Deferred until 2099-01-01')
+    expect(headBadge.className).toBe(
+      'rounded px-1 text-xs bg-blue-100 text-blue-800 min-w-0 shrink truncate',
+    )
+    head.unmount()
+
+    const tail = render(<DateBadges row={r} today={TODAY} duplicateCount={2} part="tail" />)
+    const tailBadges = Array.from(tail.container.children)
+    expect(tailBadges.map((b) => b.textContent)).toEqual([
+      'Mon 9 Mar, 2pm',
+      'Repeats every week on Monday',
+      'Repeating: 2 open — keep one',
+    ])
+    for (const b of tailBadges) {
+      expect(b.className).toMatch(/\bshrink-0\b/)
+      expect(b.className).not.toMatch(/\btruncate\b/)
+      expect(b.className).not.toMatch(/\bmin-w-0\b/)
+      expect(b.className).toMatch(/^rounded px-1 text-xs /)
+    }
+    tail.unmount()
+
+    const all = render(<DateBadges row={r} today={TODAY} duplicateCount={2} />)
+    const allBadges = Array.from(all.container.children)
+    expect(allBadges).toHaveLength(5)
+    expect(allBadges[0]).toHaveAttribute('role', 'img')
+    expect(allBadges.slice(1).map((b) => b.textContent)).toEqual([
+      'Deferred until 2099-01-01',
+      'Mon 9 Mar, 2pm',
+      'Repeats every week on Monday',
+      'Repeating: 2 open — keep one',
+    ])
+    all.unmount()
+
+    // A row with exactly one badge renders null for tail.
+    const single = row({ occurrence_date: '2026-03-09T14:00', rrule: null })
+    const { container: singleTail } = render(
+      <DateBadges row={single} today={TODAY} part="tail" />,
+    )
+    expect(singleTail.firstChild).toBeNull()
+  })
+})
+
+// R4.1/R4.2 — the repeat marker: an inline SVG, role="img", ROW_HEAD's first
+// child on every row with an rrule, never on a one-off or a cleared rule.
+describe('DateBadges — R4 repeat marker', () => {
+  const WEEKLY = 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO'
+  const COMPLETION = 'AFTER=14;UNIT=DAY'
+
+  it('repeatMarkerLeadsTheHeadOnEveryRepeatingRow', () => {
+    // (a) calendar-mode repeat
+    const a = row({ occurrence_date: '2026-03-09T14:00', rrule: WEEKLY })
+    const { container: ca, unmount: ua } = render(
+      <DateBadges row={a} today={TODAY} part="head" />,
+    )
+    expect(ca.children).toHaveLength(2)
+    expect(
+      screen.getByRole('img', { name: 'Repeats ' + describeRule(WEEKLY) }),
+    ).toBeInTheDocument()
+    ua()
+
+    // (b) completion-mode repeat
+    const b = row({ occurrence_date: '2026-03-09T14:00', rrule: COMPLETION })
+    const { container: cb, unmount: ub } = render(
+      <DateBadges row={b} today={TODAY} part="head" />,
+    )
+    expect(cb.children).toHaveLength(2)
+    expect(
+      screen.getByRole('img', { name: 'Repeats ' + describeRule(COMPLETION) }),
+    ).toBeInTheDocument()
+    ub()
+
+    // (c) a deferred repeating row — the marker precedes "Deferred until …"
+    const c = row({ defer_date: '2099-01-01', rrule: WEEKLY })
+    const { container: cc, unmount: uc } = render(
+      <DateBadges row={c} today={TODAY} part="head" />,
+    )
+    expect(cc.children[0]).toHaveAttribute('role', 'img')
+    expect(cc.children[1].textContent).toBe('Deferred until 2099-01-01')
+    uc()
+
+    // (d) a one-off — no marker in any part
+    const d = row({ occurrence_date: '2026-03-09T14:00', rrule: null })
+    const dHead = render(<DateBadges row={d} today={TODAY} part="head" />)
+    expect(dHead.container.querySelector('[role="img"]')).toBeNull()
+    dHead.unmount()
+    const dAll = render(<DateBadges row={d} today={TODAY} part="all" />)
+    expect(dAll.container.querySelector('[role="img"]')).toBeNull()
+    dAll.unmount()
+
+    // (e) a cleared rule with a duplicate count — still no marker
+    const e = row({
+      occurrence_date: '2026-03-09T14:00',
+      rrule: null,
+      series_id: 'series-e',
+    })
+    const eAll = render(<DateBadges row={e} today={TODAY} duplicateCount={2} part="all" />)
+    expect(eAll.container.querySelector('[role="img"]')).toBeNull()
+    eAll.unmount()
+
+    // The marker never appears in part="tail" for any repeating row.
+    const aTail = render(<DateBadges row={a} today={TODAY} part="tail" />)
+    expect(aTail.container.querySelector('[role="img"]')).toBeNull()
+    aTail.unmount()
+  })
+
+  it('repeatMarkerIsANamedImageAndNotAControl', () => {
+    const r = row({ occurrence_date: '2026-03-09T14:00', rrule: WEEKLY })
+    render(<DateBadges row={r} today={TODAY} part="head" />)
+    const marker = screen.getByRole('img', { name: 'Repeats ' + describeRule(WEEKLY) })
+
+    expect(marker.className).toBe(
+      'inline-flex h-4 w-4 shrink-0 items-center justify-center text-gray-600',
+    )
+    expect(marker.textContent).toBe('')
+    expect(marker).not.toHaveAttribute('title')
+    expect(marker).not.toHaveAttribute('tabindex')
+
+    const svgs = marker.querySelectorAll('svg')
+    expect(svgs).toHaveLength(1)
+    expect(svgs[0]).toHaveAttribute('aria-hidden', 'true')
+    expect(svgs[0]).toHaveAttribute('focusable', 'false')
+    expect(marker.querySelector('.sr-only')).toBeNull()
+
+    // No event handler of any kind in the source.
+    const code = dateBadgesSource
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+    expect(code).not.toMatch(/\bon[A-Z]\w*=/)
+  })
+
+  it('repeatMarkerTurnsAmberAndNamesTheDuplicate', () => {
+    const r = row({ occurrence_date: '2026-03-09T14:00', rrule: WEEKLY })
+    const expectedName = 'Repeats ' + describeRule(WEEKLY)
+
+    const two = render(<DateBadges row={r} today={TODAY} duplicateCount={2} part="head" />)
+    const twoMarker = screen.getByRole('img', { name: `${expectedName} — 2 open, keep one` })
+    expect(twoMarker.className).toMatch(/\btext-amber-700\b/)
+    expect(twoMarker.className).not.toMatch(/\btext-gray-600\b/)
+    two.unmount()
+
+    const one = render(<DateBadges row={r} today={TODAY} duplicateCount={1} part="head" />)
+    const oneMarker = screen.getByRole('img', { name: expectedName })
+    expect(oneMarker.className).toMatch(/\btext-gray-600\b/)
+    expect(oneMarker.className).not.toMatch(/\btext-amber-700\b/)
+    one.unmount()
+
+    const none = render(<DateBadges row={r} today={TODAY} part="head" />)
+    const noneMarker = screen.getByRole('img', { name: expectedName })
+    expect(noneMarker.className).toMatch(/\btext-gray-600\b/)
+    expect(noneMarker.className).not.toMatch(/\btext-amber-700\b/)
+    none.unmount()
   })
 })

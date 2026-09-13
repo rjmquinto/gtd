@@ -256,12 +256,12 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M10 complete — **v1 was reached at M6; M7–M10 are increments on top of
+M0–M11 complete — **v1 was reached at M6; M7–M11 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
-(validation parity) and M10 (one-off dates, and the removal of `due_date`) are
-all in. The server has
+(validation parity), M10 (one-off dates, and the removal of `due_date`) and
+M11 (editing an action outside Clarify) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -412,6 +412,37 @@ to `db.version(4)`, and the six port pairs are untouched because no shared
 fixture ever held a due date. Still no scheduler, cron, server job, reminder or
 new endpoint.
 
+M11 answered *"a way to update the context of a task, under Engage or
+Projects"* and *"edit the task name and description"*, and is **client-only**
+on the M7/M8 terms: no Go production file, no migration, no `internal/domain`
+rule, no wire change, no Dexie `db.version()` bump, no endpoint, no `KEYMAP`
+change and no port pair. One row-local Edit panel — title, note and contexts,
+one Save — opens from Engage's new `edit` expander and from the project row's
+`⋯` → `Edit: title, note, contexts…`, and writes through one new entry point,
+`editItem`, as **one transaction that writes only what changed**. So a
+context-only edit writes link rows only and **cannot** collide with another
+device's completion, while a title or note edit is ordinary whole-row LWW on
+the item (pinned in both orders). Both working lists moved to **one fixed
+60 px row** (`web/src/ui/item/rowLayout.ts`), which makes the undo contract's
+"every title truncates to one line" true on Engage and the project view at
+last, and project rows show context chips for the first time. The row's layout
+was set by **real-browser measurement**, not jsdom, in three rounds (design doc
+R2–R4, all recorded in `web/src/ui/DOX.md`):
+- **R2:** a chip cap of one on Engage and two in a project, with a `+N` that
+  never shrinks, and a positioned meta line — after an `sr-only` node escaping
+  an unpositioned `overflow-hidden` ancestor made the page 468 px wide at every
+  phone width.
+- **R3:** a meta line split into a protected head and a droppable tail, so no
+  item ever renders as a glyph fragment. By the user's decision, Engage rows
+  show `pending` only while a change waits, and never `synced`.
+- **R4:** by the user's decision, a ↻ marker on every repeating row; and a chip
+  shrink factor large enough that a date never loses a sub-pixel to an
+  ellipsis while a chip can still give way. Two pre-existing bugs were
+fixed on the way: Enter on any focused button completed the highlighted Engage
+row (`/` then Enter completed a task), and the date and who panels' errors were
+not alerts. Accepted by the user: a retag on one device while another completes
+a repeating instance leaves the next instance with the old contexts.
+
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
 
@@ -532,12 +563,16 @@ and branch protection requiring the four PR checks).
   navigation, one-item-at-a-time inbox clarification with single-key verbs and a
   resumable decomposition draft, engage lists filtered by context, projects with
   a structurally-enforced single next action, a per-row stalled badge and (M6) a
-  pinned "Needs a next action (N)" section at the top of the Projects list, and
-  context management. Entirely client-side over the Dexie mirror — one read
+  pinned "Needs a next action (N)" section at the top of the Projects list,
+  context management, and (M11) editing an action's title, note and contexts
+  from Engage and the project view — one row-local panel, one changed-only
+  `editItem` transaction — on a shared fixed-height row that shows context
+  chips on both screens. Entirely client-side over the Dexie mirror — one read
   module, the one existing write path, no new server endpoint. Start:
-  `web/src/ui/clarify/Clarify.tsx`. Files: `web/src/ui/`, `web/src/db/queries.ts`,
-  `web/src/db/mutate.ts`, `web/src/routes.ts`, `web/src/nav.ts`. Detail in
-  ./web, ./web/src/ui.
+  `web/src/ui/clarify/Clarify.tsx`. Files: `web/src/ui/`, `web/src/ui/item/`,
+  `web/src/db/queries.ts`, `web/src/db/mutate.ts`, `web/src/routes.ts`,
+  `web/src/nav.ts`, `internal/api/sync_convergence_test.go`. Detail in ./web,
+  ./web/src/ui, ./internal/api.
 - **Action kinds inside a project** — delegate (`waiting_for`, with the "who")
   and park (`someday`) a project action without leaving the project view, one
   `Enter` verb that un-waits, un-parks and reopens, a per-row `⋯` menu, four
@@ -581,10 +616,13 @@ and branch protection requiring the four PR checks).
   ./web/src/ui.
 - **Manual verification** — the curl/Lighthouse end-to-end checks that are not
   in the automated gate (they need a live origin and Chrome), run with
-  `make verify HOST=<origin>`, plus the M-1…M-20 manual checklist in
+  `make verify HOST=<origin>`, plus the M-1…M-26 manual checklist in
   `docs/operations.md` (M-7 capture latency and M-13 the restore drill both now
-  **pass** — 2026-09-05 and 2026-09-09; M-14, M-16 and M-19 need a phone; M-18
-  is the M10 migration on the live deployment). Start: `scripts/verify.sh`.
+  **pass** — 2026-09-05 and 2026-09-09; M-14, M-16, M-19 and M-22 to M-24 need a
+  phone; M-18 is the M10 migration on the live deployment; M-25, the M11 row
+  height, width, sliver and repeat-marker check, **passed** in headless
+  Chromium on `b9b3069` (R4) from a fresh database — the numbers are in
+  `docs/m11-edit-contexts-design.md` R4.9). Start: `scripts/verify.sh`.
   Files: `docs/operations.md`, `Makefile`.
 - **CI / release** — Gitea Actions: four required PR checks (version bump, Go
   build/vet/test, web type-check/lint/test, and a committed-`web/dist` drift
@@ -628,11 +666,14 @@ and branch protection requiring the four PR checks).
   `internal/api/retire_due_date_convergence_test.go`, `web/src/db/schema.ts`,
   `docs/operations.md`. Detail in ./internal/store, ./internal/api, ./web.
 
-_v1 is complete (M0–M6); M7–M10 are increments on top of it. Next: the
+_v1 is complete (M0–M6); M7–M11 are increments on top of it. Next: the
 weekly review workflow — v2, which is where a "recently completed" list
 belongs, along with putting the status verbs (`w` / `s` / Move) into Engage's
-expander. M8 already removed the `⋯` ambiguity: it is an action menu on a
-project row and nothing else, because Engage's expander now says `dates`._
+row controls. The `⋯` glyph still has one meaning — the project row's action
+menu — because Engage's row controls are the words `edit` and `dates`. The
+row-width question the first M11 closeout left open was decided inside M11:
+Engage rows dropped the `synced` word, and repeating rows gained a ↻ marker
+(design doc R3 and R4)._
 _Deliberately cut, not deferred: time-available and energy fields and filters;
 `reference` and `inbox` as settable statuses from a project row; a status
 picker on the add-action field; bulk operations; a "recently completed" / `done`
@@ -652,7 +693,16 @@ day); keeping `due_date` on the wire as an always-null key "for one release";
 a client-side replica of the data migration; a separate "Happens on" field
 beside Defer; a new tab or route for one-offs; `ClearSeriesID`; any
 time-of-day filter, reminder or notification; and a repair sweep for rows a
-stale client writes after the deploy (the key is dropped on arrival)._
+stale client writes after the deploy (the key is dropped on arrival). From M11:
+separate text and context panels or a third row button; folding dates into the
+Edit panel; Clarify-style live fields that flush on blur; undo for edits;
+tap-the-title-to-edit; editing a `done`, `inbox`, `reference` or `trash` row;
+editing `delegated_to` in the Edit panel; a note preview on rows; a series-wide
+edit, and carrying an edit into an instance another device already minted
+(accepted by the user for contexts); a sticky row or notice when a filtered row
+leaves on Save; staging an inline context create until Save; a keyboard verb, an
+`Esc` close or Enter-to-create for the panel; dirty-aware navigation; and a chip
+count that depends on layout (a squeezed-away chip makes `+N` lie)._
 
 ## Child DOX Index
 
@@ -674,7 +724,8 @@ stale client writes after the deploy (the key is dropped on arrival)._
 - web/ — sub-root: the React + Dexie PWA — mirror, outbox, the six
   `internal/domain` ports, sync loop, client-side routing, the read-only query
   layer, the clarify/engage/project/dates screens, the recurrence mint, the row
-  contract and the undo path, and the instant-capture/install path (manifest,
+  contract, the shared one-line row and the row Edit panel, the undo path, and
+  the instant-capture/install path (manifest,
   service worker, share target, boot shell) — plus its Go embed bridge and
   committed `dist/` build output.
 - .claude/agents/ — project subagent definitions (architect / implementer).

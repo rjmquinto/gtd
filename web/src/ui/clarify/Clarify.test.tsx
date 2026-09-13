@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Clarify } from './Clarify'
+import organizePanelSource from './OrganizePanel.tsx?raw'
 import { db } from '../../db/schema'
 import { getMeta } from '../../db/meta'
 import { writeDraft } from './draft'
@@ -236,6 +237,39 @@ describe('Clarify — organize panel', () => {
     expect(txSpy).toHaveBeenCalledTimes(1) // one applyLocal transaction
     expect(fetch).not.toHaveBeenCalled()
     await screen.findByText(/inbox zero/i)
+    await settle()
+  })
+})
+
+// M11 §4.8/§7.10 — the organize panel's contexts block is now the shared
+// ContextPicker, extracted so the row Edit panel can use it too.
+describe('Clarify — M11 shared ContextPicker', () => {
+  it('organizePanelUsesTheSharedPicker', () => {
+    // Strip line comments before scanning — a doc comment mentioning the OLD
+    // direct calls must not make this test pass vacuously or fail on prose.
+    const code = organizePanelSource
+      .split('\n')
+      .map((line) => line.replace(/\/\/.*$/, ''))
+      .join('\n')
+    expect(code).toMatch(
+      /import\s*\{\s*ContextPicker\s*\}\s*from\s*['"]\.\.\/item\/ContextPicker['"]/,
+    )
+    expect(code).not.toMatch(/\bcreateContext\b/)
+    expect(code).not.toMatch(/\bliveContexts\b/)
+  })
+
+  it('organizePanelCStillFocusesTheContextsInput', async () => {
+    await seedItem({ id: 'x', title: 'branch' })
+    await seedContext('c1', '@home')
+
+    render(<Clarify />)
+    await screen.findByDisplayValue('branch')
+    await userEvent.keyboard('a')
+    await userEvent.keyboard('n')
+    await screen.findByLabelText('Organize')
+
+    await userEvent.keyboard('c')
+    expect(document.activeElement).toBe(screen.getByLabelText('Contexts'))
     await settle()
   })
 })

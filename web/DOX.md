@@ -55,8 +55,10 @@ package mirrors it), the merge semantics of `POST /api/sync`
     at all**.
   - `src/ui/` — presentational components and the screens. **Its own DOX
     boundary** — see `src/ui/DOX.md`. `src/ui/dates/` (the defer field, the
-    four-mode When control, the badges, and `useToday`) is a grouping folder
-    inside it with no doc of its own.
+    four-mode When control, the badges, and `useToday`) and `src/ui/item/`
+    (M11: the shared one-line row classes, the context chips and picker, and
+    the row Edit panel) are grouping folders inside it with no doc of their
+    own.
   - `src/storage/` — `navigator.storage` interaction.
   - `src/pwa/` — service-worker registration and update policy.
   - `src/test/` — vitest setup, shared fixtures and the M4 `seed.ts` helpers.
@@ -434,7 +436,8 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
     this product exists to prevent. `captureText` returns
     `{ value, overflow }`.
   - **Field edits throw** — `updateItemText`, `updateProject`, `createContext`,
-    `renameContext`, `setDelegatedTo`, `updateItemDetail`, `delegateItem`. The
+    `renameContext`, `setDelegatedTo`, `updateItemDetail`, `delegateItem`,
+    and M11's `editItem`. The
     user is looking at the field with the text still in it, so an error they can
     act on beats silently rewriting what they can see. See `src/ui/DOX.md` for
     the surfacing obligation.
@@ -466,8 +469,8 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   into the one write path, **not a second write path** — never duplicate the
   HLC/outbox/`meta.hlc` logic to add a third. `setItemDates`, `setWhen`,
   `undoComplete` and the recurrence mint all build a `LocalOp[]` and go through
-  `applyLocal` like everything else, and so does M7's `delegateItem(id, to)` and
-  M8's `undoDelete(refs)`.
+  `applyLocal` like everything else, and so do M7's `delegateItem(id, to)`,
+  M8's `undoDelete(refs)` and M11's `editItem`.
 - **`setWhen(id, w: WhenValue)` is the one entry point that edits the "when"
   fact** — it replaced `setRecurrence` in M10. `WhenValue` is `{kind:'none'}`
   (clears `rrule` **and** `occurrence_date`; `series_id` kept as provenance),
@@ -571,6 +574,43 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   and the row stored 202. Every `delegated_to` write site —
   `setDelegatedTo`, `updateItemDetail`, `delegateItem` — stores the **returned**
   value, and `assertStorable` re-checks it in `writeOp`.
+- **`editItem(itemId, { title?, note?, contexts?: { add, remove } })` is the one
+  entry point behind the row Edit panel (M11). It writes only what changed, in
+  one transaction.**
+  - **Every validation and every read happens before the transaction opens:**
+    - `checkItemText` on the present fields throws on a blank or over-long
+      title, or an over-long note;
+    - an id in both `add` and `remove` throws;
+    - a missing or tombstoned item throws.
+
+    Each of these writes nothing.
+  - **Text.** A field is kept only if its canonical value differs from the
+    stored value. The canonical title is what `checkItemText` returns; the note
+    is kept verbatim and never trimmed. Any surviving field becomes **one** item
+    op.
+  - **Removes** tombstone **every** live link for the pair.
+  - **Adds:**
+    - skip a context that is already linked;
+    - drop one whose context is missing or tombstoned;
+    - otherwise write a **new** row with a new `uuidv7()`. It never
+      un-tombstones.
+  - **No ops → return before `ensureClock`:** no transaction, no HLC, no outbox
+    entry.
+  - **Otherwise one `applyLocal`:** the item op first, then the removes, then
+    the adds.
+  - **A context-only edit writes no item row.** That is what keeps a retag on
+    one device from reopening another device's completion under whole-row LWW
+    (`TestConvergeContextOnlyEditNeverReopensACompletion`). A title or note edit
+    is an ordinary whole-row LWW write.
+  - It added no transaction site, no `clock.now()`, no `meta.hlc` write and no
+    `upsertOutboxEntry` call.
+  - **`linkContext` and `unlinkContext` are one-line wrappers over it**
+    (`linkAndUnlinkAreWrappersOverEditItem`), so there is one implementation of
+    link and unlink. Both are strictly safer than before:
+    - `linkContext` on a dead item now throws instead of writing an orphan link;
+    - `unlinkContext` tombstones every live duplicate, not just the first.
+  - Unchanged: `updateItemText` (Clarify's live fields),
+    `clarifyToNextAction`'s inline links, and Clarify's delegate branch.
 
 ### Recurrence: the mint lives inside `setItemStatus`
 - **The mint is part of the completion, not a separate call.** Every completion
@@ -608,6 +648,20 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   completed instance; `defer_date` keeps its whole-day offset from the
   occurrence (there is no other date to carry). The id is a plain `uuidv7()`,
   and so is each re-minted context link.
+- **An edit carries forward because the mint reads the row as it is at
+  completion (M11).**
+  - Edit and then complete on one device, and the successor has the new title
+    (elided), the new note and exactly the live links
+    (`editThenCompleteCarriesTitleNoteAndContextsForward`).
+  - Already-minted siblings are **never** rewritten; there is no series-wide
+    edit.
+  - An edit on one device while another completes the same instance does not
+    reach the other device's successor:
+    - a retag lands on the done instance, and the next instance keeps the old
+      contexts. **Accepted by the user**;
+    - a title or note edit is whole-row LWW on the instance.
+
+    Both are pinned in `../internal/api/recurrence_convergence_test.go`.
 - **Undo tombstones only what the mint actually wrote — and a caller must build
   `spawnedIds` from `spawned`, never from `mintedId`.** `setItemStatus` reports
   **every** row the mint created: the minted item *and* its re-minted context
@@ -665,7 +719,9 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   entire outbox, not just the bad row. See `../internal/api/DOX.md`.
 - **`linkContext` never un-tombstones.** A live link is a no-op; otherwise it
   inserts a **new row with a new id**, so both the removal and the re-add survive
-  as separate changes — matching the store.
+  as separate changes — matching the store. Since M11 it is a wrapper over
+  `editItem`, whose add step carries the rule (`editItemNeverUnTombstones`);
+  `linkContextIsIdempotentAndNeverUnTombstones` passes unmodified.
 
 ### Screen reads: one path only
 - **`src/db/queries.ts` is the only path a screen reads the mirror through, and
@@ -683,9 +739,18 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
 - The surface is `localToday`, the `isDeferred` predicate, `inboxQueue`,
   `inboxDeferred`, `engageList`, `openInstancesOfSeries`, `seriesOpenCounts`,
   `duplicateSeriesIds`, `projectActions`, `leadingNextActionId`,
-  `projectSummaries`, `contextsForItems` and `liveContexts`. There is no
-  overdue or due-today predicate and no overdue count
-  (`queriesExportsNoOverduePredicate`).
+  `projectSummaries`, `contextsForItems`, `liveContexts` and M11's
+  `pendingItemIds`. There is no overdue or due-today predicate and no overdue
+  count (`queriesExportsNoOverduePredicate`).
+- **`pendingItemIds()` is what Engage's `pending` badge reads (M11).** It
+  returns the ids with an `item` outbox entry, plus the `item_id` of every link
+  row that has an `item_context` entry — a pending tombstone included. An
+  `item_context` entry whose link row is absent contributes nothing and does
+  not throw. It exists because a context-only `editItem` writes no `item` entry,
+  so the inline `item`-only outbox query it replaced would have shown no
+  `pending` word while a retag sat unpushed — and since R3, a synced Engage row
+  shows no status word at all, so `pending` is the row's only sync signal. It
+  also moved that read out of `ActionList` into the one read module.
 - **`localToday(now = new Date())` is the ONE place the client reads the wall
   clock for date purposes.** It derives `YYYY-MM-DD` from **local** components —
   never `toISOString().slice(0,10)`, which is UTC and is off by a day for half
@@ -884,8 +949,9 @@ index contains only recurring rows.** Here the null trap works in our favour;
 What each M4 key is for: `[live+status]` (inbox queue, engage status set) ·
 `[live+status+project_id]` (the leader query) · `[live+project_id]` (a project's
 action list, the `deleteProject` live-children cascade) · `[live+context_id]`
-(the engage context filter) · `[live+item_id]` (context chips, the `deleteItem`
-and `unlinkContext` cascades).
+(the engage context filter) · `[live+item_id]` (context chips on both rows,
+`editItem`'s one link read, the mint's link copy, and the `deleteItem`
+cascade). M11 needed no new index.
 
 **The compound-index null trap.** IndexedDB does not index `null`, so
 `[live+project_id]` and `[live+status+project_id]` **silently omit every row
@@ -1056,6 +1122,33 @@ gray `Due undefined` chip on rows it pulls until it is relaunched onto the new
 service worker — cosmetic, accepted, and why the deploy runbook in
 `../docs/operations.md` ends with "relaunch every installed client".
 
+**M11 (editing an action outside Clarify) is client-only on the M7/M8 terms.**
+No Go production file, no migration, no wire change, no `db.version()` bump, no
+endpoint, no new index, no `KEYMAP` change and no port pair.
+
+What it adds to this subtree:
+- **One write entry point, `editItem`**, with `linkContext` and `unlinkContext`
+  as wrappers over it.
+- **One read, `pendingItemIds`.**
+- **One pure helper, `keys.ts::isControl`**, which is the entry chunk's only
+  addition, so M-7 is not re-run.
+- **The `src/ui/item/` grouping folder:** the one-line row, the context chips
+  and picker, and the Edit panel. It is imported only from lazy screens.
+
+Its sync story rests on "writes only what changed": a context-only edit writes
+link rows alone, and a title or note edit is ordinary whole-row LWW. Its layout
+was decided by a real-browser measurement, not jsdom — see `src/ui/DOX.md`,
+"The one-line row".
+
+Late in M11, by the user's decision, two more things changed:
+- **Engage rows show `pending` only while a change waits**, and never
+  `synced`.
+- **Repeating rows gained a ↻ marker.**
+
+To carry the row's protected head and droppable tail, `DateBadges` gained a
+`part` prop (`head` / `tail` / `all`). This added no read, no write, no index
+and no wire change.
+
 There is **no scheduler, no cron, no server job, no notification and no
 reminder** anywhere in this. Defer is a query-time filter; the mint runs
 on a completion tap, which is a user action, not a timer. `useToday` is a render
@@ -1093,7 +1186,8 @@ file/image sharing, the Badging API.
   something that must be read as one piece, and `src/pwa/` is a single file.
   `src/ui/` **is** a boundary as of M4 — it grew from 5 files to ~24 with a
   genuinely different audience. Its sub-folders (`clarify/`, `engage/`,
-  `project/`, `inbox/`, `more/`, `nav/`) are grouping folders and get no docs.
+  `project/`, `inbox/`, `more/`, `nav/`, `dates/`, `item/`) are grouping
+  folders and get no docs.
   The next candidate is `src/sync/` if the loop ever outgrows one file.
 - **`act(...)` warnings: the baseline is zero, and the suite fails on one.**
   `web/src/test/setup.ts` installs a `console.error` collector; any
@@ -1314,6 +1408,43 @@ file/image sharing, the Badging API.
   `setWhen` / `clarifyToNextAction` / `mintOps` would pass it
   (`clarifyToNextAction` itself uses that form). Tighten it if a fourth writer
   is ever proposed.
+- The M11 write and read suite must keep asserting, because each maps to a way
+  an edit silently writes the wrong rows.
+  - **`mutate.test.ts`:**
+    - `aContextOnlyEditDoesNotWriteTheItemRow` — the item row byte-identical and
+      no `[item+I]` entry. The whole sync argument rests on it;
+    - `editItemWritesContextAddsAndRemovesInOneTransaction` and
+      `editItemWritesTitleNoteAndLinksInOneTransaction` — the transaction spy at
+      exactly 1, `meta.hlc` equal to the greatest `updated_at`, zero fetches;
+    - `editItemWithNothingToDoOpensNoTransaction` — five no-op shapes, spy 0,
+      mirror rows and `meta.hlc` unmoved;
+    - `editItemElidesATextFieldEqualToTheStoredValue`;
+    - `editItemStoresTheCanonicalTitleAndTheVerbatimNote`;
+    - the throw set: `editItemBlankTitleThrowsWithZeroWrites` (**no link
+      written either**), `editItemOverlongTitleOrNoteThrowsWithZeroWrites`,
+      `editItemThrowsForAMissingOrTombstonedItem` and
+      `editItemThrowsWhenAnIdIsInBothLists`;
+    - `aNoteOnlyEditOnALegacyOverlongTitleSucceeds`;
+    - `editItemNeverUnTombstones`;
+    - `editItemRemovesEveryLiveDuplicateOfAPair`;
+    - `editItemDropsAnAddForATombstonedContext`;
+    - `anEditIsAllOrNothing` — a throw on the k-th op leaves every row and
+      `meta.hlc` unmoved;
+    - `linkAndUnlinkAreWrappersOverEditItem`;
+    - `editThenCompleteCarriesTitleNoteAndContextsForward` — the minted item's
+      title, note and exactly one link, with `spawned` equal to that item plus
+      that link.
+  - **`queries.test.ts`:**
+    - `pendingItemIdsCountsAPendingLinkAsItsItem`;
+    - `pendingItemIdsCountsAPendingLinkTombstone`;
+    - `pendingItemIdsStillCountsItemEntriesAndNothingElse` — an orphan
+      `item_context` entry does not throw;
+    - `engageFilterDropsARowOnceItsOnlyFilteredContextIsRemoved`;
+    - `aTitleEditNeverReordersAnyList`.
+  - `linkContextIsIdempotentAndNeverUnTombstones` and
+    `everyMutationGoesThroughWriteOp` pass **unmodified**.
+  - The screen half of M11 is listed in `src/ui/DOX.md`, and the convergence
+    half in `../internal/api/DOX.md`.
 - The capture-path suite must keep asserting, because each maps to a way the
   500 ms budget or the share path silently breaks: all four startup steps at
   **zero** calls at the moment `render()` returns — **on `/` and on a deep
@@ -1407,6 +1538,42 @@ file/image sharing, the Badging API.
   screen; on the fix, none. With every script blocked, `/projects` paints no
   shell and `/` still paints it, focused. Capture at `/` still lands an item.
   The first-commit pins passed unmodified.
+- Not automated, M11 (filed as **M-22** to **M-26** in `docs/operations.md`):
+  - M-22 to M-24 are on the phone: an offline edit (the soft keyboard stays
+    down when the panel opens), a filtered edit (nothing moves until Save), and
+    the project view (chips, `Edit…`, no Edit on a completed row).
+  - **M-25 — the row height and width check — passed** in headless Chromium on
+    `b9b3069` (R4), from a fresh database, at 360, 390 and 412 px. Screens:
+    Engage Next (closed, with an Edit panel open, after a Save, and pending),
+    Engage Waiting, and a project with its completed section open.
+    - no sideways overflow;
+    - every `+N` inside its line;
+    - every chip ≥ 44 px;
+    - every closed row 60 px (61 with the divider);
+    - no sliver under 16 px;
+    - no `synced` on Engage;
+    - the empty status wrapper at 0 px;
+    - a Save, and a pending → synced transition, moved no row and no `edit`
+      button;
+    - the ↻ marker exactly 16 px and first in the head on every repeating row,
+      and absent elsewhere;
+    - no date cut while a chip in its head is still above its floor, measured
+      at sub-pixel precision.
+
+    **Earlier builds failed the same checks.** The R1 build had a 468 px page
+    and dated rows with no chips. The R3 build (`f3260de`) had no marker, and at
+    390 px a one-off's date was cut by 0.2 px while its chip still had room —
+    which an integer width check had passed.
+
+    The accepted WARNs are in `src/ui/DOX.md`. The full record is
+    `../docs/m11-edit-contexts-design.md` R2.1 and R4.9. The phone half is by
+    eye, and the duplicate-count row needs two devices, so it is a hand check.
+  - M-26 is the two-device check: contexts merge, title versus completion, and
+    the repeating-task limit the user accepted.
+  - Capture latency is **not** re-run for M11: `App.tsx`, `Capture.tsx`,
+    `main.tsx`, `ItemList.tsx`, `TabBar` and `GlobalKeys` are untouched,
+    `src/ui/item/` is reached only from lazy screens, and `isControl` is the
+    entry chunk's only addition.
 - **Not automated, and the checks that actually decide the milestone** — run on
   the real tunnel hostname, not localhost, and record the latency number here:
   - Lighthouse PWA audit: installable, offline `start_url` 200, no
@@ -1439,8 +1606,10 @@ file/image sharing, the Badging API.
   reference, entered from `applyLocal` and `captureShared`; plus the M4 entry
   points (clarify verbs, decomposition, undo, promote/move, project and context
   cascades), the date ones (`setItemDates`, `setWhen`, `undoComplete`), M7's
-  `delegateItem` (which `clarifyDelegate` now aliases) and M8's `undoDelete`
-  plus the `restore` op flag — the one way a row is ever un-tombstoned.
+  `delegateItem` (which `clarifyDelegate` now aliases), M8's `undoDelete`
+  plus the `restore` op flag — the one way a row is ever un-tombstoned — and
+  M11's `editItem` (changed-only, one transaction; `linkContext` /
+  `unlinkContext` are wrappers over it).
   Start: `src/db/mutate.ts`. Files: `src/db/schema.ts`, `src/db/meta.ts`.
 - **Recurrence mint** — completing a repeating item spawns its next instance in
   the **same transaction** as the completion: roll forward (calendar) or
@@ -1454,7 +1623,8 @@ file/image sharing, the Badging API.
   then the deferred filter, then the occurrence-first sort that floats a past
   one-off to the top), the date-blind `scheduled` tickler, a project's ordered
   actions, the derived leader, project summaries with the stalled flag, the
-  series predicates, and context lookups.
+  series predicates, context lookups, and (M11) `pendingItemIds` — the
+  outbox-derived "unpushed change" set that counts a pending link as its item.
   `localToday` is the client's one wall-clock read. Start: `src/db/queries.ts`.
   Files: `src/domain/actions.ts`, `src/domain/dates.ts`.
 - **TypeScript ports of `internal/domain`** — the HLC codec, the status
@@ -1499,17 +1669,20 @@ file/image sharing, the Badging API.
   above the screens: `g`-chord tab navigation, the `?` overlay (rendered from a
   pure `KEYMAP` that is also the source of the per-screen verb docs), `/` to
   focus the current screen's registered primary input, and `Escape` semantics.
-  No Dexie, no mutation, no bare-letter shortcut. Start: `src/ui/GlobalKeys.tsx`.
-  Files: `src/ui/keys.ts`, `src/ui/ShortcutHelp.tsx`,
+  No Dexie, no mutation, no bare-letter shortcut. M11 added `isControl`, so a
+  screen's Enter/Space verb yields to a focused button. Start:
+  `src/ui/GlobalKeys.tsx`. Files: `src/ui/keys.ts`, `src/ui/ShortcutHelp.tsx`,
   `src/ui/PrimaryInputContext.tsx`. Detail in ./src/ui.
 - **Clarify, engage and projects (the GTD loop UI)** — one-item-at-a-time inbox
   processing with single-key verbs and a resumable decompose draft, engage lists
   filtered by context, and the project view with its derived single next action,
   a per-row stalled badge, and a pinned "Needs a next action (N)" section at the
-  top of the project list (presentational, in `ProjectList.tsx`). Start:
-  `src/ui/clarify/Clarify.tsx`. Files: `src/ui/engage/`, `src/ui/project/`,
-  `src/ui/inbox/`, `src/ui/more/`, `src/db/queries.ts`, `src/db/mutate.ts`.
-  Detail in ./src/ui.
+  top of the project list (presentational, in `ProjectList.tsx`). Since M11,
+  both working lists share one fixed 60 px row with context chips, and an
+  action's title, note and contexts are editable from either through one
+  row-local Edit panel. Start: `src/ui/clarify/Clarify.tsx`. Files:
+  `src/ui/engage/`, `src/ui/project/`, `src/ui/item/`, `src/ui/inbox/`,
+  `src/ui/more/`, `src/db/queries.ts`, `src/db/mutate.ts`. Detail in ./src/ui.
 - **Action kinds inside a project** — delegate (`w`, with an inline row-local
   "waiting for who" panel) and park (`s`) a project action in place, `Enter` as
   the single un-wait / un-park / reopen inverse, the per-row `⋯` menu that
@@ -1536,7 +1709,8 @@ file/image sharing, the Badging API.
   its one-tap chips, the four-mode When control (`No date` / `On a date` /
   `On a schedule` / `After I complete it`) that reports a `WhenValue` and
   serialises any rule through the port, the `setWhen` entry point, the
-  deferred / `On <date>` / repeats / duplicate-series badges, the inline editor
+  deferred / `On <date>` / repeats / duplicate-series badges and the ↻ repeat
+  marker (split by `part` into a row's head and tail), the inline editor
   mounted from an Engage row and a project action row, and `useToday` — the
   midnight + visibility render trigger that makes a defer date arrive without a
   job. Start: `src/ui/dates/WhenFields.tsx`. Files: `src/ui/dates/`,
@@ -1564,5 +1738,9 @@ file/image sharing, the Badging API.
 
 ## Child DOX Index
 - src/ui/ — the React component and screen layer: what a screen may touch, the
-  row and undo contracts, the keyboard verb table, the date / When controls,
-  and the first-commit / lazy-screen rules.
+  row contract and the one-line row layout (the protected head and droppable
+  tail, the chip cap and chip factor, the repeat marker, Engage's
+  pending-only sync word, and the positioned meta line), the undo contract, the
+  row Edit panel, the
+  keyboard verb table (with `isControl`), the date / When controls, and the
+  first-commit / lazy-screen rules.

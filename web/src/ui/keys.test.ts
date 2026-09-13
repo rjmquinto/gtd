@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import keysSource from './keys.ts?raw'
-import { CHORD_TARGETS, KEYMAP, isTyping } from './keys'
+import { CHORD_TARGETS, KEYMAP, isControl, isTyping } from './keys'
 import type { Route } from '../routes'
 
 // §10.5 — the keymap is pure data (no imports, no React, no Dexie). These pin its
@@ -127,6 +127,62 @@ describe('keys — the keymap', () => {
     expect(KEYMAP.screen.project.map((e) => e.keys).sort()).toEqual(
       ['#', '[', ']', 'Enter', 'Space', 'a', 'j', 'k', 's', 'w'].sort(),
     )
+  })
+
+  it('keymapIsUnchangedByM11', () => {
+    // M11 adds isControl (§2.7) and a row Edit panel, but no KEYMAP entry and
+    // no `e`/`c`/`Esc` verb anywhere.
+    expect(KEYMAP.screen.engage.map((e) => e.keys).sort()).toEqual(
+      ['/', '1–9', 'Enter', 'j', 'k'].sort(),
+    )
+    expect(KEYMAP.screen.project.map((e) => e.keys).sort()).toEqual(
+      ['#', '[', ']', 'Enter', 'Space', 'a', 'j', 'k', 's', 'w'].sort(),
+    )
+    for (const kind of ['engage', 'project'] as const) {
+      for (const bad of ['e', 'c', 'Esc']) {
+        expect(KEYMAP.screen[kind].some((e) => e.keys === bad)).toBe(false)
+      }
+    }
+  })
+
+  it('isControlRecognisesElementsThatOwnEnterAndSpace', () => {
+    const button = document.createElement('button')
+    const summary = document.createElement('summary')
+    const linkWithHref = document.createElement('a')
+    linkWithHref.setAttribute('href', '/x')
+    const linkWithoutHref = document.createElement('a')
+    const div = document.createElement('div')
+    const span = document.createElement('span')
+    const input = document.createElement('input')
+    const textarea = document.createElement('textarea')
+    const select = document.createElement('select')
+
+    expect(isControl(button)).toBe(true)
+    expect(isControl(summary)).toBe(true)
+    expect(isControl(linkWithHref)).toBe(true)
+    for (const role of [
+      'button',
+      'tab',
+      'checkbox',
+      'radio',
+      'switch',
+      'menuitem',
+      'option',
+      'link',
+    ]) {
+      const el = document.createElement('div')
+      el.setAttribute('role', role)
+      expect(isControl(el), `role="${role}"`).toBe(true)
+    }
+
+    expect(isControl(linkWithoutHref)).toBe(false)
+    expect(isControl(div)).toBe(false)
+    expect(isControl(span)).toBe(false)
+    expect(isControl(document.body)).toBe(false)
+    expect(isControl(null)).toBe(false)
+    expect(isControl(input)).toBe(false)
+    expect(isControl(textarea)).toBe(false)
+    expect(isControl(select)).toBe(false)
   })
 
   it('keymapIsUnchangedByM10', () => {

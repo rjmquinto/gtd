@@ -2247,3 +2247,471 @@ func TestSyncRejectsATitleWhoseNulHidesItsLength(t *testing.T) {
 		t.Fatalf("NUL-hidden 602: reason = %q, want invalid -- length() sees 1, the rune count sees 602", a.rejectionFor("item", "X"))
 	}
 }
+
+// ===========================================================================
+// M11 — editItem convergence (§7.3). The client change is test-only: the
+// harness gains UnlinkContext (editItem's remove step, unlike the pre-M11
+// unlinkContext, tombstones EVERY live link for the pair, not just the
+// first). Adds go through the existing CreateLink; text edits go through the
+// existing EditItemTitle / SetItemFields; a plain completion goes through the
+// existing setItemStatus. Every case here asserts assertMirrorsAgree and both
+// outboxes empty — nothing is left permanently stuck. Several of these cases
+// are deliberate same-row LWW races (an unlink versus an earlier restore, a
+// retag versus a delete, a title edit versus a completion): the loser
+// legitimately receives a transient "stale" rejection as part of ordinary
+// resolution, so — unlike the M7/M8 blocks in this file — a rejection is not
+// asserted away here; only that it never leaves anything unresolved.
+// ===========================================================================
+
+// UnlinkContext tombstones EVERY live link for the (item, context) pair, each
+// at its own fresh HLC, and enqueues each.
+func (c *fakeClient) UnlinkContext(itemID, contextID string) {
+	var linkIDs []string
+	for k, r := range c.mirror {
+		if strings.HasPrefix(k, "item_context|") && r["item_id"] == itemID &&
+			r["context_id"] == contextID && r["deleted_at"] == nil {
+			linkIDs = append(linkIDs, r["id"].(string))
+		}
+	}
+	sort.Strings(linkIDs)
+	for _, lid := range linkIDs {
+		c.touch("item_context", lid, func(r map[string]any, ts string) { r["deleted_at"] = ts })
+	}
+}
+
+// liveContextIDsFor returns the sorted context ids an item has a live link to,
+// read from a mirror snapshot (server state or a client's own mirror).
+func liveContextIDsFor(m map[string]map[string]any, itemID string) []string {
+	var out []string
+	for k, r := range m {
+		if strings.HasPrefix(k, "item_context|") && r["item_id"] == itemID && r["deleted_at"] == nil {
+			out = append(out, r["context_id"].(string))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func assertOutboxesEmpty(t *testing.T, clients ...*fakeClient) {
+	t.Helper()
+	for _, c := range clients {
+		if c.outboxLen() != 0 {
+			t.Fatalf("%s outbox not empty: %d", c.name, c.outboxLen())
+		}
+	}
+}
+
+func TestConvergeTwoDevicesRetagTheSameItemOffline(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", "X")
+	a.CreateContext("home", "@home")
+	a.CreateContext("errands", "@errands")
+	a.CreateContext("phone", "@phone")
+	a.CreateLink("LH", "X", "home")
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.UnlinkContext("X", "home")
+	a.CreateLink("LA", "X", "errands")
+	b.UnlinkContext("X", "home")
+	b.CreateLink("LB", "X", "phone")
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item_context|LH"]["deleted_at"] == nil {
+		t.Fatalf("LH not tombstoned: %v", srv["item_context|LH"])
+	}
+	for _, id := range []string{"LA", "LB"} {
+		if srv["item_context|"+id] == nil || srv["item_context|"+id]["deleted_at"] != nil {
+			t.Fatalf("%s not live: %v", id, srv["item_context|"+id])
+		}
+	}
+	want := "[errands phone]"
+	for name, m := range map[string]map[string]map[string]any{"server": srv, "A": a.mirror, "B": b.mirror} {
+		if got := fmt.Sprint(liveContextIDsFor(m, "X")); got != want {
+			t.Fatalf("%s live contexts on X = %s, want %s", name, got, want)
+		}
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
+}
+
+func TestConvergeTwoDevicesMakeTheSameRetagOffline(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", "X")
+	a.CreateContext("home", "@home")
+	a.CreateContext("errands", "@errands")
+	a.CreateLink("LH", "X", "home")
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.UnlinkContext("X", "home")
+	a.CreateLink("LA", "X", "errands")
+	b.UnlinkContext("X", "home")
+	b.CreateLink("LB", "X", "errands")
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	minID, otherID := "LA", "LB"
+	if "LB" < "LA" {
+		minID, otherID = "LB", "LA"
+	}
+	if srv["item_context|"+minID] == nil || srv["item_context|"+minID]["deleted_at"] != nil {
+		t.Fatalf("%s should be the live survivor (lower id wins): %v", minID, srv["item_context|"+minID])
+	}
+	if srv["item_context|"+otherID]["deleted_at"] == nil {
+		t.Fatalf("%s should be tombstoned", otherID)
+	}
+	if srv["item_context|LH"]["deleted_at"] == nil {
+		t.Fatal("LH not tombstoned")
+	}
+	for name, m := range map[string]map[string]map[string]any{"server": srv, "A": a.mirror, "B": b.mirror} {
+		got := liveContextIDsFor(m, "X")
+		if len(got) != 1 || got[0] != "errands" {
+			t.Fatalf("%s live contexts on X = %v, want [errands]", name, got)
+		}
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
+}
+
+func TestConvergeUnlinkBeatsAnEarlierRestoreOfTheSameLink(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", "X")
+	a.CreateContext("home", "@home")
+	a.CreateLink("LH", "X", "home")
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	b.DeleteItem("X") // tombstones X and, in the cascade, LH
+	b.RestoreItem("X")
+	b.touch("item_context", "LH", func(r map[string]any, _ string) { r["deleted_at"] = nil })
+	a.advanceWall(time.Minute)
+	a.UnlinkContext("X", "home")
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["deleted_at"] != nil {
+		t.Fatalf("X should be live: %v", srv["item|X"])
+	}
+	if srv["item_context|LH"]["deleted_at"] == nil {
+		t.Fatal("LH should be tombstoned — A's unlink is later")
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
+}
+
+func TestConvergeRestoreBeatsAnEarlierUnlinkOfTheSameLink(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", "X")
+	a.CreateContext("home", "@home")
+	a.CreateLink("LH", "X", "home")
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.UnlinkContext("X", "home")
+	b.advanceWall(time.Minute)
+	b.DeleteItem("X")
+	b.RestoreItem("X")
+	b.touch("item_context", "LH", func(r map[string]any, _ string) { r["deleted_at"] = nil })
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["deleted_at"] != nil {
+		t.Fatalf("X should be live: %v", srv["item|X"])
+	}
+	if srv["item_context|LH"]["deleted_at"] != nil {
+		t.Fatal("LH should be live — B's restore is later (mandatory lost-tombstone pair)")
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
+}
+
+func TestConvergeRetagVersusDeleteItem(t *testing.T) {
+	run := func(t *testing.T, aFirst bool) {
+		h, tok := convergeRig(t)
+		a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+		b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+		a.CreateItem("X", "X")
+		a.CreateContext("home", "@home")
+		a.CreateContext("phone", "@phone")
+		a.CreateLink("LH", "X", "home")
+		a.Sync()
+		b.Sync()
+
+		a.GoOffline()
+		b.GoOffline()
+		a.UnlinkContext("X", "home")
+		a.CreateLink("LP", "X", "phone")
+		b.DeleteItem("X")
+		a.GoOnline()
+		b.GoOnline()
+
+		order := []*fakeClient{a, b}
+		if !aFirst {
+			order = []*fakeClient{b, a}
+		}
+		for i := 0; i < 3; i++ {
+			for _, c := range order {
+				c.Sync()
+			}
+		}
+
+		srv := serverState(t, h, tok)
+		if srv["item|X"]["deleted_at"] == nil {
+			t.Fatalf("X should be tombstoned: %v", srv["item|X"])
+		}
+		if srv["item_context|LH"]["deleted_at"] == nil {
+			t.Fatal("LH should be tombstoned")
+		}
+		if srv["item_context|LP"] == nil || srv["item_context|LP"]["deleted_at"] != nil {
+			t.Fatalf("LP should be live: %v", srv["item_context|LP"])
+		}
+		if srv["item_context|LP"]["item_id"] != "X" {
+			t.Fatalf("LP.item_id = %v, want X", srv["item_context|LP"]["item_id"])
+		}
+		assertMirrorsAgree(t, h, tok, a, b)
+		assertOutboxesEmpty(t, a, b)
+	}
+	t.Run("A first", func(t *testing.T) { run(t, true) })
+	t.Run("B first", func(t *testing.T) { run(t, false) })
+}
+
+func TestConvergeRetagOntoAContextDeletedElsewhere(t *testing.T) {
+	t.Run("subtest 1: the link survives against its tombstoned parent", func(t *testing.T) {
+		h, tok := convergeRig(t)
+		a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+		b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+		a.CreateItem("X", "X")
+		a.CreateContext("CP", "@phone")
+		a.Sync()
+		b.Sync()
+
+		a.GoOffline()
+		b.GoOffline()
+		a.CreateLink("LP", "X", "CP")
+		b.touch("context", "CP", func(r map[string]any, ts string) { r["deleted_at"] = ts })
+		a.GoOnline()
+		b.GoOnline()
+		reconcile(a, b)
+
+		srv := serverState(t, h, tok)
+		if srv["context|CP"]["deleted_at"] == nil {
+			t.Fatal("CP should be tombstoned")
+		}
+		if srv["item_context|LP"] == nil || srv["item_context|LP"]["deleted_at"] != nil {
+			t.Fatalf("LP should be live: %v", srv["item_context|LP"])
+		}
+		if srv["item_context|LP"]["context_id"] != "CP" {
+			t.Fatalf("LP.context_id = %v, want CP", srv["item_context|LP"]["context_id"])
+		}
+		assertMirrorsAgree(t, h, tok, a, b)
+		assertOutboxesEmpty(t, a, b)
+	})
+
+	t.Run("subtest 2: a same-name recreate redirects the link", func(t *testing.T) {
+		h, tok := convergeRig(t)
+		a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+		b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+		a.CreateItem("X", "X")
+		a.CreateContext("CP", "@phone")
+		a.Sync()
+		b.Sync()
+
+		a.GoOffline()
+		b.GoOffline()
+		a.CreateLink("LP", "X", "CP")
+		b.touch("context", "CP", func(r map[string]any, ts string) { r["deleted_at"] = ts })
+		b.CreateContext("CP2", "@phone")
+		b.GoOnline()
+		b.Sync() // CP's tombstone and CP2's creation resolve on the server FIRST
+		a.GoOnline()
+		reconcile(a, b)
+
+		srv := serverState(t, h, tok)
+		if srv["item_context|LP"]["context_id"] != "CP2" {
+			t.Fatalf("LP.context_id = %v, want CP2 (the liveNameWinnerFor redirect)", srv["item_context|LP"]["context_id"])
+		}
+		for name, m := range map[string]map[string]map[string]any{"A": a.mirror, "B": b.mirror} {
+			if m["item_context|LP"]["context_id"] != "CP2" {
+				t.Fatalf("%s did not adopt the redirect: %v", name, m["item_context|LP"])
+			}
+		}
+		assertMirrorsAgree(t, h, tok, a, b)
+		assertOutboxesEmpty(t, a, b)
+	})
+}
+
+func TestConvergeRetagAndTitleEditBothSurvive(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", "orig")
+	a.CreateContext("home", "@home")
+	a.CreateContext("phone", "@phone")
+	a.CreateLink("LH", "X", "home")
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.UnlinkContext("X", "home")
+	a.CreateLink("LP", "X", "phone")
+	b.EditItemTitle("X", "renamed")
+	bHLC := b.get("item", "X")["updated_at"]
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["title"] != "renamed" {
+		t.Fatalf("title = %v, want renamed", srv["item|X"]["title"])
+	}
+	if srv["item|X"]["updated_at"] != bHLC {
+		t.Fatalf("item updated_at = %v, want B's HLC %v — A pushed no item row", srv["item|X"]["updated_at"], bHLC)
+	}
+	if srv["item_context|LH"]["deleted_at"] == nil {
+		t.Fatal("LH should be tombstoned")
+	}
+	if srv["item_context|LP"] == nil || srv["item_context|LP"]["deleted_at"] != nil {
+		t.Fatalf("LP should be live: %v", srv["item_context|LP"])
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
+}
+
+func TestConvergeContextOnlyEditNeverReopensACompletion(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", "X")
+	a.setItemStatus("X", "next_action")
+	a.CreateContext("home", "@home")
+	a.CreateContext("phone", "@phone")
+	a.CreateLink("LH", "X", "home")
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	b.setItemStatus("X", "done")
+	bCompletedAt := b.get("item", "X")["completed_at"]
+	a.advanceWall(time.Minute)
+	a.UnlinkContext("X", "home")
+	a.CreateLink("LP", "X", "phone")
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["status"] != "done" {
+		t.Fatalf("status = %v, want done — A wrote no item row", srv["item|X"]["status"])
+	}
+	if srv["item|X"]["completed_at"] != bCompletedAt {
+		t.Fatalf("completed_at = %v, want B's %v", srv["item|X"]["completed_at"], bCompletedAt)
+	}
+	if srv["item_context|LH"]["deleted_at"] == nil {
+		t.Fatal("LH should be tombstoned")
+	}
+	if srv["item_context|LP"] == nil || srv["item_context|LP"]["deleted_at"] != nil {
+		t.Fatalf("LP should be live: %v", srv["item_context|LP"])
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
+}
+
+func TestConvergeTitleEditBeatsAnEarlierCompletion(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", "orig")
+	a.setItemStatus("X", "next_action")
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	b.setItemStatus("X", "done")
+	a.advanceWall(time.Minute)
+	a.EditItemTitle("X", "new")
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["status"] != "next_action" {
+		t.Fatalf("status = %v, want next_action (whole-row LWW, A's write is later)", srv["item|X"]["status"])
+	}
+	if srv["item|X"]["completed_at"] != nil {
+		t.Fatalf("completed_at = %v, want nil", srv["item|X"]["completed_at"])
+	}
+	if srv["item|X"]["title"] != "new" {
+		t.Fatalf("title = %v, want new", srv["item|X"]["title"])
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
+}
+
+func TestConvergeCompletionBeatsAnEarlierTitleEdit(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", "orig")
+	a.setItemStatus("X", "next_action")
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.EditItemTitle("X", "new")
+	b.advanceWall(time.Minute)
+	b.setItemStatus("X", "done")
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["status"] != "done" {
+		t.Fatalf("status = %v, want done (whole-row LWW, B's write is later)", srv["item|X"]["status"])
+	}
+	if srv["item|X"]["title"] != "orig" {
+		t.Fatalf("title = %v, want orig — A's edit lost to the later completion", srv["item|X"]["title"])
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
+}

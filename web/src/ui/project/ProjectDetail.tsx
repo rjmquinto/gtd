@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db, type ItemRow } from '../../db/schema'
+import { db, type ContextRow, type ItemRow } from '../../db/schema'
 import { navigate } from '../../nav'
 import {
+  contextsForItems,
   leadingNextActionId,
   projectActions,
   seriesOpenCounts,
@@ -20,7 +21,7 @@ import { AddAction } from './AddAction'
 import { UndoBar } from '../UndoBar'
 import { useUndo } from '../useUndo'
 import { useToday } from '../dates/useToday'
-import { isTyping } from '../keys'
+import { isControl, isTyping } from '../keys'
 import { useRegisterPrimaryInput } from '../PrimaryInputContext'
 
 const STATUSES = ['active', 'someday', 'done', 'dropped']
@@ -42,6 +43,16 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   )
   const dupCount = (row: { series_id: string | null }): number | undefined =>
     row.series_id !== null ? seriesCounts.get(row.series_id) : undefined
+
+  // Every action's context chips (§2.9) — completed ones included, so a
+  // reopened row's chips are already warm.
+  const actionIds = actions.map((a) => a.id)
+  const contextsByItem = useLiveQuery<Map<string, ContextRow[]>, Map<string, ContextRow[]>>(
+    () => contextsForItems(actionIds),
+    [actionIds.join(',')],
+    new Map<string, ContextRow[]>(),
+  )
+  const chipsFor = (id: string): ContextRow[] => contextsByItem.get(id) ?? []
 
   const {
     pending: pendingUndo,
@@ -193,11 +204,25 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
           if (target) void moveAction(target.id, 'down')
           break
         case 'Enter':
+          // A focused button (⋯, a menu entry, a panel chip…) owns its own
+          // Enter — promoting the focused row instead is the pre-existing bug
+          // this guard closes (M11 §2.7).
+          if (isControl(document.activeElement)) return
           if (target) void promoteNextAction(target.id)
           break
         case ' ':
+          // Same guard for Space — a focused button's own activation must not
+          // also complete the focused row.
+          if (isControl(document.activeElement)) return
           e.preventDefault()
-          if (target) void completeRow(target)
+          // A row whose Edit panel is open is skipped — its checkbox is
+          // disabled for the same reason (M11 §2.12).
+          if (
+            target &&
+            !(openRow?.id === target.id && openRow.panel === 'edit')
+          ) {
+            void completeRow(target)
+          }
           break
         case '#':
           if (target) void deleteRow(target)
@@ -402,6 +427,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
               isLeader
               today={today}
               duplicateCount={dupCount(leader)}
+              contexts={chipsFor(leader.id)}
               panel={rowPanel(leader.id)}
               onPanel={onRowPanel(leader.id)}
               onFocus={() => setFocusId(leader.id)}
@@ -445,6 +471,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                 isLeader={false}
                 today={today}
                 duplicateCount={dupCount(a)}
+                contexts={chipsFor(a.id)}
                 panel={rowPanel(a.id)}
                 onPanel={onRowPanel(a.id)}
                 onFocus={() => setFocusId(a.id)}
@@ -468,6 +495,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                 isLeader={false}
                 today={today}
                 duplicateCount={dupCount(a)}
+                contexts={chipsFor(a.id)}
                 panel={rowPanel(a.id)}
                 onPanel={onRowPanel(a.id)}
                 onFocus={() => setFocusId(a.id)}
@@ -493,6 +521,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                 isLeader={false}
                 today={today}
                 duplicateCount={dupCount(a)}
+                contexts={chipsFor(a.id)}
                 panel={rowPanel(a.id)}
                 onPanel={onRowPanel(a.id)}
                 onFocus={() => setFocusId(a.id)}
@@ -523,6 +552,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                 focused={false}
                 isLeader={false}
                 today={today}
+                contexts={chipsFor(a.id)}
                 panel={rowPanel(a.id)}
                 onPanel={onRowPanel(a.id)}
                 onFocus={() => {}}
