@@ -143,8 +143,11 @@ Both working lists render one fixed row, built from the class strings in
     [checkbox wrapper 44×44]
     <div ROW_MAIN>              flex min-w-0 flex-1 flex-col
       <span ROW_TITLE title=…>  block truncate text-base   (24 px)
-      <div ROW_META>            relative flex items-center gap-1 overflow-hidden whitespace-nowrap text-xs (16 px)
-    …trailing controls, each shrink-0…
+      <div ROW_META>            relative flex h-4 flex-wrap items-center gap-x-1 overflow-hidden whitespace-nowrap text-xs (16 px)
+        <span ROW_HEAD>         flex min-w-0 items-center gap-1 overflow-hidden
+          [↻ marker, repeating rows] [primary date] [chip(s)] [+N]
+        [ROW_STATUS > StatusBadge] [project chip, Engage only] [secondary date badges]
+    [pending — Engage, only while a change waits]  …trailing controls, each shrink-0…
   …the open panel (dates / edit / menu / who), below the line…
 ```
 
@@ -162,44 +165,114 @@ Both working lists render one fixed row, built from the class strings in
   the imports. Every row test compares against the imported constant, so a
   constant that lost `truncate` or `whitespace-nowrap` used to pass on both
   screens.
-- **Meta-line order.**
-  - Engage: `DateBadges`, `ContextChips`, `StatusBadge`, then the project chip.
-  - Project row: `DateBadges`, `ContextChips`, `StatusBadge`.
+- **The meta line is a protected head and a droppable tail (R3).**
+  - **The head.** `ROW_HEAD` is `ROW_META`'s first child. The first item on a
+    flex line can never wrap, so the head always shows. It holds, in order:
+    the ↻ marker (repeating rows only); the primary date badge (the deferral
+    if the row is deferred, otherwise the occurrence); the chip(s); `+N`.
+  - **The tail** is `ROW_META`'s remaining children, in this order:
+    - `ROW_STATUS` (`min-w-0 grow basis-[3rem] max-w-max truncate empty:hidden`),
+      wrapping `StatusBadge`;
+    - on Engage only, the project chip
+      (`max-w-[8rem] shrink-0 truncate rounded bg-blue-100 px-1 text-xs`);
+    - `DateBadges`' secondary badges — the repeat rule and the duplicate count
+      (`shrink-0`).
+  - **How the tail drops.** Tail items are placed while they fit on line 1. The
+    first one that doesn't — and every item after it — wraps onto line 2. A
+    16 px (`h-4`), `overflow-hidden` `ROW_META` never shows line 2. So every
+    tail item is whole or absent; the status shows at 48 px or more, or not at
+    all. Line breaking happens before shrinking, so a dropped item claims no
+    width.
+  - **Rejected, and measured:**
+    - letting tail items shrink left 8–13 px glyph fragments — the project chip
+      showed one at every phone width;
+    - wrapping only the date badges inside their own container left a blank
+      ghost gap, because wrapped-away items still count toward that
+      container's flex basis.
+  - **`DateBadges({ …, part: 'head' | 'tail' | 'all' })`** renders bare spans,
+    with no container element. The rows put `part="head"` inside `ROW_HEAD`, and
+    `part="tail"` after the status and the project chip. `ROW_YIELD` is gone.
 - **Trailing controls.**
-  - Engage: `pending`/`synced`, `edit`, `dates`, where `edit` uses `dates`'
-    class string exactly.
+  - Engage: `pending` (only while a change waits — see below), `edit`, then
+    `dates`; `edit` uses `dates`' class string exactly.
   - Project row: `⋯`.
-- **The give-way order on a narrow phone, first to last — `+N` never
-  shrinks:**
-  1. `ROW_YIELD` (`min-w-0 shrink-[10000] truncate`): a span wrapping
-     `StatusBadge` on both rows, and the Engage project chip
-     (`max-w-[8rem] rounded bg-blue-100 px-1 text-xs` + `ROW_YIELD`);
-  2. each context chip (`min-w-[2.75rem] shrink-[100] truncate … text-center`),
-     down to a **44 px floor** and never below it;
-  3. `DateBadges`' later badges — the repeat rule and the duplicate count
-     (`min-w-0 shrink-[100] truncate`);
-  4. `DateBadges`' first badge (`min-w-0 shrink truncate`), inside a
-     `flex min-w-0 shrink gap-1 overflow-hidden whitespace-nowrap` container.
+- **The give-way order on a narrow phone, first to last.** `+N` and the marker
+  never shrink.
+  1. Tail items drop whole, from the first that doesn't fit onward. The status
+     first truncates down to 48 px.
+  2. Each chip (`min-w-[2.75rem] shrink-[100000] truncate … text-center`)
+     shrinks to its **44 px floor**, and never below it.
+  3. The primary date badge (`min-w-0 shrink truncate`) truncates.
 
-  The `+N` span is `relative shrink-0`. Do not "simplify" this back to
-  clipping at the right edge in DOM order: the date badges alone fill a narrow
-  Engage line, and that model lost every chip and its `+N` on every dated row
-  at every phone width (measured on the R1 build).
+  Do not "simplify" this back to clipping at the right edge in DOM order. The
+  date badges alone fill a narrow Engage line, and that model lost every chip
+  and its `+N` on every dated row at every phone width (measured on the R1
+  build).
+- **The chip factor is `shrink-[100000]`, and the number is load-bearing
+  (R4).**
+  - **Why.** Flex shrink is proportional, and `text-overflow: ellipsis` fires on
+    any overflow at all. At `shrink-[100]` the date gave up a fraction of a
+    pixel whenever a chip absorbed a deficit. So at 390 px a one-off drew as
+    "On Tue 15 Sep, 2p…" while its chip still had room.
+  - **At 100000** the date's share of any deficit is under 0.0015 px, below a
+    layout unit. A date now truncates only once every chip in its head is at
+    the floor.
+  - **Do not lower the factor.** And do not instead give the date a factor
+    below 1: flex factors that sum below 1 distribute only part of the deficit,
+    so the head overflows and clips `+N`.
+  - **"In full" means in full to the sub-pixel:** the rendered width is at
+    least the natural width minus 0.01 px. An integer
+    `scrollWidth`/`clientWidth` check misses a 0.2 px ellipsis, so M-25 measures
+    at sub-pixel precision.
 - **The chip count is fixed per screen, never by layout, so `+N` is always
   true.**
   - `ContextChips({ contexts, max })`: Engage passes `max={1}` (one chip plus
     `+(n−1)`), the project view `max={2}`.
-  - The arithmetic that forces one on Engage: at 360 px the Engage meta line is
-    **130 px**, because the checkbox, `pending`/`synced`, `edit` and `dates`
-    take the rest. Two floored chips (88 px) plus `+N` (about 22 px) and the
-    gaps leave a date nothing.
+  - **The arithmetic that keeps Engage at one.** At 360 px the Engage meta line
+    is 174 px synced and 122 px pending. Two floored chips (88 px), `+N` (about
+    22 px), the marker (20 px with its gap) and the gaps would leave a
+    repeating row's date about 30 px, even when synced.
   - A layout-dependent count is rejected. A chip squeezed to zero width under a
     `+2` makes a four-context task read as having two.
-  - There is no wrapper element: every chip and the `+N` are direct children of
-    `ROW_META`.
+  - There is no wrapper element: the chips and `+N` are direct children of
+    `ROW_HEAD`.
   - Chips are sorted `(name, id)` and are inert `<span>`s — no role, no
     handler, no tab stop.
-  - The `+N` carries an `sr-only` list of the hidden names.
+  - The `+N` is `relative shrink-0` and carries an `sr-only` list of the hidden
+    names.
+- **The repeat marker (R4, the user's decision).**
+  - **Which rows.** Every row with an `rrule` — calendar and completion modes,
+    deferred repeats, and completed repeats in a project.
+  - **What it is.** The head's first child: a ↻ drawn as an inline SVG (Lucide
+    `rotate-cw`, ISC licence), in
+    `inline-flex h-4 w-4 shrink-0 items-center justify-center text-gray-600`.
+  - **Its name.** It is `role="img"`, named `Repeats <describeRule text>`, so a
+    screen reader still gets the rule the row no longer shows. It has no `title`
+    (which would read the rule twice) and no `sr-only` text, and it is not a
+    control.
+  - **A duplicated series** (`duplicateCount > 1`) turns it `text-amber-700`,
+    and its name gains `— N open, keep one`. On a phone this is the only
+    duplicate signal left, because the duplicate badge always drops.
+  - **No marker** on a one-off, or on a row whose rule was cleared.
+  - **Size.** Exactly 16 px, so it meets the sliver rule, and the markers line
+    up in a column. `DateBadges` renders it inside `head` and `all`, so neither
+    row references it.
+- **Engage shows `pending` only while a change waits (R3, the user's
+  decision).**
+  - **Markup:**
+    `{pending.has(r.id) && <span className="shrink-0 text-xs text-amber-600">pending</span>}`,
+    in `ROW_LINE` just before `edit`. A synced row has no status element at all:
+    not hidden, not empty, not `sr-only`.
+  - **What it bought.** About 46 px of Engage meta line: 174/204/226 px synced
+    at 360/390/412 px, and 122/152/174 px while pending.
+  - **Nothing moves.** Pending → synced moves no row, because the height is the
+    checkbox's and `ROW_META` is `h-4`. It moves no button either: `ROW_MAIN`
+    is `flex-1`, so `edit` and `dates` stay flush right. Measured.
+  - **No per-row "synced" for screen readers either.** The header `SyncStatus`
+    carries the aggregate.
+  - **Scope.** The capture strip (`ItemList`) keeps both `pending` and `synced`
+    on purpose, because it is the landing confirmation. Project rows never had a
+    sync word.
 - **`ROW_META` is `relative`, and must stay so.**
   - Tailwind's `sr-only` is `position: absolute`, and `overflow-hidden` clips
     only the descendants whose containing block it is.
@@ -210,20 +283,30 @@ Both working lists render one fixed row, built from the class strings in
     `sr-only` child wherever it is mounted.
   - Rule: any `sr-only` inside an `overflow-hidden` box needs a positioned
     ancestor inside that box.
-- **Accepted, as measured by M-25 on 1.5.0:**
-  - On a dated Engage row the one chip sits at its floor ("@co…") and the
-    primary date badge is truncated at **every** phone width (360, 390 and
-    412 px). A one-off's "On Tue 15 Sep, 2pm" loses its time even at 412 px;
-    "Repeats every week on…" is always cut; "Sat 12 Sep" only at 360 px.
-  - The Engage Waiting row's project chip is truncated at all three widths.
+- **The sliver rule.** No visible meta-line item, `+N` excluded, may be between
+  0 and 16 px wide.
+  - Visible width is the item's box, clipped by every `overflow-hidden`
+    ancestor up to and including `ROW_META`.
+  - An item wrapped onto the hidden second line counts as 0.
+  - The head/tail structure guarantees the rule; M-25 measures it.
+- **Accepted, as measured by M-25 on `b9b3069`:**
+  - **At 360 px** a dated Engage row's chip gives way: weekly 54 px,
+    completion-mode 52 px, a one-off or a timed repeat at the 44 px floor. A
+    date with a time is truncated (`Mon 14 Sep, 2pm`, `On Wed 16 Sep, 2pm`).
+  - **At 390 px** those dates are in full and their chips truncated.
+  - **At 412 px** everything is in full.
+  - **Pending rows** truncate their dates at 360 px.
+  - **The secondary date badges** drop from Engage rows at every phone width.
+    The marker says the row repeats, and the `dates` panel has the rule.
+  - **A long `waiting · <who>`** truncates.
+  - **Cosmetic, and not new in M11:** on the keyboard-focused row, the gray date
+    pill blends into the gray row highlight.
 
   Nothing on the row is ever false, and the detail is one tap away (`dates`,
-  `edit`). The real fix is width on the Engage row line — for example,
-  replacing the `synced` word. That touches M4/M8 pins, so it is a user
-  decision, not a layout tweak.
+  `edit`).
 - `DateBadges` has only these two consumers. Its badge spans keep their M10
-  class prefix (`rounded px-1 text-xs <colour>`) with the shrink classes
-  appended, so the M10 badge pins hold.
+  class prefix (`rounded px-1 text-xs <colour>`) with the part suffix appended,
+  so the M10 badge pins hold.
 
 ### The undo contract
 - **The bar's height is a contract, not styling.** It appears in place of a row
@@ -665,10 +748,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     Move, no Delete. Putting the status verbs into Engage is a much wider surface
     and is still the natural v2 unification;
     `engageEllipsisStillOpensOnlyTheDateEditor` pins the scope line.
-  - **The `pending` badge reads `queries.pendingItemIds()`**, which counts a
+  - **The `pending` word reads `queries.pendingItemIds()`**, which counts a
     pending link change as its item. A context-only edit writes no `item` outbox
-    entry, so the inline `item`-only query it replaced read `synced` while a
-    retag sat unpushed.
+    entry, so the inline `item`-only query it replaced would have shown nothing
+    while a retag sat unpushed. Since R3 a synced row shows no word at all (see
+    "The one-line row"), so `pending` is the row's only sync signal.
   - **There is no overdue count** in either header, and nothing replaces it: a
     past-dated one-off sorts to the top of Next (`../db/queries.ts`), which is
     the job the count was doing. No past-date colour either — the chip stays
@@ -982,15 +1066,52 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     a row are decided by M-25, in a real browser. All three bugs of this kind in
     this app — 1.4.1's undo shift, M11's 468 px page and M11's hidden `+N` —
     shipped, or nearly shipped, under a green suite.
-- **Watch item — unexplained flakes.** Each of these failed once under load
-  during M11 (a mutation run beside a full suite, and one implementer run):
-  - `projectViewIssuesZeroFetches` (`ProjectSafeCompletion.test.tsx`);
+- **The R3/R4 tests that must keep asserting.** The implementer's mutations,
+  and 19 more from the architect's review, are all caught by them.
+  - **The sync word and scope:**
+    - `engageSyncedRowShowsNoStatusWord` — no `synced` and no `pending`; the row
+      line is exactly [checkbox, main, `edit`, `dates`];
+    - `engagePendingRowShowsPendingBeforeTheExpanders`, including a link-only
+      pending change;
+    - `engagePendingToSyncedRemovesTheWordAndKeepsTheRowLine`;
+    - `projectRowsHaveNoSyncWord`;
+    - `captureStripStillShowsSyncedAndPending`.
+  - **The head and tail:**
+    - `engageMetaLineIsAProtectedHeadAndADroppableTail` and
+      `projectMetaLineIsAProtectedHeadAndADroppableTail` — the exact child order
+      of `ROW_META` and `ROW_HEAD`;
+    - `engageStatusWrapperIsEmptyWithoutAStatus`;
+    - `dateBadgesSplitIntoAHeadBadgeAndWholeTailBadges`;
+    - the updated literal pins in `bothRowsUseTheSharedRowLayout`.
+  - **The marker:**
+    - `repeatMarkerLeadsTheHeadOnEveryRepeatingRow` — both rule modes, deferred,
+      and none on a one-off or a cleared rule;
+    - `repeatMarkerIsANamedImageAndNotAControl`;
+    - `repeatMarkerTurnsAmberAndNamesTheDuplicate`;
+    - `engageRepeatingRowShowsTheMarkerBeforeTheDate`;
+    - `projectRepeatingRowShowsTheMarkerBeforeTheDate`.
+  - **The chip factor:** `chipShrinkFactorKeepsTheDateWholeUntilTheFloor`. It
+    pins the literal only; M-25 proves the effect.
+  - **A fifth test idiom, from R4:** judge "in full" at sub-pixel precision in
+    the browser (the rendered width against an unconstrained clone's width,
+    0.01 px tolerance). An integer width check passed a visible 0.2 px ellipsis
+    on R3 as built.
+- **Watch item — unexplained flakes.** These tests have each failed under load
+  during M11 — during mutation runs alongside a full suite or a browser run, and
+  in one implementer run:
+  - `projectViewIssuesZeroFetches`, `deletingTheLeaderAndUndoingRestoresTheSlot`
+    and `spaceCompletesAndRaisesTheUndoBar` (`ProjectSafeCompletion.test.tsx`);
   - `undoBarDoesNotSurviveLeavingTheScreen` (`EngageSafeCompletion.test.tsx`);
-  - a `ProjectActionKinds.test.tsx` case.
+  - `focusFollowsTheRowAcrossAStatusChange` and one other case in
+    `ProjectActionKinds.test.tsx`;
+  - `engageCreateInlineThenSave` and `engageEditIssuesZeroFetches`
+    (`EngageEdit.test.tsx`).
 
-  None reproduced in ten clean full runs across `753549d`, `17b7068` and
-  `6ea3585`, and the cause is unknown. Do not record them as pre-existing, and
-  do not retry-wrap them: capture the failing output the next time one fires.
+  Each failed beside a mutation it could not see. None reproduced in any clean
+  full run — ten across `753549d`, `17b7068` and `6ea3585`, and the gate on
+  `b9b3069` — and the cause is unknown. The common factor is CPU load. Do not
+  record them as pre-existing, and do not retry-wrap them: capture the failing
+  output the next time one fires.
 - **React `act(...)` warnings: the baseline is zero and the suite fails on one**
   (the `console.error` collector in `src/test/setup.ts`; mechanism in
   `../../DOX.md`). A new warning is a real defect, not noise to absorb.
@@ -1041,19 +1162,27 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `clarify/useClarifyQueue.ts`, `clarify/draft.ts`, `item/ContextPicker.tsx`
   (the organize panel's contexts block).
 - **Engage lists** — next-action / waiting / someday / scheduled, filtered by
-  context, with the leader rule applied to the next list; each row with `edit`
-  and `dates` expanders and a `pending` badge that sees link changes. Start:
+  context, with the leader rule applied to the next list. Each row has `edit`
+  and `dates` expanders, and shows `pending` only while a change waits to sync
+  (link changes included), with nothing once synced. Start:
   `engage/Engage.tsx`. Files: `engage/FilterBar.tsx`, `engage/ActionList.tsx`,
   `engage/useEngageFilters.ts`, `../db/queries.ts` (`pendingItemIds`).
 - **One-line rows and context chips (M11)** — the one fixed 60 px row that
-  Engage and the project view share. It has a truncated title over a
-  never-wrapping meta line, and a give-way order in which the status and
-  project badges yield first, each chip stops at a 44 px floor and the date
-  badges truncate last, while `+N` never shrinks. The chip count is fixed per
-  screen (Engage 1, project 2), and `ROW_META` is positioned so an `sr-only`
-  node cannot widen the page. Start: `item/rowLayout.ts`. Files:
-  `item/ContextChips.tsx`, `dates/DateBadges.tsx`, `engage/ActionList.tsx`,
-  `project/ActionRow.tsx`, `project/ProjectDetail.tsx` (the chips query).
+  Engage and the project view share.
+  - A truncated title sits over a one-line meta line made of a **protected
+    head** (the ↻ marker on repeating rows, the primary date, the chips, `+N`)
+    and a **droppable tail** (status, the Engage project chip, the secondary
+    date badges). Tail items render whole or not at all, so the line never
+    shows a glyph fragment.
+  - Inside the head, chips shrink to a 44 px floor before the date truncates.
+    The chip factor is large enough that a date never loses a sub-pixel to an
+    ellipsis while a chip can still give way.
+  - The chip count is fixed per screen (Engage 1, project 2), and `ROW_META`
+    is positioned, so an `sr-only` node cannot widen the page.
+
+  Start: `item/rowLayout.ts`. Files: `item/ContextChips.tsx`,
+  `dates/DateBadges.tsx`, `engage/ActionList.tsx`, `project/ActionRow.tsx`,
+  `project/ProjectDetail.tsx` (the chips query).
 - **Row Edit panel (M11)** — edit an action's title, note and contexts from an
   Engage row (`edit`) or a project row (`⋯` → `Edit: title, note, contexts…`).
   It is staged, and Save sends only the changed fields in one `editItem`
@@ -1104,7 +1233,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
 - **Date and When controls** — the defer field with its one-tap chips, the
   four-mode When control (no date / a one-off / calendar repeat / completion
   repeat) that reports a `WhenValue` and serialises any rule through the port,
-  the deferred / `On <date>` / repeats / duplicate-series badges, the human rule
+  the deferred / `On <date>` / repeats / duplicate-series badges and the ↻
+  repeat marker (split by `part` into a row's head and tail), the human rule
   wording, and the inline editor that mounts the first two outside clarify and
   writes the When value only when it differs from the seed. Start:
   `dates/WhenFields.tsx`. Files: `dates/DateFields.tsx`, `dates/DateBadges.tsx`,

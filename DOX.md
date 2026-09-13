@@ -425,12 +425,19 @@ device's completion, while a title or note edit is ordinary whole-row LWW on
 the item (pinned in both orders). Both working lists moved to **one fixed
 60 px row** (`web/src/ui/item/rowLayout.ts`), which makes the undo contract's
 "every title truncates to one line" true on Engage and the project view at
-last, and project rows show context chips for the first time. The chip cap
-(one on Engage, two in a project) and a `+N` that never shrinks were set by a
-**real-browser measurement**, not jsdom: at 360 px the Engage meta line is
-130 px wide, and the same measurement found the page 468 px wide at every phone
-width because an `sr-only` node escaped an unpositioned `overflow-hidden`
-ancestor — both recorded in `web/src/ui/DOX.md`. Two pre-existing bugs were
+last, and project rows show context chips for the first time. The row's layout
+was set by **real-browser measurement**, not jsdom, in three rounds (design doc
+R2–R4, all recorded in `web/src/ui/DOX.md`):
+- **R2:** a chip cap of one on Engage and two in a project, with a `+N` that
+  never shrinks, and a positioned meta line — after an `sr-only` node escaping
+  an unpositioned `overflow-hidden` ancestor made the page 468 px wide at every
+  phone width.
+- **R3:** a meta line split into a protected head and a droppable tail, so no
+  item ever renders as a glyph fragment. By the user's decision, Engage rows
+  show `pending` only while a change waits, and never `synced`.
+- **R4:** by the user's decision, a ↻ marker on every repeating row; and a chip
+  shrink factor large enough that a date never loses a sub-pixel to an
+  ellipsis while a chip can still give way. Two pre-existing bugs were
 fixed on the way: Enter on any focused button completed the highlighted Engage
 row (`/` then Enter completed a task), and the date and who panels' errors were
 not alerts. Accepted by the user: a retag on one device while another completes
@@ -613,8 +620,9 @@ and branch protection requiring the four PR checks).
   `docs/operations.md` (M-7 capture latency and M-13 the restore drill both now
   **pass** — 2026-09-05 and 2026-09-09; M-14, M-16, M-19 and M-22 to M-24 need a
   phone; M-18 is the M10 migration on the live deployment; M-25, the M11 row
-  height-and-width check, **passed** in headless Chromium on 1.5.0 — the numbers
-  are in `docs/m11-edit-contexts-design.md` R2.1). Start: `scripts/verify.sh`.
+  height, width, sliver and repeat-marker check, **passed** in headless
+  Chromium on `b9b3069` (R4) from a fresh database — the numbers are in
+  `docs/m11-edit-contexts-design.md` R4.9). Start: `scripts/verify.sh`.
   Files: `docs/operations.md`, `Makefile`.
 - **CI / release** — Gitea Actions: four required PR checks (version bump, Go
   build/vet/test, web type-check/lint/test, and a committed-`web/dist` drift
@@ -662,9 +670,10 @@ _v1 is complete (M0–M6); M7–M11 are increments on top of it. Next: the
 weekly review workflow — v2, which is where a "recently completed" list
 belongs, along with putting the status verbs (`w` / `s` / Move) into Engage's
 row controls. The `⋯` glyph still has one meaning — the project row's action
-menu — because Engage's row controls are the words `edit` and `dates`. Open
-for the user after M11: the Engage row line's width (the `synced` word costs a
-dated row its time of day and all but one chip at phone width)._
+menu — because Engage's row controls are the words `edit` and `dates`. The
+row-width question the first M11 closeout left open was decided inside M11:
+Engage rows dropped the `synced` word, and repeating rows gained a ↻ marker
+(design doc R3 and R4)._
 _Deliberately cut, not deferred: time-available and energy fields and filters;
 `reference` and `inbox` as settable statuses from a project row; a status
 picker on the add-action field; bulk operations; a "recently completed" / `done`

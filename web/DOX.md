@@ -747,9 +747,10 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   row that has an `item_context` entry — a pending tombstone included. An
   `item_context` entry whose link row is absent contributes nothing and does
   not throw. It exists because a context-only `editItem` writes no `item` entry,
-  so the inline `item`-only outbox query it replaced read `synced` while a retag
-  sat unpushed. It also moved that read out of `ActionList` into the one read
-  module.
+  so the inline `item`-only outbox query it replaced would have shown no
+  `pending` word while a retag sat unpushed — and since R3, a synced Engage row
+  shows no status word at all, so `pending` is the row's only sync signal. It
+  also moved that read out of `ActionList` into the one read module.
 - **`localToday(now = new Date())` is the ONE place the client reads the wall
   clock for date purposes.** It derives `YYYY-MM-DD` from **local** components —
   never `toISOString().slice(0,10)`, which is UTC and is off by a day for half
@@ -1138,6 +1139,15 @@ Its sync story rests on "writes only what changed": a context-only edit writes
 link rows alone, and a title or note edit is ordinary whole-row LWW. Its layout
 was decided by a real-browser measurement, not jsdom — see `src/ui/DOX.md`,
 "The one-line row".
+
+Late in M11, by the user's decision, two more things changed:
+- **Engage rows show `pending` only while a change waits**, and never
+  `synced`.
+- **Repeating rows gained a ↻ marker.**
+
+To carry the row's protected head and droppable tail, `DateBadges` gained a
+`part` prop (`head` / `tail` / `all`). This added no read, no write, no index
+and no wire change.
 
 There is **no scheduler, no cron, no server job, no notification and no
 reminder** anywhere in this. Defer is a query-time filter; the mint runs
@@ -1533,17 +1543,31 @@ file/image sharing, the Badging API.
     down when the panel opens), a filtered edit (nothing moves until Save), and
     the project view (chips, `Edit…`, no Edit on a completed row).
   - **M-25 — the row height and width check — passed** in headless Chromium on
-    `6ea3585` at 360, 390 and 412 px:
+    `b9b3069` (R4), from a fresh database, at 360, 390 and 412 px. Screens:
+    Engage Next (closed, with an Edit panel open, after a Save, and pending),
+    Engage Waiting, and a project with its completed section open.
     - no sideways overflow;
     - every `+N` inside its line;
     - every chip ≥ 44 px;
     - every closed row 60 px (61 with the divider);
-    - a Save moved no row.
+    - no sliver under 16 px;
+    - no `synced` on Engage;
+    - the empty status wrapper at 0 px;
+    - a Save, and a pending → synced transition, moved no row and no `edit`
+      button;
+    - the ↻ marker exactly 16 px and first in the head on every repeating row,
+      and absent elsewhere;
+    - no date cut while a chip in its head is still above its floor, measured
+      at sub-pixel precision.
 
-    The same script failed the R1 build: a 468 px page, and dated rows with no
-    chips. The observed WARNs (dated Engage rows lose their time of day at
-    every phone width) are accepted. The full record is in
-    `../docs/m11-edit-contexts-design.md` R2.1; the phone half is by eye.
+    **Earlier builds failed the same checks.** The R1 build had a 468 px page
+    and dated rows with no chips. The R3 build (`f3260de`) had no marker, and at
+    390 px a one-off's date was cut by 0.2 px while its chip still had room —
+    which an integer width check had passed.
+
+    The accepted WARNs are in `src/ui/DOX.md`. The full record is
+    `../docs/m11-edit-contexts-design.md` R2.1 and R4.9. The phone half is by
+    eye, and the duplicate-count row needs two devices, so it is a hand check.
   - M-26 is the two-device check: contexts merge, title versus completion, and
     the repeating-task limit the user accepted.
   - Capture latency is **not** re-run for M11: `App.tsx`, `Capture.tsx`,
@@ -1685,7 +1709,8 @@ file/image sharing, the Badging API.
   its one-tap chips, the four-mode When control (`No date` / `On a date` /
   `On a schedule` / `After I complete it`) that reports a `WhenValue` and
   serialises any rule through the port, the `setWhen` entry point, the
-  deferred / `On <date>` / repeats / duplicate-series badges, the inline editor
+  deferred / `On <date>` / repeats / duplicate-series badges and the ↻ repeat
+  marker (split by `part` into a row's head and tail), the inline editor
   mounted from an Engage row and a project action row, and `useToday` — the
   midnight + visibility render trigger that makes a defer date arrive without a
   job. Start: `src/ui/dates/WhenFields.tsx`. Files: `src/ui/dates/`,
@@ -1713,7 +1738,9 @@ file/image sharing, the Badging API.
 
 ## Child DOX Index
 - src/ui/ — the React component and screen layer: what a screen may touch, the
-  row contract and the one-line row layout (the give-way order, the chip cap,
-  the positioned meta line), the undo contract, the row Edit panel, the
+  row contract and the one-line row layout (the protected head and droppable
+  tail, the chip cap and chip factor, the repeat marker, Engage's
+  pending-only sync word, and the positioned meta line), the undo contract, the
+  row Edit panel, the
   keyboard verb table (with `isControl`), the date / When controls, and the
   first-commit / lazy-screen rules.
