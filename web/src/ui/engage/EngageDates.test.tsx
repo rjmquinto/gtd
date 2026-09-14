@@ -86,8 +86,10 @@ describe('Engage — M5 dates', () => {
     await seedItem({ id: 'o1', title: 'late one', status: 'next_action', occurrence_date: '2026-06-10T00:00' })
     await seedItem({ id: 'o2', title: 'late two', status: 'next_action', occurrence_date: '2026-06-14T00:00' })
     await seedItem({ id: 'plain', title: 'no date', status: 'next_action', created_at: ts(1) })
-    await seedItem({ id: 'occ0', title: 'occ midnight', status: 'next_action', occurrence_date: '2026-06-20T00:00', created_at: ts(2) })
-    await seedItem({ id: 'occ14', title: 'occ afternoon', status: 'next_action', occurrence_date: '2026-06-20T14:00', created_at: ts(3) })
+    // Today's own date — a future occurrence would now be in Scheduled, not
+    // Next (M12).
+    await seedItem({ id: 'occ0', title: 'occ midnight', status: 'next_action', occurrence_date: '2026-06-15T00:00', created_at: ts(2) })
+    await seedItem({ id: 'occ14', title: 'occ afternoon', status: 'next_action', occurrence_date: '2026-06-15T14:00', created_at: ts(3) })
 
     render(<Engage filters={{ list: 'next', contextIds: [] }} />)
     await screen.findByText('late one')
@@ -95,11 +97,14 @@ describe('Engage — M5 dates', () => {
     const rows = screen.getAllByRole('listitem')
     expect(rows[0]).toHaveTextContent('late one') // occurrence 06-10, sorts first
     expect(rows[1]).toHaveTextContent('late two') // occurrence 06-14
+    expect(rows[2]).toHaveTextContent('occ midnight') // occurrence 06-15 00:00
+    expect(rows[3]).toHaveTextContent('occ afternoon') // occurrence 06-15 14:00
+    expect(rows[4]).toHaveTextContent('no date')
 
     const occ0Row = screen.getByText('occ midnight').closest('li')!
-    expect(within(occ0Row).getByText(/20 Jun$/)).toBeInTheDocument()
+    expect(within(occ0Row).getByText(/15 Jun$/)).toBeInTheDocument()
     const occ14Row = screen.getByText('occ afternoon').closest('li')!
-    expect(within(occ14Row).getByText(/20 Jun, 2pm$/)).toBeInTheDocument()
+    expect(within(occ14Row).getByText(/15 Jun, 2pm$/)).toBeInTheDocument()
   })
 
   it('engageHeaderShowsNoOverdueCount', async () => {
