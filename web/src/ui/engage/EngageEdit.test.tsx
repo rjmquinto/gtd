@@ -471,6 +471,20 @@ describe('M11 — Engage row Edit panel', () => {
     )
   })
 
+  // C20 — editPanelKeepsItsTitleFieldFirstAndHasNoHeading (M12 §3.1)
+  it('editPanelKeepsItsTitleFieldFirstAndHasNoHeading', async () => {
+    await seedFixture()
+    render(<Engage filters={nextFilters} />)
+    await screen.findByText('Email Alex')
+    const group = await openEdit()
+
+    const panel = screen.getByRole('group', { name: 'Editing Email Alex' })
+    expect(group.queryByRole('heading', { level: 2 })).toBeNull()
+    expect(panel.querySelector('h2')).toBeNull()
+    const firstLabelled = group.getByLabelText('Title')
+    expect(firstLabelled).toHaveValue('Email Alex')
+  })
+
   it('engageEditPanelDoesNotTakeFocus', async () => {
     await seedFixture()
     render(<Engage filters={nextFilters} />)

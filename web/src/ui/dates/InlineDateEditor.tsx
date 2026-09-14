@@ -17,6 +17,7 @@ import { DateField } from './DateFields'
 import { WhenFields } from './WhenFields'
 import { sameWhen, seededWhen } from './whenSeed'
 import { deferError } from './deferChoice'
+import { TaskHeading } from '../item/TaskHeading'
 
 interface InlineDateEditorProps {
   item: ItemRow
@@ -50,6 +51,7 @@ export function InlineDateEditor({ item, today, onClose }: InlineDateEditorProps
 
   return (
     <div className="w-full space-y-3 rounded border p-3" aria-label="Edit dates">
+      <TaskHeading title={item.title} />
       <DateField
         label="Defer until"
         inputId={`inline-defer-${item.id}`}

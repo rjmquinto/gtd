@@ -8,6 +8,7 @@ import { sameWhen, seededWhen } from '../dates/whenSeed'
 import { deferError } from '../dates/deferChoice'
 import { isTyping } from '../keys'
 import { ContextPicker } from '../item/ContextPicker'
+import { TaskHeading } from '../item/TaskHeading'
 
 export interface OrganizeSelection {
   contextIds: string[]
@@ -125,6 +126,7 @@ export function OrganizePanel({ item, today, onCommit, onSkip }: OrganizePanelPr
 
   return (
     <div className="space-y-3 rounded border p-3" aria-label="Organize">
+      <TaskHeading title={item.title} />
       <p className="text-sm font-medium">Organize</p>
 
       <ContextPicker
