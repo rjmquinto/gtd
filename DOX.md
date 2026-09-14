@@ -256,12 +256,13 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M11 complete — **v1 was reached at M6; M7–M11 are increments on top of
+M0–M12 complete — **v1 was reached at M6; M7–M12 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
-(validation parity), M10 (one-off dates, and the removal of `due_date`) and
-M11 (editing an action outside Clarify) are all in. The server has
+(validation parity), M10 (one-off dates, and the removal of `due_date`), M11
+(editing an action outside Clarify) and M12 (one tab per task, defer from
+tomorrow, the who on the title line) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -335,7 +336,7 @@ place, `Enter` as the single un-wait / un-park / reopen inverse, a per-row `⋯`
 menu replacing six unreachable micro-links, four status groups, id-based row
 focus (with an index, `s` then `#` deletes the wrong row), and the
 `waiting · <who>` chip that finally renders `delegated_to` — which no screen had
-shown since M4. **The deliberate consequence:** an all-`waiting_for` project
+shown since M4 (since M12, the who chip on the row's title line). **The deliberate consequence:** an all-`waiting_for` project
 **is** stalled and stays pinned to "Needs a next action (N)"; `IsStalled` is
 unchanged and the softening is copy in the project detail view only.
 `reference` and `inbox` are **not** settable from a project row — a write side
@@ -442,6 +443,39 @@ fixed on the way: Enter on any focused button completed the highlighted Engage
 row (`/` then Enter completed a task), and the date and who panels' errors were
 not alerts. Accepted by the user: a retag on one device while another completes
 a repeating instance leaves the next instance with the old contexts.
+
+M12 answered three requests — the task's name on top when setting dates and
+contexts, defer from tomorrow (then next week's Monday), and Scheduled as the
+first Engage tab with each task in at most one tab — and is **client-only** on
+the M7/M8/M11 terms: no Go production file, no migration, no `internal/domain`
+rule, no wire change, no Dexie `db.version()` bump, no endpoint, no `KEYMAP`
+change, no port pair, and **zero** lines of `mutate.ts`.
+- **One membership function.** `queries.engageTab(row, today, leaderOf)` puts
+  every task in at most one Engage tab — Scheduled · Next · Waiting · Someday,
+  with Next still the default. A next action waits in Scheduled until its
+  *show-from day* (its defer date if set, otherwise its occurrence's day) and
+  lands in Next at local midnight with no write. Someday ignores dates. A
+  waiting-for task is snoozed into Scheduled **only by a future defer** (the
+  user's amended U2, "Keep the snooze"). A dated project action escapes the
+  one-per-project rule, while the derived leader stays date-blind.
+- **Defer from tomorrow is a picker rule, not a data rule.** The chips are
+  Tomorrow · Next Monday · Clear, the input's `min` is tomorrow, and Save or
+  Commit rejects a *changed* value of today or earlier. It is enforced on the
+  device only: the server has no local "today", an offline "tomorrow" pushed
+  after midnight would wedge the outbox if the server checked it, and the
+  recurrence mint legitimately writes such values. Existing values are kept.
+- **One wording, and a readable who.** Defer dates read `From Sun 20 Sep`
+  everywhere — rows and the Inbox's Deferred group alike — through one
+  formatter (`dateLabel.ts`). The who of a waiting-for task moved onto the
+  row's title line (`WhoChip`, a 56 px floor), because dates and chips pushed
+  `waiting · <who>` off a phone's meta line; `StatusBadge` now shows `someday`
+  only.
+- **The task name on top.** A sticky heading opens the organize panel, the
+  Who? step and the dates panel; and `/` on Engage focuses the selected tab.
+
+The browser acceptance (M-25 with M-30) passed in headless Chromium on
+`0fd5eed`. Design, review and measurements:
+`docs/m12-scheduled-and-defer-design.md`.
 
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
@@ -567,7 +601,8 @@ and branch protection requiring the four PR checks).
   context management, and (M11) editing an action's title, note and contexts
   from Engage and the project view — one row-local panel, one changed-only
   `editItem` transaction — on a shared fixed-height row that shows context
-  chips on both screens. Entirely client-side over the Dexie mirror — one read
+  chips on both screens, with (M12) the task's name pinned on top of every
+  date and organize panel. Entirely client-side over the Dexie mirror — one read
   module, the one existing write path, no new server endpoint. Start:
   `web/src/ui/clarify/Clarify.tsx`. Files: `web/src/ui/`, `web/src/ui/item/`,
   `web/src/db/queries.ts`, `web/src/db/mutate.ts`, `web/src/routes.ts`,
@@ -576,11 +611,12 @@ and branch protection requiring the four PR checks).
 - **Action kinds inside a project** — delegate (`waiting_for`, with the "who")
   and park (`someday`) a project action without leaving the project view, one
   `Enter` verb that un-waits, un-parks and reopens, a per-row `⋯` menu, four
-  status groups, and the `waiting · <who>` chip that renders `delegated_to`.
+  status groups, and the who of a waiting-for row — since M12 the `WhoChip` on
+  the row's title line, the only place `delegated_to` is rendered.
   Client-only: one new `mutate.ts` export, zero lines of `queries.ts`, no
   server, schema or domain change — an all-`waiting_for` project is still
   stalled, by design. Start: `web/src/ui/project/ActionRow.tsx`. Files:
-  `web/src/ui/project/ProjectDetail.tsx`, `web/src/ui/StatusBadge.tsx`,
+  `web/src/ui/project/ProjectDetail.tsx`, `web/src/ui/item/WhoChip.tsx`,
   `web/src/ui/keys.ts`, `web/src/db/mutate.ts`,
   `internal/api/sync_convergence_test.go`. Detail in ./web/src/ui, ./internal/api.
 - **Safe completion and undo** — the row contract (an inert title, a named
@@ -616,13 +652,16 @@ and branch protection requiring the four PR checks).
   ./web/src/ui.
 - **Manual verification** — the curl/Lighthouse end-to-end checks that are not
   in the automated gate (they need a live origin and Chrome), run with
-  `make verify HOST=<origin>`, plus the M-1…M-26 manual checklist in
+  `make verify HOST=<origin>`, plus the M-1…M-30 manual checklist in
   `docs/operations.md` (M-7 capture latency and M-13 the restore drill both now
   **pass** — 2026-09-05 and 2026-09-09; M-14, M-16, M-19 and M-22 to M-24 need a
   phone; M-18 is the M10 migration on the live deployment; M-25, the M11 row
   height, width, sliver and repeat-marker check, **passed** in headless
   Chromium on `b9b3069` (R4) from a fresh database — the numbers are in
-  `docs/m11-edit-contexts-design.md` R4.9). Start: `scripts/verify.sh`.
+  `docs/m11-edit-contexts-design.md` R4.9; M-27 to M-29 are M12's phone checks,
+  and M-30 — the who and the defer label — **passed** with M-25 in headless
+  Chromium on `0fd5eed`, recorded in `docs/m12-scheduled-and-defer-design.md`
+  §12). Start: `scripts/verify.sh`.
   Files: `docs/operations.md`, `Makefile`.
 - **CI / release** — Gitea Actions: four required PR checks (version bump, Go
   build/vet/test, web type-check/lint/test, and a committed-`web/dist` drift
@@ -644,9 +683,12 @@ and branch protection requiring the four PR checks).
   in ./web, ./internal/api.
 
 - **Dates, one-offs & recurrence** — defer dates as a pure query-time filter,
-  one-off dated items (an `occurrence_date` with no rule), a date-blind
-  `scheduled` tickler list, a Next list sorted by occurrence so past-dated work
-  floats to the top, and two-mode repeating tasks (calendar-anchored with
+  one-off dated items (an `occurrence_date` with no rule), one Engage
+  membership function (M12) that puts each task in at most one tab — a next
+  action waits in Scheduled until its show-from day and lands in Next at local
+  midnight with no write, and a waiting-for task is snoozed into Scheduled only
+  by a future defer — a defer picker whose earliest choice is tomorrow, one
+  `From <date>` wording for defer dates, and two-mode repeating tasks (calendar-anchored with
   roll-forward, completion-anchored from the actual completion day) whose next
   instance is minted client-side in the same transaction as the completion. One
   When control and one `setWhen` own the whole "when" fact. **No due date, no
@@ -666,7 +708,7 @@ and branch protection requiring the four PR checks).
   `internal/api/retire_due_date_convergence_test.go`, `web/src/db/schema.ts`,
   `docs/operations.md`. Detail in ./internal/store, ./internal/api, ./web.
 
-_v1 is complete (M0–M6); M7–M11 are increments on top of it. Next: the
+_v1 is complete (M0–M6); M7–M12 are increments on top of it. Next: the
 weekly review workflow — v2, which is where a "recently completed" list
 belongs, along with putting the status verbs (`w` / `s` / Move) into Engage's
 row controls. The `⋯` glyph still has one meaning — the project row's action
@@ -702,7 +744,14 @@ edit, and carrying an edit into an instance another device already minted
 (accepted by the user for contexts); a sticky row or notice when a filtered row
 leaves on Save; staging an inline context create until Save; a keyboard verb, an
 `Esc` close or Enter-to-create for the panel; dirty-aware navigation; and a chip
-count that depends on layout (a squeezed-away chip makes `+N` lie)._
+count that depends on layout (a squeezed-away chip makes `+N` lie). From M12:
+a time of day on defer; a domain or server rule against a today-or-past defer
+(the server has no local today, and the mint writes such values); a repair
+sweep of existing past defers; Scheduled as the default tab; a Scheduled group
+in the project view; minute-resolution landing; the who in the protected head
+(infeasible at 360 px pending); a year on date labels; a heading on the Edit
+panel, the Clarify project form or decompose; a sticky Commit or Save bar; and
+chip date hints._
 
 ## Child DOX Index
 
@@ -723,8 +772,9 @@ count that depends on layout (a squeezed-away chip makes `+N` lie)._
   shape, and embedded-PWA serving (cache rules, ETags, SPA fallback).
 - web/ — sub-root: the React + Dexie PWA — mirror, outbox, the six
   `internal/domain` ports, sync loop, client-side routing, the read-only query
-  layer, the clarify/engage/project/dates screens, the recurrence mint, the row
-  contract, the shared one-line row and the row Edit panel, the undo path, and
+  layer and its one Engage membership function, the clarify/engage/project/dates
+  screens, the recurrence mint, the row contract, the shared one-line row (with
+  the who on its title line), the row Edit panel, the undo path, and
   the instant-capture/install path (manifest,
   service worker, share target, boot shell) — plus its Go embed bridge and
   committed `dist/` build output.

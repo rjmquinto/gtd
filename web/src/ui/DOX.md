@@ -15,21 +15,25 @@ no doc of its own** — they add no contract this doc does not already state:
 - `inbox/` — the inbox list and its "Process inbox" entry into clarify.
 - `clarify/` — the one-item-at-a-time decision flow, the organize panel, the
   decompose sub-flow and its draft persistence.
-- `engage/` — the filtered next-action / waiting / someday lists.
+- `engage/` — the four filtered lists: Scheduled, Next, Waiting, Someday.
 - `project/` — the project list and the project detail with its derived next
   action.
 - `more/` — context management plus the settings surface.
 - `dates/` — the defer date field, the four-mode When control
   (`WhenFields.tsx`: no date / a one-off / two repeat modes), the badge set,
   the inline editor those two are mounted in outside clarify, the
-  TypeScript-only `describeRule` wording, and the `useToday` render trigger.
+  TypeScript-only `describeRule` wording, the `useToday` render trigger, and
+  M12's two pure modules: `deferChoice.ts` (the defer picker rule) and
+  `dateLabel.ts` (the one date formatter, shared with the Inbox).
 - `item/` (M11) — what Engage and the project view share about one action row:
   `rowLayout.ts` (the one-line row class strings, zero imports — a module, not
   a component, for the react-refresh reason `whenSeed.ts` records),
   `ContextChips.tsx` (the inert capped chip strip), `ContextPicker.tsx` (the
-  context type-ahead and toggle chips, also used by Clarify's organize panel)
-  and `InlineItemEditor.tsx` (the row Edit panel). Imported only from the lazy
-  `clarify/`, `engage/` and `project/` screens — never from the capture path
+  context type-ahead and toggle chips, also used by Clarify's organize panel),
+  `InlineItemEditor.tsx` (the row Edit panel), and M12's `TaskHeading.tsx` (the
+  sticky task-name heading) and `WhoChip.tsx` (the who of a waiting-for row).
+  Imported only from the lazy `clarify/`, `engage/`, `project/` and `dates/`
+  modules — never from the capture path
   (`itemEditorIsNotOnTheCapturePath`).
 
 Loose files at this level: the pre-M4 components `Capture.tsx`, `ItemList.tsx`,
@@ -38,7 +42,8 @@ layer `keys.ts` (pure `KEYMAP` + `isTyping` + M11's `isControl` + chord
 constants, zero imports),
 `GlobalKeys.tsx` (the capture-phase listener), `ShortcutHelp.tsx` (the lazy `?`
 overlay) and `PrimaryInputContext.tsx` (the `/`-target registry);
-`StatusBadge.tsx`, the shared `waiting · <who>` / `someday` chip; and the M8
+`StatusBadge.tsx`, the shared `someday` chip (since M12 the who of a
+waiting-for row is `item/WhoChip.tsx`); and the M8
 undo pair `UndoBar.tsx` (presentational, **zero imports** — JSX only) and
 `useUndo.ts` (the shared one-entry state; imports React and `../db/mutate`
 only). None of these is a new boundary — they add no contract this doc does not
@@ -142,11 +147,14 @@ Both working lists render one fixed row, built from the class strings in
   <div ROW_LINE>                flex min-h-[2.75rem] items-center gap-2
     [checkbox wrapper 44×44]
     <div ROW_MAIN>              flex min-w-0 flex-1 flex-col
-      <span ROW_TITLE title=…>  block truncate text-base   (24 px)
+      <div ROW_TITLE_LINE>      flex h-6 min-w-0 items-center gap-2 overflow-hidden   (24 px)
+        <div ROW_TITLE_BOX>     min-w-0 flex-auto
+          <span ROW_TITLE title=…>  block truncate text-base
+        [WhoChip — waiting-for rows only]
       <div ROW_META>            relative flex h-4 flex-wrap items-center gap-x-1 overflow-hidden whitespace-nowrap text-xs (16 px)
         <span ROW_HEAD>         flex min-w-0 items-center gap-1 overflow-hidden
           [↻ marker, repeating rows] [primary date] [chip(s)] [+N]
-        [ROW_STATUS > StatusBadge] [project chip, Engage only] [secondary date badges]
+        [ROW_STATUS > StatusBadge, someday only] [project chip, Engage only] [secondary date badges]
     [pending — Engage, only while a change waits]  …trailing controls, each shrink-0…
   …the open panel (dates / edit / menu / who), below the line…
 ```
@@ -172,7 +180,8 @@ Both working lists render one fixed row, built from the class strings in
     if the row is deferred, otherwise the occurrence); the chip(s); `+N`.
   - **The tail** is `ROW_META`'s remaining children, in this order:
     - `ROW_STATUS` (`min-w-0 grow basis-[3rem] max-w-max truncate empty:hidden`),
-      wrapping `StatusBadge`;
+      wrapping `StatusBadge`, which since M12 renders `someday` only — a
+      waiting row's wrapper is empty and hidden;
     - on Engage only, the project chip
       (`max-w-[8rem] shrink-0 truncate rounded bg-blue-100 px-1 text-xs`);
     - `DateBadges`' secondary badges — the repeat rule and the duplicate count
@@ -192,6 +201,30 @@ Both working lists render one fixed row, built from the class strings in
   - **`DateBadges({ …, part: 'head' | 'tail' | 'all' })`** renders bare spans,
     with no container element. The rows put `part="head"` inside `ROW_HEAD`, and
     `part="tail"` after the status and the project chip. `ROW_YIELD` is gone.
+- **The title line carries the who (M12).** `ROW_MAIN`'s first child is
+  `ROW_TITLE_LINE` (`flex h-6 min-w-0 items-center gap-2 overflow-hidden`) on
+  every row, so a status change never changes a class. It holds
+  `ROW_TITLE_BOX` (`min-w-0 flex-auto`) around the unchanged `ROW_TITLE` span
+  and, on a waiting-for row, `WhoChip` after it.
+  - **The chip:** `relative flex h-4 min-w-[3.5rem] max-w-[7rem]
+    shrink-[100000] items-center gap-0.5 rounded bg-gray-200 px-1 text-xs` —
+    a 12 px hourglass (Lucide `hourglass`, ISC, `aria-hidden`), an `sr-only`
+    `Waiting for ` prefix as a direct child of the positioned chip, and the
+    who in a `min-w-0 truncate` span; `waiting` when the who is blank. It is
+    inert (no handler, `title`, role or tab stop), and the only place
+    `delegated_to` is rendered.
+  - **Give-way:** the who shrinks to its 56 px floor first, then the title
+    truncates. On Engage the who is always ≥ 56 px and the title ≥ 58 px,
+    even pending at 360 px.
+  - **Why the title line, not the head:** pending at 360 px the meta line is
+    122 px, and the ↻ marker, one chip floor, `+N` and the gaps already take
+    94 px, so a readable who does not fit there in any order without clipping
+    `+N`.
+  - **The meta line is untouched.** `StatusBadge` renders `someday` only, so a
+    waiting row's `ROW_STATUS` is empty and hidden.
+  - **Measured by M-30** on `0fd5eed`: the chip last on the title line,
+    ≥ 56 px and inside the row, in Waiting, Scheduled and the project view;
+    `Sam` whole; a 200-character who cut to a 34 px text box at 360 px.
 - **Trailing controls.**
   - Engage: `pending` (only while a change waits — see below), `edit`, then
     `dates`; `edit` uses `dates`' class string exactly.
@@ -224,6 +257,9 @@ Both working lists render one fixed row, built from the class strings in
     least the natural width minus 0.01 px. An integer
     `scrollWidth`/`clientWidth` check misses a 0.2 px ellipsis, so M-25 measures
     at sub-pixel precision.
+  - **The unconstrained clone must carry the element's computed font.** A
+    span whose small size comes from its parent (the who's name) was measured
+    at body size and misread as cut (found while running M-30).
 - **The chip count is fixed per screen, never by layout, so `+N` is always
   true.**
   - `ContextChips({ contexts, max })`: Engage passes `max={1}` (one chip plus
@@ -298,7 +334,8 @@ Both working lists render one fixed row, built from the class strings in
   - **Pending rows** truncate their dates at 360 px.
   - **The secondary date badges** drop from Engage rows at every phone width.
     The marker says the row repeats, and the `dates` panel has the rule.
-  - **A long `waiting · <who>`** truncates.
+  - **A long who** truncates in its chip — at the 56 px floor, about five
+    characters beside a long title (M-30).
   - **Cosmetic, and not new in M11:** on the keyboard-focused row, the gray date
     pill blends into the gray row highlight.
 
@@ -516,7 +553,7 @@ disabled while `isTyping()`:
 | | `Enter` | make the focused row the next action — **also un-waits, un-parks and reopens** |
 | | `w` / `s` | waiting for someone (opens the row's inline who panel) / park as someday |
 | | `space` `#` | complete (skipped while that row's Edit panel is open) / delete the focused row |
-| Engage | `j` `k` `Enter` `1`–`9` (+ global `/`) | down / up / complete (skipped while that row's Edit panel is open) / toggle context 1–9; `/` focuses the filter bar |
+| Engage | `j` `k` `Enter` `1`–`9` (+ global `/`) | down / up / complete (skipped while that row's Edit panel is open) / toggle context 1–9; `/` focuses the filter bar's selected tab |
 
 - **Clarify's `?` is deleted** — its `level === 'help'` state and inline "Key
   help" panel are gone; `?` is the global overlay everywhere.
@@ -547,9 +584,11 @@ disabled while `isTyping()`:
   "Make a project" (the subsequent form's `aria-label` was renamed to match).
   Key bindings are unchanged; only the array order and the one label moved.
   Pinned by `l2OffersDoItNowNextActionProjectDelegateDecomposeBackInThatOrder`.
-- **Engage's own `/` handler is gone** — `/` is global; Engage just registers
-  its filter bar's first button as the primary input (the same element the old
-  handler focused). `1`–`9` stay screen-local.
+- **Engage's own `/` handler is gone** — `/` is global; Engage registers its
+  filter bar's **selected** tab as the primary input. Since M12, Scheduled is
+  the first tab, so "the first button" would be Scheduled; the selected tab
+  keeps `/` on Next by default and follows the chosen list
+  (`slashFocusesTheSelectedTab`). `1`–`9` stay screen-local.
 - `d` / `r` are **panel-local** and collide with nothing: the organize panel
   owns its own handler, so clarify L2's `d` (do it now) is not mounted while it
   is open, and `c` / `j` / `Enter` / `Esc` keep their meanings. **The panel has
@@ -729,12 +768,14 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
 - **Project -> done** never silently completes the open actions. It offers an
   explicit "complete all" that writes N ops in one transaction.
 - **Engage.** Filter state lives in the URL, not in component state and not in
-  Dexie. Two dimensions only: list and contexts — the list now has a fourth
-  value, `scheduled` (the tickler). The row follows the row contract above: an
+  Dexie. Two dimensions only: list and contexts. The tabs read Scheduled ·
+  Next · Waiting · Someday (M12), Next is the default, and each task is in at
+  most one tab (`queries.engageTab`, see `../../DOX.md`). The row follows the
+  row contract above: an
   **inert title**, a leading completion checkbox, and one `completeRow` helper
-  shared by the checkbox and the `Enter` key so the two can never diverge. An
-  Engage row renders `StatusBadge` beside its project chip, which is the only
-  place `delegated_to` is visible outside the project view.
+  shared by the checkbox and the `Enter` key so the two can never diverge. A
+  waiting-for Engage row shows its who in `WhoChip`, on the title line (M12),
+  in Waiting and in Scheduled alike.
   - **Two word expanders, `edit` then `dates` (M11), never `⋯`.**
     - They share one class string.
     - `edit`'s `aria-label` is `Edit <title>` and it opens the row Edit panel
@@ -845,9 +886,31 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   - **The badge tells a one-off from a repeat at a glance**: a one-off's single
     occurrence chip reads **`On Mon 9 Mar, 2pm`**; a repeat's reads bare
     `Mon 9 Mar, 2pm` beside `Repeats …`. `T00:00` renders date-only.
+  - **Defer dates read `From Sun 20 Sep` (M12)**, in the house date style with
+    no year — on rows (`DateBadges`) and in the Inbox's Deferred group alike,
+    through the one formatter `dates/dateLabel.ts::deferLabel`
+    (`rowsAndInboxShareOneDateFormatter`). At 360 px the old
+    `Deferred until 2026-09-20` cut to `Deferred until 20…`, losing the day.
   - Date and time inputs are native (`type="date"` / `type="time"`) at ≥16 px so
-    Android does not zoom, with Today / Tomorrow / Next week / Clear chips for
-    the common cases.
+    Android does not zoom.
+  - **The defer field starts tomorrow (M12).** Its chips are `Tomorrow` ·
+    `Next Monday` · `Clear` (`dates/deferChoice.ts`; on a Sunday the two picks
+    coincide, so only `Tomorrow`), and its `min` is tomorrow — a hint only,
+    because a desktop user can still type. The guard is `deferError`, run by
+    both hosts before any write: a **changed** value of today or earlier shows
+    `Defer to tomorrow or later.` in a `role="alert"` and writes nothing, on
+    either Clarify branch; an untouched legacy value is kept, and the alert
+    clears when the field changes. Why it is device-side only: `../../DOX.md`.
+- **The task-name heading (`item/TaskHeading.tsx`, M12).** The first child of
+  every panel that sets dates or contexts without already showing the name:
+  the organize panel (both Clarify branches), the Who? step, and
+  `InlineDateEditor` (Engage and the project row's Dates panel). An `h2`,
+  16 px semibold, clamped to two lines, `sticky top-0` on a white background,
+  so the name stays at the top of the screen while a long panel scrolls; its
+  class string is pinned by literal. It reads the live row's title and has no
+  `title` attribute, handler or tab stop. **The Edit panel is exempt:** its
+  Title field is already its first control
+  (`editPanelKeepsItsTitleFieldFirstAndHasNoHeading`).
 - **Date-dependent screens take `today` from `useToday()` and pass it into
   `queries.ts`.** No screen calls `localToday()` itself, and no screen re-reads
   the clock inside a `useLiveQuery`.
@@ -870,7 +933,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   the M11 files `engage/EngageEdit.test.tsx`, `project/ProjectEdit.test.tsx`,
   `item/ContextPicker.test.tsx` and `item/ContextChips.test.tsx` (plus M11
   blocks in `dates/DateBadges.test.tsx`, `clarify/Clarify.test.tsx` and
-  `keys.test.ts`), and the M4/M5/M7/M8/M10/M11 blocks in `../App.test.tsx`.
+  `keys.test.ts`), the M12 files `item/TaskHeading.test.tsx`,
+  `item/WhoChip.test.tsx`, `dates/deferChoice.test.ts` and
+  `dates/dateLabel.test.ts` (plus M12 blocks in the Engage, Clarify, project,
+  Inbox and `DateBadges` tests), and the M4/M5/M7/M8/M10/M11/M12 blocks in
+  `../App.test.tsx`.
 - Tests that must keep asserting, because each maps to a way a screen silently
   breaks the contracts above: every clarify branch writing exactly the entity and
   status in the table above; a skip writing **nothing**; the skip set not
@@ -953,8 +1020,9 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   "complete all" leaving the someday row byte-identical; the whole screen issuing
   **zero** fetches; and `AddAction` still creating a `next_action` with **no**
   status control (asserted by absence). `StatusBadge.test.tsx` pins
-  `waiting · <who>` / bare `waiting` / `someday` / `null` for every other status,
-  and `statusBadgeIsNotOnTheCapturePath` pins that neither `App.tsx` nor
+  `someday`, and `null` for every other status — `waiting_for` included since
+  M12 (`statusBadgeRendersNothingForWaitingFor`) — and
+  `statusBadgeIsNotOnTheCapturePath` pins that neither `App.tsx` nor
   `Capture.tsx` imports it.
 - The M8 safe-completion tests that must keep asserting, because each maps to a
   way a row goes back to losing data silently: `engageTitleIsNotAButton` and
@@ -1041,7 +1109,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
       against `.trim()`**;
     - `keys.test.ts`: `isControlRecognisesElementsThatOwnEnterAndSpace` and
       `keymapIsUnchangedByM11`;
-    - `dates/DateBadges.test.tsx`: `dateBadgesNeverWrap`;
+    - `dates/DateBadges.test.tsx`: `dateBadgesSplitIntoAHeadBadgeAndWholeTailBadges`
+      (R3 replaced `dateBadgesNeverWrap`);
     - `../App.test.tsx`: `bothRowsUseTheSharedRowLayout` (the literal strings)
       and `itemEditorIsNotOnTheCapturePath`;
     - `clarify/Clarify.test.tsx`: `organizePanelUsesTheSharedPicker`, which
@@ -1096,6 +1165,43 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     the browser (the rendered width against an unconstrained clone's width,
     0.01 px tolerance). An integer width check passed a visible 0.2 px ellipsis
     on R3 as built.
+- **The M12 screen tests that must keep asserting.** Each was proven by
+  mutation at review — 25 of the architect's plus the implementer's seven; the
+  two that first survived were closed in `659c60b`:
+  - **one tab per task:** `engageTabsAreScheduledNextWaitingSomeday`,
+    `engageWithNoListParamSelectsNext`, `slashFocusesTheSelectedTab`,
+    `aDatedRowMovesFromScheduledToNextAtMidnight`,
+    `aSnoozedWaitingRowReturnsToWaitingOnItsDeferDay`,
+    `deferringAWaitingRowSnoozesItIntoScheduled`,
+    `delegateRouteSnoozesIntoScheduled` (the Delegate route end to end),
+    `completingFromScheduledUndoesBackIntoScheduled` and
+    `aRepeatCompletedInNextReappearsOnlyInScheduled`;
+  - **the defer picker:** `deferFieldOffersTomorrowNextMondayAndClear`,
+    `deferFieldOnSundayOffersTomorrowAndClear`,
+    `aTypedTodayDeferIsRejectedAndWritesNothing`,
+    `aTypedPastDeferInOrganizeCommitsNothing`,
+    `organizeDelegateBranchHonoursTheDeferGuard`,
+    `aLegacyPastDeferSurvivesAnUntouchedDatesPanel`,
+    `anUntouchedDatesPanelSaveWritesNothing` and
+    `aDeferPickedBeforeMidnightIsRejectedAfterIt`, plus the pure
+    `dates/deferChoice.test.ts`;
+  - **the task-name heading:** `organizePanelShowsTheTaskNameOnTop`,
+    `delegateAndItsOrganizePanelShowTheTaskName`,
+    `engageDatesPanelShowsTheTaskNameOnTop`,
+    `projectDatesPanelShowsTheTaskNameOnTop`, `taskHeadingFollowsAPulledTitle`
+    and `editPanelKeepsItsTitleFieldFirstAndHasNoHeading`;
+  - **the who and the wording:** `waitingRowsCarryTheWhoOnTheTitleLine` (the
+    literal strings), `whoChipIsInertWithOneMarkAndAContainedSrOnly`,
+    `deferBadgeReadsFromAndTheHouseDate`,
+    `inboxDeferredGroupReadsFromAndTheHouseDate` and
+    `rowsAndInboxShareOneDateFormatter`;
+  - `datesAndWaitingPanelErrorsAreAlerts` taps `Tomorrow` before its failing
+    Save, because an untouched dates-panel Save opens no transaction.
+  - **Two M12 test idioms.** Every date-dependent case pins its own day — a
+    fake `Date` or a `today` argument — because the real date moves (the
+    review ran on a Monday, the worst day for a "Next Monday" case). And a
+    waiting row's who is found on the title line (its last element child),
+    never through `ROW_STATUS` or `waiting · …`.
 - **Watch item — unexplained flakes.** These tests have each failed under load
   during M11 — during mutation runs alongside a full suite or a browser run, and
   in one implementer run:
@@ -1107,11 +1213,27 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   - `engageCreateInlineThenSave` and `engageEditIssuesZeroFetches`
     (`EngageEdit.test.tsx`).
 
-  Each failed beside a mutation it could not see. None reproduced in any clean
-  full run — ten across `753549d`, `17b7068` and `6ea3585`, and the gate on
-  `b9b3069` — and the cause is unknown. The common factor is CPU load. Do not
-  record them as pre-existing, and do not retry-wrap them: capture the failing
-  output the next time one fires.
+  Each failed beside a mutation it could not see; the common factor is CPU
+  load.
+  - **Update (M12).** `focusFollowsTheRowAcrossAStatusChange` then failed once
+    on a **clean** full-suite gate on `659c60b` (it passed on the rerun), and
+    a stress run of `ProjectActionKinds.test.tsx` (12 runs, 4 in parallel)
+    failed `keyboardWOpensTheWaitingPanelForTheFocusedRow` once — row A
+    rendered, no panel.
+  - **Likely mechanism, test-only:** the project keyboard tests fire keys as
+    soon as the "Current next action" slot appears. The slot can render
+    before every seeded row is in `ProjectDetail`'s focus ring, so `j`, `w`,
+    `s` or `#` acts on the wrong row, or on none. A user cannot press keys on
+    rows that are not rendered. A test-only fix is in progress: wait for
+    every seeded row before the first key, and for `aria-current` after each
+    `j`/`k`, proven by stress runs before and after.
+  - **The idiom:** in the project keyboard tests, synchronize on the rendered
+    rows and on `aria-current`, never only on the leader slot or on a
+    database write — the same lesson as `17b7068`'s "wait for the DOM, not
+    just the mirror".
+  - The other names above stay unexplained. Do not record them as
+    pre-existing, and do not retry-wrap them: capture the failing output the
+    next time one fires.
 - **React `act(...)` warnings: the baseline is zero and the suite fails on one**
   (the `console.error` collector in `src/test/setup.ts`; mechanism in
   `../../DOX.md`). A new warning is a real defect, not noise to absorb.
@@ -1153,20 +1275,25 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `Login.tsx`.
 - **Tab navigation** — the five-tab bar, bottom on mobile / top on desktop.
   Start: `nav/TabBar.tsx`. Files: `../nav.ts`.
-- **Inbox** — the live inbox list and the entry into clarify. Start:
-  `inbox/Inbox.tsx`.
+- **Inbox** — the live inbox list, the entry into clarify, and the collapsed
+  "Deferred (N)" group, whose rows read `From <date>` through the shared
+  formatter (M12). Start: `inbox/Inbox.tsx`. Files: `dates/dateLabel.ts`.
 - **Clarify flow** — the GTD decision tree one item at a time, the organize
   panel, the decomposition sub-flow and its resumable draft, and single-level
   undo. Start: `clarify/Clarify.tsx`. Files: `clarify/ClarifyItem.tsx`,
   `clarify/Decompose.tsx`, `clarify/OrganizePanel.tsx`,
   `clarify/useClarifyQueue.ts`, `clarify/draft.ts`, `item/ContextPicker.tsx`
-  (the organize panel's contexts block).
-- **Engage lists** — next-action / waiting / someday / scheduled, filtered by
-  context, with the leader rule applied to the next list. Each row has `edit`
+  (the organize panel's contexts block), `item/TaskHeading.tsx` (M12: the
+  task's name on top of the organize panel and the Who? step).
+- **Engage lists** — Scheduled · Next · Waiting · Someday, filtered by
+  context. Since M12 each task is in at most one tab (`queries.engageTab`),
+  Next stays the default, `/` focuses the selected tab, and the leader rule
+  covers Next and Scheduled, with dated project actions escaping it. Each row has `edit`
   and `dates` expanders, and shows `pending` only while a change waits to sync
   (link changes included), with nothing once synced. Start:
   `engage/Engage.tsx`. Files: `engage/FilterBar.tsx`, `engage/ActionList.tsx`,
-  `engage/useEngageFilters.ts`, `../db/queries.ts` (`pendingItemIds`).
+  `engage/useEngageFilters.ts`, `../db/queries.ts` (`pendingItemIds`,
+  `engageTab`).
 - **One-line rows and context chips (M11)** — the one fixed 60 px row that
   Engage and the project view share.
   - A truncated title sits over a one-line meta line made of a **protected
@@ -1179,8 +1306,10 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     ellipsis while a chip can still give way.
   - The chip count is fixed per screen (Engage 1, project 2), and `ROW_META`
     is positioned, so an `sr-only` node cannot widen the page.
+  - Since M12 the title line carries the who of a waiting-for row in
+    `WhoChip`, at a 56 px floor the title gives way to.
 
-  Start: `item/rowLayout.ts`. Files: `item/ContextChips.tsx`,
+  Start: `item/rowLayout.ts`. Files: `item/ContextChips.tsx`, `item/WhoChip.tsx`,
   `dates/DateBadges.tsx`, `engage/ActionList.tsx`, `project/ActionRow.tsx`,
   `project/ProjectDetail.tsx` (the chips query).
 - **Row Edit panel (M11)** — edit an action's title, note and contexts from an
@@ -1205,7 +1334,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   id-based row focus so a status change cannot move the cursor onto a different
   row. Client-only: no server endpoint, no query change, no schema change.
   Start: `project/ActionRow.tsx`. Files: `project/ProjectDetail.tsx`,
-  `StatusBadge.tsx`, `keys.ts`, `../db/mutate.ts` (`delegateItem`).
+  `StatusBadge.tsx`, `item/WhoChip.tsx`, `keys.ts`, `../db/mutate.ts`
+  (`delegateItem`).
 - **Safe completion and undo** — the row contract made real: inert titles, a
   ≥44 px leading completion checkbox on Engage and project rows (checked =
   reopen), the `dates` relabel that leaves `⋯` one meaning, a two-step "Delete
@@ -1217,9 +1347,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `project/ActionRow.tsx`, `project/ProjectDetail.tsx`, `ItemList.tsx`,
   `clarify/Clarify.tsx`, `../db/mutate.ts` (`undoDelete`, the `restore` op flag,
   the `spawned` reports).
-- **Status badge** — the shared `waiting · <who>` / `someday` chip, and the only
-  place `delegated_to` is ever rendered. Start: `StatusBadge.tsx`. Files:
-  `project/ActionRow.tsx`, `engage/ActionList.tsx`.
+- **Status badge and who chip** — `StatusBadge`, the shared `someday` chip in a
+  row's tail, and (M12) `item/WhoChip.tsx`, the who of a waiting-for row on its
+  title line and the only place `delegated_to` is rendered. Start:
+  `item/WhoChip.tsx`. Files: `StatusBadge.tsx`, `project/ActionRow.tsx`,
+  `engage/ActionList.tsx`.
 - **Global keyboard layer** — the capture-phase keydown listener, the `KEYMAP`
   source of truth, the lazy `?` overlay, the `/`-target registry, and (M11)
   `isControl`, which makes the screens' Enter/Space verbs yield to a focused
@@ -1230,16 +1362,23 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   device/settings surface, and the touch-reachable "Keyboard shortcuts" entry
   that opens the lazy `ShortcutHelp`. Start: `more/More.tsx`. Files:
   `more/ContextManager.tsx`.
-- **Date and When controls** — the defer field with its one-tap chips, the
-  four-mode When control (no date / a one-off / calendar repeat / completion
+- **Date and When controls** — the defer field with its Tomorrow / Next Monday
+  chips, its `min` and its Save-time guard (M12), the four-mode When control (no date / a one-off / calendar repeat / completion
   repeat) that reports a `WhenValue` and serialises any rule through the port,
-  the deferred / `On <date>` / repeats / duplicate-series badges and the ↻
+  the `From <date>` / `On <date>` / repeats / duplicate-series badges (one
+  formatter, `dateLabel.ts`, shared with the Inbox) and the ↻
   repeat marker (split by `part` into a row's head and tail), the human rule
   wording, and the inline editor that mounts the first two outside clarify and
   writes the When value only when it differs from the seed. Start:
   `dates/WhenFields.tsx`. Files: `dates/DateFields.tsx`, `dates/DateBadges.tsx`,
-  `dates/InlineDateEditor.tsx`, `dates/describeRule.ts`,
-  `clarify/OrganizePanel.tsx`, `../db/mutate.ts` (`setWhen`).
+  `dates/InlineDateEditor.tsx`, `dates/describeRule.ts`, `dates/deferChoice.ts`,
+  `dates/dateLabel.ts`, `clarify/OrganizePanel.tsx`, `../db/mutate.ts`
+  (`setWhen`).
+- **Task-name heading (M12)** — the sticky, two-line task name that opens the
+  organize panel, the Who? step and the dates panel, so the name stays on
+  screen while a long panel scrolls; the Edit panel is exempt. Start:
+  `item/TaskHeading.tsx`. Files: `clarify/OrganizePanel.tsx`,
+  `clarify/Clarify.tsx`, `dates/InlineDateEditor.tsx`.
 - **Local-today render trigger** — one `setTimeout` to the next local midnight
   plus a `visibilitychange` listener, so a defer date arrives with no job, no
   write and no fetch. Start: `dates/useToday.ts`.
