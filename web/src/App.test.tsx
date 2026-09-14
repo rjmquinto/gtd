@@ -9,7 +9,16 @@ import itemListSource from './ui/ItemList.tsx?raw'
 import actionRowSource from './ui/project/ActionRow.tsx?raw'
 import actionListSource from './ui/engage/ActionList.tsx?raw'
 import rowLayoutSource from './ui/item/rowLayout.ts?raw'
-import { ROW_HEAD, ROW_LINE, ROW_MAIN, ROW_META, ROW_STATUS, ROW_TITLE } from './ui/item/rowLayout'
+import {
+  ROW_HEAD,
+  ROW_LINE,
+  ROW_MAIN,
+  ROW_META,
+  ROW_STATUS,
+  ROW_TITLE,
+  ROW_TITLE_BOX,
+  ROW_TITLE_LINE,
+} from './ui/item/rowLayout'
 import validateSource from './domain/validate.ts?raw'
 import { countRunes } from './domain/validate'
 import { db } from './db/schema'
@@ -372,6 +381,9 @@ describe('App.test.tsx / M4 boot budget — first commit and lazy screens', () =
     )
     expect(ROW_HEAD).toBe('flex min-w-0 items-center gap-1 overflow-hidden')
     expect(ROW_STATUS).toBe('min-w-0 grow basis-[3rem] max-w-max truncate empty:hidden')
+    // M12 §3.5 — the title line, new literal pins.
+    expect(ROW_TITLE_LINE).toBe('flex h-6 min-w-0 items-center gap-2 overflow-hidden')
+    expect(ROW_TITLE_BOX).toBe('min-w-0 flex-auto')
 
     const stripComments = (src: string): string =>
       src
@@ -385,13 +397,25 @@ describe('App.test.tsx / M4 boot budget — first commit and lazy screens', () =
       )
       expect(rowLayoutImport, 'no rowLayout import found').not.toBeNull()
       const names = rowLayoutImport![1]
-      for (const name of ['ROW_LINE', 'ROW_MAIN', 'ROW_TITLE', 'ROW_META', 'ROW_HEAD', 'ROW_STATUS']) {
+      for (const name of [
+        'ROW_LINE',
+        'ROW_MAIN',
+        'ROW_TITLE',
+        'ROW_META',
+        'ROW_HEAD',
+        'ROW_STATUS',
+        'ROW_TITLE_LINE',
+        'ROW_TITLE_BOX',
+      ]) {
         expect(names, `${name} missing from the rowLayout import braces`).toMatch(
           new RegExp(`\\b${name}\\b`),
         )
       }
       expect(src).toMatch(
         /import\s*\{\s*ContextChips\s*\}\s*from\s*['"]\.\.\/item\/ContextChips['"]/,
+      )
+      expect(src).toMatch(
+        /import\s*\{\s*WhoChip\s*\}\s*from\s*['"]\.\.\/item\/WhoChip['"]/,
       )
     }
     expect(rowLayoutSource).not.toMatch(/^\s*import\s/m)

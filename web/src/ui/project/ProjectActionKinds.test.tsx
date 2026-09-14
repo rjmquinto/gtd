@@ -193,7 +193,11 @@ describe('ProjectActionKinds — the Waiting-for panel', () => {
       expect((await db.items.get('X'))!.status).toBe('waiting_for'),
     )
     expect((await db.items.get('X'))!.delegated_to).toBe('Alex')
-    await screen.findByText('waiting · Alex')
+    const titleSpan = await screen.findByTitle('email quote')
+    const titleLine = titleSpan.parentElement!.parentElement as HTMLElement
+    const whoChip = titleLine.lastElementChild as HTMLElement
+    expect(within(whoChip).getByText('Alex')).toBeInTheDocument()
+    expect(whoChip.textContent).toBe('Waiting for Alex')
     expect(await db.outbox.where('[kind+id]').equals(['item', 'X']).count()).toBe(1)
     expect(fetchMock).not.toHaveBeenCalled()
     await settle()

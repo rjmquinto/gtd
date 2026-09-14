@@ -3,7 +3,7 @@
 // date editor (the deliberate scope line in §5.7).
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { StatusBadge } from './StatusBadge'
 import { Engage } from './engage/Engage'
@@ -15,15 +15,17 @@ function item(over: Partial<ItemRow>): ItemRow {
 }
 
 describe('StatusBadge', () => {
-  it('statusBadgeRendersWaitingWithWho', () => {
-    render(<StatusBadge item={item({ status: 'waiting_for', delegated_to: 'Alex' })} />)
-    expect(screen.getByText('waiting · Alex')).toBeInTheDocument()
-  })
-
-  it('statusBadgeRendersBareWaitingWithoutWho', () => {
-    render(<StatusBadge item={item({ status: 'waiting_for', delegated_to: '' })} />)
-    const el = screen.getByText('waiting')
-    expect(el.textContent).toBe('waiting')
+  // C37 — statusBadgeRendersNothingForWaitingFor. REPLACES
+  // statusBadgeRendersWaitingWithWho and statusBadgeRendersBareWaitingWithoutWho:
+  // the waiting_for branch (and the who) moved to item/WhoChip.tsx (M12).
+  it('statusBadgeRendersNothingForWaitingFor', () => {
+    for (const delegated_to of ['Alex', '']) {
+      const { container, unmount } = render(
+        <StatusBadge item={item({ status: 'waiting_for', delegated_to })} />,
+      )
+      expect(container).toBeEmptyDOMElement()
+      unmount()
+    }
   })
 
   it('statusBadgeRendersSomeday', () => {
@@ -57,7 +59,11 @@ describe('Engage — M7 pins', () => {
 
     render(<Engage filters={{ list: 'waiting', contextIds: [] }} />)
     await screen.findByText('chase the vendor')
-    expect(screen.getByText('waiting · Alex')).toBeInTheDocument()
+    const alex = screen.getByText('Alex')
+    const chip = alex.parentElement!
+    expect(chip.textContent).toBe('Waiting for Alex')
+    const row = screen.getByText('chase the vendor').closest('li')!
+    expect(within(row).queryByText(/waiting · /)).toBeNull()
     await settle()
   })
 

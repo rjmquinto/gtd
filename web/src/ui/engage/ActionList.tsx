@@ -18,7 +18,17 @@ import { useUndo } from '../useUndo'
 import { isControl, isTyping } from '../keys'
 import { ContextChips } from '../item/ContextChips'
 import { InlineItemEditor } from '../item/InlineItemEditor'
-import { ROW_HEAD, ROW_LINE, ROW_MAIN, ROW_META, ROW_STATUS, ROW_TITLE } from '../item/rowLayout'
+import { WhoChip } from '../item/WhoChip'
+import {
+  ROW_HEAD,
+  ROW_LINE,
+  ROW_MAIN,
+  ROW_META,
+  ROW_STATUS,
+  ROW_TITLE,
+  ROW_TITLE_BOX,
+  ROW_TITLE_LINE,
+} from '../item/rowLayout'
 
 interface ActionListProps {
   filters: EngageFilters
@@ -172,9 +182,14 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
                 />
               </span>
               <div className={ROW_MAIN}>
-                <span className={ROW_TITLE} title={r.title}>
-                  {r.title}
-                </span>
+                <div className={ROW_TITLE_LINE}>
+                  <div className={ROW_TITLE_BOX}>
+                    <span className={ROW_TITLE} title={r.title}>
+                      {r.title}
+                    </span>
+                  </div>
+                  <WhoChip item={r} />
+                </div>
                 <div className={ROW_META}>
                   <span className={ROW_HEAD}>
                     <DateBadges

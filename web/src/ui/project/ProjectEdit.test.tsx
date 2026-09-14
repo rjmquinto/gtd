@@ -197,14 +197,18 @@ describe('M11 §2.9 — project rows show context chips on a fixed one-line row'
 
     const row = (await screen.findByText('row r')).closest('li')!
     await within(row).findByText('@a')
-    const metaLine = within(row).getByText('waiting · Alex').closest('div')!
+    const metaLine = within(row).getByText('@a').closest('div')!
     const metaChildren = Array.from(metaLine.children) as HTMLElement[]
 
     const head = metaChildren[0]
     expect(head.tagName).toBe('SPAN')
     const status = metaChildren[1]
     expect(status.className).toBe(ROW_STATUS)
-    expect(status.textContent).toBe('waiting · Alex')
+    expect(status.childNodes).toHaveLength(0)
+    // The title line ends with the who chip (M12 §3.5).
+    const titleLine = (await screen.findByTitle('row r')).parentElement!.parentElement as HTMLElement
+    const whoChip = titleLine.lastElementChild as HTMLElement
+    expect(whoChip.textContent).toBe('Waiting for Alex')
     const repeatBadge = metaChildren[2]
     expect(repeatBadge.textContent).toMatch(/^Repeats/)
     // No project chip on a project row.
