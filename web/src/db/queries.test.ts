@@ -1248,6 +1248,12 @@ describe('db/queries — M12 engageTab', () => {
         expect(seq.every((t) => t === null)).toBe(true)
         continue
       }
+      if (row.status === 'someday') {
+        // Someday ignores dates entirely — never even a leading "scheduled"
+        // run. Checked directly, not via the strip-then-settle loop below,
+        // which would silently accept a "scheduled" prefix before settling.
+        expect(seq.every((t) => t === 'someday')).toBe(true)
+      }
       let i = 0
       while (i < seq.length && seq[i] === 'scheduled') i++
       const settled = seq.slice(i)

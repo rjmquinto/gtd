@@ -2,9 +2,10 @@
 // end to end through <Clarify> to Dexie.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Clarify } from './Clarify'
+import { Engage } from '../engage/Engage'
 import { db } from '../../db/schema'
 import { localToday } from '../../db/queries'
 import { addDays } from '../../domain/dates'
@@ -425,6 +426,54 @@ describe('clarify organize panel — M12 defer picks start tomorrow', () => {
       expect(row!.status).toBe('inbox')
       expect(row!.delegated_to).toBe('')
       expect(await db.outbox.count()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // Architect review gap: nothing exercised the snooze end to end through
+  // the Delegate route — C7 only proves the guard's rejection there.
+  it('delegateRouteSnoozesIntoScheduled', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
+    try {
+      await seedItem({ id: 'x', title: 'branch' })
+      await seedContext('c1', '@home')
+
+      const clarify = render(<Clarify />)
+      await screen.findByDisplayValue('branch')
+      await userEvent.keyboard('a')
+      await userEvent.keyboard('w')
+      await userEvent.type(screen.getByLabelText('Who'), 'Sam')
+      await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      await screen.findByLabelText('Organize')
+
+      await userEvent.click(screen.getByRole('button', { name: '@home' }))
+      setDate('Defer until', '2026-06-18')
+      await commit()
+
+      const row = await db.items.get('x')
+      expect(row!.status).toBe('waiting_for')
+      expect(row!.delegated_to).toBe('Sam')
+      expect(row!.defer_date).toBe('2026-06-18')
+      const links = (await db.item_contexts.where('item_id').equals('x').toArray())
+        .filter((l) => l.live === 1)
+      expect(links).toHaveLength(1)
+      clarify.unmount()
+
+      // Not in Waiting — the future defer snoozed it.
+      const waiting = render(<Engage filters={{ list: 'waiting', contextIds: [] }} />)
+      await settle()
+      expect(screen.queryByText('branch')).toBeNull()
+      waiting.unmount()
+
+      // In Scheduled, showing the defer label and the who.
+      render(<Engage filters={{ list: 'scheduled', contextIds: [] }} />)
+      const titleSpan = await screen.findByTitle('branch')
+      const row2 = titleSpan.closest('li')!
+      expect(within(row2).getByText('From Thu 18 Jun')).toBeInTheDocument()
+      const titleLine = titleSpan.parentElement!.parentElement as HTMLElement
+      expect(titleLine.lastElementChild!.textContent).toBe('Waiting for Sam')
     } finally {
       vi.useRealTimers()
     }

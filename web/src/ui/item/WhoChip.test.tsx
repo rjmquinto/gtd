@@ -38,7 +38,9 @@ describe('item/WhoChip', () => {
 
     const chip = container.firstElementChild!
     const srOnly = chip.querySelector('.sr-only')!
-    expect(chip.contains(srOnly)).toBe(true)
+    // A direct child, not merely a descendant — chip.contains() would still
+    // be true even if the sr-only span were nested inside another element.
+    expect(srOnly.parentElement).toBe(chip)
     expect(chip.className).toMatch(/\brelative\b/)
     expect(chip).not.toHaveAttribute('title')
     expect(chip).not.toHaveAttribute('role')
@@ -48,7 +50,8 @@ describe('item/WhoChip', () => {
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/^\s*\/\/.*$/gm, '')
     expect(code).not.toMatch(/\bon[A-Z]\w*=/)
-    // Only the ItemRow type is imported.
-    expect(code).toMatch(/^import type \{ ItemRow \} from '\.\.\/\.\.\/db\/schema'$/m)
+    // The ONLY import in the file is the ItemRow type — not merely present.
+    const imports = [...code.matchAll(/^import .*$/gm)].map((m) => m[0])
+    expect(imports).toEqual(["import type { ItemRow } from '../../db/schema'"])
   })
 })

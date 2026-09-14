@@ -161,6 +161,9 @@ describe('Engage — M12 Scheduled', () => {
     await userEvent.click(checkbox)
 
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('done'))
+    // The row actually left the Scheduled list — proves "back in Scheduled"
+    // below means the row returned, not merely that it never left.
+    await waitFor(() => expect(screen.queryByText('future one-off')).toBeNull())
     const undoBtn = await screen.findByRole('button', { name: 'Undo' })
     await userEvent.click(undoBtn)
 
