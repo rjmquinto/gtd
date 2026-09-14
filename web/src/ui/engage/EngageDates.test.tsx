@@ -150,7 +150,7 @@ describe('Engage — M5 dates', () => {
     )
     const row = await db.items.get('x')
     expect(row!.rrule).toBeNull()
-    // one coalesced outbox entry for the two writes (setItemDates, setWhen)
+    // one write (setWhen); the untouched defer is no longer written (M12)
     expect(await db.outbox.where('[kind+id]').equals(['item', 'x']).count()).toBe(1)
     await screen.findByText('On Mon 9 Mar, 2pm')
   })
@@ -192,11 +192,11 @@ describe('Engage — M5 dates', () => {
     // change ONLY the defer date
     const before = await db.items.get('x')
     const deferInput = screen.getByLabelText('Defer until')
-    fireEvent.change(deferInput, { target: { value: '2026-03-08' } })
+    fireEvent.change(deferInput, { target: { value: '2099-03-08' } })
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(async () =>
-      expect((await db.items.get('x'))!.defer_date).toBe('2026-03-08'),
+      expect((await db.items.get('x'))!.defer_date).toBe('2099-03-08'),
     )
     const row = await db.items.get('x')
     expect(row!.rrule).toBe(before!.rrule)
@@ -223,11 +223,11 @@ describe('Engage — M5 dates', () => {
     await userEvent.click(screen.getByRole('button', { name: /edit dates for dentist/i }))
     // change ONLY the defer date
     const deferInput = screen.getByLabelText('Defer until')
-    fireEvent.change(deferInput, { target: { value: '2026-03-08' } })
+    fireEvent.change(deferInput, { target: { value: '2099-03-08' } })
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     await waitFor(async () =>
-      expect((await db.items.get('x'))!.defer_date).toBe('2026-03-08'),
+      expect((await db.items.get('x'))!.defer_date).toBe('2099-03-08'),
     )
     const row = await db.items.get('x')
     expect(row!.occurrence_date).toBe('2026-03-09T14:00')
@@ -426,5 +426,185 @@ describe('Engage — M12 Scheduled and one tab per task', () => {
     expect(await db.outbox.count()).toBe(0)
     expect((await db.items.get('w'))!.updated_at).toBe(before!.updated_at)
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+// ===========================================================================
+// M12 §3.2 — defer picks start tomorrow (the dates panel)
+// ===========================================================================
+
+describe('Engage — M12 defer picks start tomorrow', () => {
+  // C4 — nextMondayChipSavesNextMondayFromTheDatesPanel
+  it('nextMondayChipSavesNextMondayFromTheDatesPanel', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 17, 10, 0)) // Wed 2026-06-17
+    await seedItem({ id: 'x', title: 'plan trip', status: 'next_action' })
+
+    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    await screen.findByText('plan trip')
+    await userEvent.click(screen.getByRole('button', { name: /edit dates for plan trip/i }))
+    await userEvent.click(screen.getByRole('button', { name: 'Next Monday' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(async () =>
+      expect((await db.items.get('x'))!.defer_date).toBe('2026-06-22'),
+    )
+    await waitFor(() => expect(screen.queryByText('plan trip')).toBeNull())
+  })
+
+  // C5 — aTypedTodayDeferIsRejectedAndWritesNothing
+  it('aTypedTodayDeferIsRejectedAndWritesNothing', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
+    await seedItem({ id: 'x', title: 'plain', status: 'next_action' })
+    const before = await db.items.get('x')
+
+    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    await screen.findByText('plain')
+    await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
+
+    const deferInput = screen.getByLabelText('Defer until')
+    const txSpy = vi.spyOn(db, 'transaction')
+
+    fireEvent.change(deferInput, { target: { value: '2026-06-15' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Defer to tomorrow or later.',
+    )
+    expect(deferInput).toHaveValue('2026-06-15')
+
+    fireEvent.change(deferInput, { target: { value: '2026-06-14' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Defer to tomorrow or later.',
+    )
+    expect(deferInput).toHaveValue('2026-06-14')
+
+    expect(txSpy).not.toHaveBeenCalled()
+    expect(await db.outbox.count()).toBe(0)
+    expect(await db.items.get('x')).toEqual(before)
+    expect(screen.getByLabelText('Defer until')).toBeInTheDocument()
+  })
+
+  // C8 — theDeferAlertClearsWhenTheFieldChanges (continues C5's setup)
+  it('theDeferAlertClearsWhenTheFieldChanges', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
+    await seedItem({ id: 'x', title: 'plain', status: 'next_action' })
+
+    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    await screen.findByText('plain')
+    await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
+
+    const deferInput = screen.getByLabelText('Defer until')
+    fireEvent.change(deferInput, { target: { value: '2026-06-15' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByRole('alert')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(async () =>
+      expect((await db.items.get('x'))!.defer_date).toBe('2026-06-16'),
+    )
+    expect(screen.queryByLabelText('Defer until')).toBeNull()
+  })
+
+  // C9 — aLegacyPastDeferSurvivesAnUntouchedDatesPanel
+  it('aLegacyPastDeferSurvivesAnUntouchedDatesPanel', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
+    // A past defer means NOT deferred (isDeferred is strict), so this row is
+    // a plain member of Next.
+    await seedItem({ id: 'x', title: 'plain', status: 'next_action', defer_date: '2026-06-01' })
+
+    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    await screen.findByText('plain')
+    await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
+
+    const deferInput = screen.getByLabelText<HTMLInputElement>('Defer until')
+    expect(deferInput.value).toBe('2026-06-01')
+
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    const onDateInput = screen.getByLabelText('On date')
+    fireEvent.change(onDateInput, { target: { value: '2026-06-20' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(async () =>
+      expect((await db.items.get('x'))!.occurrence_date).toBe('2026-06-20T00:00'),
+    )
+    expect((await db.items.get('x'))!.defer_date).toBe('2026-06-01')
+    expect(screen.queryAllByRole('alert')).toHaveLength(0)
+  })
+
+  // C10 — clearingALegacyPastDeferStillWorks
+  it('clearingALegacyPastDeferStillWorks', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
+    await seedItem({ id: 'x', title: 'plain', status: 'next_action', defer_date: '2026-06-01' })
+
+    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    await screen.findByText('plain')
+    await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
+    await userEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(async () => expect((await db.items.get('x'))!.defer_date).toBeNull())
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  // C11 — anUntouchedDatesPanelSaveWritesNothing
+  it('anUntouchedDatesPanelSaveWritesNothing', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
+    await seedItem({
+      id: 'x',
+      title: 'plain',
+      status: 'next_action',
+      defer_date: '2026-06-01',
+      occurrence_date: '2026-06-20T09:00',
+    })
+    const before = await db.items.get('x')
+
+    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    await screen.findByText('plain')
+    await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
+
+    const txSpy = vi.spyOn(db, 'transaction')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(txSpy).not.toHaveBeenCalled()
+    expect(await db.outbox.count()).toBe(0)
+    expect(await db.items.get('x')).toEqual(before)
+    expect(screen.queryByLabelText('Defer until')).toBeNull()
+  })
+
+  // C12 — aDeferPickedBeforeMidnightIsRejectedAfterIt
+  it('aDeferPickedBeforeMidnightIsRejectedAfterIt', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 21, 23, 59, 0)) // Sun 2026-06-21 23:59
+    await seedItem({ id: 'x', title: 'plain', status: 'next_action' })
+
+    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    await screen.findByText('plain')
+    await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
+    await userEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
+    expect(screen.getByLabelText('Defer until')).toHaveValue('2026-06-22')
+
+    vi.setSystemTime(new Date(2026, 5, 22, 0, 0, 30))
+    document.dispatchEvent(new Event('visibilitychange'))
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Tomorrow' })).toBeInTheDocument(),
+    )
+    expect(screen.getByLabelText('Defer until')).toHaveAttribute('min', '2026-06-23')
+    await screen.findByRole('button', { name: 'Next Monday' })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Defer to tomorrow or later.',
+    )
+    expect((await db.items.get('x'))!.defer_date).toBeNull()
   })
 })

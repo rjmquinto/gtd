@@ -59,12 +59,12 @@ describe('clarify organize panel — dates & recurrence', () => {
     render(<Clarify />)
     await openOrganize()
 
-    setDate('Defer until', '2026-04-01')
+    setDate('Defer until', '2099-04-01')
     await commit()
 
     const r = await db.items.get('x')
     expect(r!.status).toBe('next_action')
-    expect(r!.defer_date).toBe('2026-04-01')
+    expect(r!.defer_date).toBe('2099-04-01')
     expect(r!.rrule).toBeNull()
     expect(await db.outbox.where('id').equals('x').count()).toBe(1)
   })
@@ -299,6 +299,138 @@ describe('clarify organize panel — dates & recurrence', () => {
   })
 })
 
+// ===========================================================================
+// M12 §3.2 — defer picks start tomorrow
+// ===========================================================================
+
+describe('clarify organize panel — M12 defer picks start tomorrow', () => {
+  // C1 — deferFieldOffersTomorrowNextMondayAndClear
+  it('deferFieldOffersTomorrowNextMondayAndClear', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
+    try {
+      await seedItem({ id: 'x', title: 'branch' })
+      render(<Clarify />)
+      await openOrganize()
+
+      const deferInput = screen.getByLabelText('Defer until')
+      const chipsDiv = deferInput.nextElementSibling as HTMLElement
+      const chipNames = Array.from(chipsDiv.querySelectorAll('button')).map(
+        (b) => b.textContent,
+      )
+      expect(chipNames).toEqual(['Tomorrow', 'Next Monday', 'Clear'])
+      expect(screen.queryByRole('button', { name: 'Today' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Next week' })).toBeNull()
+      expect(deferInput).toHaveAttribute('min', '2026-06-16')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // C2 — deferFieldOnSundayOffersTomorrowAndClear
+  it('deferFieldOnSundayOffersTomorrowAndClear', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 21, 10, 0)) // Sun 2026-06-21
+    try {
+      await seedItem({ id: 'x', title: 'branch' })
+      render(<Clarify />)
+      await openOrganize()
+
+      const deferInput = screen.getByLabelText('Defer until')
+      const chipsDiv = deferInput.nextElementSibling as HTMLElement
+      const chipNames = Array.from(chipsDiv.querySelectorAll('button')).map(
+        (b) => b.textContent,
+      )
+      expect(chipNames).toEqual(['Tomorrow', 'Clear'])
+      expect(deferInput).toHaveAttribute('min', '2026-06-22')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // C3 — tomorrowChipCommitsTomorrowFromOrganize
+  it('tomorrowChipCommitsTomorrowFromOrganize', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
+    try {
+      await seedItem({ id: 'x', title: 'branch' })
+      render(<Clarify />)
+      await openOrganize()
+
+      await userEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
+      await commit()
+
+      const row = await db.items.get('x')
+      expect(row!.defer_date).toBe('2026-06-16')
+      expect(row!.status).toBe('next_action')
+      expect(await db.outbox.where('id').equals('x').count()).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // C6 — aTypedPastDeferInOrganizeCommitsNothing
+  it('aTypedPastDeferInOrganizeCommitsNothing', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
+    try {
+      await seedItem({ id: 'x', title: 'branch' })
+      await seedContext('c1', '@home')
+      const before = await db.items.get('x')
+
+      render(<Clarify />)
+      await openOrganize()
+      await userEvent.click(screen.getByRole('button', { name: '@home' }))
+      setDate('Defer until', '2026-06-14')
+      await userEvent.click(screen.getByRole('button', { name: 'Commit' }))
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Defer to tomorrow or later.',
+      )
+      await userEvent.keyboard('{Enter}')
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Defer to tomorrow or later.',
+      )
+
+      expect(await db.items.get('x')).toEqual(before)
+      expect(await db.item_contexts.where('item_id').equals('x').count()).toBe(0)
+      expect(await db.outbox.count()).toBe(0)
+      expect(screen.getByLabelText('Organize')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // C7 — organizeDelegateBranchHonoursTheDeferGuard
+  it('organizeDelegateBranchHonoursTheDeferGuard', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
+    try {
+      await seedItem({ id: 'x', title: 'branch' })
+      render(<Clarify />)
+      await screen.findByDisplayValue('branch')
+      await userEvent.keyboard('a')
+      await userEvent.keyboard('w')
+      await userEvent.type(screen.getByLabelText('Who'), 'Alex')
+      await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      await screen.findByLabelText('Organize')
+
+      setDate('Defer until', '2026-06-15')
+      await userEvent.click(screen.getByRole('button', { name: 'Commit' }))
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Defer to tomorrow or later.',
+      )
+      const row = await db.items.get('x')
+      expect(row!.status).toBe('inbox')
+      expect(row!.delegated_to).toBe('')
+      expect(await db.outbox.count()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 // M10 regression: an untouched When control used to seed unconditionally at
 // { kind: 'none' } and commitOrganize wrote it unconditionally too, so
 // re-clarifying an item that cycled back to inbox (via undoClarify, which
@@ -392,46 +524,66 @@ describe('clarify organize panel — an untouched panel keeps an existing schedu
   })
 
   it('changingTheDeferFieldInOrganizeStillWrites', async () => {
+    // The seed stays a legacy past value — this also proves a CHANGED legacy
+    // value writes (the guard only ignores an UNTOUCHED one).
     await seedItem({ id: 'x', title: 'branch', status: 'inbox', defer_date: '2026-04-01' })
 
     render(<Clarify />)
     await openOrganize()
-    setDate('Defer until', '2026-05-15')
+    setDate('Defer until', '2099-05-15')
     await commit()
 
-    expect((await db.items.get('x'))!.defer_date).toBe('2026-05-15')
+    expect((await db.items.get('x'))!.defer_date).toBe('2099-05-15')
   })
 
   it('theClarifyUndoClarifyRoundTripKeepsTheDeferDateEndToEnd', async () => {
-    await seedItem({ id: 'x', title: 'branch', created_at: ts(1) })
-    // Keeps the queue non-empty so the undo verb ('u') stays reachable.
-    await seedItem({ id: 'y', title: 'other item', created_at: ts(2) })
-    await seedContext('c1', '@home')
+    // M12 — reworked under a fake clock: the old shape relied on committing a
+    // past defer, which the R2 guard no longer accepts. '2026-04-01' is now
+    // typed as a legitimate FUTURE pick from '2026-03-30', then time is
+    // advanced to that same day so x becomes undeferred again and returns to
+    // the head of the inbox queue.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 2, 30, 10, 0)) // 2026-03-30 10:00
+    try {
+      await seedItem({ id: 'x', title: 'branch', created_at: ts(1) })
+      // Keeps the queue non-empty so the undo verb ('u') stays reachable.
+      await seedItem({ id: 'y', title: 'other item', created_at: ts(2) })
+      await seedContext('c1', '@home')
 
-    render(<Clarify />)
-    await openOrganize()
-    setDate('Defer until', '2026-04-01')
-    await userEvent.click(screen.getByRole('button', { name: 'Commit' }))
-    await screen.findByDisplayValue('other item')
-    await settle()
-    expect((await db.items.get('x'))!.defer_date).toBe('2026-04-01')
+      render(<Clarify />)
+      await openOrganize()
+      setDate('Defer until', '2026-04-01')
+      await userEvent.click(screen.getByRole('button', { name: 'Commit' }))
+      await screen.findByDisplayValue('other item')
+      await settle()
+      expect((await db.items.get('x'))!.defer_date).toBe('2026-04-01')
 
-    // undo: back to the inbox, defer date preserved
-    await userEvent.keyboard('u')
-    await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('inbox'))
-    expect((await db.items.get('x'))!.defer_date).toBe('2026-04-01')
+      // undo: back to the inbox — but x is now deferred (04-01 is still
+      // ahead), so the queue head is 'other item', not 'branch'.
+      await userEvent.keyboard('u')
+      await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('inbox'))
+      expect((await db.items.get('x'))!.defer_date).toBe('2026-04-01')
+      await screen.findByDisplayValue('other item')
 
-    // re-clarify touching only the context — the defer date must survive
-    await screen.findByDisplayValue('branch')
-    await userEvent.keyboard('a')
-    await userEvent.keyboard('n')
-    await screen.findByLabelText('Organize')
-    await userEvent.click(screen.getByRole('button', { name: '@home' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Commit' }))
-    await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('next_action'))
-    await settle()
+      // cross into the defer day and fire useToday's visibility trigger — x
+      // is undeferred again and back at the head, with zero writes.
+      vi.setSystemTime(new Date(2026, 3, 1, 9, 0))
+      document.dispatchEvent(new Event('visibilitychange'))
+      await screen.findByDisplayValue('branch')
 
-    expect((await db.items.get('x'))!.defer_date).toBe('2026-04-01')
+      // re-clarify touching only the context — the defer date must survive
+      await userEvent.keyboard('a')
+      await userEvent.keyboard('n')
+      await screen.findByLabelText('Organize')
+      await userEvent.click(screen.getByRole('button', { name: '@home' }))
+      await userEvent.click(screen.getByRole('button', { name: 'Commit' }))
+      await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('next_action'))
+      await settle()
+
+      expect((await db.items.get('x'))!.defer_date).toBe('2026-04-01')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('theClarifyUndoClarifyRoundTripKeepsTheScheduleEndToEnd', async () => {

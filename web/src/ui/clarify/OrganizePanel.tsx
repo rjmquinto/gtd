@@ -5,6 +5,7 @@ import type { WhenValue } from '../../db/mutate'
 import { DateField } from '../dates/DateFields'
 import { WhenFields } from '../dates/WhenFields'
 import { sameWhen, seededWhen } from '../dates/whenSeed'
+import { deferError } from '../dates/deferChoice'
 import { isTyping } from '../keys'
 import { ContextPicker } from '../item/ContextPicker'
 
@@ -51,6 +52,7 @@ export function OrganizePanel({ item, today, onCommit, onSkip }: OrganizePanelPr
   // this seed so an untouched field writes nothing.
   const initialDefer = item.defer_date
   const [deferDate, setDeferDate] = useState<string | null>(initialDefer)
+  const [deferErr, setDeferErr] = useState<string | null>(null)
   // Seeded from the row's actual schedule — reusing InlineDateEditor's
   // derivation — not an unconditional { kind: 'none' }. WhenFields re-emits
   // this seed from a mount-time effect, so `commit` below must compare
@@ -67,6 +69,14 @@ export function OrganizePanel({ item, today, onCommit, onSkip }: OrganizePanelPr
   selRef.current = { selCtx, projectId, deferDate, when }
 
   function commit() {
+    // M12 §3.2 — the guard runs BEFORE onCommit, so nothing is written on
+    // either branch (n or w) on an error: not the status, the links, the
+    // project, the delegate nor the When value.
+    const err = deferError(selRef.current.deferDate, initialDefer, today)
+    if (err) {
+      setDeferErr(err)
+      return
+    }
     const w = selRef.current.when
     onCommit({
       contextIds: selRef.current.selCtx,
@@ -151,8 +161,16 @@ export function OrganizePanel({ item, today, onCommit, onSkip }: OrganizePanelPr
         inputRef={deferRef}
         value={deferDate}
         today={today}
-        onChange={setDeferDate}
+        onChange={(v) => {
+          setDeferErr(null)
+          setDeferDate(v)
+        }}
       />
+      {deferErr && (
+        <p role="alert" className="text-xs text-red-700">
+          {deferErr}
+        </p>
+      )}
       <div ref={whenRef} className="space-y-1">
         <span className="text-xs text-gray-500">When</span>
         <WhenFields value={initialWhen} today={today} onChange={setWhenValue} />

@@ -32,9 +32,12 @@ describe('M11 §2.10 — the date and who panels report errors as alerts', () =>
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
 
     // Dates panel: a transaction failure throws and renders role="alert".
-    // Cancel returned to the ⋯ menu, so it is already open.
+    // Cancel returned to the ⋯ menu, so it is already open. M12: an
+    // UNTOUCHED Save now writes nothing at all (E19), so the panel needs an
+    // actual change before Save opens a transaction for the mock to reject.
     await userEvent.click(screen.getByRole('button', { name: 'Dates: defer, when…' }))
     await screen.findByLabelText('Defer until')
+    await userEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
     vi.spyOn(db, 'transaction').mockImplementationOnce(
       (() =>
         Promise.reject(new Error('QuotaExceededError'))) as unknown as typeof db.transaction,
