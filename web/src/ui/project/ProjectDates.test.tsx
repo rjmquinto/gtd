@@ -77,7 +77,7 @@ describe('ProjectDetail — M5 dates & recurrence', () => {
     render(<ProjectDetail projectId="P" />)
     const slot = await screen.findByLabelText('Current next action')
     expect(within(slot).getByText('book flights')).toBeInTheDocument()
-    expect(within(slot).getByText('Deferred until 2099-04-01')).toBeInTheDocument()
+    expect(within(slot).getByText('From Wed 1 Apr')).toBeInTheDocument()
     expect(screen.queryByText(/STALLED/)).toBeNull()
   })
 

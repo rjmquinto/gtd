@@ -116,7 +116,7 @@ describe('DateBadges — R3 head/tail split', () => {
     expect(marker).toHaveAttribute('role', 'img')
     expect(marker.className).toMatch(/\btext-amber-700\b/)
     const headBadge = head.container.children[1]
-    expect(headBadge.textContent).toBe('Deferred until 2099-01-01')
+    expect(headBadge.textContent).toBe('From Thu 1 Jan')
     expect(headBadge.className).toBe(
       'rounded px-1 text-xs bg-blue-100 text-blue-800 min-w-0 shrink truncate',
     )
@@ -142,7 +142,7 @@ describe('DateBadges — R3 head/tail split', () => {
     expect(allBadges).toHaveLength(5)
     expect(allBadges[0]).toHaveAttribute('role', 'img')
     expect(allBadges.slice(1).map((b) => b.textContent)).toEqual([
-      'Deferred until 2099-01-01',
+      'From Thu 1 Jan',
       'Mon 9 Mar, 2pm',
       'Repeats every week on Monday',
       'Repeating: 2 open — keep one',
@@ -193,7 +193,7 @@ describe('DateBadges — R4 repeat marker', () => {
       <DateBadges row={c} today={TODAY} part="head" />,
     )
     expect(cc.children[0]).toHaveAttribute('role', 'img')
-    expect(cc.children[1].textContent).toBe('Deferred until 2099-01-01')
+    expect(cc.children[1].textContent).toBe('From Thu 1 Jan')
     uc()
 
     // (d) a one-off — no marker in any part
@@ -267,5 +267,48 @@ describe('DateBadges — R4 repeat marker', () => {
     expect(noneMarker.className).toMatch(/\btext-gray-600\b/)
     expect(noneMarker.className).not.toMatch(/\btext-amber-700\b/)
     none.unmount()
+  })
+})
+
+// M12 — the defer badge reads "From <date>" in the house date style, from the
+// shared ../dates/dateLabel formatter.
+describe('DateBadges — M12 defer label', () => {
+  const M12_TODAY = '2026-06-15'
+
+  it('deferBadgeReadsFromAndTheHouseDate', () => {
+    const a = row({ defer_date: '2026-06-20' })
+    const { container: ca, unmount: ua } = render(
+      <DateBadges row={a} today={M12_TODAY} part="head" />,
+    )
+    const headA = ca.children[0]
+    expect(headA.textContent).toBe('From Sat 20 Jun')
+    expect(headA.className).toBe(
+      'rounded px-1 text-xs bg-blue-100 text-blue-800 min-w-0 shrink truncate',
+    )
+    ua()
+
+    const b = row({ defer_date: '2026-09-30' })
+    const { container: cb, unmount: ub } = render(
+      <DateBadges row={b} today={M12_TODAY} part="head" />,
+    )
+    expect(cb.children[0].textContent).toBe('From Wed 30 Sep')
+    ub()
+
+    const c = row({
+      defer_date: '2026-06-20',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+    })
+    const { container: cc, unmount: uc } = render(
+      <DateBadges row={c} today={M12_TODAY} part="head" />,
+    )
+    expect(cc.children).toHaveLength(2)
+    expect(cc.children[0]).toHaveAttribute('role', 'img')
+    expect(cc.children[1].textContent).toBe('From Sat 20 Jun')
+    uc()
+
+    const code = dateBadgesSource
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '')
+    expect(code).not.toContain('Deferred until')
   })
 })

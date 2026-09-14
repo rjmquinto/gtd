@@ -535,7 +535,7 @@ describe('ProjectActionKinds — leader and stalled', () => {
     render(<ProjectDetail projectId="P" />)
     const slot = await screen.findByLabelText('Current next action')
     expect(within(slot).getByText('book flights')).toBeInTheDocument()
-    expect(within(slot).getByText('Deferred until 2099-04-01')).toBeInTheDocument()
+    expect(within(slot).getByText('From Wed 1 Apr')).toBeInTheDocument()
     expect(screen.queryByText('STALLED — no next action')).toBeNull()
     expect(screen.queryByText(/Scheduled/)).toBeNull()
     await settle()
@@ -605,7 +605,7 @@ describe('ProjectActionKinds — groups and the rest', () => {
     await waitFor(async () =>
       expect((await db.items.get('X'))!.defer_date).toBe('2099-05-01'),
     )
-    await screen.findByText('Deferred until 2099-05-01')
+    await screen.findByText('From Fri 1 May')
     // returning lands back on the menu, not on nothing
     expect(screen.getByRole('group', { name: 'Action menu for set a date' })).toBeInTheDocument()
     await settle()

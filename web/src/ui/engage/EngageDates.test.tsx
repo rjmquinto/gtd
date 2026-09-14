@@ -48,7 +48,7 @@ describe('Engage — M5 dates', () => {
 
     await userEvent.click(await screen.findByRole('tab', { name: 'Scheduled' }))
     await screen.findByText('deferred action')
-    expect(screen.getByText('Deferred until 2099-01-01')).toBeInTheDocument()
+    expect(screen.getByText('From Thu 1 Jan')).toBeInTheDocument()
     expect(screen.queryByText('plain action')).toBeNull()
   })
 

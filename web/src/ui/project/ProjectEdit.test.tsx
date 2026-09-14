@@ -156,7 +156,7 @@ describe('M11 §2.9 — project rows show context chips on a fixed one-line row'
     // R is deferred, so the head's first child is the primary (deferred)
     // date badge, followed by the two chips and "+N".
     const primaryBadge = head.firstElementChild as HTMLElement
-    expect(primaryBadge.textContent).toBe('Deferred until 2099-01-01')
+    expect(primaryBadge.textContent).toBe('From Thu 1 Jan')
     expect(primaryBadge.className).toMatch(/\bmin-w-0\b/)
     expect(primaryBadge.className).toMatch(/\bshrink\b/)
     expect(primaryBadge.className).toMatch(/\btruncate\b/)
