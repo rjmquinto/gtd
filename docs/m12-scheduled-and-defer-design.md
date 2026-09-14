@@ -1,16 +1,12 @@
 # M12 — The task name on every date panel, defer from tomorrow, and one tab per task (design + test plan)
 
-Status: **approved (final): U2 amended; who on the title line; Inbox wording
-matched.**
-- The user approved the design and the test list, with U1, U3, U4 and U5 as
-  recommended.
-- U2 was amended by the user ("Keep the snooze"). A waiting-for task is in
-  Waiting unless it has a future defer date, which snoozes it into Scheduled
-  until that day (§3.3).
-- Added at approval by the user: the who of a waiting-for task stays visible
-  on a phone, because it moves onto the title line (§3.5).
-- Added at final approval by the user ("One wording everywhere"): the Inbox's
-  Deferred group uses the rows' `From <date>` label (§3.5, §4.14).
+Status: **implemented; test review PASS; browser acceptance (M-25/M-30) PASS**
+(§12).
+- Approved by the user with U1, U3, U4 and U5 as recommended. U2 was amended
+  ("Keep the snooze": only a future defer snoozes a waiting-for task into
+  Scheduled). The who on the title line, and one `From <date>` wording with
+  the Inbox included, were added at approval.
+- Built in `8e74070`…`0fd5eed`; the review gaps were closed in `659c60b`.
 
 Branch `m12-scheduled-and-defer`, off `main` at `94f6707`. That is v1.5.0, the
 merge of PR #16, whose files are identical to `79aa9fd`, where every claim in
@@ -1090,6 +1086,7 @@ case.
 | C10 | `clearingALegacyPastDeferStillWorks` | The same seed. `Clear`, Save | `defer_date` is null, with no alert |
 | C11 | `anUntouchedDatesPanelSaveWritesNothing` | Open `dates` on a row with a defer and a one-off. Save | The transaction spy count is **0**, the outbox is empty, the row is byte-identical, and the panel closes |
 | C12 | `aDeferPickedBeforeMidnightIsRejectedAfterIt` | Engage `dates`; Sun 06-21 23:59. Tap `Tomorrow` (06-22) and do not Save. Cross midnight + `visibilitychange`, then Save | The chips are now `Tomorrow` (06-23) and `Next Monday` (06-29), and `min` is `2026-06-23`. Save shows the alert and writes nothing |
+| C40 | `delegateRouteSnoozesIntoScheduled` | Added at review (§12). Fake Mon 06-15. Actionable → Delegate → Who `Sam` → Continue → tick `@home` → type `2026-06-18` → Commit | The row is `waiting_for`, `delegated_to` `Sam`, `defer_date` `2026-06-18`, with one live link. It is absent from Waiting, and in Scheduled with `From Thu 18 Jun` and `Waiting for Sam` |
 
 **The task heading** — `clarify/Clarify.test.tsx`,
 `engage/EngageDates.test.tsx`, `project/ProjectDates.test.tsx` and
@@ -1170,6 +1167,7 @@ defect to report, not a test to edit.
 | X22 | `bothRowsUseTheSharedRowLayout` | `App.test.tsx` | New literal pins: `ROW_TITLE_LINE === 'flex h-6 min-w-0 items-center gap-2 overflow-hidden'` and `ROW_TITLE_BOX === 'min-w-0 flex-auto'`. Both names join the required-import list for both rows, and both rows must import `{ WhoChip }` from `../item/WhoChip`. The existing pins are unchanged |
 | X23 | `statusBadgeRendersWaitingWithWho` | `StatusBadge.test.tsx` | **Deleted.** `StatusBadge` no longer renders a waiting-for row, because the who moved to `WhoChip`. C37 replaces it |
 | X24 | `statusBadgeRendersBareWaitingWithoutWho` | same | **Deleted**, and folded into C37 |
+| X25 | `datesAndWaitingPanelErrorsAreAlerts` | `project/ProjectEdit.test.tsx` | **Found at implementation; §6.6 wrongly listed it as unmodified.** E19 made an untouched Dates-panel Save open no transaction, so the mocked rejection never fired. The test now taps `Tomorrow` before Save, and still proves a Dates-panel transaction failure surfaces as a `role="alert"` (mutation M25 is caught) |
 
 ### 6.6 Must pass unmodified
 
@@ -1231,9 +1229,8 @@ defect to report, not a test to edit.
 - **`project/`:**
   - `ProjectActionKinds.test.tsx`: every case except X14, X18 and X19;
   - `ProjectDates.test.tsx`: every case except X20;
-  - `ProjectEdit.test.tsx`: every case except X13 and X21, including
-    `projectTitleEditChangesNoGroupLeaderOrOrder` and
-    `datesAndWaitingPanelErrorsAreAlerts`.
+  - `ProjectEdit.test.tsx`: every case except X13, X21 and X25 (§12),
+    including `projectTitleEditChangesNoGroupLeaderOrOrder`.
 - **`App.test.tsx`:** `recurrenceNotOnTheCapturePath`,
   `itemEditorIsNotOnTheCapturePath` (now also covering `WhoChip` and
   `TaskHeading`), `statusBadgeIsNotOnTheCapturePath`, `screensAreLazyLoaded`
@@ -1244,9 +1241,11 @@ defect to report, not a test to edit.
 - **Go:** both convergence suites, and all of `go test ./...`.
 
 **Count:**
-- **69 new automated cases:** Q1–Q24 (24), D1–D6 (6) and C1–C39 (39);
-- **24 existing tests change:** X1–X24. Four are deleted and replaced (X1,
-  X2, X23, X24), 19 are edited, and one is comment-only (X9);
+- **70 new automated cases:** Q1–Q24 (24), D1–D6 (6) and C1–C40 (C40 added
+  at review, §12);
+- **25 existing tests change:** X1–X25. Four are deleted and replaced (X1,
+  X2, X23, X24), 20 are edited (X25 found at implementation, §12), and one is
+  comment-only (X9);
 - **4 new manual checks:** M-27 to M-30.
 
 ---
@@ -1559,3 +1558,91 @@ asserts.
 
 **Ships as `VERSION` 1.6.0** on branch `m12-scheduled-and-defer` off `main` at
 `94f6707`.
+
+---
+
+## 12. As built, reviewed and measured
+
+**Built** on branch `m12-scheduled-and-defer`, in the §8 commit plan's order:
+- `8e74070` — the membership function;
+- `681eaf5` — `From <date>`;
+- `b736b5f` — the who on the title line;
+- `f27e4df` — Scheduled first, and `/`;
+- `b08a9f0` — defer from tomorrow;
+- `5cd7ba1` — the task name on top;
+- `0fd5eed` — `VERSION` 1.6.0, and M-27 to M-30.
+
+Web tests went from 707 to 774. The Go suite is unchanged.
+
+**Test review: PASS**, after one round of gaps, closed in `659c60b` (775
+tests).
+- Every named case is present exactly once, under its exact name. The four
+  deleted names are gone, and nothing is skipped or focused. Every
+  date-dependent case pins a fake clock or passes `today`.
+- **Gaps found, and closed in `659c60b`:**
+  1. **Nothing drove the snooze end to end through Clarify's Delegate route.**
+     C40, `delegateRouteSnoozesIntoScheduled`, was added; it fails when the
+     Delegate branch's `setItemDates` is removed. This was an omission in §6,
+     not the implementer's.
+  2. Q18 let a someday row carry a leading `scheduled` run.
+  3. C34's `chip.contains(srOnly)` could not fail. It is now
+     `srOnly.parentElement === chip`.
+  4. C34 checked that the type import existed, not that it was the only one.
+  5. C27 never showed the row leaving the list before Undo.
+- **Declared deviations, both accepted:**
+  - **C18 is split.** The named `taskHeadingClampsALongTitle`, with the row on
+    screen, carries every §6.4 assertion; an isolated unit case is extra.
+  - **X25.** §6.6 was wrong to list `datesAndWaitingPanelErrorsAreAlerts` as
+    unmodified. E19 made an untouched Dates-panel Save open no transaction, so
+    the mocked rejection never fired. The test now taps `Tomorrow` first, and
+    still proves that a Dates-panel failure surfaces as an alert.
+- **Mutations.** The implementer's seven, and 25 of the architect's in an
+  isolated worktree, are all caught after `659c60b`. The two that first
+  survived — M23 (the who chip's `sr-only` nested) and M24 (a runtime import
+  in the who chip) — were closed by gaps 3 and 4.
+
+**Browser acceptance, M-25 with M-30: PASS** on `0fd5eed`. No production code
+has changed since, so it covers `659c60b`. The run used headless Chromium with
+phone emulation, a fresh database, 360, 390 and 412 px, and rows A–H.
+- **Tabs.** The order is Scheduled · Next · Waiting · Someday at every width,
+  and no task is in two tabs:
+  - A (undated) is in Next;
+  - B (a one-off at today + 3) is in Scheduled;
+  - C (weekly from today) is in Next;
+  - D (waiting, no defer) is in Waiting;
+  - F (weekly from tomorrow) is in Scheduled;
+  - H (waiting for Sam, defer today + 4) is in **Scheduled**.
+- **The task name on top** of all eight organize panels, the Who? step and the
+  Engage dates panel.
+- **The defer input's `min`** is tomorrow (2026-09-15), with the Tomorrow and
+  Next Monday picks.
+- **The who chip** is the title line's last element, ≥ 56 px and inside the
+  row, on D (Waiting and the project view) and H (Scheduled). `Sam` is whole
+  at 23.73 px of text, and the 200-character who is cut to a 34 px text box
+  at 360, above the 30 px floor.
+- **No old wording:** no `waiting ·`, `Deferred until` or ISO date on any row.
+- **Every M11/R4 rule still holds:** no overflow, `+N` inside, chips ≥ 44 px,
+  60/61 px rows, no sliver under 16 px, the marker 16 px and first, no
+  `synced` on Engage, and a Save and pending → synced moving nothing. There
+  were no page errors.
+- **WARNs, as in M11:** dated rows' dates and chips are truncated at 360, and
+  their chips at 390 — for example `On Thu 17 Sep, 2pm` and
+  `Tue 15 Sep, 2pm`.
+- **Not covered by the browser:** the Inbox's Deferred group (C38 covers it in
+  jsdom), and a repeat with a duplicate count, which needs two devices.
+- **One unexplained harness one-off.** In the first full run, the snoozed
+  chase lost its defer (Waiting, no label). It did not reproduce in four probe
+  variants or in a fresh full rerun, where the field held `2026-09-18` before
+  Commit. A jsdom run of the same Delegate route writes the defer (C40).
+  Recorded, not attributed.
+- **The harness lesson.** The sub-pixel "cut" check measures an off-screen
+  clone, and the clone must carry the element's computed font. A span whose
+  small size is inherited from its parent (the who's name) was otherwise
+  measured at body size and misread as cut. It is recorded in
+  `web/src/ui/DOX.md`.
+
+**Flake watch — not an M12 defect.** `focusFollowsTheRowAcrossAStatusChange`
+failed once on the clean gate on `659c60b` and passed on the rerun. The likely
+cause is test-only: the project keyboard tests key before every row is in the
+focus ring. A test-only fix is in progress; the record and the idiom are in
+`web/src/ui/DOX.md`, "Watch item".
