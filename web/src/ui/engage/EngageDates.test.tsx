@@ -267,3 +267,164 @@ describe('Engage — M5 dates', () => {
     expect(fetchMock).not.toHaveBeenCalled()
   })
 })
+
+// ===========================================================================
+// M12 — Scheduled first, one tab per task, and the who / defer label
+// ===========================================================================
+
+describe('Engage — M12 Scheduled and one tab per task', () => {
+  // C25 — aDatedRowMovesFromScheduledToNextAtMidnight
+  it('aDatedRowMovesFromScheduledToNextAtMidnight', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 21, 23, 55, 0)) // Sun 2026-06-21 23:55
+
+    await seedItem({
+      id: 'one-off',
+      title: 'trash day',
+      status: 'next_action',
+      occurrence_date: '2026-06-22T09:00',
+    })
+    await seedItem({ id: 'u', title: 'undated one', status: 'next_action', created_at: ts(1) })
+    const before = await db.items.get('one-off')
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+
+    renderAppAt('/engage')
+    await screen.findByText('undated one')
+    expect(screen.queryByText('trash day')).toBeNull()
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Scheduled' }))
+    await screen.findByText('trash day')
+
+    // cross local midnight, then fire useToday's visibilitychange trigger
+    vi.setSystemTime(new Date(2026, 5, 22, 0, 0, 30))
+    document.dispatchEvent(new Event('visibilitychange'))
+
+    await waitFor(() => expect(screen.getByText('Nothing matches. Loosen a filter.')).toBeInTheDocument())
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Next' }))
+    await screen.findByText('trash day')
+    const rows = screen.getAllByRole('listitem')
+    expect(rows[0]).toHaveTextContent('trash day')
+    expect(rows[1]).toHaveTextContent('undated one')
+
+    expect(await db.outbox.count()).toBe(0)
+    expect((await db.items.get('one-off'))!.updated_at).toBe(before!.updated_at)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  // C26 — aDatedWaitingRowStaysInWaitingASnoozedOneIsInScheduled
+  it('aDatedWaitingRowStaysInWaitingASnoozedOneIsInScheduled', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
+
+    await seedItem({
+      id: 'A',
+      title: 'awaiting parts',
+      status: 'waiting_for',
+      delegated_to: 'Alex',
+      occurrence_date: '2026-06-16T00:00',
+    })
+    await seedItem({
+      id: 'C',
+      title: 'weekly review',
+      status: 'waiting_for',
+      delegated_to: 'Cam',
+      occurrence_date: '2026-06-22T00:00',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      series_id: 'C',
+    })
+    await seedItem({
+      id: 'B',
+      title: 'ping the vendor',
+      status: 'waiting_for',
+      delegated_to: 'Bea',
+      defer_date: '2026-06-20',
+    })
+
+    renderAppAt('/engage?list=waiting')
+    await screen.findByText('awaiting parts')
+    await screen.findByText('weekly review')
+    expect(screen.queryByText('ping the vendor')).toBeNull()
+
+    const aRow = screen.getByText('awaiting parts').closest('li')!
+    expect(within(aRow).getByText('On Tue 16 Jun')).toBeInTheDocument()
+    const cRow = screen.getByText('weekly review').closest('li')!
+    expect(within(cRow).getByRole('img')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Scheduled' }))
+    await screen.findByText('ping the vendor')
+    expect(screen.queryByText('awaiting parts')).toBeNull()
+    expect(screen.queryByText('weekly review')).toBeNull()
+    const bRow = screen.getByText('ping the vendor').closest('li')!
+    expect(within(bRow).getByText('From Sat 20 Jun')).toBeInTheDocument()
+    const bTitleLine = (await within(bRow).findByTitle('ping the vendor')).parentElement!
+      .parentElement as HTMLElement
+    expect(bTitleLine.lastElementChild!.textContent).toBe('Waiting for Bea')
+  })
+
+  // C29 — deferringAWaitingRowSnoozesItIntoScheduled
+  it('deferringAWaitingRowSnoozesItIntoScheduled', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
+
+    await seedItem({
+      id: 'w',
+      title: 'wait on Alex',
+      status: 'waiting_for',
+      delegated_to: 'Alex',
+    })
+
+    renderAppAt('/engage?list=waiting')
+    await screen.findByText('wait on Alex')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Edit dates for wait on Alex' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(async () =>
+      expect((await db.items.get('w'))!.defer_date).toBe('2026-06-16'),
+    )
+    await waitFor(() => expect(screen.queryByText('wait on Alex')).toBeNull())
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Scheduled' }))
+    const row = (await screen.findByText('wait on Alex')).closest('li')!
+    expect(within(row).getByText('From Tue 16 Jun')).toBeInTheDocument()
+    const titleLine = (await within(row).findByTitle('wait on Alex')).parentElement!
+      .parentElement as HTMLElement
+    expect(titleLine.lastElementChild!.textContent).toBe('Waiting for Alex')
+  })
+
+  // C30 — aSnoozedWaitingRowReturnsToWaitingOnItsDeferDay
+  it('aSnoozedWaitingRowReturnsToWaitingOnItsDeferDay', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 23, 55, 0)) // Mon 2026-06-15 23:55
+
+    await seedItem({
+      id: 'w',
+      title: 'wait on Alex',
+      status: 'waiting_for',
+      delegated_to: 'Alex',
+      defer_date: '2026-06-16',
+      occurrence_date: '2026-06-30T00:00',
+    })
+    const before = await db.items.get('w')
+    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
+
+    renderAppAt('/engage?list=scheduled')
+    await screen.findByText('wait on Alex')
+
+    vi.setSystemTime(new Date(2026, 5, 16, 0, 0, 30))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await waitFor(() =>
+      expect(screen.getByText('Nothing matches. Loosen a filter.')).toBeInTheDocument(),
+    )
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Waiting' }))
+    const row = (await screen.findByText('wait on Alex')).closest('li')!
+    expect(within(row).getByText('On Tue 30 Jun')).toBeInTheDocument()
+
+    expect(await db.outbox.count()).toBe(0)
+    expect((await db.items.get('w'))!.updated_at).toBe(before!.updated_at)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})

@@ -19,8 +19,13 @@ export function Engage({ filters }: { filters: EngageFilters }) {
   const contexts = useLiveQuery(() => liveContexts(), [], [])
   const barRef = useRef<HTMLDivElement>(null)
 
+  // Focus lands on the selected tab — the tablist convention (M12 §3.3),
+  // in place of the bar's first button.
   useRegisterPrimaryInput(
-    () => barRef.current?.querySelector('button') ?? null,
+    () =>
+      barRef.current?.querySelector<HTMLElement>(
+        '[role="tab"][aria-selected="true"]',
+      ) ?? null,
   )
 
   function clearAll() {

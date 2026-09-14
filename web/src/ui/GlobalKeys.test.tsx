@@ -409,6 +409,23 @@ describe('GlobalKeys — slash focuses the primary input', () => {
     await settle()
   })
 
+  // C24 — slashFocusesTheSelectedTab (M12 §3.3)
+  it('slashFocusesTheSelectedTab', async () => {
+    renderAppAt('/engage?list=waiting')
+    await waitForFull()
+    await screen.findByRole('heading', { name: 'Engage', level: 1 })
+    fireKey('/')
+    expect(screen.getByRole('tab', { name: 'Waiting' })).toHaveFocus()
+    cleanup()
+
+    renderAppAt('/engage?list=scheduled')
+    await waitForFull()
+    await screen.findByRole('heading', { name: 'Engage', level: 1 })
+    fireKey('/')
+    expect(screen.getByRole('tab', { name: 'Scheduled' })).toHaveFocus()
+    await settle()
+  })
+
   it('slashIsANoOpWhereNoPrimaryInputIsRegistered', async () => {
     await seedItem({ id: 'a', title: 'clarify me' })
     renderAppAt('/clarify')
