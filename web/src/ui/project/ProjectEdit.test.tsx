@@ -13,6 +13,20 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
 })
 
+// focused — waits until the named row's <li> is the focus ring's current
+// row. ProjectDetail's `actions` and `leadingNextActionId` are two
+// INDEPENDENT live queries, so right after a fresh render there is a real
+// window where the keydown listener's closure still holds an empty or
+// partial `ordered` even though every row is already on screen (a human
+// cannot press a key before the effect that installs the listener has run —
+// this is test-only). Waiting for aria-current after every j/k gives that
+// effect real time to settle before the next synthetic key fires.
+async function focused(title: string): Promise<void> {
+  await waitFor(() =>
+    expect(screen.getByText(title).closest('li')).toHaveAttribute('aria-current', 'true'),
+  )
+}
+
 describe('M11 §2.10 — the date and who panels report errors as alerts', () => {
   it('datesAndWaitingPanelErrorsAreAlerts', async () => {
     await seedProject({ id: 'P', title: 'P', status: 'active' })
@@ -603,6 +617,7 @@ describe('M11 — project view row Edit panel', () => {
     await seedFixture()
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
+    await screen.findByText('someday row') // every seeded row is on screen
 
     await openEditFor('other')
     await openMenuFor('lead')
@@ -611,6 +626,7 @@ describe('M11 — project view row Edit panel', () => {
     expect(screen.getByRole('group', { name: 'Action menu for lead' })).toBeInTheDocument()
 
     fireEvent.keyDown(document.body, { key: 'j' })
+    await focused('other')
     const group = await openEditFor('other')
     const someButton = group.getByRole('button', { name: '@phone' })
     someButton.focus()
@@ -630,8 +646,10 @@ describe('M11 — project view row Edit panel', () => {
     await seedFixture()
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
+    await screen.findByText('someday row') // every seeded row is on screen
 
     fireEvent.keyDown(document.body, { key: 'j' })
+    await focused('other')
     const group = await openEditFor('other')
     await userEvent.clear(group.getByLabelText('Title'))
     await userEvent.type(group.getByLabelText('Title'), 'unsaved title')
@@ -665,8 +683,10 @@ describe('M11 — project view row Edit panel', () => {
     await seedFixture()
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
+    await screen.findByText('someday row') // every seeded row is on screen
 
     fireEvent.keyDown(document.body, { key: 'j' })
+    await focused('other')
     const group = await openEditFor('other')
     const phoneChip = group.getByRole('button', { name: '@phone' })
     phoneChip.focus()
@@ -681,9 +701,11 @@ describe('M11 — project view row Edit panel', () => {
     await seedFixture()
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
+    await screen.findByText('someday row') // every seeded row is on screen
     const rBefore = await db.items.get('R')
 
     fireEvent.keyDown(document.body, { key: 'j' })
+    await focused('other')
     const group = await openEditFor('other')
     const phoneChip = group.getByRole('button', { name: '@phone' })
     phoneChip.focus()
@@ -700,9 +722,11 @@ describe('M11 — project view row Edit panel', () => {
     await seedFixture()
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
+    await screen.findByText('someday row') // every seeded row is on screen
     const rBefore = await db.items.get('R')
 
     fireEvent.keyDown(document.body, { key: 'j' })
+    await focused('other')
     const group = await openEditFor('other')
     const title = group.getByLabelText('Title')
     await userEvent.clear(title)
