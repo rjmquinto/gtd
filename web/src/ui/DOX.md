@@ -1202,38 +1202,56 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     review ran on a Monday, the worst day for a "Next Monday" case). And a
     waiting row's who is found on the title line (its last element child),
     never through `ROW_STATUS` or `waiting · …`.
-- **Watch item — unexplained flakes.** These tests have each failed under load
-  during M11 — during mutation runs alongside a full suite or a browser run, and
-  in one implementer run:
-  - `projectViewIssuesZeroFetches`, `deletingTheLeaderAndUndoingRestoresTheSlot`
-    and `spaceCompletesAndRaisesTheUndoBar` (`ProjectSafeCompletion.test.tsx`);
-  - `undoBarDoesNotSurviveLeavingTheScreen` (`EngageSafeCompletion.test.tsx`);
-  - `focusFollowsTheRowAcrossAStatusChange` and one other case in
-    `ProjectActionKinds.test.tsx`;
-  - `engageCreateInlineThenSave` and `engageEditIssuesZeroFetches`
-    (`EngageEdit.test.tsx`).
-
-  Each failed beside a mutation it could not see; the common factor is CPU
-  load.
-  - **Update (M12).** `focusFollowsTheRowAcrossAStatusChange` then failed once
-    on a **clean** full-suite gate on `659c60b` (it passed on the rerun), and
-    a stress run of `ProjectActionKinds.test.tsx` (12 runs, 4 in parallel)
-    failed `keyboardWOpensTheWaitingPanelForTheFocusedRow` once — row A
-    rendered, no panel.
-  - **Likely mechanism, test-only:** the project keyboard tests fire keys as
-    soon as the "Current next action" slot appears. The slot can render
-    before every seeded row is in `ProjectDetail`'s focus ring, so `j`, `w`,
-    `s` or `#` acts on the wrong row, or on none. A user cannot press keys on
-    rows that are not rendered. A test-only fix is in progress: wait for
-    every seeded row before the first key, and for `aria-current` after each
-    `j`/`k`, proven by stress runs before and after.
-  - **The idiom:** in the project keyboard tests, synchronize on the rendered
-    rows and on `aria-current`, never only on the leader slot or on a
-    database write — the same lesson as `17b7068`'s "wait for the DOM, not
-    just the mirror".
-  - The other names above stay unexplained. Do not record them as
-    pre-existing, and do not retry-wrap them: capture the failing output the
-    next time one fires.
+- **The project-test flakes: diagnosed and closed in `241524e`
+  (test-only).** They had been on a watch list since M11, failing under load —
+  beside mutation runs, a browser run, and once on a **clean** M12 gate
+  (`focusFollowsTheRowAcrossAStatusChange` on `659c60b`, passing on the
+  rerun). A stress run then caught
+  `keyboardWOpensTheWaitingPanelForTheFocusedRow` with row A rendered and no
+  panel.
+  - **The mechanism, confirmed by instrumentation**, not inferred: a
+    diagnostic log in `ProjectDetail`'s keydown handler caught
+    `KEY j ordered= [] dom-li= 3` — three rows already in the DOM while the
+    listener's closure still held an **empty** `ordered` — and the same on
+    `KEY s` in a single-row project.
+    - `actions` and `leadingNextActionId` are two independent `useLiveQuery`s,
+      and the keydown listener is installed by a dependency-free `useEffect`.
+      So right after the commit that renders the rows there is a window in
+      which the listener has not been reattached with a fresh `ordered`.
+    - `findByText` / `findByLabelText` resolve on a DOM mutation, which can
+      run **ahead of React's passive-effect flush** — so a test can key into
+      that window.
+    - **Test-only, with no app-reachable path:** a real keypress arrives at
+      human reaction time, long after effects flush.
+  - **The fix (test-only, no assertion weakened — only waits added):** wait for
+    every seeded row before the first key; wait for `aria-current="true"` on
+    the intended row after each `j`/`k`; and wait for the new group or panel
+    after a key that re-groups the list. Applied to
+    `ProjectActionKinds.test.tsx`, `ProjectEdit.test.tsx` and
+    `ProjectSafeCompletion.test.tsx`.
+  - **Two more of the same class**, where a query resolved on stale data
+    because the thing waited on (a row's title) does not change across the
+    transition: `waitingPanelWritesStatusAndWho`, and
+    `projectViewIssuesZeroFetches` in both files — the latter had been on the
+    watch list.
+  - **Evidence:** 5 failures in 64 runs (8 rounds × 8 parallel) before; 2 in
+    12 after the keyboard fix alone, which is what found the extra two; **0 in
+    56** after the full fix, with the gate green on `241524e` (775 tests
+    twice, typecheck, lint, Go and gofmt) and an independent re-verification
+    in a fresh worktree.
+  - **The idiom, and why it is not "add a wait until it passes":** in these
+    tests synchronize on the **rendered rows** and on `aria-current`, never
+    only on the leader slot or on a database write. Two independent
+    liveQueries plus a dependency-free effect leave a window where the
+    listener's closure is stale, and the DOM is not proof that the effect has
+    run. It is `17b7068`'s lesson again — wait for the DOM, not just the
+    mirror — one layer further in.
+  - **Still unexplained, and still not to be retry-wrapped:**
+    `undoBarDoesNotSurviveLeavingTheScreen`
+    (`EngageSafeCompletion.test.tsx`), `engageCreateInlineThenSave` and
+    `engageEditIssuesZeroFetches` (`EngageEdit.test.tsx`). None has recurred,
+    none was reproduced under stress, and none is covered by `241524e`. If one
+    fires, capture the output and look for this same shape first.
 - **React `act(...)` warnings: the baseline is zero and the suite fails on one**
   (the `console.error` collector in `src/test/setup.ts`; mechanism in
   `../../DOX.md`). A new warning is a real defect, not noise to absorb.

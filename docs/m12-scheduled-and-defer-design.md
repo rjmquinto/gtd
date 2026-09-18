@@ -1641,8 +1641,15 @@ phone emulation, a fresh database, 360, 390 and 412 px, and rows A–H.
   measured at body size and misread as cut. It is recorded in
   `web/src/ui/DOX.md`.
 
-**Flake watch — not an M12 defect.** `focusFollowsTheRowAcrossAStatusChange`
-failed once on the clean gate on `659c60b` and passed on the rerun. The likely
-cause is test-only: the project keyboard tests key before every row is in the
-focus ring. A test-only fix is in progress; the record and the idiom are in
-`web/src/ui/DOX.md`, "Watch item".
+**Flake watch — not an M12 defect, and now closed.**
+`focusFollowsTheRowAcrossAStatusChange` failed once on the clean gate on
+`659c60b` and passed on the rerun. Instrumentation confirmed a **test-only**
+cause: `ProjectDetail`'s keydown listener is installed by a dependency-free
+effect over two independent `useLiveQuery`s, so a test that keys as soon as a
+row appears can hit a window where the listener's closure still holds an empty
+focus ring (`KEY j ordered= [] dom-li= 3`). A real keypress arrives long after
+effects flush. The test-only fix landed in `241524e` — waits on the rendered
+rows, on `aria-current` and on the new group or panel, across the three project
+test files, which also closed `waitingPanelWritesStatusAndWho` and
+`projectViewIssuesZeroFetches`. Stress: 5 failures in 64 runs before, **0 in
+56** after. The mechanism and the idiom are in `web/src/ui/DOX.md`.
