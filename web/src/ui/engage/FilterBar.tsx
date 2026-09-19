@@ -2,7 +2,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { liveContexts } from '../../db/queries'
 import type { EngageFilters, EngageList } from '../../routes'
 
-const LISTS: EngageList[] = ['next', 'waiting', 'someday', 'scheduled']
+const LISTS: EngageList[] = ['scheduled', 'next', 'waiting', 'someday']
 const LIST_LABEL: Record<EngageList, string> = {
   next: 'Next',
   waiting: 'Waiting',

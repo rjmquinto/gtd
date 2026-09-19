@@ -1,7 +1,11 @@
 // DateBadges — the per-row scheduling badges shared by Engage, project detail
 // and Inbox.
 //
-//   Deferred until <date>         blue  (defer_date strictly after today)
+//   From <date>                   blue  (defer_date strictly after today —
+//                                        the house date style, from
+//                                        ./dateLabel; also used by the
+//                                        Inbox's Deferred group, so the two
+//                                        wordings cannot drift)
 //   On <date>[, <time>]           gray  (occurrence chip, rrule === null — a
 //                                        one-off; "On " prefix is the at-a-
 //                                        glance tell)
@@ -51,44 +55,7 @@
 import type { ItemRow } from '../../db/schema'
 import { isDeferred } from '../../db/queries'
 import { describeRule } from './describeRule'
-
-const MONTHS = [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'May',
-  'Jun',
-  'Jul',
-  'Aug',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dec',
-]
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-
-function ymd(d: string): [number, number, number] {
-  return [Number(d.slice(0, 4)), Number(d.slice(5, 7)), Number(d.slice(8, 10))]
-}
-
-// weekdayIndex — 0 = Sunday, via a local Date built from components (never a
-// string parse, which would be UTC).
-function weekdayIndex(y: number, m: number, day: number): number {
-  return new Date(y, m - 1, day).getDay()
-}
-
-function formatOccurrence(occ: string): string {
-  const [y, m, d] = ymd(occ)
-  const time = occ.slice(11, 16)
-  const base = `${WEEKDAYS[weekdayIndex(y, m, d)]} ${d} ${MONTHS[m - 1]}`
-  if (time === '00:00') return base
-  const [hh, mm] = [Number(time.slice(0, 2)), Number(time.slice(3, 5))]
-  const ampm = hh < 12 ? 'am' : 'pm'
-  const h12 = hh % 12 === 0 ? 12 : hh % 12
-  const t = mm === 0 ? `${h12}${ampm}` : `${h12}:${String(mm).padStart(2, '0')}${ampm}`
-  return `${base}, ${t}`
-}
+import { deferLabel, formatOccurrence } from './dateLabel'
 
 interface Badge {
   key: string
@@ -157,7 +124,7 @@ export function DateBadges({
   if (isDeferred(row, today)) {
     badges.push({
       key: 'deferred',
-      text: `Deferred until ${row.defer_date}`,
+      text: deferLabel(row.defer_date!),
       className: 'bg-blue-100 text-blue-800',
     })
   }

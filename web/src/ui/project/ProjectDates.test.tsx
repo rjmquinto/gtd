@@ -77,7 +77,7 @@ describe('ProjectDetail — M5 dates & recurrence', () => {
     render(<ProjectDetail projectId="P" />)
     const slot = await screen.findByLabelText('Current next action')
     expect(within(slot).getByText('book flights')).toBeInTheDocument()
-    expect(within(slot).getByText('Deferred until 2099-04-01')).toBeInTheDocument()
+    expect(within(slot).getByText('From Wed 1 Apr')).toBeInTheDocument()
     expect(screen.queryByText(/STALLED/)).toBeNull()
   })
 
@@ -178,5 +178,30 @@ describe('ProjectDetail — M5 dates & recurrence', () => {
       ['L', minted.id].sort(),
     )
     await settle()
+  })
+})
+
+const HEADING_CLASS =
+  'sticky top-0 z-10 -mx-3 -mt-3 line-clamp-2 break-words rounded-t border-b bg-white px-3 py-2 text-base font-semibold'
+
+// M12 §3.1 — the task's name on top of the project row's Dates panel.
+describe('ProjectDetail — M12 the task name is on top', () => {
+  // C17 — projectDatesPanelShowsTheTaskNameOnTop
+  it('projectDatesPanelShowsTheTaskNameOnTop', async () => {
+    await seedProject({ id: 'P', title: 'P', status: 'active' })
+    await seedItem({ id: 'X', title: 'set a date', status: 'next_action', project_id: 'P', sort_key: 1 })
+
+    render(<ProjectDetail projectId="P" />)
+    await screen.findByLabelText('Current next action')
+    await userEvent.click(screen.getByRole('button', { name: 'Actions for set a date' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Dates: defer, when…' }))
+
+    const panel = await screen.findByLabelText('Edit dates')
+    const row = panel.closest('li')!
+    expect(row).toBeInTheDocument()
+    const heading = panel.firstElementChild as HTMLElement
+    expect(heading.tagName).toBe('H2')
+    expect(heading.textContent).toBe('set a date')
+    expect(heading.className).toBe(HEADING_CLASS)
   })
 })

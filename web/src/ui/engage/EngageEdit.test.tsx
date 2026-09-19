@@ -14,10 +14,18 @@ import { Engage } from './Engage'
 import { GlobalKeys } from '../GlobalKeys'
 import { PrimaryInputProvider } from '../PrimaryInputContext'
 import { db, type ContextRow } from '../../db/schema'
-import { ROW_HEAD, ROW_LINE, ROW_META, ROW_STATUS, ROW_TITLE } from '../item/rowLayout'
+import {
+  ROW_HEAD,
+  ROW_LINE,
+  ROW_META,
+  ROW_STATUS,
+  ROW_TITLE,
+  ROW_TITLE_LINE,
+} from '../item/rowLayout'
 import { seedContext, seedItem, seedLink, seedProject, settle } from '../../test/seed'
 import { signIn } from '../../test/helpers'
 import type { EngageFilters } from '../../routes'
+import { ProjectDetail } from '../project/ProjectDetail'
 
 async function waitForContext(name: string): Promise<ContextRow> {
   return waitFor(async () => {
@@ -90,10 +98,14 @@ describe('M11 §2.9 — the Engage row is a fixed one-line row', () => {
     expect(lineDiv.className).toBe(ROW_LINE)
 
     expect(titleSpan.className).toContain(ROW_TITLE)
+    // titleSpan.parentElement is now the ROW_TITLE_BOX div; the loose
+    // min-w-0 match holds on both (M12).
     expect(titleSpan.parentElement!.className).toMatch(/\bmin-w-0\b/)
+    const titleLine = titleSpan.parentElement!.parentElement as HTMLElement
+    expect(titleLine.className).toBe(ROW_TITLE_LINE)
 
     await within(row).findByText('@a')
-    const metaLine = within(row).getByText('waiting · ' + who).closest('div')!
+    const metaLine = within(row).getByText('@a').closest('div')!
     expect(metaLine.className).toBe(ROW_META)
 
     // ROW_HEAD is ROW_META's protected first child — it never wraps.
@@ -134,17 +146,22 @@ describe('M11 §2.9 — the Engage row is a fixed one-line row', () => {
     expect(primaryBadge.className).toMatch(/\bshrink\b/)
     expect(primaryBadge.className).toMatch(/\btruncate\b/)
 
-    const statusSpan = within(metaLine).getByText('waiting · ' + who)
-    const statusWrapper = statusSpan.parentElement!
-    expect(statusWrapper.className).toBe(ROW_STATUS)
-
     const projectChip = within(metaLine).getByText('Kitchen renovation project')
     expect(projectChip.className).toMatch(/\bmax-w-\[8rem\]/)
     expect(projectChip.className).toMatch(/\bshrink-0\b/)
     expect(projectChip.className).toMatch(/\btruncate\b/)
     expect(projectChip.className).not.toMatch(/\bmin-w-0\b/)
     expect(projectChip.parentElement).toBe(metaLine)
-    expect(projectChip.previousElementSibling).toBe(statusWrapper)
+    // The status wrapper is empty now — the who moved to the title line.
+    const statusWrapper = projectChip.previousElementSibling as HTMLElement
+    expect(statusWrapper.className).toBe(ROW_STATUS)
+    expect(statusWrapper.childNodes).toHaveLength(0)
+
+    // The 200-character who is on the title line, in the who chip's own text
+    // span (M12 §3.5).
+    const whoChip = titleLine.lastElementChild as HTMLElement
+    const whoText = within(whoChip).getByText(who)
+    expect(whoText.className).toBe('min-w-0 truncate')
 
     await settle()
   })
@@ -297,13 +314,13 @@ describe('R3 — Engage rows drop "synced"', () => {
     render(<Engage filters={{ list: 'waiting', contextIds: [] }} />)
     const row = (await screen.findByText('X')).closest('li')!
     await within(row).findByText('@a')
-    const metaLine = within(row).getByText('waiting · Alex').closest('div')!
+    const metaLine = within(row).getByText('@a').closest('div')!
     const metaChildren = Array.from(metaLine.children) as HTMLElement[]
 
     const head = metaChildren[0]
     expect(head.tagName).toBe('SPAN')
     const status = metaChildren[1]
-    expect(status.textContent).toBe('waiting · Alex')
+    expect(status.childNodes).toHaveLength(0)
     const projectChip = metaChildren[2]
     expect(projectChip.textContent).toBe('Kitchen')
     const repeatBadge = metaChildren[3]
@@ -311,6 +328,11 @@ describe('R3 — Engage rows drop "synced"', () => {
     const dupBadge = metaChildren[4]
     expect(dupBadge.textContent).toBe('Repeating: 2 open — keep one')
     expect(metaChildren).toHaveLength(5)
+
+    // The title line ends with the who chip (M12 §3.5).
+    const titleLine = (await screen.findByTitle('X')).parentElement!.parentElement as HTMLElement
+    const whoChip = titleLine.lastElementChild as HTMLElement
+    expect(whoChip.textContent).toBe('Waiting for Alex')
 
     const headChildren = Array.from(head.children) as HTMLElement[]
     // R4: the repeat marker leads the head, amber and named for the
@@ -447,6 +469,20 @@ describe('M11 — Engage row Edit panel', () => {
       'aria-pressed',
       'false',
     )
+  })
+
+  // C20 — editPanelKeepsItsTitleFieldFirstAndHasNoHeading (M12 §3.1)
+  it('editPanelKeepsItsTitleFieldFirstAndHasNoHeading', async () => {
+    await seedFixture()
+    render(<Engage filters={nextFilters} />)
+    await screen.findByText('Email Alex')
+    const group = await openEdit()
+
+    const panel = screen.getByRole('group', { name: 'Editing Email Alex' })
+    expect(group.queryByRole('heading', { level: 2 })).toBeNull()
+    expect(panel.querySelector('h2')).toBeNull()
+    const firstLabelled = group.getByLabelText('Title')
+    expect(firstLabelled).toHaveValue('Email Alex')
   })
 
   it('engageEditPanelDoesNotTakeFocus', async () => {
@@ -1118,5 +1154,125 @@ describe('M11 — Engage row Edit panel', () => {
     await userEvent.click(group.getByRole('button', { name: 'Cancel' }))
 
     expect(fetch).not.toHaveBeenCalled()
+  })
+})
+
+// ===========================================================================
+// M12 §3.5 — the who rides the title line
+// ===========================================================================
+
+describe('M12 — the who on the title line', () => {
+  // C31 — waitingRowsCarryTheWhoOnTheTitleLine
+  it('waitingRowsCarryTheWhoOnTheTitleLine', async () => {
+    await seedItem({
+      id: 'X',
+      title: 'follow up',
+      status: 'waiting_for',
+      delegated_to: 'Alex',
+      occurrence_date: '2020-01-01T00:00',
+      rrule: null,
+    })
+    for (const [id, name] of [
+      ['c1', '@a'],
+      ['c2', '@b'],
+      ['c3', '@c'],
+    ] as const) {
+      await seedContext(id, name)
+      await seedLink(`l-${id}`, 'X', id)
+    }
+
+    render(<Engage filters={{ list: 'waiting', contextIds: [] }} />)
+    const titleSpan = await screen.findByTitle('follow up')
+    const row = titleSpan.closest('li')!
+    const titleLine = titleSpan.parentElement!.parentElement as HTMLElement
+    expect(titleLine.className).toBe(
+      'flex h-6 min-w-0 items-center gap-2 overflow-hidden',
+    )
+    expect(titleLine.children).toHaveLength(2)
+    const titleBox = titleLine.children[0] as HTMLElement
+    expect(titleBox.className).toBe('min-w-0 flex-auto')
+    expect(titleBox.contains(titleSpan)).toBe(true)
+
+    const whoChip = titleLine.children[1] as HTMLElement
+    expect(whoChip.className).toBe(
+      'relative flex h-4 min-w-[3.5rem] max-w-[7rem] shrink-[100000] items-center gap-0.5 rounded bg-gray-200 px-1 text-xs',
+    )
+    expect(whoChip.textContent).toBe('Waiting for Alex')
+    expect(within(whoChip).getByText('Alex').tagName).toBe('SPAN')
+
+    await within(row).findByText('@a')
+    const metaLine = within(row).getByText('@a').closest('div')!
+    const status = metaLine.children[1] as HTMLElement
+    expect(status.className).toBe(ROW_STATUS)
+    expect(status.childNodes).toHaveLength(0)
+
+    expect(
+      Array.from(row.querySelectorAll('*')).some((el) =>
+        (el.textContent ?? '').startsWith('waiting ·'),
+      ),
+    ).toBe(false)
+  })
+
+  // C32 — theWhoFollowsTheRowIntoScheduledAndTheProjectView
+  it('theWhoFollowsTheRowIntoScheduledAndTheProjectView', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
+    try {
+      await seedItem({
+        id: 'B',
+        title: 'ping the vendor',
+        status: 'waiting_for',
+        delegated_to: 'Bea',
+        defer_date: '2026-06-16',
+      })
+
+      const engage = render(<Engage filters={{ list: 'scheduled', contextIds: [] }} />)
+      const bSpan = await screen.findByTitle('ping the vendor')
+      const bRow = bSpan.closest('li')!
+      const bTitleLine = bSpan.parentElement!.parentElement as HTMLElement
+      const bWhoChip = bTitleLine.lastElementChild as HTMLElement
+      expect(bWhoChip.textContent).toBe('Waiting for Bea')
+      const bHead = within(bRow).getByText(/^From /)
+      expect(bHead.textContent).toBe('From Tue 16 Jun')
+      engage.unmount()
+
+      await seedProject({ id: 'P', status: 'active' })
+      await seedItem({ id: 'L', title: 'lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+      await seedItem({
+        id: 'A',
+        title: 'chase the invoice',
+        status: 'waiting_for',
+        delegated_to: 'Alex',
+        project_id: 'P',
+        sort_key: 2,
+      })
+
+      render(<ProjectDetail projectId="P" />)
+      const aSpan = await screen.findByTitle('chase the invoice')
+      const aTitleLine = aSpan.parentElement!.parentElement as HTMLElement
+      const aWhoChip = aTitleLine.lastElementChild as HTMLElement
+      expect(aWhoChip.textContent).toBe('Waiting for Alex')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // C35 — nonWaitingRowsKeepATitleOnlyTitleLine
+  it('nonWaitingRowsKeepATitleOnlyTitleLine', async () => {
+    await seedItem({ id: 'n', title: 'plain next', status: 'next_action' })
+    await seedItem({ id: 's', title: 'parked one', status: 'someday' })
+
+    const nextRender = render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    const nSpan = await screen.findByTitle('plain next')
+    const nTitleLine = nSpan.parentElement!.parentElement as HTMLElement
+    expect(nTitleLine.children).toHaveLength(1)
+    nextRender.unmount()
+
+    render(<Engage filters={{ list: 'someday', contextIds: [] }} />)
+    const sSpan = await screen.findByTitle('parked one')
+    const sTitleLine = sSpan.parentElement!.parentElement as HTMLElement
+    expect(sTitleLine.children).toHaveLength(1)
+    const sRow = sSpan.closest('li')!
+    expect(within(sRow).getByText('someday')).toBeInTheDocument()
   })
 })

@@ -28,6 +28,7 @@ import { useClarifyQueue } from './useClarifyQueue'
 import { useToday } from '../dates/useToday'
 import { isTyping } from '../keys'
 import { clearDraft, readDraft } from './draft'
+import { TaskHeading } from '../item/TaskHeading'
 
 type Level = 'l1' | 'l2' | 'delegate' | 'organize' | 'project' | 'decompose'
 
@@ -348,6 +349,7 @@ export function Clarify() {
             setLevel('organize')
           }}
         >
+          <TaskHeading title={current.title} />
           <label className="text-sm" htmlFor="delegate-who">
             Who?
           </label>

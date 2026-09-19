@@ -11,6 +11,15 @@
 export const ROW_LINE = 'flex min-h-[2.75rem] items-center gap-2'
 export const ROW_MAIN = 'flex min-w-0 flex-1 flex-col'
 export const ROW_TITLE = 'block truncate text-base'
+// ROW_TITLE_LINE / ROW_TITLE_BOX (M12 §3.5) — the title line, ROW_MAIN's
+// first child on EVERY row, so a status change never changes a class. It
+// holds the title box and, on a waiting-for row, the WhoChip (item/WhoChip.tsx)
+// after it. `h-6` (24px) is the title's own line height; the row stays 60px.
+// The who shrinks to its floor FIRST (its own shrink-[100000]), and only then
+// does the title truncate — the give-way order the arithmetic in §3.5 depends
+// on.
+export const ROW_TITLE_LINE = 'flex h-6 min-w-0 items-center gap-2 overflow-hidden'
+export const ROW_TITLE_BOX = 'min-w-0 flex-auto'
 // ROW_META (R3.4) — a wrapping flex line that is exactly one line high
 // (`h-4` = 16px, `text-xs`'s line height, declared rather than left to
 // content). It wraps (`flex-wrap`) so an item that does not fit on line 1

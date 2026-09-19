@@ -23,6 +23,22 @@ async function outboxIds(): Promise<string[]> {
   return (await db.outbox.toArray()).map((e) => e.id).sort()
 }
 
+// focused — waits until the named row's <li> is the focus ring's current
+// row. The keyboard describe block below fires keys right after the seeded
+// rows first appear; ProjectDetail's `actions` and `leadingNextActionId` are
+// two INDEPENDENT live queries, so there is a real window, right after the
+// first render, where the keydown listener's closure still holds an empty or
+// partial `ordered` even though every row is already on screen (a human
+// cannot press a key before the effect that installs the listener has run —
+// this is test-only). Waiting for aria-current after every j/k, and for a
+// re-grouped row to reach its new group, gives that effect real time to
+// settle before the next synthetic key fires.
+async function focused(title: string): Promise<void> {
+  await waitFor(() =>
+    expect(screen.getByText(title).closest('li')).toHaveAttribute('aria-current', 'true'),
+  )
+}
+
 // --- the row menu ---------------------------------------------------------
 
 describe('ProjectActionKinds — the row menu', () => {
@@ -193,7 +209,16 @@ describe('ProjectActionKinds — the Waiting-for panel', () => {
       expect((await db.items.get('X'))!.status).toBe('waiting_for'),
     )
     expect((await db.items.get('X'))!.delegated_to).toBe('Alex')
-    await screen.findByText('waiting · Alex')
+    const titleSpan = await screen.findByTitle('email quote')
+    const titleLine = titleSpan.parentElement!.parentElement as HTMLElement
+    // The title text itself does not change on this write, so findByTitle
+    // above can resolve on a render from BEFORE the who chip lands (the DB
+    // write and the live-query-driven re-render are independent async
+    // sources) — wait for the chip to actually be there.
+    await waitFor(() => expect(titleLine.children).toHaveLength(2))
+    const whoChip = titleLine.lastElementChild as HTMLElement
+    expect(within(whoChip).getByText('Alex')).toBeInTheDocument()
+    expect(whoChip.textContent).toBe('Waiting for Alex')
     expect(await db.outbox.where('[kind+id]').equals(['item', 'X']).count()).toBe(1)
     expect(fetchMock).not.toHaveBeenCalled()
     await settle()
@@ -291,8 +316,10 @@ describe('ProjectActionKinds — keyboard', () => {
 
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
+    await screen.findByText('row b') // every seeded row is on screen
 
     key('j') // focus row 2 (index 1 = A)
+    await focused('row a')
     key('w')
 
     const input = await screen.findByLabelText('Waiting for who')
@@ -309,6 +336,7 @@ describe('ProjectActionKinds — keyboard', () => {
 
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
+    await screen.findByText('the lead') // the (only) seeded row is on screen
 
     key('s')
 
@@ -329,9 +357,11 @@ describe('ProjectActionKinds — keyboard', () => {
 
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
+    await screen.findByText('parked row') // every seeded row is on screen
     const sBefore = await db.items.get('S')
 
     key('j') // focus the someday row (ordered = [L, S])
+    await focused('parked row')
     key('s')
     await settle()
 
@@ -373,8 +403,10 @@ describe('ProjectActionKinds — keyboard', () => {
 
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
+    await screen.findByText('was blocked') // every seeded row is on screen
 
     key('j') // focus Y (index 1, the waiting row)
+    await focused('was blocked')
     key('Enter')
 
     await waitFor(async () => {
@@ -400,10 +432,14 @@ describe('ProjectActionKinds — keyboard', () => {
 
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
+    await screen.findByText('row c') // every seeded row is on screen
 
     key('j') // focus B
+    await focused('row b')
     key('s') // B -> someday; the list re-groups under the cursor
     await waitFor(async () => expect((await db.items.get('B'))!.status).toBe('someday'))
+    // B reached its new group (the collapsed Someday <details>) before #.
+    await waitFor(() => expect(screen.getByText('row b').closest('details')).toBeInTheDocument())
     key('#') // delete the STILL-focused row — B, not C
 
     await waitFor(async () => expect((await db.items.get('B'))!.deleted_at).not.toBeNull())
@@ -422,9 +458,12 @@ describe('ProjectActionKinds — keyboard', () => {
 
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
+    await screen.findByText('row c') // every seeded row is on screen
 
     key('j')
+    await focused('row b')
     key('j') // focus C (the last row)
+    await focused('row c')
     key(' ') // complete it
 
     await waitFor(async () => expect((await db.items.get('C'))!.status).toBe('done'))
@@ -535,7 +574,7 @@ describe('ProjectActionKinds — leader and stalled', () => {
     render(<ProjectDetail projectId="P" />)
     const slot = await screen.findByLabelText('Current next action')
     expect(within(slot).getByText('book flights')).toBeInTheDocument()
-    expect(within(slot).getByText('Deferred until 2099-04-01')).toBeInTheDocument()
+    expect(within(slot).getByText('From Wed 1 Apr')).toBeInTheDocument()
     expect(screen.queryByText('STALLED — no next action')).toBeNull()
     expect(screen.queryByText(/Scheduled/)).toBeNull()
     await settle()
@@ -605,7 +644,7 @@ describe('ProjectActionKinds — groups and the rest', () => {
     await waitFor(async () =>
       expect((await db.items.get('X'))!.defer_date).toBe('2099-05-01'),
     )
-    await screen.findByText('Deferred until 2099-05-01')
+    await screen.findByText('From Fri 1 May')
     // returning lands back on the menu, not on nothing
     expect(screen.getByRole('group', { name: 'Action menu for set a date' })).toBeInTheDocument()
     await settle()
@@ -659,11 +698,16 @@ describe('ProjectActionKinds — groups and the rest', () => {
 
     // focus Y, then park / promote / delete it — all keyboard
     fireEvent.mouseEnter(screen.getByText('row y').closest('li')!)
+    await focused('row y')
     key('s')
     await waitFor(async () => expect((await db.items.get('Y'))!.status).toBe('someday'))
     key('Enter')
     await waitFor(async () => expect((await db.items.get('Y'))!.status).toBe('next_action'))
+    // "row y" stays on screen throughout (only its group/status changes), so
+    // its text alone is not a status-change signal — re-focus and wait
+    // before the next key.
     fireEvent.mouseEnter(screen.getByText('row y').closest('li')!)
+    await focused('row y')
     key('#')
     await waitFor(async () => expect((await db.items.get('Y'))!.deleted_at).not.toBeNull())
 

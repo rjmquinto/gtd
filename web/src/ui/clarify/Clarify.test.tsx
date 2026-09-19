@@ -545,3 +545,63 @@ describe('Clarify - M9 validation parity', () => {
     await settle()
   })
 })
+
+const HEADING_CLASS =
+  'sticky top-0 z-10 -mx-3 -mt-3 line-clamp-2 break-words rounded-t border-b bg-white px-3 py-2 text-base font-semibold'
+
+// ===========================================================================
+// M12 §3.1 — the task's name on top of the organize/delegate panels
+// ===========================================================================
+
+describe('Clarify — M12 the task name is on top', () => {
+  // C13 — organizePanelShowsTheTaskNameOnTop
+  it('organizePanelShowsTheTaskNameOnTop', async () => {
+    await seedItem({ id: 'x', title: 'branch' })
+    render(<Clarify />)
+    await screen.findByDisplayValue('branch')
+    await userEvent.keyboard('a')
+    await userEvent.keyboard('n')
+    const panel = await screen.findByLabelText('Organize')
+
+    const heading = panel.firstElementChild as HTMLElement
+    expect(heading.tagName).toBe('H2')
+    expect(heading.textContent).toBe('branch')
+    expect(heading.className).toBe(HEADING_CLASS)
+  })
+
+  // C14 — delegateAndItsOrganizePanelShowTheTaskName
+  it('delegateAndItsOrganizePanelShowTheTaskName', async () => {
+    await seedItem({ id: 'x', title: 'branch' })
+    render(<Clarify />)
+    await screen.findByDisplayValue('branch')
+    await userEvent.keyboard('a')
+    await userEvent.keyboard('w')
+    const form = await screen.findByLabelText('Delegate')
+    const formHeading = form.firstElementChild as HTMLElement
+    expect(formHeading.tagName).toBe('H2')
+    expect(formHeading.textContent).toBe('branch')
+
+    await userEvent.type(screen.getByLabelText('Who'), 'Alex')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    const panel = await screen.findByLabelText('Organize')
+    const panelHeading = panel.firstElementChild as HTMLElement
+    expect(panelHeading.tagName).toBe('H2')
+    expect(panelHeading.textContent).toBe('branch')
+  })
+
+  // C15 — organizeHeadingShowsTheFlushedTitle
+  it('organizeHeadingShowsTheFlushedTitle', async () => {
+    await seedItem({ id: 'x', title: 'branch' })
+    render(<Clarify />)
+    const titleInput = await screen.findByDisplayValue('branch')
+    await userEvent.clear(titleInput)
+    await userEvent.type(titleInput, 'renamed')
+    titleInput.blur()
+    await userEvent.keyboard('a')
+    await userEvent.keyboard('n')
+    const panel = await screen.findByLabelText('Organize')
+
+    const heading = panel.firstElementChild as HTMLElement
+    expect(heading.textContent).toBe('renamed')
+  })
+})

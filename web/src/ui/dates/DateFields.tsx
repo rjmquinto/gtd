@@ -1,12 +1,20 @@
-// DateField — one civil-date picker (Defer-until or Due). A native
-// <input type="date"> is a large thumb target on Android, needs zero code, and
-// yields exactly YYYY-MM-DD. class "text-base" is 16px so Android does not zoom
-// on focus. One-tap chips cover the common cases.
+// DateField — one civil-date picker (Defer-until). A native <input
+// type="date"> is a large thumb target on Android, needs zero code, and
+// yields exactly YYYY-MM-DD. class "text-base" is 16px so Android does not
+// zoom on focus. One-tap chips cover the common cases.
 //
 // The value is a "YYYY-MM-DD" string or null (cleared). `today` is threaded in
 // (never read from a clock here) so the chips can compute relative dates.
+//
+// M12 §3.2 — the earliest pick is tomorrow: Today and Next week are gone,
+// replaced by Tomorrow and Next Monday (deduped to one chip on a Sunday, when
+// they land on the same day). `min` greys out today and earlier on the native
+// picker as a HINT ONLY — it does not stop a desktop user typing a date, so
+// the real guard (deferError) lives in this field's hosts (OrganizePanel,
+// InlineDateEditor), which own Save/Commit. This field renders no error of
+// its own.
 
-import { addDays } from '../../domain/dates'
+import { deferPicks, earliestDefer } from './deferChoice'
 
 interface DateFieldProps {
   label: string
@@ -27,9 +35,7 @@ export function DateField({
   inputRef,
 }: DateFieldProps) {
   const chips: { label: string; date: string | null }[] = [
-    { label: 'Today', date: today },
-    { label: 'Tomorrow', date: addDays(today, 1) },
-    { label: 'Next week', date: addDays(today, 7) },
+    ...deferPicks(today),
     { label: 'Clear', date: null },
   ]
   return (
@@ -41,6 +47,7 @@ export function DateField({
         id={inputId}
         ref={inputRef}
         type="date"
+        min={earliestDefer(today)}
         className="w-full rounded border px-2 py-2 text-base"
         value={value ?? ''}
         onChange={(e) => onChange(e.target.value === '' ? null : e.target.value)}

@@ -21,6 +21,20 @@ function key(k: string) {
   fireEvent.keyDown(document.body, { key: k, bubbles: true, cancelable: true })
 }
 
+// focused — waits until the named row's <li> is the focus ring's current
+// row. ProjectDetail's `actions` and `leadingNextActionId` are two
+// INDEPENDENT live queries, so right after a fresh render there is a real
+// window where the keydown listener's closure still holds an empty or
+// partial `ordered` even though every row is already on screen (a human
+// cannot press a key before the effect that installs the listener has run —
+// this is test-only). Waiting for aria-current after every j/k gives that
+// effect real time to settle before the next synthetic key fires.
+async function focused(title: string): Promise<void> {
+  await waitFor(() =>
+    expect(screen.getByText(title).closest('li')).toHaveAttribute('aria-current', 'true'),
+  )
+}
+
 const DONE_AT = '000000000009-0000-00000000000000AA'
 
 describe('ProjectDetail — the completion checkbox', () => {
@@ -145,8 +159,10 @@ describe('ProjectDetail — the UndoBar', () => {
 
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
+    await screen.findByText('second action') // every seeded row is on screen
 
     key('j') // focus X (ordered = [L, X])
+    await focused('second action')
     key(' ')
 
     await waitFor(async () => expect((await db.items.get('X'))!.status).toBe('done'))
@@ -165,8 +181,10 @@ describe('ProjectDetail — the UndoBar', () => {
 
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
+    await screen.findByText('second action') // every seeded row is on screen
 
     key('j')
+    await focused('second action')
     key('#')
 
     await waitFor(async () => expect((await db.items.get('X'))!.deleted_at).not.toBeNull())
@@ -244,6 +262,7 @@ describe('ProjectDetail — the UndoBar', () => {
     render(<ProjectDetail projectId="P" />)
     const slot = await screen.findByLabelText('Current next action')
     expect(within(slot).getByText('do X')).toBeInTheDocument()
+    await screen.findByText('do Y') // every seeded row is on screen
 
     key('#') // delete the focused leader X
     await waitFor(async () => expect((await db.items.get('X'))!.deleted_at).not.toBeNull())
@@ -351,16 +370,22 @@ describe('ProjectDetail — Delete project confirm', () => {
 
     render(<ProjectDetail projectId="P" />)
     await screen.findByLabelText('Current next action')
+    await screen.findByText('row x') // every seeded row is on screen
 
     // complete, undo
     key('j')
+    await focused('row x')
     key(' ')
     await waitFor(async () => expect((await db.items.get('X'))!.status).toBe('done'))
     await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
     await waitFor(async () => expect((await db.items.get('X'))!.status).toBe('next_action'))
+    // "row x" stays on screen throughout (only its status/checkbox changes),
+    // so its text alone is not a status-change signal — wait for the
+    // checkbox's aria-label to reflect the Undo before the next key.
+    await screen.findByRole('checkbox', { name: 'Complete row x' })
     // delete, undo
-    await screen.findByText('row x')
     fireEvent.mouseEnter(screen.getByText('row x').closest('li')!)
+    await focused('row x')
     key('#')
     await waitFor(async () => expect((await db.items.get('X'))!.deleted_at).not.toBeNull())
     await userEvent.click(screen.getByRole('button', { name: 'Undo' }))
@@ -368,6 +393,7 @@ describe('ProjectDetail — Delete project confirm', () => {
     // reopen a done row
     await screen.findByText('row x')
     fireEvent.mouseEnter(screen.getByText('row x').closest('li')!)
+    await focused('row x')
     key(' ')
     await waitFor(async () => expect((await db.items.get('X'))!.status).toBe('done'))
     await userEvent.click(screen.getByText('1 completed'))

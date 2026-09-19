@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App } from '../../App'
 import { Engage } from './Engage'
@@ -90,6 +90,35 @@ describe('Engage', () => {
     expect(screen.queryByText('next home')).toBeNull()
   })
 
+  // C22 — engageTabsAreScheduledNextWaitingSomeday
+  it('engageTabsAreScheduledNextWaitingSomeday', async () => {
+    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    const tabs = await screen.findAllByRole('tab')
+    expect(tabs.map((t) => t.textContent)).toEqual([
+      'Scheduled',
+      'Next',
+      'Waiting',
+      'Someday',
+    ])
+  })
+
+  // C23 — engageWithNoListParamSelectsNext
+  it('engageWithNoListParamSelectsNext', async () => {
+    const first = renderAppAt('/engage')
+    const tabs = await screen.findAllByRole('tab')
+    const nextTab = tabs.find((t) => t.textContent === 'Next')!
+    expect(nextTab).toHaveAttribute('aria-selected', 'true')
+    expect(tabs.indexOf(nextTab)).toBe(1)
+    const scheduledTab = tabs.find((t) => t.textContent === 'Scheduled')!
+    expect(scheduledTab).toHaveAttribute('aria-selected', 'false')
+    first.unmount()
+
+    renderAppAt('/engage?list=zzz')
+    const tabs2 = await screen.findAllByRole('tab')
+    const nextTab2 = tabs2.find((t) => t.textContent === 'Next')!
+    expect(nextTab2).toHaveAttribute('aria-selected', 'true')
+  })
+
   it('engageCompleteRemovesRow', async () => {
     await seedItem({ id: 'x', title: 'complete via enter', status: 'next_action' })
 
@@ -106,5 +135,68 @@ describe('Engage', () => {
     await waitFor(() =>
       expect(screen.queryByText('complete via enter')).toBeNull(),
     )
+  })
+})
+
+describe('Engage — M12 Scheduled', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  // C27 — completingFromScheduledUndoesBackIntoScheduled
+  it('completingFromScheduledUndoesBackIntoScheduled', async () => {
+    await seedItem({
+      id: 'x',
+      title: 'future one-off',
+      status: 'next_action',
+      occurrence_date: '2026-06-16T00:00',
+    })
+
+    render(<Engage filters={{ list: 'scheduled', contextIds: [] }} />)
+    const checkbox = await screen.findByRole('checkbox', { name: 'Complete future one-off' })
+    await userEvent.click(checkbox)
+
+    await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('done'))
+    // The row actually left the Scheduled list — proves "back in Scheduled"
+    // below means the row returned, not merely that it never left.
+    await waitFor(() => expect(screen.queryByText('future one-off')).toBeNull())
+    const undoBtn = await screen.findByRole('button', { name: 'Undo' })
+    await userEvent.click(undoBtn)
+
+    await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('next_action'))
+    await screen.findByText('future one-off')
+  })
+
+  // C28 — aRepeatCompletedInNextReappearsOnlyInScheduled
+  it('aRepeatCompletedInNextReappearsOnlyInScheduled', async () => {
+    await seedItem({
+      id: 'r',
+      title: 'weekly standup',
+      status: 'next_action',
+      occurrence_date: '2026-06-15T09:00',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      series_id: 'r',
+    })
+
+    renderAppAt('/engage')
+    const checkbox = await screen.findByRole('checkbox', { name: 'Complete weekly standup' })
+    await userEvent.click(checkbox)
+
+    await waitFor(() => expect(screen.queryByText('weekly standup')).toBeNull())
+    expect(screen.queryAllByText('weekly standup')).toHaveLength(0)
+
+    const nextTab = screen.getByRole('tab', { name: 'Next' })
+    await userEvent.click(nextTab)
+    expect(screen.queryByText('weekly standup')).toBeNull()
+
+    const scheduledTab = screen.getByRole('tab', { name: 'Scheduled' })
+    await userEvent.click(scheduledTab)
+    const row = (await screen.findByText('weekly standup')).closest('li')!
+    expect(within(row).getByText(/^Mon 22 Jun, 9am$/)).toBeInTheDocument()
+    expect(within(row).getByRole('img')).toBeInTheDocument()
   })
 })

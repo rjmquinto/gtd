@@ -11,7 +11,17 @@ import { InlineDateEditor } from '../dates/InlineDateEditor'
 import { StatusBadge } from '../StatusBadge'
 import { ContextChips } from '../item/ContextChips'
 import { InlineItemEditor } from '../item/InlineItemEditor'
-import { ROW_HEAD, ROW_LINE, ROW_MAIN, ROW_META, ROW_STATUS, ROW_TITLE } from '../item/rowLayout'
+import { WhoChip } from '../item/WhoChip'
+import {
+  ROW_HEAD,
+  ROW_LINE,
+  ROW_MAIN,
+  ROW_META,
+  ROW_STATUS,
+  ROW_TITLE,
+  ROW_TITLE_BOX,
+  ROW_TITLE_LINE,
+} from '../item/rowLayout'
 
 export type RowPanel = 'menu' | 'dates' | 'waiting' | 'edit'
 
@@ -87,12 +97,17 @@ export function ActionRow({
           />
         </span>
         <div className={ROW_MAIN}>
-          <span
-            className={ROW_TITLE + (done ? ' text-gray-500 line-through' : '')}
-            title={item.title}
-          >
-            {item.title}
-          </span>
+          <div className={ROW_TITLE_LINE}>
+            <div className={ROW_TITLE_BOX}>
+              <span
+                className={ROW_TITLE + (done ? ' text-gray-500 line-through' : '')}
+                title={item.title}
+              >
+                {item.title}
+              </span>
+            </div>
+            <WhoChip item={item} />
+          </div>
           <div className={ROW_META}>
             <span className={ROW_HEAD}>
               <DateBadges row={item} today={today} duplicateCount={duplicateCount} part="head" />

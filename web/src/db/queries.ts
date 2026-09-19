@@ -105,48 +105,103 @@ function sortNext(a: ItemRow, b: ItemRow): number {
   )
 }
 
-function scheduledKey(r: ItemRow): string {
+// showFromDay — the day Engage starts showing a row as work: its defer date if
+// it has one, otherwise the day its occurrence falls on, otherwise null. This
+// is the old private scheduledKey, promoted and renamed; it is also the
+// Scheduled sort key, unchanged.
+export function showFromDay(r: ItemRow): string | null {
   if (r.defer_date !== null) return r.defer_date
   if (r.occurrence_date !== null) return dateOf(r.occurrence_date)
-  return NEXT
+  return null
+}
+
+// isUpcoming — the row's show-from day is set AND strictly after today. Same
+// strict boundary as isDeferred: a show-from day of today has arrived.
+export function isUpcoming(r: ItemRow, today: string): boolean {
+  const day = showFromDay(r)
+  return day !== null && day > today
 }
 
 function sortScheduled(a: ItemRow, b: ItemRow): number {
   return (
-    cmpStr(scheduledKey(a), scheduledKey(b)) ||
+    cmpStr(showFromDay(a) ?? NEXT, showFromDay(b) ?? NEXT) ||
     cmpStr(a.occurrence_date ?? NEXT_DT, b.occurrence_date ?? NEXT_DT) ||
     byCreatedThenId(a, b)
   )
 }
 
-// engageList composes list + contexts (AND across, OR within contexts), then —
-// only after the project leader is computed — applies the date filter and
-// sort. Steps, in order:
+// engageTab — the ONE membership predicate. Every list is "the rows whose tab
+// is this one", so a row can never appear on more than one Engage tab.
+// leaderOf(projectId) is the project's derived next-action id (date-blind,
+// M4's rule), or null when the project is stalled or has no next_action rows.
+//
+//   1. not live                                        -> null
+//   2. someday                                         -> 'someday' (dates
+//      ignored — parked beats every date)
+//   3. waiting_for                                     -> only a FUTURE defer
+//      snoozes it into 'scheduled'; an occurrence or a repeat alone, or a
+//      defer of today or earlier, leaves it in 'waiting' (U2, amended)
+//   4. not next_action                                 -> null (inbox,
+//      reference, done, trash)
+//   5. a project action with no occurrence that is not its project's leader
+//      -> null (M4's rule; a dated action ESCAPES it — U3)
+//   6. its show-from day is still ahead                -> 'scheduled'
+//   7. otherwise                                       -> 'next'
+export function engageTab(
+  r: ItemRow,
+  today: string,
+  leaderOf: (projectId: string) => string | null,
+): EngageList | null {
+  if (r.live !== 1) return null
+  if (r.status === 'someday') return 'someday'
+  if (r.status === 'waiting_for') return isDeferred(r, today) ? 'scheduled' : 'waiting'
+  if (r.status !== 'next_action') return null
+  if (
+    r.project_id !== null &&
+    r.occurrence_date === null &&
+    leaderOf(r.project_id) !== r.id
+  ) {
+    return null
+  }
+  if (isUpcoming(r, today)) return 'scheduled'
+  return 'next'
+}
+
+// engageList composes list + contexts (AND across, OR within contexts), then
+// keeps exactly the rows whose engageTab is f.list. Steps, in order:
 //   1. status set for f.list via [live+status]  ('scheduled' = next_action ∪
 //      waiting_for)
-//   2. f.list === 'next' only: each project's leading next action over its FULL
-//      live next_action set, BEFORE any narrowing. Unchanged from M4.
+//   2. leaders, for 'next' AND 'scheduled', over the FULL live next_action
+//      set, BEFORE any narrowing (M4's rule, now also feeding engageTab's
+//      step 5 for 'scheduled'). 'waiting'/'someday' pass a leaderOf that is
+//      never consulted.
 //   3. context OR-intersect via [live+context_id]. Unchanged.
-//   4. date filter: drop isDeferred rows for 'next'/'waiting'; 'someday' shows
-//      deferred (it is the review list); 'scheduled' KEEPS only rows with a
-//      future defer_date or any occurrence_date — date-blind, so a past
-//      one-off stays visible.
-//   5. f.list === 'next' only: keep project_id === null OR the project's leader.
-//   6. sort. 'next': (occurrence_date, created_at, id) — a past one-off sorts
+//   4. keep engageTab(r, today, leaderOf) === f.list. This is the ONE
+//      membership predicate — no separate date filter, no separate leader
+//      filter.
+//   5. sort. 'next': (occurrence_date, created_at, id) — a past one-off sorts
 //      to the top, which is what replaces the overdue badge.
-//      'scheduled': (defer ?? dateOf(occ), occurrence_date, created, id).
+//      'scheduled': (showFromDay, occurrence_date, created, id), unchanged.
 //      'waiting'/'someday': (created_at, id), unchanged.
 export async function engageList(
   f: EngageFilters,
   today: string,
 ): Promise<ItemRow[]> {
   let rows: ItemRow[]
+  let naFull: ItemRow[] | null = null
   if (f.list === 'scheduled') {
     const [na, wf] = await Promise.all([
       db.items.where('[live+status]').equals([1, 'next_action']).toArray(),
       db.items.where('[live+status]').equals([1, 'waiting_for']).toArray(),
     ])
+    naFull = na
     rows = [...na, ...wf]
+  } else if (f.list === 'next') {
+    naFull = await db.items
+      .where('[live+status]')
+      .equals([1, 'next_action'])
+      .toArray()
+    rows = naFull
   } else {
     rows = await db.items
       .where('[live+status]')
@@ -154,20 +209,23 @@ export async function engageList(
       .toArray()
   }
 
-  // Project leaders — derived from the full status set, before context narrowing.
-  let leaders: Map<string, string | null> | null = null
-  if (f.list === 'next') {
+  // Project leaders — derived from the full next_action set, before context
+  // narrowing. A no-op for 'waiting'/'someday': engageTab never calls leaderOf
+  // for a waiting_for or someday row.
+  let leaderOf: (projectId: string) => string | null = () => null
+  if (naFull !== null) {
     const byProject = new Map<string, ItemRow[]>()
-    for (const r of rows) {
+    for (const r of naFull) {
       if (r.project_id === null) continue
       const arr = byProject.get(r.project_id)
       if (arr) arr.push(r)
       else byProject.set(r.project_id, [r])
     }
-    leaders = new Map()
+    const leaders = new Map<string, string | null>()
     for (const [pid, arr] of byProject) {
       leaders.set(pid, leadingOf(arr as ActionItem[]))
     }
+    leaderOf = (pid) => leaders.get(pid) ?? null
   }
 
   if (f.contextIds.length > 0) {
@@ -179,21 +237,7 @@ export async function engageList(
     rows = rows.filter((r) => tagged.has(r.id))
   }
 
-  if (f.list === 'next' || f.list === 'waiting') {
-    rows = rows.filter((r) => !isDeferred(r, today))
-  } else if (f.list === 'scheduled') {
-    rows = rows.filter(
-      (r) => isDeferred(r, today) || r.occurrence_date !== null,
-    )
-  }
-  // 'someday' shows deferred rows — never hidden.
-
-  if (leaders !== null) {
-    const byId = leaders
-    rows = rows.filter(
-      (r) => r.project_id === null || byId.get(r.project_id) === r.id,
-    )
-  }
+  rows = rows.filter((r) => engageTab(r, today, leaderOf) === f.list)
 
   if (f.list === 'next') return rows.sort(sortNext)
   if (f.list === 'scheduled') return rows.sort(sortScheduled)

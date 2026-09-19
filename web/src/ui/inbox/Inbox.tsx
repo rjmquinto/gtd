@@ -2,6 +2,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { navigate } from '../../nav'
 import { inboxDeferred, inboxQueue } from '../../db/queries'
 import { useToday } from '../dates/useToday'
+import { deferLabel } from '../dates/dateLabel'
 
 // Inbox is a count plus a door. "Process inbox" -> /clarify is the ONLY way into
 // the clarify flow. Deferred inbox items are held out of the count and out of
@@ -46,7 +47,7 @@ export function Inbox() {
               <li key={it.id} className="flex flex-wrap gap-2 py-2">
                 <span className="flex-1">{it.title}</span>
                 <span className="rounded bg-blue-100 px-1 text-xs text-blue-800">
-                  Deferred until {it.defer_date}
+                  {deferLabel(it.defer_date!)}
                 </span>
               </li>
             ))}

@@ -54,11 +54,12 @@ package mirrors it), the merge semantics of `POST /api/sync`
     no imports at all in `validate.ts`, and (for the two M5 files) **no `Date`
     at all**.
   - `src/ui/` — presentational components and the screens. **Its own DOX
-    boundary** — see `src/ui/DOX.md`. `src/ui/dates/` (the defer field, the
-    four-mode When control, the badges, and `useToday`) and `src/ui/item/`
-    (M11: the shared one-line row classes, the context chips and picker, and
-    the row Edit panel) are grouping folders inside it with no doc of their
-    own.
+    boundary** — see `src/ui/DOX.md`. `src/ui/dates/` (the defer field and
+    its tomorrow rule, the four-mode When control, the badges, the one date
+    formatter and `useToday`) and `src/ui/item/` (M11: the shared one-line row
+    classes, the context chips and picker, and the row Edit panel; M12: the
+    task-name heading and the who chip) are grouping folders inside it with no
+    doc of their own.
   - `src/storage/` — `navigator.storage` interaction.
   - `src/pwa/` — service-worker registration and update policy.
   - `src/test/` — vitest setup, shared fixtures and the M4 `seed.ts` helpers.
@@ -524,6 +525,31 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
     - `changingTheWhenControlInOrganizeStillWrites`
     - `changingTheDeferFieldInOrganizeStillWrites`
     - `clearingTheDeferFieldInOrganizeStillClearsIt`
+- **`InlineDateEditor` is seed-gated for defer too (M12).** It captures the
+  defer seed once, at mount, and writes `defer_date` only when the value
+  differs, as the organize panel already does. So an untouched dates-panel Save
+  writes nothing at all (`anUntouchedDatesPanelSaveWritesNothing`), and the
+  guard below can ignore a legacy value nobody touched.
+- **Defer picks start tomorrow — a picker rule, not a data rule (M12).** The
+  defer field offers Tomorrow · Next Monday · Clear
+  (`src/ui/dates/deferChoice.ts`) with `min` = tomorrow, and both hosts
+  (`OrganizePanel.commit`, `InlineDateEditor.save`) run
+  `deferError(value, seed, today)` **before** writing anything: a changed
+  value of today or earlier is rejected with an inline alert, and nothing is
+  written, on either Clarify branch. It lives on the device only and must
+  never move into `mutate.ts`, `validate.ts` or the server:
+  - the server has no local "today" — civil dates carry no zone;
+  - a "tomorrow" written offline at 23:59 and pushed after midnight would come
+    back `invalid`, wedge its outbox entry and make the row undeletable;
+  - any edit of an existing today-or-past row would wedge the same way, which
+    would force a sweep of a synced table;
+  - the recurrence mint writes today-or-past defers legitimately (the offset
+    carry);
+  - such a value corrupts nothing: `isDeferred` is strict, so it means "not
+    deferred".
+
+  The client being stricter than the server is the direction M9's one-way
+  invariant permits.
 - **`applyLocal` is exported, but only so the tests can drive `assertStorable`
   and the transaction semantics directly.** It is not an invitation for a screen
   to assemble its own ops: `src/ui/` still writes through the named entry points
@@ -736,8 +762,9 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   and a per-group query would have to re-derive the leader per group.
 - Every read filters the indexed `live` flag; a tombstoned row and a `trash`-
   status row are two different exclusions and both are asserted.
-- The surface is `localToday`, the `isDeferred` predicate, `inboxQueue`,
-  `inboxDeferred`, `engageList`, `openInstancesOfSeries`, `seriesOpenCounts`,
+- The surface is `localToday`, the `isDeferred` predicate, M12's `showFromDay`,
+  `isUpcoming` and `engageTab`, `inboxQueue`, `inboxDeferred`, `engageList`,
+  `openInstancesOfSeries`, `seriesOpenCounts`,
   `duplicateSeriesIds`, `projectActions`, `leadingNextActionId`,
   `projectSummaries`, `contextsForItems`, `liveContexts` and M11's
   `pendingItemIds`. There is no overdue or due-today predicate and no overdue
@@ -770,19 +797,46 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   in exactly two places: **sort order within a day** (the `next` and
   `scheduled` lists) and **row display**.
 - **The sort is the surfacing.** The `next` list sorts
-  `(occurrence_date ?? '9999-12-31T00:00', created_at, id)`, so a one-off whose
-  day has passed is a live, non-deferred `next_action` at the **top** of the
-  list — the job the overdue badge used to do — while undated rows keep M4's
-  oldest-first order among themselves (`engageUndatedOrderIsUnchangedFromM4`
-  passes unmodified). No red, amber or "late" styling for a past occurrence
-  either; that would be overdue under another name.
-- Deferred rows are dropped from `next` and `waiting`, kept in `someday` (the
-  review list — an item invisible everywhere is an item you will believe you
-  lost), and are the *point* of `scheduled`. `scheduled` admits
-  `isDeferred(r, today) || occurrence_date !== null` — **date-blind** on the
-  occurrence, so a past one-off is in `scheduled` as well as at the top of
-  `next` — and sorts on `defer_date ?? dateOf(occurrence_date)`, then
-  `occurrence_date`, then `(created_at, id)`.
+  `(occurrence_date ?? '9999-12-31T00:00', created_at, id)`. Since M12, Next
+  holds only arrived or lead-time work — a future-dated next action is in
+  Scheduled — so its top reads: missed calendar work oldest first, then
+  today's by time, then lead-time rows, then undated rows in M4's oldest-first
+  order (`engageUndatedOrderIsUnchangedFromM4` passes unmodified). A missed
+  one-off at the top is still the job the overdue badge used to do. No red,
+  amber or "late" styling for a past occurrence either; that would be overdue
+  under another name.
+- **One membership function: each task is in at most one Engage tab (M12).**
+  `engageTab(row, today, leaderOf)` is the only membership predicate, and
+  `engageList(f, today)` returns exactly the rows whose tab is `f.list`,
+  context-filtered and sorted (`engageListUsesOnlyTheMembershipFunction` pins
+  it). In order:
+  1. not live → none;
+  2. `someday` → Someday, dates ignored (the review list — an item invisible
+     everywhere is an item you will believe you lost);
+  3. `waiting_for` → Scheduled only while its **defer** is in the future,
+     otherwise Waiting. An occurrence or a repeat alone never moves it (the
+     user's "Keep the snooze"); with both a future defer and a date, the
+     defer decides;
+  4. any other status that is not `next_action` → none;
+  5. an undated project action that is not its project's leader → none;
+  6. a next action whose **show-from day** (`showFromDay`: its defer date if
+     set, otherwise its occurrence's day) is after today → Scheduled;
+  7. otherwise → Next.
+  - **Day granularity, never the time:** a 14:00 task is in Next from 00:00 —
+    the same strict boundary as `isDeferred`. A defer earlier than the
+    occurrence is a lead time; a later one holds the row past its day.
+  - **The calendar escape:** a project action with an `occurrence_date` is
+    eligible whatever its place in the project, so a repeat that is not its
+    project's leader still reaches Next. Undated and defer-only non-leaders
+    stay in the project view only.
+  - **Eligibility never reads `today`**; only steps 3 and 6 do, and each only
+    chooses Scheduled over the row's own tab. So at midnight a row can only
+    move from Scheduled to its own tab, never to or from "no tab"
+    (`aRowsTabOnlyEverMovesFromScheduledToItsOwnTab`), with no write:
+    `useToday` re-renders and the live query re-runs.
+  - `scheduled` loads `next_action` ∪ `waiting_for` and sorts on
+    `(showFromDay, occurrence_date, created_at, id)`; `waiting` and `someday`
+    keep `(created_at, id)`.
 - **The engage leader is computed BEFORE the context filter.** `engageList`
   derives each project's leading next action over its **full** live
   `next_action` set, then applies the context intersect, then keeps
@@ -795,15 +849,18 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   `@errands` action further down. If that errand were doable now it should have
   been promoted — one keystroke in the project view.
   `engageLeaderIsProjectWideNotFilterScoped` pins this.
-- The leader rule applies to the `next` list only; `waiting` and `someday` list
-  every matching row.
-- **The deferred filter is applied AFTER the leader is computed**, for the same
+- The leader rule applies to `next` and `scheduled` — M12 computes leaders for
+  both, over the full live `next_action` set, before the context filter — and
+  dated project actions escape it. `waiting` and `someday` list every matching
+  row.
+- **The date test is applied AFTER the leader is computed**, for the same
   reason as the context filter. `leadingNextActionId` and `isStalled` stay
   completely **date-blind**: a leader that depended on `today` would depend on
   the device's timezone and on the current minute, repealing the derived-`min`
-  invariant. So a deferred leader still leads, the project is **not** stalled,
-  and the project view badges it "Deferred until …" rather than hiding it —
-  while Engage shows nothing for that project until the date arrives.
+  invariant. So a deferred or future-dated leader still leads, the project is
+  **not** stalled, and the project view badges it `From <date>` rather than
+  hiding it — while Engage shows that project only in Scheduled until the date
+  arrives, and its next peer does not step up into Next.
 
 ### Remote applies: one path only
 - **`src/db/applyRemote.ts` is the only path that writes a pulled row.** In the
@@ -1058,7 +1115,10 @@ There is still **no router library** — the whole thing is `src/routes.ts` plus
   cannot break the screen. `list` has **four** values — `next`, `waiting`,
   `someday` and `scheduled` (the tickler). `scheduled` is a fourth tab on an
   existing screen rather than a sixth nav tab or a new route: one value in an
-  existing enum, in the URL for free, no lazy chunk, no `TabBar` change.
+  existing enum, in the URL for free, no lazy chunk, no `TabBar` change. Since
+  M12 the tabs render in the order Scheduled · Next · Waiting · Someday
+  (`FilterBar`; the parse set is order-free), a missing or unknown `list` still
+  means **Next**, and Engage's `/` target is the **selected** tab.
 - Deep links work offline with no server change: the SW `navigateFallback` and
   the Go SPA fallback both already serve `index.html` for any extensionless
   path.
@@ -1069,7 +1129,8 @@ time clarify flow, engage lists filtered by context, projects with a derived
 single next action **whose actions can be delegated (`waiting_for`, with a who)
 or parked (`someday`) in place**, context management, and **dates and
 recurrence** — defer dates, one-off dated items, a four-tab Engage list
-including the `scheduled` tickler, and two-mode repeating tasks that mint their
+(Scheduled first) with each task in at most one tab, and two-mode repeating
+tasks that mint their
 own next instance on completion. There is no due date and no overdue anything.
 The weekly review is v2.
 
@@ -1148,6 +1209,22 @@ Late in M11, by the user's decision, two more things changed:
 To carry the row's protected head and droppable tail, `DateBadges` gained a
 `part` prop (`head` / `tail` / `all`). This added no read, no write, no index
 and no wire change.
+
+**M12 (one tab per task, defer from tomorrow, the who on the title line) is
+client-only on the M7/M8/M11 terms.** No Go production file, no migration, no
+wire change, no `db.version()` bump, no endpoint, no new index, no `KEYMAP`
+change and no port pair; `mutate.ts` changed by **zero** lines.
+
+What it adds to this subtree:
+- **One read-path function, `engageTab`**, with `showFromDay` and
+  `isUpcoming` — the membership contract in "Screen reads" above.
+- **Two pure modules in `src/ui/dates/`:** `deferChoice.ts` (the picker rule)
+  and `dateLabel.ts` (the one date formatter: `formatOccurrence`, moved out of
+  `DateBadges.tsx`, plus `deferLabel`).
+- **Two presentational components in `src/ui/item/`:** `TaskHeading` and
+  `WhoChip`.
+
+See `src/ui/DOX.md` for the screens.
 
 There is **no scheduler, no cron, no server job, no notification and no
 reminder** anywhere in this. Defer is a query-time filter; the mint runs
@@ -1386,9 +1463,10 @@ file/image sharing, the Badging API.
   (`src/sync/types.test.ts`). The read path (`queries.test.ts`):
   `sortNextKeysOnOccurrenceThenCreated` (time-of-day ordering within a day,
   then undated by `(created_at, id)`), `aPastOneOffSortsToTheTopOfNext` (**what
-  replaces the overdue badge**), `aPastOneOffIsStillInScheduled`,
-  `scheduledNoLongerAdmitsARowOnADueDateAlone`,
-  `scheduledKeyFallsBackToTheOccurrenceDay` and `queriesExportsNoOverduePredicate`.
+  replaces the overdue badge**), `scheduledNoLongerAdmitsARowOnADueDateAlone`
+  and `queriesExportsNoOverduePredicate`. M12 deleted
+  `aPastOneOffIsStillInScheduled` and `scheduledKeyFallsBackToTheOccurrenceDay`:
+  a date-blind Scheduled, and a today-dated row in it, are both superseded.
   The write path (`mutate.test.ts`): the `setWhen…` set (once writes the anchor
   and no rule with `series_id` unchanged; none clears rule **and** anchor and
   keeps `series_id`; repeat seeds `series_id` from the item id and never
@@ -1445,6 +1523,22 @@ file/image sharing, the Badging API.
     `everyMutationGoesThroughWriteOp` pass **unmodified**.
   - The screen half of M11 is listed in `src/ui/DOX.md`, and the convergence
     half in `../internal/api/DOX.md`.
+- The M12 read suite must keep asserting (`queries.test.ts`), because each
+  maps to a way a task silently lands in two tabs, or in none:
+  - `engageTabTable` and `engageListsPartitionTheMirror` — the 38-row
+    fixture, every row in exactly its tab and none in two;
+  - `aRowsTabOnlyEverMovesFromScheduledToItsOwnTab` — the midnight property,
+    with every someday row `someday` on every day;
+  - `aWaitingRowIsSnoozedOnlyByAFutureDefer` and
+    `scheduledHoldsNextActionsAndSnoozedWaitingRows`;
+  - `aDatedProjectActionEscapesTheLeaderRule`,
+    `anUndatedOrDeferredNonLeaderIsInNoTab` and
+    `aFutureDatedLeaderHoldsItsProjectOutOfNext`;
+  - `aRecurringInstanceWaitsInScheduledAndLandsInNextOnItsDay` and
+    `aMintedPastLeadTimeDeferIsNotAnErrorAndLandsInNext`;
+  - `engageListUsesOnlyTheMembershipFunction`.
+
+  The screen half is listed in `src/ui/DOX.md`.
 - The capture-path suite must keep asserting, because each maps to a way the
   500 ms budget or the share path silently breaks: all four startup steps at
   **zero** calls at the moment `render()` returns — **on `/` and on a deep
@@ -1493,7 +1587,8 @@ file/image sharing, the Badging API.
   one sync interval; and a clean checkout building with no node toolchain.
 - Not automated, M7 (filed as **M-14** and **M-15** in `docs/operations.md`):
   - Physical Android, airplane mode: open a project, `⋯` -> Waiting for… -> type
-    a name -> Save. Confirm the `waiting · <name>` badge, the project moving into
+    a name -> Save. Confirm the who chip on the row's title line (M12), the
+    project moving into
     "Needs a next action", and the caret landing in the add-action field.
     Reconnect and confirm the row on the desktop client within one sync interval.
   - Two browser profiles against `make run`, both offline: A delegates project
@@ -1574,6 +1669,39 @@ file/image sharing, the Badging API.
     `main.tsx`, `ItemList.tsx`, `TabBar` and `GlobalKeys` are untouched,
     `src/ui/item/` is reached only from lazy screens, and `isControl` is the
     entry chunk's only addition.
+- Not automated, M12 (filed as **M-27** to **M-30** in `docs/operations.md`):
+  - M-27 to M-29 are on the phone: the task name pinned while a panel scrolls,
+    the defer picks, and one tab per task across local midnight, offline.
+  - **M-30 with M-25 passed** in headless Chromium with phone emulation on
+    `0fd5eed`, from a fresh database, at 360, 390 and 412 px:
+    - the tab order Scheduled · Next · Waiting · Someday at every width, no
+      task in two tabs, and every seeded row in its expected tab — a
+      waiting-for task deferred four days out in **Scheduled**;
+    - the task name on top of all eight organize panels, the Who? step and
+      the Engage dates panel;
+    - the defer input's `min` tomorrow, with the Tomorrow and Next Monday
+      picks;
+    - the who chip the title line's last element, at 56 px or more and inside
+      the row, in Waiting, Scheduled and the project view — `Sam` whole at
+      23.73 px of text, a 200-character who cut to a 34 px text box at 360,
+      above the 30 px floor;
+    - no `waiting ·`, `Deferred until` or ISO date on any row;
+    - every M11 rule still holding (no overflow, `+N` inside, chips ≥ 44 px,
+      60/61 px rows, no sliver, the marker 16 px and first, no `synced`, a
+      Save and pending → synced moving nothing), with no page errors.
+
+    The WARNs are M11's (dated rows' dates and chips truncated at 360, chips
+    at 390). Not covered in the browser: the Inbox's Deferred group (C38
+    covers it in jsdom) and the duplicate-count row (two devices).
+  - **One unexplained harness one-off:** in the first full run a snoozed chase
+    lost its defer before Commit. It did not reproduce in four probes or a
+    fresh full run, and a jsdom run of the same Delegate route writes the
+    defer (`delegateRouteSnoozesIntoScheduled`). If it recurs, read the row's
+    `defer_date` in IndexedDB straight after Commit.
+  - Capture latency is **not** re-run for M12: `App.tsx`, `Capture.tsx`,
+    `main.tsx`, `ItemList.tsx`, `TabBar` and `GlobalKeys` are untouched, and
+    the four new modules sit under `src/ui/dates/` and `src/ui/item/`, reached
+    only from lazy screens.
 - **Not automated, and the checks that actually decide the milestone** — run on
   the real tunnel hostname, not localhost, and record the latency number here:
   - Lighthouse PWA audit: installable, offline `start_url` 200, no
@@ -1619,9 +1747,10 @@ file/image sharing, the Badging API.
   (`setItemStatus`). Files: `src/domain/recurrence.ts`, `src/db/queries.ts`
   (`openInstancesOfSeries`, `duplicateSeriesIds`).
 - **Read-only mirror queries** — the single path every screen reads through: the
-  inbox queue and its deferred group, the engage list (leader-before-context,
-  then the deferred filter, then the occurrence-first sort that floats a past
-  one-off to the top), the date-blind `scheduled` tickler, a project's ordered
+  inbox queue and its deferred group, the engage lists — each task in at most
+  one tab through M12's `engageTab` (leader-before-context, then the tab test,
+  then the occurrence-first sort in Next and the show-from sort in Scheduled) —
+  a project's ordered
   actions, the derived leader, project summaries with the stalled flag, the
   series predicates, context lookups, and (M11) `pendingItemIds` — the
   outbox-derived "unpushed change" set that counts a pending link as its item.
@@ -1686,12 +1815,14 @@ file/image sharing, the Badging API.
 - **Action kinds inside a project** — delegate (`w`, with an inline row-local
   "waiting for who" panel) and park (`s`) a project action in place, `Enter` as
   the single un-wait / un-park / reopen inverse, the per-row `⋯` menu that
-  replaced six micro-links, the four status groups, id-based row focus, and the
-  `waiting · <who>` / `someday` chip that finally renders `delegated_to`.
+  replaced six micro-links, the four status groups, id-based row focus, the
+  `someday` chip, and the who of a waiting-for row (since M12 `WhoChip`, on
+  the row's title line).
   Entirely client-side: one new `mutate.ts` export, **zero** lines of
   `queries.ts`, no schema bump, no server change. Start:
   `src/ui/project/ActionRow.tsx`. Files: `src/ui/project/ProjectDetail.tsx`,
-  `src/ui/StatusBadge.tsx`, `src/ui/keys.ts`, `src/ui/engage/ActionList.tsx`,
+  `src/ui/StatusBadge.tsx`, `src/ui/item/WhoChip.tsx`, `src/ui/keys.ts`,
+  `src/ui/engage/ActionList.tsx`,
   `src/db/mutate.ts` (`delegateItem`). Detail in ./src/ui.
 - **Safe completion and undo** — the row contract (an inert title, a named
   ≥44 px leading checkbox for completion and reopen, labelled row buttons) plus a
@@ -1706,10 +1837,12 @@ file/image sharing, the Badging API.
   `src/ui/ItemList.tsx`, `src/db/mutate.ts` (`undoDelete`, `restore`),
   `internal/api/sync_convergence_test.go`. Detail in ./src/ui, ../internal/api.
 - **Dates, one-offs and recurrence (client surface)** — the defer field with
-  its one-tap chips, the four-mode When control (`No date` / `On a date` /
+  its Tomorrow / Next Monday chips, a `min` of tomorrow and the Save-time guard
+  (M12, `deferChoice.ts`), the four-mode When control (`No date` / `On a date` /
   `On a schedule` / `After I complete it`) that reports a `WhenValue` and
   serialises any rule through the port, the `setWhen` entry point, the
-  deferred / `On <date>` / repeats / duplicate-series badges and the ↻ repeat
+  `From <date>` / `On <date>` / repeats / duplicate-series badges (one
+  formatter, `dateLabel.ts`, shared with the Inbox) and the ↻ repeat
   marker (split by `part` into a row's head and tail), the inline editor
   mounted from an Engage row and a project action row, and `useToday` — the
   midnight + visibility render trigger that makes a defer date arrive without a
@@ -1742,5 +1875,7 @@ file/image sharing, the Badging API.
   tail, the chip cap and chip factor, the repeat marker, Engage's
   pending-only sync word, and the positioned meta line), the undo contract, the
   row Edit panel, the
-  keyboard verb table (with `isControl`), the date / When controls, and the
-  first-commit / lazy-screen rules.
+  keyboard verb table (with `isControl`), the date / When controls (the
+  tomorrow rule and the one date formatter), the task-name heading, the who on
+  the title line, the Engage tab order, and the first-commit / lazy-screen
+  rules.
