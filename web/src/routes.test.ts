@@ -47,7 +47,7 @@ describe('readRoute', () => {
   })
 
   it('readRouteTable', () => {
-    const nextFilters: EngageFilters = { list: 'next', contextIds: [] }
+    const defaultFilters: EngageFilters = { list: 'scheduled', contextIds: [] }
     const cases: [string, unknown][] = [
       ['/', { kind: 'app' }],
       ['/capture', { kind: 'capture' }],
@@ -55,7 +55,7 @@ describe('readRoute', () => {
       ['/share', { kind: 'capture' }],
       ['/inbox', { kind: 'inbox' }],
       ['/clarify', { kind: 'clarify' }],
-      ['/engage', { kind: 'engage', filters: nextFilters }],
+      ['/engage', { kind: 'engage', filters: defaultFilters }],
       ['/engage?list=waiting&ctx=a,b', { kind: 'engage', filters: { list: 'waiting', contextIds: ['a', 'b'] } }],
       ['/projects', { kind: 'projects' }],
       ['/projects/', { kind: 'projects' }],
@@ -84,15 +84,15 @@ describe('readRoute', () => {
 describe('parseEngageFilters / engageSearch', () => {
   it('parseEngageFiltersDefaults', () => {
     const f = parseEngageFilters('')
-    expect(f).toEqual({ list: 'next', contextIds: [] })
+    expect(f).toEqual({ list: 'scheduled', contextIds: [] })
     expect(Object.keys(f).sort()).toEqual(['contextIds', 'list'])
   })
 
   it('parseEngageFiltersRejectsGarbage', () => {
-    expect(parseEngageFilters('?list=zzz&ctx=')).toEqual({ list: 'next', contextIds: [] })
+    expect(parseEngageFilters('?list=zzz&ctx=')).toEqual({ list: 'scheduled', contextIds: [] })
     // legacy time/energy params are silently ignored, never an error
     expect(() => parseEngageFilters('?time=15&energy=low&est=1')).not.toThrow()
-    expect(parseEngageFilters('?time=15&energy=low&est=1')).toEqual({ list: 'next', contextIds: [] })
+    expect(parseEngageFilters('?time=15&energy=low&est=1')).toEqual({ list: 'scheduled', contextIds: [] })
   })
 
   it('engageSearchRoundTrips', () => {
@@ -110,11 +110,11 @@ describe('parseEngageFilters / engageSearch', () => {
 
   it('parseEngageFiltersAcceptsScheduled', () => {
     expect(parseEngageFilters('?list=scheduled').list).toBe('scheduled')
-    // unknown / empty / legacy still fall back to 'next', never throwing
-    expect(parseEngageFilters('?list=zzz').list).toBe('next')
-    expect(parseEngageFilters('?list=').list).toBe('next')
+    // unknown / empty / legacy still fall back to the default, never throwing
+    expect(parseEngageFilters('?list=zzz').list).toBe('scheduled')
+    expect(parseEngageFilters('?list=').list).toBe('scheduled')
     expect(() => parseEngageFilters('?time=15&energy=low')).not.toThrow()
-    expect(parseEngageFilters('?time=15&energy=low').list).toBe('next')
+    expect(parseEngageFilters('?time=15&energy=low').list).toBe('scheduled')
   })
 
   it('engageSearchRoundTripsIncludingScheduled', () => {

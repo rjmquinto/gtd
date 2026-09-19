@@ -19,7 +19,7 @@ export interface SharePayload {
 export type EngageList = 'next' | 'waiting' | 'someday' | 'scheduled'
 
 export interface EngageFilters {
-  list: EngageList // default 'next'
+  list: EngageList // default 'scheduled' (1.6.1; was 'next' in M12)
   contextIds: string[] // OR within; [] = all
 }
 
@@ -42,14 +42,14 @@ const ENGAGE_LISTS: readonly EngageList[] = [
 ]
 
 // parseEngageFilters reads /engage's ?list= and ?ctx= query params. It is pure
-// and never throws: an unknown list falls back to 'next', missing/garbage ctx to
+// and never throws: an unknown list falls back to 'scheduled', missing/garbage ctx to
 // []. Legacy params (?time=, ?energy=, ?est=) are simply ignored.
 export function parseEngageFilters(search: string): EngageFilters {
   const q = new URLSearchParams(search)
   const rawList = q.get('list') ?? ''
   const list = (ENGAGE_LISTS as readonly string[]).includes(rawList)
     ? (rawList as EngageList)
-    : 'next'
+    : 'scheduled'
   const contextIds = (q.get('ctx') ?? '')
     .split(',')
     .map((s) => s.trim())

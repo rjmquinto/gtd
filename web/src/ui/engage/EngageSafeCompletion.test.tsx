@@ -387,7 +387,8 @@ describe('Engage — the UndoBar', () => {
   it('undoBarDoesNotSurviveLeavingTheScreen', async () => {
     await seedItem({ id: 'x', title: 'email Alex', status: 'next_action' })
 
-    renderAppAt('/engage')
+    // Not a test of the default view: ask for Next explicitly (1.6.1).
+    renderAppAt('/engage?list=next')
     await screen.findByText('email Alex')
     await userEvent.click(screen.getByRole('checkbox', { name: 'Complete email Alex' }))
     await screen.findByRole('button', { name: 'Undo' })
@@ -406,7 +407,8 @@ describe('Engage — the UndoBar', () => {
   it('undoBarSurvivesAFilterChange', async () => {
     await seedItem({ id: 'x', title: 'email Alex', status: 'next_action' })
 
-    renderAppAt('/engage')
+    // Not a test of the default view: ask for Next explicitly (1.6.1).
+    renderAppAt('/engage?list=next')
     await screen.findByText('email Alex')
     await userEvent.click(screen.getByRole('checkbox', { name: 'Complete email Alex' }))
     await screen.findByText('Completed “email Alex”')

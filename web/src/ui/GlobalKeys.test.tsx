@@ -396,7 +396,8 @@ describe('GlobalKeys — slash focuses the primary input', () => {
     await waitForFull()
     await screen.findByRole('heading', { name: 'Engage', level: 1 })
     fireKey('/')
-    expect(screen.getByRole('tab', { name: 'Next' })).toHaveFocus()
+    // `/` focuses the SELECTED tab, and Engage opens on Scheduled (1.6.1).
+    expect(screen.getByRole('tab', { name: 'Scheduled' })).toHaveFocus()
     cleanup()
 
     renderAppAt('/')
@@ -568,7 +569,8 @@ describe('GlobalKeys — screen verbs still fire', () => {
     await seedContext('home', '@home')
     await seedItem({ id: 'n1', title: 'next one', status: 'next_action' })
 
-    renderAppAt('/engage')
+    // Not a test of the default view: ask for Next explicitly (1.6.1).
+    renderAppAt('/engage?list=next')
     await waitForFull()
     await screen.findByText('next one')
     ;(document.activeElement as HTMLElement | null)?.blur()
