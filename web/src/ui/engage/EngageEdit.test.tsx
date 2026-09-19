@@ -651,10 +651,16 @@ describe('M11 — Engage row Edit panel', () => {
     )
 
     await userEvent.click(group.getByRole('button', { name: 'Save' }))
-    const link = (await db.item_contexts.toArray()).find(
-      (l) => l.context_id === gym.id && l.live === 1,
-    )
-    expect(link).toBeDefined()
+    // Save's write and this read are two independent async paths: the click
+    // returns before editItem's transaction commits. Wait for the link, don't
+    // assume it has landed (the same lesson as the pre-Save wait above; this
+    // side was missed, and failed ~2 runs in 12 under load).
+    await waitFor(async () => {
+      const link = (await db.item_contexts.toArray()).find(
+        (l) => l.context_id === gym.id && l.live === 1,
+      )
+      expect(link).toBeDefined()
+    })
   })
 
   it('engageCreateOverlongShowsAnError', async () => {
