@@ -228,13 +228,33 @@ export async function engageList(
     leaderOf = (pid) => leaders.get(pid) ?? null
   }
 
-  if (f.contextIds.length > 0) {
-    const links = await db.item_contexts
-      .where('[live+context_id]')
-      .anyOf(f.contextIds.map((id) => [1, id]))
-      .toArray()
-    const tagged = new Set(links.map((l) => l.item_id))
-    rows = rows.filter((r) => tagged.has(r.id))
+  // M13: the None chip. Untagged = no live link to a live context. OR-combined
+  // with the context ids, like every other chip. Reads no date; adds no
+  // membership predicate — engageTab below is still the only one.
+  if (f.contextIds.length > 0 || f.untagged) {
+    const keep = new Set<string>()
+    if (f.contextIds.length > 0) {
+      const links = await db.item_contexts
+        .where('[live+context_id]')
+        .anyOf(f.contextIds.map((id) => [1, id]))
+        .toArray()
+      const tagged = new Set(links.map((l) => l.item_id))
+      for (const r of rows) if (tagged.has(r.id)) keep.add(r.id)
+    }
+    if (f.untagged && rows.length > 0) {
+      const liveCtx = new Set(
+        (await db.contexts.where('live').equals(1).toArray()).map((c) => c.id),
+      )
+      const links = await db.item_contexts
+        .where('[live+item_id]')
+        .anyOf(rows.map((r) => [1, r.id]))
+        .toArray()
+      const tagged = new Set(
+        links.filter((l) => liveCtx.has(l.context_id)).map((l) => l.item_id),
+      )
+      for (const r of rows) if (!tagged.has(r.id)) keep.add(r.id)
+    }
+    rows = rows.filter((r) => keep.has(r.id))
   }
 
   rows = rows.filter((r) => engageTab(r, today, leaderOf) === f.list)
@@ -242,6 +262,19 @@ export async function engageList(
   if (f.list === 'next') return rows.sort(sortNext)
   if (f.list === 'scheduled') return rows.sort(sortScheduled)
   return rows.sort(byCreatedThenId)
+}
+
+// untaggedCount — the number of rows in `list` with no context. Per tab, and
+// ignoring the context chips: it calls engageList with contextIds: [] so
+// toggling a chip never changes it. Implemented via engageList, not a second
+// predicate — there is one membership rule in this client.
+export async function untaggedCount(
+  list: EngageList,
+  today: string,
+): Promise<number> {
+  return (
+    await engageList({ list, contextIds: [], untagged: true }, today)
+  ).length
 }
 
 // --- recurrence: the guard predicate and the duplicate flag -------------

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { liveContexts } from '../../db/queries'
+import { liveContexts, untaggedCount } from '../../db/queries'
 import type { EngageFilters } from '../../routes'
 import { FilterBar } from './FilterBar'
 import { ActionList } from './ActionList'
@@ -17,6 +17,11 @@ export function Engage({ filters }: { filters: EngageFilters }) {
   const { setFilters } = useEngageFilters(filters)
   const today = useToday()
   const contexts = useLiveQuery(() => liveContexts(), [], [])
+  const noneCount = useLiveQuery(
+    () => untaggedCount(filters.list, today),
+    [filters.list, today],
+    0,
+  )
   const barRef = useRef<HTMLDivElement>(null)
 
   // Focus lands on the selected tab — the tablist convention (M12 §3.3),
@@ -30,7 +35,7 @@ export function Engage({ filters }: { filters: EngageFilters }) {
 
   function clearAll() {
     // Back to the default view — Scheduled since 1.6.1, not Next.
-    setFilters({ list: 'scheduled', contextIds: [] })
+    setFilters({ list: 'scheduled', contextIds: [], untagged: false })
   }
 
   useEffect(() => {
@@ -58,7 +63,11 @@ export function Engage({ filters }: { filters: EngageFilters }) {
     <section className="space-y-4">
       <h1 className="text-lg font-semibold">Engage</h1>
       <div ref={barRef}>
-        <FilterBar filters={filters} onChange={setFilters} />
+        <FilterBar
+          filters={filters}
+          onChange={setFilters}
+          untaggedCount={noneCount}
+        />
       </div>
       <ActionList filters={filters} today={today} onClearFilters={clearAll} />
     </section>

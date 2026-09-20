@@ -47,7 +47,7 @@ describe('readRoute', () => {
   })
 
   it('readRouteTable', () => {
-    const defaultFilters: EngageFilters = { list: 'scheduled', contextIds: [] }
+    const defaultFilters: EngageFilters = { list: 'scheduled', contextIds: [], untagged: false }
     const cases: [string, unknown][] = [
       ['/', { kind: 'app' }],
       ['/capture', { kind: 'capture' }],
@@ -56,7 +56,7 @@ describe('readRoute', () => {
       ['/inbox', { kind: 'inbox' }],
       ['/clarify', { kind: 'clarify' }],
       ['/engage', { kind: 'engage', filters: defaultFilters }],
-      ['/engage?list=waiting&ctx=a,b', { kind: 'engage', filters: { list: 'waiting', contextIds: ['a', 'b'] } }],
+      ['/engage?list=waiting&ctx=a,b', { kind: 'engage', filters: { list: 'waiting', contextIds: ['a', 'b'], untagged: false } }],
       ['/projects', { kind: 'projects' }],
       ['/projects/', { kind: 'projects' }],
       ['/projects/0189-abc', { kind: 'project', id: '0189-abc' }],
@@ -73,7 +73,7 @@ describe('readRoute', () => {
     const r1 = readRoute(loc('/engage?list=someday&ctx=x,y'))
     const r2 = readRoute(loc('/engage?list=someday&ctx=x,y'))
     expect(r1).toEqual(r2)
-    expect(r1).toEqual({ kind: 'engage', filters: { list: 'someday', contextIds: ['x', 'y'] } })
+    expect(r1).toEqual({ kind: 'engage', filters: { list: 'someday', contextIds: ['x', 'y'], untagged: false } })
     expect(push).not.toHaveBeenCalled()
     expect(replace).not.toHaveBeenCalled()
     push.mockRestore()
@@ -84,24 +84,24 @@ describe('readRoute', () => {
 describe('parseEngageFilters / engageSearch', () => {
   it('parseEngageFiltersDefaults', () => {
     const f = parseEngageFilters('')
-    expect(f).toEqual({ list: 'scheduled', contextIds: [] })
-    expect(Object.keys(f).sort()).toEqual(['contextIds', 'list'])
+    expect(f).toEqual({ list: 'scheduled', contextIds: [], untagged: false })
+    expect(Object.keys(f).sort()).toEqual(['contextIds', 'list', 'untagged'])
   })
 
   it('parseEngageFiltersRejectsGarbage', () => {
-    expect(parseEngageFilters('?list=zzz&ctx=')).toEqual({ list: 'scheduled', contextIds: [] })
+    expect(parseEngageFilters('?list=zzz&ctx=')).toEqual({ list: 'scheduled', contextIds: [], untagged: false })
     // legacy time/energy params are silently ignored, never an error
     expect(() => parseEngageFilters('?time=15&energy=low&est=1')).not.toThrow()
-    expect(parseEngageFilters('?time=15&energy=low&est=1')).toEqual({ list: 'scheduled', contextIds: [] })
+    expect(parseEngageFilters('?time=15&energy=low&est=1')).toEqual({ list: 'scheduled', contextIds: [], untagged: false })
   })
 
   it('engageSearchRoundTrips', () => {
     const fixtures: EngageFilters[] = [
-      { list: 'next', contextIds: [] },
-      { list: 'waiting', contextIds: ['a'] },
-      { list: 'someday', contextIds: ['a', 'b', 'c'] },
-      { list: 'next', contextIds: ['0189-abc', '0189-def'] },
-      { list: 'waiting', contextIds: [] },
+      { list: 'next', contextIds: [], untagged: false },
+      { list: 'waiting', contextIds: ['a'], untagged: false },
+      { list: 'someday', contextIds: ['a', 'b', 'c'], untagged: false },
+      { list: 'next', contextIds: ['0189-abc', '0189-def'], untagged: false },
+      { list: 'waiting', contextIds: [], untagged: false },
     ]
     for (const f of fixtures) {
       expect(parseEngageFilters(engageSearch(f))).toEqual(f)
@@ -119,16 +119,56 @@ describe('parseEngageFilters / engageSearch', () => {
 
   it('engageSearchRoundTripsIncludingScheduled', () => {
     const fixtures: EngageFilters[] = [
-      { list: 'scheduled', contextIds: [] },
-      { list: 'scheduled', contextIds: ['x'] },
-      { list: 'next', contextIds: [] },
-      { list: 'waiting', contextIds: ['a', 'b'] },
-      { list: 'someday', contextIds: [] },
-      { list: 'scheduled', contextIds: ['0189-abc', '0189-def'] },
+      { list: 'scheduled', contextIds: [], untagged: false },
+      { list: 'scheduled', contextIds: ['x'], untagged: false },
+      { list: 'next', contextIds: [], untagged: false },
+      { list: 'waiting', contextIds: ['a', 'b'], untagged: false },
+      { list: 'someday', contextIds: [], untagged: false },
+      { list: 'scheduled', contextIds: ['0189-abc', '0189-def'], untagged: false },
     ]
     for (const f of fixtures) {
       expect(parseEngageFilters(engageSearch(f))).toEqual(f)
     }
+  })
+})
+
+// M13 — the "None" (untagged) filter's URL encoding: a separate parameter,
+// never a sentinel inside ctx.
+describe('parseEngageFilters / engageSearch — M13 untagged', () => {
+  it('untaggedDefaultsToFalse', () => {
+    expect(parseEngageFilters('').untagged).toBe(false)
+    const listOnly = parseEngageFilters('?list=next')
+    expect(listOnly).toEqual({ list: 'next', contextIds: [], untagged: false })
+    const ctxOnly = parseEngageFilters('?ctx=a,b')
+    expect(ctxOnly).toEqual({ list: 'scheduled', contextIds: ['a', 'b'], untagged: false })
+  })
+
+  it('untaggedRoundTripsThroughTheUrl', () => {
+    const lists: EngageFilters['list'][] = ['scheduled', 'next', 'waiting', 'someday']
+    const ctxVariants: string[][] = [[], ['a'], ['a', 'b']]
+    for (const list of lists) {
+      for (const contextIds of ctxVariants) {
+        for (const untagged of [true, false]) {
+          const f: EngageFilters = { list, contextIds, untagged }
+          expect(parseEngageFilters(engageSearch(f))).toEqual(f)
+        }
+      }
+    }
+  })
+
+  it('onlyTheCanonicalOneMeansUntagged', () => {
+    expect(parseEngageFilters('?untagged=1').untagged).toBe(true)
+    expect(parseEngageFilters('?untagged=0').untagged).toBe(false)
+    expect(parseEngageFilters('?untagged=true').untagged).toBe(false)
+    expect(parseEngageFilters('?untagged=yes').untagged).toBe(false)
+    expect(parseEngageFilters('?untagged=').untagged).toBe(false)
+    expect(parseEngageFilters('?untagged=1,1').untagged).toBe(false)
+    expect(parseEngageFilters('').untagged).toBe(false)
+  })
+
+  it('engageSearchOmitsUntaggedWhenOff', () => {
+    const search = engageSearch({ list: 'next', contextIds: ['home'], untagged: false })
+    expect(search).toBe('?list=next&ctx=home')
   })
 })
 

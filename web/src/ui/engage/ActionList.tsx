@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, type ContextRow } from '../../db/schema'
 import {
@@ -19,6 +19,7 @@ import { isControl, isTyping } from '../keys'
 import { ContextChips } from '../item/ContextChips'
 import { InlineItemEditor } from '../item/InlineItemEditor'
 import { WhoChip } from '../item/WhoChip'
+import { WhoPanel } from '../item/WhoPanel'
 import {
   ROW_HEAD,
   ROW_LINE,
@@ -36,21 +37,24 @@ interface ActionListProps {
   onClearFilters: () => void
 }
 
-type ExpandedPanel = { id: string; panel: 'dates' | 'edit' } | null
+type ExpandedPanel = { id: string; panel: 'menu' | 'dates' | 'edit' | 'waiting' } | null
 
 // ActionList renders queries.engageList(filters, today). Each row: a leading
 // completion checkbox, an INERT title, a fixed one-line meta row (a
 // protected head — the primary date badge, context chips — then a droppable
 // tail — the status chip, the project chip, secondary date badges), an
 // optional `pending` word (R3: synced is the default, unmarked state — no
-// "synced" text anywhere on the row), and `edit` + `dates` expanders. The
-// title is not a control — completion is the checkbox (and `Enter` on the
-// focused row), both through one `completeRow` helper, and both are
-// disabled/skipped while that row's Edit panel is open (M11 §2.12) so an
-// accidental completion can never take unsaved text with it. Completing
-// raises the screen-local UndoBar. There is no overdue count anywhere — M10
-// removed it and nothing replaces it; a past-dated row sorts to the top of
-// the Next list instead (queries does that).
+// "synced" text anywhere on the row), and one `⋯` action menu (M13, replacing
+// the M11 `edit` + `dates` expanders — see ../../DOX.md §3.2 for the width
+// arithmetic). The title is not a control — completion is the checkbox (and
+// `Enter` on the focused row), both through one `completeRow` helper, and
+// both are disabled/skipped while that row's Edit panel is open (M11 §2.12)
+// so an accidental completion can never take unsaved text with it. Completing
+// raises the screen-local UndoBar, and so (M13) does every status verb in the
+// row menu — Someday, Make it a next action and Waiting for… — because on
+// Engage the row leaves the list (U3). There is no overdue count anywhere —
+// M10 removed it and nothing replaces it; a past-dated row sorts to the top
+// of the Next list instead (queries does that).
 export function ActionList({ filters, today, onClearFilters }: ActionListProps) {
   const key = JSON.stringify(filters)
   const rows = useLiveQuery(() => engageList(filters, today), [key, today], [])
@@ -69,6 +73,31 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
         spawnedIds: spawned,
       },
     })
+  }
+
+  function recordStatusUndo(row: ItemRow, label: string) {
+    undo.record({
+      kind: 'status',
+      label,
+      entry: {
+        sourceId: row.id,
+        priorStatus: row.status,
+        priorCompletedAt: row.completed_at ?? null,
+        spawnedIds: [],
+      },
+    })
+  }
+
+  // Someday / Make it a next action, from the menu. Closes the menu
+  // SYNCHRONOUSLY (the caller does that before invoking this), so there is no
+  // flash of an open menu on a row that is about to leave the list.
+  async function moveRow(row: ItemRow, status: 'next_action' | 'someday') {
+    const label =
+      status === 'someday'
+        ? `Moved “${row.title}” to Someday`
+        : `Made “${row.title}” a next action`
+    await setItemStatus(row.id, status)
+    recordStatusUndo(row, label)
   }
 
   const seriesCounts = useLiveQuery<Map<string, number>, Map<string, number>>(
@@ -92,13 +121,19 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
 
   const [focus, setFocus] = useState(0)
   const [expanded, setExpanded] = useState<ExpandedPanel>(null)
+  // Set by the who panel's onSaved, read by its onClose: a successful delegate
+  // closes the WHOLE panel (menu included), even when the row stays in the
+  // same tab (a snoozed delegate that stays in Scheduled); Cancel returns to
+  // the menu (W6). One instance is ever open list-wide, so one ref suffices.
+  const whoPanelSaved = useRef(false)
+
   useEffect(() => {
     if (focus > rows.length - 1) setFocus(Math.max(0, rows.length - 1))
   }, [rows.length, focus])
 
-  // A row that leaves the list (a pull, a filter no longer matching) takes its
-  // panel with it, so a returning row never reopens with a panel showing
-  // (E23).
+  // A row that leaves the list (a pull, a filter no longer matching, or one of
+  // this row's own status verbs) takes its panel with it, so a returning row
+  // never reopens with a panel showing (E23).
   useEffect(() => {
     if (expanded !== null && !rows.some((r) => r.id === expanded.id)) {
       setExpanded(null)
@@ -115,9 +150,9 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
         e.preventDefault()
         setFocus((f) => Math.max(f - 1, 0))
       } else if (e.key === 'Enter') {
-        // A focused button (a `dates`/`edit` expander, a filter tab, a menu
-        // item…) owns its own Enter — completing the highlighted row instead
-        // is the pre-existing bug this guard closes (M11 §2.7).
+        // A focused button (the `⋯` menu, a menu entry, a filter tab…) owns
+        // its own Enter — completing the highlighted row instead is the
+        // pre-existing bug this guard closes (M11 §2.7).
         if (isControl(document.activeElement)) return
         e.preventDefault()
         const row = rows[focus]
@@ -225,46 +260,110 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
               )}
               <button
                 type="button"
-                aria-label={`Edit ${r.title}`}
-                className="min-h-[2rem] shrink-0 rounded border px-2 text-xs"
+                aria-label={`Actions for ${r.title}`}
+                className="min-h-[2rem] min-w-[2rem] shrink-0 rounded border px-2 text-xs"
                 onClick={() =>
                   setExpanded((cur) =>
-                    cur?.id === r.id && cur.panel === 'edit'
+                    cur?.id === r.id && cur.panel === 'menu'
                       ? null
-                      : { id: r.id, panel: 'edit' },
+                      : { id: r.id, panel: 'menu' },
                   )
                 }
               >
-                edit
-              </button>
-              <button
-                type="button"
-                aria-label={`Edit dates for ${r.title}`}
-                className="min-h-[2rem] shrink-0 rounded border px-2 text-xs"
-                onClick={() =>
-                  setExpanded((cur) =>
-                    cur?.id === r.id && cur.panel === 'dates'
-                      ? null
-                      : { id: r.id, panel: 'dates' },
-                  )
-                }
-              >
-                dates
+                ⋯
               </button>
             </div>
+
+            {expanded?.id === r.id && expanded.panel === 'menu' && (
+              <div
+                role="group"
+                aria-label={`Action menu for ${r.title}`}
+                className="flex w-full flex-col gap-1 rounded border p-2"
+              >
+                {r.status !== 'next_action' && (
+                  <RowMenuButton
+                    onClick={() => {
+                      setExpanded(null)
+                      void moveRow(r, 'next_action')
+                    }}
+                  >
+                    Make it a next action
+                  </RowMenuButton>
+                )}
+                <RowMenuButton
+                  onClick={() => setExpanded({ id: r.id, panel: 'waiting' })}
+                >
+                  Waiting for…
+                </RowMenuButton>
+                {r.status !== 'someday' && (
+                  <RowMenuButton
+                    onClick={() => {
+                      setExpanded(null)
+                      void moveRow(r, 'someday')
+                    }}
+                  >
+                    Someday
+                  </RowMenuButton>
+                )}
+                <RowMenuButton onClick={() => setExpanded({ id: r.id, panel: 'dates' })}>
+                  Dates: defer, when…
+                </RowMenuButton>
+                <RowMenuButton onClick={() => setExpanded({ id: r.id, panel: 'edit' })}>
+                  Edit: title, note, contexts…
+                </RowMenuButton>
+              </div>
+            )}
+
+            {expanded?.id === r.id && expanded.panel === 'waiting' && (
+              <WhoPanel
+                item={r}
+                onSaved={() => {
+                  whoPanelSaved.current = true
+                  recordStatusUndo(r, `Delegated “${r.title}”`)
+                }}
+                onClose={() => {
+                  setExpanded(
+                    whoPanelSaved.current ? null : { id: r.id, panel: 'menu' },
+                  )
+                  whoPanelSaved.current = false
+                }}
+              />
+            )}
+
             {expanded?.id === r.id && expanded.panel === 'edit' && (
-              <InlineItemEditor item={r} onClose={() => setExpanded(null)} />
+              <InlineItemEditor
+                item={r}
+                onClose={() => setExpanded({ id: r.id, panel: 'menu' })}
+              />
             )}
             {expanded?.id === r.id && expanded.panel === 'dates' && (
               <InlineDateEditor
                 item={r}
                 today={today}
-                onClose={() => setExpanded(null)}
+                onClose={() => setExpanded({ id: r.id, panel: 'menu' })}
               />
             )}
           </li>
         ))}
       </ul>
     </div>
+  )
+}
+
+function RowMenuButton({
+  onClick,
+  children,
+}: {
+  onClick: () => void
+  children: React.ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      className="min-h-[2.5rem] w-full rounded border px-2 text-left text-sm"
+      onClick={onClick}
+    >
+      {children}
+    </button>
   )
 }

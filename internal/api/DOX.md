@@ -88,13 +88,14 @@ every row they touch comes from `../store`.
   **no `recurrence_mode` field**: the mode is the `rrule` string's first token
   (`FREQ=` / `AFTER=`), and a separate field would duplicate it with no rule for
   resolving a disagreement.
-- **None of M4, M5, M7, M8, M10 or M11 added a route, a status code or an error
-  shape.** M10 is the one wire-format change since M5: it **removed** `due_date`
+- **None of M4, M5, M7, M8, M10, M11, M12 or M13 added a route, a status code
+  or an error shape.** M10 is the one wire-format change since M5: it
+  **removed** `due_date`
   from both DTO sets. The clarify, engage, project, date/recurrence, one-off,
   action-kind, safe-completion/undo and row-edit screens are entirely
   client-side Dexie reads over the mirror; the offline client reaches this data
-  through `/api/sync` only. M11 changed no production Go at all — only the test
-  block described under Verification.
+  through `/api/sync` only. M11, M12 and M13 changed no production Go at all —
+  only the test blocks described under Verification.
   `GET /api/items` gained no query parameter — an unknown one (`?energy=`,
   `?due_before=`, `?overdue=`, `?mode=`) is ignored, as ever, not an error.
 - **Un-delete needed no server change, and is now depended upon.** An undo is an
@@ -371,6 +372,20 @@ table, and without it Lighthouse flags the manifest.
   pair `TestSyncRejectsATombstoneForAnInvalidRow` /
   `TestRepairingTheTitleUnblocksTheTombstone`, which pin both the defect and its
   only recovery.
+- The M13 block (three cases at the end of `sync_convergence_test.go`) is
+  **test-only** and pins that the Engage row menu's verbs need no server
+  change, because they are ordinary whole-row writes:
+  `TestConvergeParkARepeatWhileTheOtherDeviceCompletesIt` (a park racing a
+  completion of the same recurring instance, **both HLC orders**: the later
+  write wins the source row, the minted successor is a separate row neither
+  write touches and stays live and `next_action` on both, no tombstone
+  anywhere, and when the park wins the series legitimately holds **two** open
+  instances — the state the amber ↻ marker already flags);
+  `TestConvergeParkOnOneDeviceRetagOnTheOther` (different entities, so both
+  survive — the M11 context-only-edit property, now reachable in one tap); and
+  `TestConvergeUnparkAndDelegateTheSameTask` (same row, so whole-row LWW,
+  asserted in both orders **including** that the loser's `delegated_to` goes
+  with the losing row — recorded so nobody expects a field-level merge).
 - The M11 block (the end of `sync_convergence_test.go`, plus three cases in
   `recurrence_convergence_test.go`) is **test-only** and pins what the client's
   `editItem` leans on. Its one helper, `(*fakeClient).UnlinkContext`,

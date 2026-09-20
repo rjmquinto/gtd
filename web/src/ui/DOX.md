@@ -30,8 +30,10 @@ no doc of its own** — they add no contract this doc does not already state:
   a component, for the react-refresh reason `whenSeed.ts` records),
   `ContextChips.tsx` (the inert capped chip strip), `ContextPicker.tsx` (the
   context type-ahead and toggle chips, also used by Clarify's organize panel),
-  `InlineItemEditor.tsx` (the row Edit panel), and M12's `TaskHeading.tsx` (the
-  sticky task-name heading) and `WhoChip.tsx` (the who of a waiting-for row).
+  `InlineItemEditor.tsx` (the row Edit panel), M12's `TaskHeading.tsx` (the
+  sticky task-name heading) and `WhoChip.tsx` (the who of a waiting-for row),
+  and M13's `WhoPanel.tsx` (the "waiting for who" form, extracted from the
+  project row so both working lists open the same one).
   Imported only from the lazy `clarify/`, `engage/`, `project/` and `dates/`
   modules — never from the capture path
   (`itemEditorIsNotOnTheCapturePath`).
@@ -226,9 +228,18 @@ Both working lists render one fixed row, built from the class strings in
     ≥ 56 px and inside the row, in Waiting, Scheduled and the project view;
     `Sam` whole; a 200-character who cut to a 34 px text box at 360 px.
 - **Trailing controls.**
-  - Engage: `pending` (only while a change waits — see below), `edit`, then
-    `dates`; `edit` uses `dates`' class string exactly.
-  - Project row: `⋯`.
+  - Engage (M13): `pending` (only while a change waits — see below), then one
+    `⋯` action menu. The `edit` and `dates` words are **gone**: a third control
+    does not fit (a `⋯` beside them leaves `ROW_MAIN` at 82 px pending at
+    360 px, under the head's own 94 px minimum, which clips `+N`), and dropping
+    the two words gave every row **61 px** more meta line — measured, not
+    predicted (M-33).
+  - Project row: `⋯`, unchanged.
+  - **Both rows now carry the same control**: same class string, same `⋯`
+    glyph, same `Actions for <title>` name
+    (`theMenuButtonHasTheSameNameOnBothScreens`). `⋯` still has exactly **one**
+    meaning app-wide — *this row's action menu* — but it now has it on both
+    working lists rather than on one.
 - **The give-way order on a narrow phone, first to last.** `+N` and the marker
   never shrink.
   1. Tail items drop whole, from the first that doesn't fit onward. The status
@@ -447,12 +458,26 @@ Both working lists render one fixed row, built from the class strings in
 - **A filter change does not clear it.** The entry is id-based and stays valid,
   and `ActionList` is not remounted by a filter change, so switching Engage tabs
   keeps the bar. Deliberate.
-- **Scope: completion and item deletion, from row-level sites only.** Out, each
-  with a reason: the M7 status verbs `w`/`s` (their inverse is one visible
-  keystroke and the row stays on screen), reopen (non-destructive, same control
-  again), "Complete all" and `deleteProject` (dialog-guarded, and the cascade
-  makes an inverse a different and larger transaction), `deleteContext` (same,
-  and it loses tags, never items).
+- **Scope: completion, item deletion, and (M13) a status move from an Engage
+  row menu — from row-level sites only.** Out, each with a reason: reopen
+  (non-destructive, same control again), "Complete all" and `deleteProject`
+  (dialog-guarded, and the cascade makes an inverse a different and larger
+  transaction), `deleteContext` (same, and it loses tags, never items), and an
+  Edit or Dates save (`editAndDatesStillRaiseNoUndoBar`).
+- **The status verbs are undoable on Engage and NOT in the project view, and
+  the asymmetry is the point.** M8 excluded the project view's `w`/`s` because
+  *the row stays on screen* — its inverse is one visible keystroke away. On
+  Engage the row **leaves the list**: it moves to another tab, and an un-parked
+  non-leader project action leaves Engage altogether. That is exactly the case
+  undo exists for, so `Someday`, `Make it a next action` and a successful
+  `Waiting for…` each record an entry. Do not "unify" the two screens by adding
+  undo to `w`/`s` or removing it from the menu; the difference in what the user
+  can see is the whole reason.
+- **A status undo costs no new machinery.** `useUndo`'s third variant,
+  `{ kind: 'status' }`, dispatches the existing `undoComplete` with an **empty
+  `spawnedIds`**, which reduces to "write `priorStatus` back at a fresh HLC".
+  Zero lines of `mutate.ts`, no new `UndoEntry` shape, and `useUndo`'s import
+  set is unchanged, so `useUndoImportsOnlyMutate` still holds.
 - `UndoBar` takes a string and two callbacks. Giving it any knowledge of Dexie,
   `mutate` or the item shape breaks the entry-chunk rule below.
 
@@ -719,15 +744,20 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     a per-row `priorStatus` and a per-row mint set — a different `UndoEntry`
     shape for one dialog-guarded button. `completeAllRaisesNoUndoBar` asserts
     the absence.
-  - **The waiting-for panel is inline and row-local — no modal, no focus trap, no
-    new `Escape` semantics.** It works because its input takes focus, so
+  - **The waiting-for panel is `item/WhoPanel.tsx` (M13), shared with Engage**,
+    and is inline and row-local — no modal, no focus trap, no
+    new `Escape` semantics. It works because its input takes focus, so
     `keys.ts::isTyping()` is true and **both** this screen's handler and the
     global layer go quiet on their own; no handler needs to know the panel
     exists. Do **not** add a `KEYMAP.screen.project` `Esc` entry: fired with no
     panel open it does nothing, and `documentedScreenKeysAllHaveAnEffect` would
     fail — that test is the design telling you not to. Cancel is a visible ≥48 px
     button. An empty "who" is legal (you wait for parts as well as for people)
-    and writes `delegated_to: ''`; the input is trimmed at the call site.
+    and writes `delegated_to: ''`; the input is trimmed at the call site (a
+    redundant second trim — see the `delegated_to` bullet in `../../DOX.md`).
+    **`onSaved` fires only after a successful write**, before `onClose`: Engage
+    passes it to record its undo entry, the project row does not pass it at
+    all, which is how one component serves both screens' undo scopes.
   - **Panel state is owned by `ProjectDetail`, not by `ActionRow`** (`openRow:
     { id, panel }`), so `w` can open a *specific* row's panel and at most one
     panel is open list-wide.
@@ -776,19 +806,48 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   shared by the checkbox and the `Enter` key so the two can never diverge. A
   waiting-for Engage row shows its who in `WhoChip`, on the title line (M12),
   in Waiting and in Scheduled alike.
-  - **Two word expanders, `edit` then `dates` (M11), never `⋯`.**
-    - They share one class string.
-    - `edit`'s `aria-label` is `Edit <title>` and it opens the row Edit panel
-      (below). `dates`' stays `Edit dates for <title>`.
-    - `⋯` still has exactly one meaning app-wide — the project row's action
-      menu.
-    - `expanded` is `{ id, panel: 'dates' | 'edit' } | null`, so one panel is
-      open list-wide. It is cleared when its row leaves the list, so a returning
-      row never reopens with a panel showing.
-  - `dates` still contains **only** the defer/When editor: no `w`, no `s`, no
-    Move, no Delete. Putting the status verbs into Engage is a much wider surface
-    and is still the natural v2 unification;
-    `engageEllipsisStillOpensOnlyTheDateEditor` pins the scope line.
+  - **One `⋯` action menu (M13), replacing M11's `edit` and `dates` words.**
+    The width arithmetic that forced it is under "Trailing controls" above.
+    - `expanded` is `{ id, panel: 'menu' | 'dates' | 'edit' | 'waiting' } |
+      null`, so one panel is open list-wide. It is cleared when its row leaves
+      the list, so a returning row never reopens with a panel showing.
+    - **The union is declared locally, not imported from
+      `project/ActionRow.tsx`.** Its `RowPanel` has the same four members, but
+      a screen may not import another screen's module to reach a helper. Two
+      identical local types is the intended cost.
+    - **Entries by status**, in this order, and only these — Engage lists no
+      other status, because `engageTab` admits none:
+
+      | Entry | next_action | waiting_for | someday |
+      | --- | --- | --- | --- |
+      | `Make it a next action` | — | yes | yes |
+      | `Waiting for…` | yes | yes | yes |
+      | `Someday` | yes | yes | — |
+      | `Dates: defer, when…` | yes | yes | yes |
+      | `Edit: title, note, contexts…` | yes | yes | yes |
+
+    - **`Make it a next action`, never `promoteNextAction`.** It is a plain
+      `setItemStatus(id, 'next_action')`. Promoting writes a `sort_key` below
+      every peer — reordering a project from a screen that is not showing it.
+      The wording takes the indefinite article because Engage has no single
+      slot; the project row's `Make it **the** next action` names one.
+    - **No Delete, no Move up/down, no Reopen.** Deleting from Engage has never
+      existed and would need a second undo kind on this screen; `orderActions`
+      is project-scoped, so Move would write nothing; and no `done` row is ever
+      in an Engage list.
+    - **Every status verb closes the menu synchronously**, before the live
+      query re-runs — no flash of an open menu on a row that is leaving, and
+      the menu closes too when the row *stays* (a delegate that keeps a
+      future-deferred row in Scheduled).
+    - **Dates and Edit open from the menu and return to it** on Save and on
+      Cancel, exactly as the project row does. A successful **delegate** closes
+      the whole panel instead, because it is a status verb; Cancel returns to
+      the menu.
+  - **The Dates panel still contains only the defer/When editor**, and the Edit
+    panel only title/note/contexts. What changed in M13 is the *route* to them
+    (through `⋯`), not their contents. The status verbs now live beside them in
+    the menu — the v2 unification the root DOX used to defer, brought forward
+    because the user asked for exactly it.
   - **The `pending` word reads `queries.pendingItemIds()`**, which counts a
     pending link change as its item. A context-only edit writes no `item` outbox
     entry, so the inline `item`-only query it replaced would have shown nothing
@@ -856,8 +915,9 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   - **Never on a `done` row** (Reopen first). `inbox`, `reference` and `trash`
     rows are not listed on these screens.
 - **Date and When controls.** A defer `DateField` and `WhenFields` mount in
-  exactly three places — the clarify organize panel, a project action row
-  (`⋯` → `Dates: defer, when…`), and the Engage `dates` expander — via
+  exactly three places — the clarify organize panel, a project action row and
+  (since M13) an Engage row, the last two through the identical menu entry
+  `⋯` → `Dates: defer, when…` — via
   `dates/InlineDateEditor.tsx` outside clarify. They write through `mutate.ts`
   (`setItemDates`, `setWhen`) like every other screen and open no transaction
   of their own.
@@ -936,7 +996,10 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `keys.test.ts`), the M12 files `item/TaskHeading.test.tsx`,
   `item/WhoChip.test.tsx`, `dates/deferChoice.test.ts` and
   `dates/dateLabel.test.ts` (plus M12 blocks in the Engage, Clarify, project,
-  Inbox and `DateBadges` tests), and the M4/M5/M7/M8/M10/M11/M12 blocks in
+  Inbox and `DateBadges` tests), the M13 files
+  `engage/EngageRowMenu.test.tsx` and `engage/EngageStatusMoves.test.tsx`
+  (plus M13 blocks in `engage/Engage.test.tsx`, `engage/EngageEdit.test.tsx`
+  and `keys.test.ts`), and the M4/M5/M7/M8/M10/M11/M12 blocks in
   `../App.test.tsx`.
 - Tests that must keep asserting, because each maps to a way a screen silently
   breaks the contracts above: every clarify branch writing exactly the entity and
@@ -1036,8 +1099,7 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   (the keyboard path goes through the same helper);
   `completedRowShowsACheckedReopenBox` / `uncheckingAReopensTheRowAsTheLeader`
   (checked, named `Reopen <title>`, and the previous leader **not written**);
-  `engageEllipsisIsNowLabelledDates` (visible text `dates`, `⋯` absent from the
-  Engage DOM, accessible name unchanged); `itemListButtonsAreNamed`;
+  `itemListButtonsAreNamed`;
   `undoRestoresTheRowToTheList`; `undoFromTheWaitingTabRestoresWaitingFor`
   (`delegated_to` preserved, **one** outbox entry — the `next_action`
   intermediate never reaches the wire);
@@ -1139,9 +1201,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   and 19 more from the architect's review, are all caught by them.
   - **The sync word and scope:**
     - `engageSyncedRowShowsNoStatusWord` — no `synced` and no `pending`; the row
-      line is exactly [checkbox, main, `edit`, `dates`];
-    - `engagePendingRowShowsPendingBeforeTheExpanders`, including a link-only
-      pending change;
+      line is exactly [checkbox, main, `⋯`] since M13;
+    - `engagePendingWordIsAnAmberSpanBeforeTheMenu` — M11's pin, renamed in M13
+      when the word moved in front of the menu; it keeps the class, position
+      and link-only-pending halves, and a **synced sibling showing neither
+      word**;
     - `engagePendingToSyncedRemovesTheWordAndKeepsTheRowLine`;
     - `projectRowsHaveNoSyncWord`;
     - `captureStripStillShowsSyncedAndPending`.
@@ -1202,6 +1266,53 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     review ran on a Monday, the worst day for a "Next Monday" case). And a
     waiting row's who is found on the title line (its last element child),
     never through `ROW_STATUS` or `waiting · …`.
+- **The M13 screen tests that must keep asserting.** Each was proven by
+  mutation at review — ten of the architect's, all caught but one equivalent
+  mutant (below):
+  - **the None chip and its count** (`engage/Engage.test.tsx`):
+    `noneChipSitsFirstInTheChipRowWithItsCount` (the count is in the chip's
+    accessible name, so a wrong count fails the query itself),
+    `noneChipIsAbsentWhenNothingIsUntagged`, `noneChipStaysWhileOnEvenAtZero`,
+    `noneChipSurvivesDeletingEveryContext` (the escape hatch — without it the
+    filter is stuck in the URL), `tappingNoneFiltersToUntaggedAndUpdatesTheUrl`,
+    `noneAndAContextChipAreOr`, `theCountFollowsTheSelectedTab`,
+    `theCountDoesNotChangeWhenAContextChipIsToggled`,
+    `clearAllFiltersClearsNoneToo`, `noneSurvivesAReload`,
+    `numberKeysStillToggleContextsAndNeverNone`,
+    `removingTheLastContextFromARowMovesItIntoNone` and
+    `theFilterBarIssuesZeroFetches`;
+  - **the row menu** (`engage/EngageRowMenu.test.tsx`):
+    `engageRowHasOneMenuControlAndNoEditOrDatesWords`, the three
+    entries-by-status cases, `onlyOnePanelIsOpenListWideOnEngage`,
+    `everyMenuEntryIsAFullWidthTouchTarget`,
+    `datesAndEditOpenFromTheMenuAndReturnToIt`,
+    `theMenuClosesWhenItsRowLeavesTheList`,
+    `enterOnAFocusedMenuButtonActivatesItAndCompletesNothing` (the `isControl`
+    pin on the new control) and `engageRowMenuIssuesZeroFetches`;
+  - **every transition and its landing tab** (`engage/EngageStatusMoves.test.tsx`,
+    T1–T18): all three verbs from all four tabs, including the two that keep a
+    row in Scheduled, the delegate that sends a future-*occurrence* row
+    *backwards* into Waiting (only a defer snoozes), and
+    `unparkingANonLeaderProjectActionLeavesEngageEntirely` — the one move that
+    takes a row out of Engage altogether, with undo as the way back.
+    `aStatusMoveWritesOnlyStatusAndCompletedAt` compares the stored row against
+    its seed **field by field**: that is what makes "a park keeps its dates"
+    true rather than asserted.
+  - **the shared who panel** (W1–W9) and **undo** (N1–N8), including
+    `delegateRaisesTheUndoBarAndUndoRestoresTheStatusNotTheWho` (the documented
+    lossy half), `undoOfAStatusMoveIsAForwardWriteAtAHigherHlc`,
+    `undoOfAStatusMoveTombstonesNothing`, `bothScreensUseOneWhoPanel` (a source
+    scan: neither row file declares a second `Waiting for` form or calls
+    `delegateItem`) and `editAndDatesStillRaiseNoUndoBar`.
+  - **Deleted, and not to be re-added:** `engageEllipsisIsNowLabelledDates` and
+    `engageEllipsisStillOpensOnlyTheDateEditor` (the latter had a **second copy**
+    in `StatusBadge.test.tsx`). Both pinned the M8/M11 scope line that Engage's
+    expander is a word and offers no status verb — exactly what M13 reverses on
+    purpose.
+  - **One equivalent mutant, recorded so it is not mistaken for coverage:**
+    deleting `who.trim()` from `WhoPanel` fails **nothing**, because
+    `checkDelegatedTo` trims canonically afterwards and its return value is what
+    is stored. See the `delegated_to` bullet in `../../DOX.md`.
 - **The project-test flakes: diagnosed and closed in `241524e`
   (test-only).** They had been on a watch list since M11, failing under load —
   beside mutation runs, a browser run, and once on a **clean** M12 gate
@@ -1303,15 +1414,17 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `clarify/useClarifyQueue.ts`, `clarify/draft.ts`, `item/ContextPicker.tsx`
   (the organize panel's contexts block), `item/TaskHeading.tsx` (M12: the
   task's name on top of the organize panel and the Who? step).
-- **Engage lists** — Scheduled · Next · Waiting · Someday, filtered by
-  context. Since M12 each task is in at most one tab (`queries.engageTab`);
-  since 1.6.1 Engage opens on Scheduled, `/` focuses the selected tab, and the leader rule
-  covers Next and Scheduled, with dated project actions escaping it. Each row has `edit`
-  and `dates` expanders, and shows `pending` only while a change waits to sync
+- **Engage lists** — Scheduled · Next · Waiting · Someday, filtered by context
+  and, since M13, by a **`None (N)` chip** that selects the tab's untagged
+  tasks and carries their count in its own label. Since M12 each task is in at
+  most one tab (`queries.engageTab`); since 1.6.1 Engage opens on Scheduled,
+  `/` focuses the selected tab, and the leader rule covers Next and Scheduled,
+  with dated project actions escaping it. Each row has one `⋯` action menu
+  (M13), and shows `pending` only while a change waits to sync
   (link changes included), with nothing once synced. Start:
   `engage/Engage.tsx`. Files: `engage/FilterBar.tsx`, `engage/ActionList.tsx`,
   `engage/useEngageFilters.ts`, `../db/queries.ts` (`pendingItemIds`,
-  `engageTab`).
+  `engageTab`, `untaggedCount`), `../routes.ts` (`untagged`).
 - **One-line rows and context chips (M11)** — the one fixed 60 px row that
   Engage and the project view share.
   - A truncated title sits over a one-line meta line made of a **protected
@@ -1330,8 +1443,10 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   Start: `item/rowLayout.ts`. Files: `item/ContextChips.tsx`, `item/WhoChip.tsx`,
   `dates/DateBadges.tsx`, `engage/ActionList.tsx`, `project/ActionRow.tsx`,
   `project/ProjectDetail.tsx` (the chips query).
-- **Row Edit panel (M11)** — edit an action's title, note and contexts from an
-  Engage row (`edit`) or a project row (`⋯` → `Edit: title, note, contexts…`).
+- **Row Edit panel (M11)** — edit an action's title, note and contexts from
+  either working list, through the same menu entry
+  `⋯` → `Edit: title, note, contexts…` (M13 replaced Engage's `edit` word with
+  it).
   It is staged, and Save sends only the changed fields in one `editItem`
   transaction, so a context-only Save writes link rows only. There is no
   autofocus, it is not a form, Enter in the title saves, and completion is
@@ -1345,20 +1460,26 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   view with the derived next-action slot, reordering and completion. Start:
   `project/ProjectDetail.tsx`. Files: `project/ProjectList.tsx`
   (`byTitleThenId`), `project/ActionRow.tsx`, `project/AddAction.tsx`.
-- **Action kinds inside a project** — delegating (`w`, with an inline row-local
-  "waiting for who" panel) and parking (`s`) an action without leaving the
-  project view, `Enter` as the single un-wait / un-park / reopen inverse, the
-  per-row `⋯` menu that replaced six micro-links, the four status groups, and
-  id-based row focus so a status change cannot move the cursor onto a different
-  row. Client-only: no server endpoint, no query change, no schema change.
+- **Action kinds, in a project and (M13) on Engage** — delegating (`w`, with an
+  inline row-local "waiting for who" panel) and parking (`s`) an action without
+  leaving the project view, `Enter` as the single un-wait / un-park / reopen
+  inverse, the per-row `⋯` menu that replaced six micro-links, the four status
+  groups, and id-based row focus so a status change cannot move the cursor onto
+  a different row. **M13 gives Engage the same three verbs** — *Make it a next
+  action*, *Waiting for…*, *Someday* — in its own `⋯` menu, each closing the
+  menu, moving the row to the tab `engageTab` now puts it in, and raising the
+  undo bar; the who panel is shared (`item/WhoPanel.tsx`). Client-only: no
+  server endpoint, no schema change, and **zero lines of `mutate.ts`** in M13.
   Start: `project/ActionRow.tsx`. Files: `project/ProjectDetail.tsx`,
-  `StatusBadge.tsx`, `item/WhoChip.tsx`, `keys.ts`, `../db/mutate.ts`
-  (`delegateItem`).
+  `engage/ActionList.tsx`, `item/WhoPanel.tsx`,
+  `StatusBadge.tsx`, `item/WhoChip.tsx`, `keys.ts`, `useUndo.ts`,
+  `../db/mutate.ts` (`delegateItem`, `setItemStatus`).
 - **Safe completion and undo** — the row contract made real: inert titles, a
   ≥44 px leading completion checkbox on Engage and project rows (checked =
-  reopen), the `dates` relabel that leaves `⋯` one meaning, a two-step "Delete
+  reopen), one `⋯` action menu on both working lists (M13), a two-step "Delete
   project" confirm, and a screen-local single-level undo (no timer) over
-  completion and item deletion. Engage and the project view use the shared
+  completion, item deletion and — on Engage only, because there the row leaves
+  the list — a status move. Engage and the project view use the shared
   `UndoBar`; the capture strip renders its own in-list undo row and offers
   delete only (see "Recent captures").
   Start: `UndoBar.tsx`. Files: `useUndo.ts`, `engage/ActionList.tsx`,

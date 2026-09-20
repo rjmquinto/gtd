@@ -21,6 +21,7 @@ export type EngageList = 'next' | 'waiting' | 'someday' | 'scheduled'
 export interface EngageFilters {
   list: EngageList // default 'scheduled' (1.6.1; was 'next' in M12)
   contextIds: string[] // OR within; [] = all
+  untagged: boolean // M13: the "None" chip. OR-combined with contextIds.
 }
 
 export type Route =
@@ -54,7 +55,8 @@ export function parseEngageFilters(search: string): EngageFilters {
     .split(',')
     .map((s) => s.trim())
     .filter((s) => s.length > 0)
-  return { list, contextIds }
+  const untagged = q.get('untagged') === '1'
+  return { list, contextIds, untagged }
 }
 
 // engageSearch is the inverse of parseEngageFilters — the search string
@@ -63,6 +65,7 @@ export function engageSearch(f: EngageFilters): string {
   const q = new URLSearchParams()
   q.set('list', f.list)
   if (f.contextIds.length > 0) q.set('ctx', f.contextIds.join(','))
+  if (f.untagged) q.set('untagged', '1')
   return '?' + q.toString()
 }
 

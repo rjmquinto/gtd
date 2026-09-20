@@ -217,7 +217,7 @@ describe('App.test.tsx / M4 boot budget — first commit and lazy screens', () =
 
   const engageRoute: Route = {
     kind: 'engage',
-    filters: { list: 'next', contextIds: [] },
+    filters: { list: 'next', contextIds: [], untagged: false },
   }
 
   it('firstCommitIsCaptureAloneAtRoot', async () => {

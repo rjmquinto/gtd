@@ -256,13 +256,14 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M12 complete — **v1 was reached at M6; M7–M12 are increments on top of
+M0–M13 complete — **v1 was reached at M6; M7–M13 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
 (validation parity), M10 (one-off dates, and the removal of `due_date`), M11
-(editing an action outside Clarify) and M12 (one tab per task, defer from
-tomorrow, the who on the title line) are all in. The server has
+(editing an action outside Clarify), M12 (one tab per task, defer from
+tomorrow, the who on the title line) and M13 (a "None" context filter and a
+row menu on Engage) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -477,6 +478,43 @@ The browser acceptance (M-25 with M-30) passed in headless Chromium on
 `0fd5eed`. Design, review and measurements:
 `docs/m12-scheduled-and-defer-design.md`.
 
+M13 answered three requests — a way to see tasks with no context, and a way to
+move a task to Someday and to Waiting and back — and is **client-only on the
+M7/M8/M11/M12 terms**: no Go production file, no migration, no
+`internal/domain` rule, no wire change, no Dexie `db.version()` bump, no
+endpoint, no index, no `KEYMAP` change, no port pair and **zero lines of
+`mutate.ts`**. Three test-only Go convergence cases were added.
+- **A `None (N)` chip** sits first in Engage's context chip row, selects the
+  current tab's tasks with no context, and carries their count in its own
+  label — one control, so the count and the filter can never disagree. It is
+  **OR-combined** with the context chips, which is also what makes the count
+  independent of them. Untagged means *no live link to a live context*, so the
+  filter agrees with the chips the row actually renders. It is a separate URL
+  parameter (`untagged=1`), never a sentinel inside `ctx`, and it is omitted
+  when false so every pre-M13 URL is byte-identical.
+- **One `⋯` action menu replaced Engage's `edit` and `dates` words**, carrying
+  *Make it a next action*, *Waiting for…*, *Someday*, *Dates…* and *Edit…*.
+  This was forced by width, not taste: a third control leaves the meta line
+  under the protected head's own minimum and clips `+N` at 360 px. Dropping
+  the two words **returned 61 px to every row** (M-33, measured), and `⋯` now
+  means *this row's action menu* on both working lists.
+- **Nothing is lost in a status move, and that needed no new code.**
+  `statusOp` writes `status` and `completed_at` only, so a park keeps its defer
+  date, occurrence, rule and series; `delegated_to` is never cleared, so
+  un-delegating hides the name rather than losing it. M13's job was to pin
+  both.
+- **Every status move from Engage raises the undo bar** — the asymmetry with
+  the project view's `w`/`s` is deliberate: there the row stays on screen,
+  here it leaves the list, and one move (un-parking an undated non-leader
+  project action) takes it out of Engage altogether. The inverse is the
+  existing `undoComplete` with an empty `spawnedIds`.
+
+The browser acceptance (M-33) passed in headless Chromium: the Engage meta
+line measured 236/266/288 px synced and 187/217/239 px pending at
+360/390/412 px — +61 px at every width, equal to the project row's, with no
+M-25 or M-30 failure on any row and the WARN list down from 11 to 1. Design,
+review and measurements: `docs/m13-untagged-and-row-menu-design.md`.
+
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
 
@@ -602,21 +640,30 @@ and branch protection requiring the four PR checks).
   from Engage and the project view — one row-local panel, one changed-only
   `editItem` transaction — on a shared fixed-height row that shows context
   chips on both screens, with (M12) the task's name pinned on top of every
-  date and organize panel. Entirely client-side over the Dexie mirror — one read
+  date and organize panel and (M13) a `None (N)` chip for untagged tasks plus
+  one `⋯` action menu per Engage row. Entirely client-side over the Dexie
+  mirror — one read
   module, the one existing write path, no new server endpoint. Start:
   `web/src/ui/clarify/Clarify.tsx`. Files: `web/src/ui/`, `web/src/ui/item/`,
   `web/src/db/queries.ts`, `web/src/db/mutate.ts`, `web/src/routes.ts`,
   `web/src/nav.ts`, `internal/api/sync_convergence_test.go`. Detail in ./web,
   ./web/src/ui, ./internal/api.
-- **Action kinds inside a project** — delegate (`waiting_for`, with the "who")
-  and park (`someday`) a project action without leaving the project view, one
+- **Action kinds, in a project and (M13) on Engage** — delegate (`waiting_for`,
+  with the "who")
+  and park (`someday`) an action without leaving the list, one
   `Enter` verb that un-waits, un-parks and reopens, a per-row `⋯` menu, four
   status groups, and the who of a waiting-for row — since M12 the `WhoChip` on
-  the row's title line, the only place `delegated_to` is rendered.
-  Client-only: one new `mutate.ts` export, zero lines of `queries.ts`, no
+  the row's title line, the only place `delegated_to` is rendered. **M13 gives
+  Engage the same three verbs**, in its own `⋯` menu, sharing one who panel
+  (`WhoPanel.tsx`) and raising the undo bar on every move, because on Engage
+  the row leaves the list.
+  Client-only: one new `mutate.ts` export in M7 and none in M13, zero lines of
+  `queries.ts` in M7, no
   server, schema or domain change — an all-`waiting_for` project is still
   stalled, by design. Start: `web/src/ui/project/ActionRow.tsx`. Files:
-  `web/src/ui/project/ProjectDetail.tsx`, `web/src/ui/item/WhoChip.tsx`,
+  `web/src/ui/project/ProjectDetail.tsx`, `web/src/ui/engage/ActionList.tsx`,
+  `web/src/ui/item/WhoChip.tsx`, `web/src/ui/item/WhoPanel.tsx`,
+  `web/src/ui/useUndo.ts`,
   `web/src/ui/keys.ts`, `web/src/db/mutate.ts`,
   `internal/api/sync_convergence_test.go`. Detail in ./web/src/ui, ./internal/api.
 - **Safe completion and undo** — the row contract (an inert title, a named
@@ -652,7 +699,7 @@ and branch protection requiring the four PR checks).
   ./web/src/ui.
 - **Manual verification** — the curl/Lighthouse end-to-end checks that are not
   in the automated gate (they need a live origin and Chrome), run with
-  `make verify HOST=<origin>`, plus the M-1…M-30 manual checklist in
+  `make verify HOST=<origin>`, plus the M-1…M-34 manual checklist in
   `docs/operations.md` (M-7 capture latency and M-13 the restore drill both now
   **pass** — 2026-09-05 and 2026-09-09; M-14, M-16, M-19 and M-22 to M-24 need a
   phone; M-18 is the M10 migration on the live deployment; M-25, the M11 row
@@ -661,7 +708,9 @@ and branch protection requiring the four PR checks).
   `docs/m11-edit-contexts-design.md` R4.9; M-27 to M-29 are M12's phone checks,
   and M-30 — the who and the defer label — **passed** with M-25 in headless
   Chromium on `0fd5eed`, recorded in `docs/m12-scheduled-and-defer-design.md`
-  §12). Start: `scripts/verify.sh`.
+  §12; M-31, M-32 and M-34 are M13's phone checks, and M-33 — the row width
+  after the `⋯` swap — **passed** in headless Chromium, recorded in
+  `docs/m13-untagged-and-row-menu-design.md` §12). Start: `scripts/verify.sh`.
   Files: `docs/operations.md`, `Makefile`.
 - **CI / release** — Gitea Actions: four required PR checks (version bump, Go
   build/vet/test, web type-check/lint/test, and a committed-`web/dist` drift
@@ -708,11 +757,11 @@ and branch protection requiring the four PR checks).
   `internal/api/retire_due_date_convergence_test.go`, `web/src/db/schema.ts`,
   `docs/operations.md`. Detail in ./internal/store, ./internal/api, ./web.
 
-_v1 is complete (M0–M6); M7–M12 are increments on top of it. Next: the
+_v1 is complete (M0–M6); M7–M13 are increments on top of it. Next: the
 weekly review workflow — v2, which is where a "recently completed" list
-belongs, along with putting the status verbs (`w` / `s` / Move) into Engage's
-row controls. The `⋯` glyph still has one meaning — the project row's action
-menu — because Engage's row controls are the words `edit` and `dates`. The
+belongs. M13 brought the status verbs into Engage's row controls ahead of that
+work, because the user asked for exactly them; `⋯` now means *this row's
+action menu* on both working lists, and still means nothing else. The
 row-width question the first M11 closeout left open was decided inside M11:
 Engage rows dropped the `synced` word, and repeating rows gained a ↻ marker
 (design doc R3 and R4)._
@@ -751,7 +800,16 @@ sweep of existing past defers; a Scheduled group
 in the project view; minute-resolution landing; the who in the protected head
 (infeasible at 360 px pending); a year on date labels; a heading on the Edit
 panel, the Clarify project form or decompose; a sticky Commit or Save bar; and
-chip date hints._
+chip date hints. From M13: pinning untagged tasks to the top of a list (the
+user's own rejected alternative — it would change the sort M12 froze and park
+untagged work above what is due); a separate "untagged: N" line beside the
+chip; an exclusive or AND meaning for the None chip; a count on any other chip
+or tab; a `0` key for the None chip, or any new `KEYMAP` entry; counting
+untagged rows across tabs; Delete, Move up and Move down in the Engage row
+menu; undo for the project view's `w`/`s`; id-based row focus on Engage; a
+"defer indefinitely" control in the dates panel (Someday is a status, not a
+date); and hiding a parked task's date badges — showing them is the proof its
+dates were kept._
 
 ## Child DOX Index
 
@@ -772,9 +830,11 @@ chip date hints._
   shape, and embedded-PWA serving (cache rules, ETags, SPA fallback).
 - web/ — sub-root: the React + Dexie PWA — mirror, outbox, the six
   `internal/domain` ports, sync loop, client-side routing, the read-only query
-  layer and its one Engage membership function, the clarify/engage/project/dates
+  layer with its one Engage membership function and its untagged filter, the
+  clarify/engage/project/dates
   screens, the recurrence mint, the row contract, the shared one-line row (with
-  the who on its title line), the row Edit panel, the undo path, and
+  the who on its title line), the row Edit panel, the per-row action menu both
+  working lists share, the undo path, and
   the instant-capture/install path (manifest,
   service worker, share target, boot shell) — plus its Go embed bridge and
   committed `dist/` build output.

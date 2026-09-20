@@ -600,6 +600,17 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   and the row stored 202. Every `delegated_to` write site —
   `setDelegatedTo`, `updateItemDetail`, `delegateItem` — stores the **returned**
   value, and `assertStorable` re-checks it in `writeOp`.
+  - **Known inconsistency, recorded not fixed (found by mutation at the M13
+    review).** `ui/item/WhoPanel.tsx` passes `who.trim()` — a **second** trim,
+    by JS rules, before the canonical one. It is redundant for every input any
+    test uses, so deleting it fails nothing; but the two trims differ on
+    exactly M9's set, and a who whose only whitespace is `U+FEFF` is therefore
+    stored as `''` through the panel and as the BOM through `setDelegatedTo`.
+    The canonical answer is `setDelegatedTo`'s (the server keeps a BOM). It
+    predates M13 — M7 wrote it and M13's extraction carried it verbatim — and
+    it is deliberately **not** fixed here: the change alters stored bytes and
+    belongs in its own commit with its own gate, not inside a milestone whose
+    approved test list never mentioned it.
 - **`editItem(itemId, { title?, note?, contexts?: { add, remove } })` is the one
   entry point behind the row Edit panel (M11). It writes only what changed, in
   one transaction.**
@@ -766,9 +777,9 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   `isUpcoming` and `engageTab`, `inboxQueue`, `inboxDeferred`, `engageList`,
   `openInstancesOfSeries`, `seriesOpenCounts`,
   `duplicateSeriesIds`, `projectActions`, `leadingNextActionId`,
-  `projectSummaries`, `contextsForItems`, `liveContexts` and M11's
-  `pendingItemIds`. There is no overdue or due-today predicate and no overdue
-  count (`queriesExportsNoOverduePredicate`).
+  `projectSummaries`, `contextsForItems`, `liveContexts`, M11's
+  `pendingItemIds` and M13's `untaggedCount`. There is no overdue or due-today
+  predicate and no overdue count (`queriesExportsNoOverduePredicate`).
 - **`pendingItemIds()` is what Engage's `pending` badge reads (M11).** It
   returns the ids with an `item` outbox entry, plus the `item_id` of every link
   row that has an `item_context` entry — a pending tombstone included. An
@@ -837,6 +848,25 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   - `scheduled` loads `next_action` ∪ `waiting_for` and sorts on
     `(showFromDay, occurrence_date, created_at, id)`; `waiting` and `someday`
     keep `(created_at, id)`.
+- **"Untagged" is a third filter dimension, OR-combined with the contexts
+  (M13).** `EngageFilters.untagged` selects the rows of the chosen tab with
+  **no live link to a live context**; with context ids also set, the two are
+  a union (`None` + `@home` = untagged rows *plus* `@home` rows), exactly as
+  two context chips are.
+  - **Liveness of the context is part of the definition, not an optimisation.**
+    `contextsForItems` filters `c.live === 1`, so a row whose only link points
+    at a deleted context renders **no chips**; defining untagged as "no live
+    link" alone would leave that row outside the None filter while it looks
+    untagged on screen. One small read of the contexts table buys the
+    agreement.
+  - It reads `[live+item_id]` over the rows already in hand — no new index, and
+    the query runs **only** when the chip is on or the count is being computed.
+  - **`untaggedCount(list, today)` is `engageList` with `contextIds: []` and
+    `untagged: true`, counted** — not a second predicate. Because OR only ever
+    *adds* rows, the count does not depend on which context chips are on, which
+    is what lets the chip carry it as a label that never goes stale.
+  - It changes no date rule and adds no membership predicate: `engageTab` is
+    still the only one (`engageListStillUsesOnlyTheMembershipFunction`).
 - **The engage leader is computed BEFORE the context filter.** `engageList`
   derives each project's leading next action over its **full** live
   `next_action` set, then applies the context intersect, then keeps
@@ -1109,16 +1139,27 @@ There is still **no router library** — the whole thing is `src/routes.ts` plus
   over `history.pushState`/`replaceState`, and `useRoute(initial)` subscribing to
   `popstate` plus an internal event. `useRoute` takes the already-parsed initial
   route so **nothing reads `window.location` during the first render**.
-- **Engage filter state lives in the URL** (`?list=&ctx=`), not in Dexie and not
-  in `meta`. It survives a reload for free and needs no schema. Unknown or
+- **Engage filter state lives in the URL** (`?list=&ctx=&untagged=`), not in
+  Dexie and not in `meta`. It survives a reload for free and needs no schema. Unknown or
   garbage parameters fall back to defaults and never throw, so an old bookmark
   cannot break the screen. `list` has **four** values — `next`, `waiting`,
   `someday` and `scheduled` (the tickler). `scheduled` is a fourth tab on an
   existing screen rather than a sixth nav tab or a new route: one value in an
   existing enum, in the URL for free, no lazy chunk, no `TabBar` change. Since
   M12 the tabs render in the order Scheduled · Next · Waiting · Someday
-  (`FilterBar`; the parse set is order-free), a missing or unknown `list` still
-  means **Next**, and Engage's `/` target is the **selected** tab.
+  (`FilterBar`; the parse set is order-free), a missing or unknown `list`
+  means **Scheduled** (1.6.1; it meant Next in M12), and Engage's `/` target is
+  the **selected** tab.
+- **`untagged` is the third filter dimension (M13), and it is its own
+  parameter.** Only `untagged=1` is true — `=0`, `=true`, `=yes`, `=` and
+  `=1,1` are all false, on the same never-throw rule as `list` and `ctx` — and
+  `engageSearch` **omits the key entirely when false**, so every URL the app
+  produced before M13 is byte-identical after it. It is deliberately not a
+  sentinel inside `ctx`: `contextIds` is passed straight to an indexed
+  `anyOf` lookup and is tested with `.includes` at three more call sites, so a
+  magic string would have to be stripped at each and a missed one would query
+  for a context that cannot exist, while a boolean makes `tsc -b` name every
+  construction site instead.
 - Deep links work offline with no server change: the SW `navigateFallback` and
   the Go SPA fallback both already serve `index.html` for any extensionless
   path.
@@ -1225,6 +1266,32 @@ What it adds to this subtree:
   `WhoChip`.
 
 See `src/ui/DOX.md` for the screens.
+
+**M13 (a "None" context filter and a row menu on Engage) is client-only on the
+M7/M8/M11/M12 terms**, and is the first milestone since M10 to change
+`routes.ts`. No Go production file, no migration, no `internal/domain` rule, no
+wire change, no `db.version()` bump, no endpoint, no new index, no `KEYMAP`
+change, no port pair, and **zero lines of `mutate.ts`**.
+
+What it adds to this subtree:
+- **One read-path function, `untaggedCount`**, plus the untagged branch of
+  `engageList` — the rule is in "Screen reads" above.
+- **One filter dimension in the URL**, `untagged=1` — see "Routing".
+- **One shared component, `src/ui/item/WhoPanel.tsx`**, extracted from the
+  project row so both working lists open the same "waiting for who" form.
+- **One `useUndo` variant**, `{ kind: 'status' }`, which dispatches the
+  existing `undoComplete` with an empty `spawnedIds`.
+
+Two findings worth keeping, because they are why M13 needed no write-path
+change at all:
+- **`statusOp` writes `status` and `completed_at` and nothing else**, so a
+  park, an un-park and a delegate leave `defer_date`, `occurrence_date`,
+  `rrule`, `series_id`, `sort_key` and `project_id` byte-identical. "Moving a
+  task to Someday keeps its dates" is therefore a property of the existing
+  write path, not a feature added on top of it.
+- **`delegated_to` is never cleared by a later status change** (the rule above),
+  and `WhoChip` renders it only on a `waiting_for` row — so un-delegating hides
+  the name without losing it, and re-delegating prefills it.
 
 There is **no scheduler, no cron, no server job, no notification and no
 reminder** anywhere in this. Defer is a query-time filter; the mint runs
@@ -1539,6 +1606,27 @@ file/image sharing, the Badging API.
   - `engageListUsesOnlyTheMembershipFunction`.
 
   The screen half is listed in `src/ui/DOX.md`.
+- The M13 read and routing suite must keep asserting, because each maps to a
+  way the None filter silently lies:
+  - **`queries.test.ts`:** `untaggedFilterReturnsOnlyRowsWithNoLiveLink`;
+    `untaggedComposesWithContextsAsOr` (OR, not exclusive and not AND);
+    `untaggedOffIsByteIdenticalToToday` (the branch is inert when off);
+    `untaggedAppliesOnEveryTab`; `untaggedStillObeysTheMembershipFunction`
+    (an untagged non-leader is still in no tab);
+    `aRowWhoseOnlyLinkIsTombstonedCountsAsUntagged` and
+    `aRowWhoseOnlyContextWasDeletedCountsAsUntagged` (the liveness half of the
+    definition, with `contextsForItems` asserted as the control);
+    `untaggedCountIsPerListAndIgnoresContextChips`;
+    `untaggedCountEqualsTheFilteredListLength` (over all four tabs);
+    `untaggedKeepsEachListsSort`; `theLeaderIsComputedBeforeTheUntaggedFilter`;
+    and `engageListStillUsesOnlyTheMembershipFunction`.
+  - **`routes.test.ts`:** `untaggedDefaultsToFalse`,
+    `untaggedRoundTripsThroughTheUrl` (all 24 combinations),
+    `onlyTheCanonicalOneMeansUntagged` (`=0`, `=true`, `=yes`, `=`, `=1,1` are
+    all false) and `engageSearchOmitsUntaggedWhenOff` — the last is what keeps
+    every pre-M13 URL byte-identical.
+  - **`db/mutate.test.ts` passes entirely unmodified**, which is the check that
+    M13 really did change zero lines of the write path.
 - The capture-path suite must keep asserting, because each maps to a way the
   500 ms budget or the share path silently breaks: all four startup steps at
   **zero** calls at the moment `render()` returns — **on `/` and on a deep
@@ -1804,7 +1892,8 @@ file/image sharing, the Badging API.
   `src/ui/PrimaryInputContext.tsx`. Detail in ./src/ui.
 - **Clarify, engage and projects (the GTD loop UI)** — one-item-at-a-time inbox
   processing with single-key verbs and a resumable decompose draft, engage lists
-  filtered by context, and the project view with its derived single next action,
+  filtered by context and by M13's `None (N)` untagged chip, and the project
+  view with its derived single next action,
   a per-row stalled badge, and a pinned "Needs a next action (N)" section at the
   top of the project list (presentational, in `ProjectList.tsx`). Since M11,
   both working lists share one fixed 60 px row with context chips, and an
@@ -1812,18 +1901,22 @@ file/image sharing, the Badging API.
   row-local Edit panel. Start: `src/ui/clarify/Clarify.tsx`. Files:
   `src/ui/engage/`, `src/ui/project/`, `src/ui/item/`, `src/ui/inbox/`,
   `src/ui/more/`, `src/db/queries.ts`, `src/db/mutate.ts`. Detail in ./src/ui.
-- **Action kinds inside a project** — delegate (`w`, with an inline row-local
-  "waiting for who" panel) and park (`s`) a project action in place, `Enter` as
+- **Action kinds, in a project and (M13) on Engage** — delegate (`w`, with an
+  inline row-local "waiting for who" panel) and park (`s`) a project action in
+  place, `Enter` as
   the single un-wait / un-park / reopen inverse, the per-row `⋯` menu that
   replaced six micro-links, the four status groups, id-based row focus, the
   `someday` chip, and the who of a waiting-for row (since M12 `WhoChip`, on
-  the row's title line).
-  Entirely client-side: one new `mutate.ts` export, **zero** lines of
-  `queries.ts`, no schema bump, no server change. Start:
+  the row's title line). **M13 puts the same three verbs on an Engage row**,
+  in its own `⋯` menu, with the who panel shared and every move undoable
+  because there the row leaves the list.
+  Entirely client-side: one `mutate.ts` export in M7 and **zero** lines of it
+  in M13, no schema bump, no server change. Start:
   `src/ui/project/ActionRow.tsx`. Files: `src/ui/project/ProjectDetail.tsx`,
-  `src/ui/StatusBadge.tsx`, `src/ui/item/WhoChip.tsx`, `src/ui/keys.ts`,
-  `src/ui/engage/ActionList.tsx`,
-  `src/db/mutate.ts` (`delegateItem`). Detail in ./src/ui.
+  `src/ui/StatusBadge.tsx`, `src/ui/item/WhoChip.tsx`,
+  `src/ui/item/WhoPanel.tsx`, `src/ui/keys.ts`,
+  `src/ui/engage/ActionList.tsx`, `src/ui/useUndo.ts`,
+  `src/db/mutate.ts` (`delegateItem`, `setItemStatus`). Detail in ./src/ui.
 - **Safe completion and undo** — the row contract (an inert title, a named
   ≥44 px leading checkbox for completion and reopen, labelled row buttons) plus a
   screen-local, single-level, **timer-free** undo bar over completion and item
@@ -1873,7 +1966,9 @@ file/image sharing, the Badging API.
 - src/ui/ — the React component and screen layer: what a screen may touch, the
   row contract and the one-line row layout (the protected head and droppable
   tail, the chip cap and chip factor, the repeat marker, Engage's
-  pending-only sync word, and the positioned meta line), the undo contract, the
+  pending-only sync word, the positioned meta line, and the single `⋯` action
+  menu both working lists now carry), the undo contract (including M13's
+  status moves, undoable on Engage only), the
   row Edit panel, the
   keyboard verb table (with `isControl`), the date / When controls (the
   tomorrow rule and the one date formatter), the task-name heading, the who on

@@ -21,6 +21,7 @@ import {
 export type PendingUndo =
   | { kind: 'complete'; label: string; entry: UndoEntry }
   | { kind: 'delete'; label: string; refs: SpawnedRef[] }
+  | { kind: 'status'; label: string; entry: UndoEntry }
 
 export interface UseUndo {
   pending: PendingUndo | null
@@ -39,7 +40,7 @@ export function useUndo(): UseUndo {
   // rollback — then clears the bar. Matches Clarify's `doUndo` shape.
   const run = useCallback(() => {
     setPending((p) => {
-      if (p?.kind === 'complete') void undoComplete(p.entry)
+      if (p?.kind === 'complete' || p?.kind === 'status') void undoComplete(p.entry)
       else if (p?.kind === 'delete') void undoDelete(p.refs)
       return null
     })

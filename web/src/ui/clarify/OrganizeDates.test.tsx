@@ -462,13 +462,13 @@ describe('clarify organize panel — M12 defer picks start tomorrow', () => {
       clarify.unmount()
 
       // Not in Waiting — the future defer snoozed it.
-      const waiting = render(<Engage filters={{ list: 'waiting', contextIds: [] }} />)
+      const waiting = render(<Engage filters={{ list: 'waiting', contextIds: [], untagged: false }} />)
       await settle()
       expect(screen.queryByText('branch')).toBeNull()
       waiting.unmount()
 
       // In Scheduled, showing the defer label and the who.
-      render(<Engage filters={{ list: 'scheduled', contextIds: [] }} />)
+      render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
       const titleSpan = await screen.findByTitle('branch')
       const row2 = titleSpan.closest('li')!
       expect(within(row2).getByText('From Thu 18 Jun')).toBeInTheDocument()

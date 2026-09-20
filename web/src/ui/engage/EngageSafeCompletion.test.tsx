@@ -20,7 +20,7 @@ import type { BootState } from '../../boot'
 import type { EngageFilters } from '../../routes'
 
 const emptyBoot: BootState = { value: '', submitted: false, hadFocus: false }
-const nextFilters: EngageFilters = { list: 'next', contextIds: [] }
+const nextFilters: EngageFilters = { list: 'next', contextIds: [], untagged: false }
 
 let fetchMock: ReturnType<typeof vi.fn>
 
@@ -118,33 +118,6 @@ describe('Engage — the inert title and the checkbox', () => {
     await settle()
   })
 
-  it('engageEllipsisIsNowLabelledDates', async () => {
-    await seedItem({ id: 'x', title: 'email Alex', status: 'next_action' })
-
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('email Alex')
-
-    const btn = screen.getByRole('button', { name: 'Edit dates for email Alex' })
-    expect(btn).toHaveTextContent('dates')
-    expect(document.body).not.toHaveTextContent('⋯')
-    await settle()
-  })
-
-  it('engageEllipsisStillOpensOnlyTheDateEditor', async () => {
-    await seedItem({ id: 'x', title: 'email Alex', status: 'next_action' })
-
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('email Alex')
-
-    await userEvent.click(screen.getByRole('button', { name: 'Edit dates for email Alex' }))
-
-    await screen.findByLabelText('Defer until')
-    expect(screen.queryByRole('button', { name: 'Waiting for…' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Someday' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Move up' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
-    await settle()
-  })
 })
 
 describe('Engage — the UndoBar', () => {
@@ -195,7 +168,7 @@ describe('Engage — the UndoBar', () => {
       delegated_to: 'Alex',
     })
 
-    render(<Engage filters={{ list: 'waiting', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'waiting', contextIds: [], untagged: false }} />)
     await screen.findByText('chase invoice')
     await userEvent.click(screen.getByRole('checkbox', { name: 'Complete chase invoice' }))
     await screen.findByRole('button', { name: 'Undo' })

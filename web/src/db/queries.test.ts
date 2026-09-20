@@ -24,6 +24,7 @@ import {
   projectActions,
   projectSummaries,
   showFromDay,
+  untaggedCount,
 } from './queries'
 import {
   delegateItem,
@@ -82,6 +83,18 @@ async function addProject(over: Partial<ProjectRow> & { id: string }): Promise<v
   } as ProjectRow)
 }
 
+async function addContext(id: string, name: string, live = 1): Promise<void> {
+  await db.contexts.add({
+    id,
+    name,
+    created_at: ts(++seq),
+    updated_at: ts(seq),
+    deleted_at: live ? null : ts(seq),
+    server_seq: 0,
+    live,
+  } as ContextRow)
+}
+
 async function addLink(id: string, itemId: string, contextId: string, live = 1): Promise<void> {
   await db.item_contexts.add({
     id,
@@ -113,7 +126,7 @@ describe('db/queries', () => {
     await addItem({ id: 'tomb', status: 'next_action', deleted_at: ts(99) })
     await addItem({ id: 'trashed', status: 'trash' })
 
-    const rows = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const rows = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     const ids = rows.map((r) => r.id).sort()
     expect(ids).toEqual(['live1', 'live2'])
     expect(ids).not.toContain('tomb') // tombstone excluded
@@ -128,7 +141,7 @@ describe('db/queries', () => {
     await addItem({ id: 's1', status: 'next_action', project_id: null })
     await addItem({ id: 's2', status: 'next_action', project_id: null })
 
-    const rows = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const rows = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(rows.map((r) => r.id).sort()).toEqual(['p-a', 's1', 's2'])
   })
 
@@ -144,7 +157,7 @@ describe('db/queries', () => {
     await addLink('le', 'p-errand', 'ctx-errands')
     await addLink('ls', 's1', 'ctx-errands')
 
-    const rows = await engageList({ list: 'next', contextIds: ['ctx-errands'] }, TODAY)
+    const rows = await engageList({ list: 'next', contextIds: ['ctx-errands'], untagged: false }, TODAY)
     expect(rows.map((r) => r.id)).toEqual(['s1'])
   })
 
@@ -159,7 +172,7 @@ describe('db/queries', () => {
     await addLink('l4', 'both', 'ctx-work')
 
     const rows = await engageList(
-      { list: 'next', contextIds: ['ctx-home', 'ctx-work'] },
+      { list: 'next', contextIds: ['ctx-home', 'ctx-work'], untagged: false },
       TODAY,
     )
     expect(rows.map((r) => r.id).sort()).toEqual(['both', 'home', 'work'])
@@ -175,7 +188,7 @@ describe('db/queries', () => {
       }
     }
 
-    const rows = await engageList({ list: 'waiting', contextIds: ['ctx-home'] }, TODAY)
+    const rows = await engageList({ list: 'waiting', contextIds: ['ctx-home'], untagged: false }, TODAY)
     expect(rows.map((r) => r.id).sort()).toEqual(['waiting_for-both', 'waiting_for-home'])
   })
 
@@ -187,11 +200,11 @@ describe('db/queries', () => {
     await addItem({ id: 's2', status: 'someday' })
     await addItem({ id: 'n1', status: 'next_action' })
 
-    const waiting = await engageList({ list: 'waiting', contextIds: [] }, TODAY)
+    const waiting = await engageList({ list: 'waiting', contextIds: [], untagged: false }, TODAY)
     // both waiting rows survive — the leading-action rule is NOT applied here
     expect(waiting.map((r) => r.id).sort()).toEqual(['w1', 'w2'])
 
-    const someday = await engageList({ list: 'someday', contextIds: [] }, TODAY)
+    const someday = await engageList({ list: 'someday', contextIds: [], untagged: false }, TODAY)
     expect(someday.map((r) => r.id).sort()).toEqual(['s1', 's2'])
   })
 
@@ -201,7 +214,7 @@ describe('db/queries', () => {
     await addLink('live-link', 'y', 'ctx-a') // y is genuinely tagged
     await addLink('dead-link', 'x', 'ctx-a', 0) // x was tagged then untagged
 
-    const rows = await engageList({ list: 'next', contextIds: ['ctx-a'] }, TODAY)
+    const rows = await engageList({ list: 'next', contextIds: ['ctx-a'], untagged: false }, TODAY)
     expect(rows.map((r) => r.id)).toEqual(['y'])
   })
 
@@ -292,7 +305,7 @@ describe('db/queries — M5 dates', () => {
       occurrence_date: `${YESTERDAY}T00:00`,
     })
 
-    const rows = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const rows = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(rows.map((r) => r.id).sort()).toEqual(['past-occ', 'plain'])
   })
 
@@ -314,7 +327,7 @@ describe('db/queries — M5 dates', () => {
     })
     await addItem({ id: 'w-undated', status: 'next_action', created_at: ts(5) })
 
-    const rows = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const rows = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     // occurrence ascending (y before x, 09:00 before 16:00), then undated by
     // (created_at, id) — w-undated (ts5) before z-undated (ts9).
     expect(rows.map((r) => r.id)).toEqual(['y', 'x', 'w-undated', 'z-undated'])
@@ -337,7 +350,7 @@ describe('db/queries — M5 dates', () => {
       occurrence_date: `${YESTERDAY}T00:00`,
     })
 
-    const rows = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const rows = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(rows[0].id).toBe('past')
   })
 
@@ -347,7 +360,7 @@ describe('db/queries — M5 dates', () => {
     await addItem({ id: 'k1', status: 'next_action', created_at: ts(1) })
     await addItem({ id: 'k3', status: 'next_action', created_at: ts(3) })
 
-    const rows = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const rows = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     // undated rows keep M4's (created_at, id) order among themselves
     expect(rows.map((r) => r.id)).toEqual(['k1', 'k2', 'k3', 'k4'])
   })
@@ -356,8 +369,8 @@ describe('db/queries — M5 dates', () => {
     await addItem({ id: 'w', status: 'waiting_for', defer_date: TOMORROW })
     await addItem({ id: 's', status: 'someday', defer_date: TOMORROW })
 
-    expect((await engageList({ list: 'waiting', contextIds: [] }, TODAY)).map((r) => r.id)).toEqual([])
-    expect((await engageList({ list: 'someday', contextIds: [] }, TODAY)).map((r) => r.id)).toEqual(['s'])
+    expect((await engageList({ list: 'waiting', contextIds: [], untagged: false }, TODAY)).map((r) => r.id)).toEqual([])
+    expect((await engageList({ list: 'someday', contextIds: [], untagged: false }, TODAY)).map((r) => r.id)).toEqual(['s'])
   })
 
   it('engageScheduledListsDeferredAndScheduled', async () => {
@@ -365,7 +378,7 @@ describe('db/queries — M5 dates', () => {
     await addItem({ id: 'occ', status: 'next_action', occurrence_date: `${NEXT_MONTH}T10:00`, created_at: ts(2) })
     await addItem({ id: 'bare', status: 'next_action', created_at: ts(3) })
 
-    const rows = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    const rows = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
     expect(rows.map((r) => r.id)).toEqual(['deferred', 'occ'])
   })
 
@@ -376,9 +389,9 @@ describe('db/queries — M5 dates', () => {
   it('scheduledNoLongerAdmitsARowOnADueDateAlone', async () => {
     await addItem({ id: 'bare', status: 'next_action', created_at: ts(1) })
 
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
     expect(scheduled.map((r) => r.id)).not.toContain('bare')
-    const next = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(next.map((r) => r.id)).toContain('bare')
   })
 
@@ -391,7 +404,7 @@ describe('db/queries — M5 dates', () => {
     await addLink('le', 'p-errand', 'ctx-errands')
     await addLink('ls', 's1', 'ctx-errands')
 
-    const rows = await engageList({ list: 'next', contextIds: ['ctx-errands'] }, TODAY)
+    const rows = await engageList({ list: 'next', contextIds: ['ctx-errands'], untagged: false }, TODAY)
     expect(rows.map((r) => r.id)).toEqual(['s1'])
   })
 
@@ -401,7 +414,7 @@ describe('db/queries — M5 dates', () => {
     await addItem({ id: 'M', status: 'next_action', project_id: 'P', sort_key: 2 })
 
     expect(await leadingNextActionId('P')).toBe('L') // date-blind
-    const rows = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const rows = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(rows.map((r) => r.id)).not.toContain('L')
     expect(rows.map((r) => r.id)).not.toContain('M')
     const p = (await projectSummaries()).find((s) => s.id === 'P')!
@@ -489,9 +502,9 @@ describe('db/queries — M7 action kinds', () => {
       delegated_to: 'Alex',
     })
 
-    const waiting = await engageList({ list: 'waiting', contextIds: [] }, TODAY)
+    const waiting = await engageList({ list: 'waiting', contextIds: [], untagged: false }, TODAY)
     expect(waiting.map((r) => r.id)).toEqual(['w'])
-    const next = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(next.map((r) => r.id)).not.toContain('w')
   })
 
@@ -502,9 +515,9 @@ describe('db/queries — M7 action kinds', () => {
       defer_date: TOMORROW,
     })
 
-    const waiting = await engageList({ list: 'waiting', contextIds: [] }, TODAY)
+    const waiting = await engageList({ list: 'waiting', contextIds: [], untagged: false }, TODAY)
     expect(waiting.map((r) => r.id)).not.toContain('w')
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
     expect(scheduled.map((r) => r.id)).toContain('w')
   })
 
@@ -517,7 +530,7 @@ describe('db/queries — M7 action kinds', () => {
       defer_date: TOMORROW,
     })
 
-    const someday = await engageList({ list: 'someday', contextIds: [] }, TODAY)
+    const someday = await engageList({ list: 'someday', contextIds: [], untagged: false }, TODAY)
     expect(someday.map((r) => r.id)).toContain('s')
   })
 
@@ -539,7 +552,7 @@ describe('db/queries — M7 action kinds', () => {
     await addItem({ id: 'a', status: 'next_action', created_at: ts(10) })
     await addItem({ id: 'b', status: 'next_action', created_at: ts(20) })
     const list = () =>
-      engageList({ list: 'next', contextIds: [] }, TODAY).then((r) =>
+      engageList({ list: 'next', contextIds: [], untagged: false }, TODAY).then((r) =>
         r.map((x) => x.id),
       )
     expect(await list()).toEqual(['a', 'b'])
@@ -554,7 +567,7 @@ describe('db/queries — M7 action kinds', () => {
   it('undoneCompletionReappearsInNext', async () => {
     await addItem({ id: 'x', status: 'next_action', created_at: ts(10) })
     const list = () =>
-      engageList({ list: 'next', contextIds: [] }, TODAY).then((r) =>
+      engageList({ list: 'next', contextIds: [], untagged: false }, TODAY).then((r) =>
         r.map((y) => y.id),
       )
 
@@ -710,9 +723,9 @@ describe('db/queries — M11 pendingItemIds and editItem-neutral reads', () => {
     ])
     await addLink('L', 'X', 'home')
 
-    const homeFilter = { list: 'next' as const, contextIds: ['home'] }
-    const errandsFilter = { list: 'next' as const, contextIds: ['errands'] }
-    const unfiltered = { list: 'next' as const, contextIds: [] }
+    const homeFilter = { list: 'next' as const, contextIds: ['home'], untagged: false }
+    const errandsFilter = { list: 'next' as const, contextIds: ['errands'], untagged: false }
+    const unfiltered = { list: 'next' as const, contextIds: [], untagged: false }
     const today = localToday()
 
     expect((await engageList(homeFilter, today)).map((r) => r.id)).toContain('X')
@@ -741,10 +754,10 @@ describe('db/queries — M11 pendingItemIds and editItem-neutral reads', () => {
     await addItem({ id: 'proj-3', status: 'next_action', project_id: 'P', sort_key: 3 })
 
     const before: Record<string, string[]> = {
-      next: (await engageList({ list: 'next', contextIds: [] }, today)).map((r) => r.id),
-      waiting: (await engageList({ list: 'waiting', contextIds: [] }, today)).map((r) => r.id),
-      someday: (await engageList({ list: 'someday', contextIds: [] }, today)).map((r) => r.id),
-      scheduled: (await engageList({ list: 'scheduled', contextIds: [] }, today)).map((r) => r.id),
+      next: (await engageList({ list: 'next', contextIds: [], untagged: false }, today)).map((r) => r.id),
+      waiting: (await engageList({ list: 'waiting', contextIds: [], untagged: false }, today)).map((r) => r.id),
+      someday: (await engageList({ list: 'someday', contextIds: [], untagged: false }, today)).map((r) => r.id),
+      scheduled: (await engageList({ list: 'scheduled', contextIds: [], untagged: false }, today)).map((r) => r.id),
       project: (await projectActions('P')).map((r) => r.id),
     }
 
@@ -756,10 +769,10 @@ describe('db/queries — M11 pendingItemIds and editItem-neutral reads', () => {
       await editItem('proj-2', { title })
 
       const after: Record<string, string[]> = {
-        next: (await engageList({ list: 'next', contextIds: [] }, today)).map((r) => r.id),
-        waiting: (await engageList({ list: 'waiting', contextIds: [] }, today)).map((r) => r.id),
-        someday: (await engageList({ list: 'someday', contextIds: [] }, today)).map((r) => r.id),
-        scheduled: (await engageList({ list: 'scheduled', contextIds: [] }, today)).map((r) => r.id),
+        next: (await engageList({ list: 'next', contextIds: [], untagged: false }, today)).map((r) => r.id),
+        waiting: (await engageList({ list: 'waiting', contextIds: [], untagged: false }, today)).map((r) => r.id),
+        someday: (await engageList({ list: 'someday', contextIds: [], untagged: false }, today)).map((r) => r.id),
+        scheduled: (await engageList({ list: 'scheduled', contextIds: [], untagged: false }, today)).map((r) => r.id),
         project: (await projectActions('P')).map((r) => r.id),
       }
       expect(after).toEqual(before)
@@ -939,7 +952,7 @@ describe('db/queries — M12 engageTab', () => {
     const seen = new Map<string, EngageList>()
     let unionSize = 0
     for (const list of lists) {
-      const rows = await engageList({ list, contextIds: [] }, TODAY)
+      const rows = await engageList({ list, contextIds: [], untagged: false }, TODAY)
       for (const r of rows) {
         expect(seen.has(r.id)).toBe(false) // never in two lists
         seen.set(r.id, list)
@@ -981,28 +994,28 @@ describe('db/queries — M12 engageTab', () => {
   it('aFutureOneOffIsInScheduledNotNext', async () => {
     await addItem({ id: 'x', status: 'next_action', occurrence_date: `${TOMORROW}T09:00` })
     expect(
-      (await engageList({ list: 'scheduled', contextIds: [] }, TODAY)).map((r) => r.id),
+      (await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)).map((r) => r.id),
     ).toContain('x')
     expect(
-      (await engageList({ list: 'next', contextIds: [] }, TODAY)).map((r) => r.id),
+      (await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)).map((r) => r.id),
     ).not.toContain('x')
   })
 
   // aPastOneOffIsInNextNotScheduled — REPLACES aPastOneOffIsStillInScheduled
   it('aPastOneOffIsInNextNotScheduled', async () => {
     await addItem({ id: 'past', status: 'next_action', occurrence_date: `${YESTERDAY}T00:00` })
-    const next = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(next[0].id).toBe('past')
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
     expect(scheduled.map((r) => r.id)).not.toContain('past')
   })
 
   it('aOneOffTodayIsInNextWhateverItsTime', async () => {
     await addItem({ id: 'midnight', status: 'next_action', occurrence_date: `${TODAY}T00:00`, created_at: ts(1) })
     await addItem({ id: 'late', status: 'next_action', occurrence_date: `${TODAY}T23:59`, created_at: ts(2) })
-    const next = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(next.map((r) => r.id)).toEqual(['midnight', 'late'])
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
     expect(scheduled.map((r) => r.id)).toEqual([])
   })
 
@@ -1016,9 +1029,9 @@ describe('db/queries — M12 engageTab', () => {
       occurrence_date: `${NEXT_MONTH}T10:00`,
     })
 
-    const next = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(next.map((r) => r.id)).toEqual(['past', 'lead', 'u'])
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
     expect(scheduled.map((r) => r.id)).toEqual([])
   })
 
@@ -1029,11 +1042,11 @@ describe('db/queries — M12 engageTab', () => {
       defer_date: TOMORROW,
       occurrence_date: `${YESTERDAY}T00:00`,
     })
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
     expect(scheduled.map((r) => r.id)).toContain('x')
-    const next = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(next.map((r) => r.id)).not.toContain('x')
-    const nextAtT = await engageList({ list: 'next', contextIds: [] }, TOMORROW)
+    const nextAtT = await engageList({ list: 'next', contextIds: [], untagged: false }, TOMORROW)
     expect(nextAtT.map((r) => r.id)).toContain('x')
   })
 
@@ -1063,7 +1076,7 @@ describe('db/queries — M12 engageTab', () => {
     })
 
     const at = async (today: string, list: 'waiting' | 'scheduled' | 'next') =>
-      (await engageList({ list, contextIds: [] }, today)).map((r) => r.id).sort()
+      (await engageList({ list, contextIds: [], untagged: false }, today)).map((r) => r.id).sort()
 
     expect(await at(TODAY, 'scheduled')).toEqual(['a', 'c'])
     expect(await at(TODAY, 'waiting')).toEqual(['b', 'd', 'e', 'f', 'g'])
@@ -1086,10 +1099,10 @@ describe('db/queries — M12 engageTab', () => {
       occurrence_date: `${TOMORROW}T00:00`,
     })
 
-    const someday = await engageList({ list: 'someday', contextIds: [] }, TODAY)
+    const someday = await engageList({ list: 'someday', contextIds: [], untagged: false }, TODAY)
     expect(someday.map((r) => r.id).sort()).toEqual(['a', 'b', 'c'])
     for (const list of ['scheduled', 'next', 'waiting'] as const) {
-      const rows = await engageList({ list, contextIds: [] }, TODAY)
+      const rows = await engageList({ list, contextIds: [], untagged: false }, TODAY)
       expect(rows.map((r) => r.id)).toEqual([])
     }
   })
@@ -1112,9 +1125,9 @@ describe('db/queries — M12 engageTab', () => {
       occurrence_date: `${TOMORROW}T00:00`,
     })
 
-    const next = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(next.map((r) => r.id)).toEqual(['M', 'L'])
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
     expect(scheduled.map((r) => r.id)).toEqual(['N'])
     expect(await leadingNextActionId('P')).toBe('L')
     const summary = (await projectSummaries()).find((s) => s.id === 'P')!
@@ -1134,15 +1147,15 @@ describe('db/queries — M12 engageTab', () => {
     })
 
     for (const list of ['scheduled', 'next', 'waiting', 'someday'] as const) {
-      const ids = (await engageList({ list, contextIds: [] }, TODAY)).map((r) => r.id)
+      const ids = (await engageList({ list, contextIds: [], untagged: false }, TODAY)).map((r) => r.id)
       expect(ids).not.toContain('U')
       expect(ids).not.toContain('D')
     }
-    const next = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(next.map((r) => r.id)).toContain('L')
 
     for (const list of ['scheduled', 'next', 'waiting', 'someday'] as const) {
-      const ids = (await engageList({ list, contextIds: [] }, TOMORROW)).map((r) => r.id)
+      const ids = (await engageList({ list, contextIds: [], untagged: false }, TOMORROW)).map((r) => r.id)
       expect(ids).not.toContain('D')
     }
   })
@@ -1158,13 +1171,13 @@ describe('db/queries — M12 engageTab', () => {
     })
     await addItem({ id: 'M', status: 'next_action', project_id: 'P', sort_key: 2 })
 
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
     expect(scheduled.map((r) => r.id)).toContain('L')
     for (const list of ['scheduled', 'next', 'waiting', 'someday'] as const) {
-      const ids = (await engageList({ list, contextIds: [] }, TODAY)).map((r) => r.id)
+      const ids = (await engageList({ list, contextIds: [], untagged: false }, TODAY)).map((r) => r.id)
       expect(ids).not.toContain('M')
     }
-    const next = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(next.map((r) => r.id)).toEqual([])
     expect(await leadingNextActionId('P')).toBe('L')
     const summary = (await projectSummaries()).find((s) => s.id === 'P')!
@@ -1192,11 +1205,11 @@ describe('db/queries — M12 engageTab', () => {
     await addLink('ld', 'D', 'ctx-errands')
     await addLink('le', 'E', 'ctx-errands')
 
-    const schedErrands = await engageList({ list: 'scheduled', contextIds: ['ctx-errands'] }, TODAY)
+    const schedErrands = await engageList({ list: 'scheduled', contextIds: ['ctx-errands'], untagged: false }, TODAY)
     expect(schedErrands.map((r) => r.id)).toEqual(['E'])
-    const schedHome = await engageList({ list: 'scheduled', contextIds: ['ctx-home'] }, TODAY)
+    const schedHome = await engageList({ list: 'scheduled', contextIds: ['ctx-home'], untagged: false }, TODAY)
     expect(schedHome.map((r) => r.id)).toEqual([])
-    const nextErrands = await engageList({ list: 'next', contextIds: ['ctx-errands'] }, TODAY)
+    const nextErrands = await engageList({ list: 'next', contextIds: ['ctx-errands'], untagged: false }, TODAY)
     expect(nextErrands.map((r) => r.id)).toEqual([])
   })
 
@@ -1213,7 +1226,7 @@ describe('db/queries — M12 engageTab', () => {
       occurrence_date: `${NEXT_MONTH}T00:00`,
     })
 
-    const next = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(next.map((r) => r.id)).toEqual(['a', 'c', 'b', 'lead', 'u1', 'u2'])
   })
 
@@ -1229,7 +1242,7 @@ describe('db/queries — M12 engageTab', () => {
     })
     await addItem({ id: 'far', status: 'next_action', defer_date: NEXT_MONTH, created_at: ts(4) })
 
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
     expect(scheduled.map((r) => r.id)).toEqual(['early', 'late', 'held', 'far'])
   })
 
@@ -1305,7 +1318,7 @@ describe('db/queries — M12 engageTab', () => {
       expect(minted!.occurrence_date).toBe('2026-06-22T09:00')
 
       const at = async (today: string, list: 'next' | 'scheduled') =>
-        (await engageList({ list, contextIds: [] }, today)).map((r) => r.id)
+        (await engageList({ list, contextIds: [], untagged: false }, today)).map((r) => r.id)
 
       expect(await at(TODAY, 'scheduled')).toContain(mintedId)
       expect(await at(TODAY, 'next')).not.toContain(mintedId)
@@ -1334,13 +1347,13 @@ describe('db/queries — M12 engageTab', () => {
       occurrence_date: '2026-06-23T00:00',
     })
 
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
     expect(scheduled.map((r) => r.id).sort()).toEqual(['s1', 's2'])
-    const next = await engageList({ list: 'next', contextIds: [] }, TODAY)
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(next.map((r) => r.id)).toEqual([])
     expect(await duplicateSeriesIds()).toContain('S')
 
-    const nextAt23 = await engageList({ list: 'next', contextIds: [] }, '2026-06-23')
+    const nextAt23 = await engageList({ list: 'next', contextIds: [], untagged: false }, '2026-06-23')
     expect(nextAt23.map((r) => r.id)).toEqual(['s1', 's2'])
   })
 
@@ -1363,9 +1376,9 @@ describe('db/queries — M12 engageTab', () => {
       expect(minted!.defer_date).toBe('2026-06-12')
       expect(isDeferred(minted!, TODAY)).toBe(false)
 
-      const next = await engageList({ list: 'next', contextIds: [] }, TODAY)
+      const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
       expect(next.map((r) => r.id)).toContain(mintedId)
-      const scheduled = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+      const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
       expect(scheduled.map((r) => r.id)).not.toContain(mintedId)
     } finally {
       vi.useRealTimers()
@@ -1404,7 +1417,7 @@ describe('db/queries — M12 engageTab', () => {
     await addItem({ id: 'w4', status: 'waiting_for', occurrence_date: `${YESTERDAY}T00:00`, created_at: ts(4) })
 
     for (const today of [TODAY, TOMORROW]) {
-      const waiting = await engageList({ list: 'waiting', contextIds: [] }, today)
+      const waiting = await engageList({ list: 'waiting', contextIds: [], untagged: false }, today)
       expect(waiting.map((r) => r.id)).toEqual(['w1', 'w2', 'w3', 'w4'])
     }
   })
@@ -1415,16 +1428,217 @@ describe('db/queries — M12 engageTab', () => {
     await addItem({ id: 'wd', status: 'waiting_for', defer_date: TOMORROW })
     await addItem({ id: 's', status: 'someday', defer_date: TOMORROW })
 
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
     expect(scheduled.map((r) => r.id)).toEqual(['n', 'wd'])
 
     for (const { row } of M12_FIXTURE) await addItem(row)
-    const fixtureScheduled = await engageList({ list: 'scheduled', contextIds: [] }, TODAY)
+    const fixtureScheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
     for (const r of fixtureScheduled) {
       if (r.status === 'waiting_for') {
         expect(r.defer_date).not.toBeNull()
         expect(r.defer_date! > TODAY).toBe(true)
       }
     }
+  })
+})
+
+// ===========================================================================
+// M13 — the "None" (untagged) filter and its per-tab count
+// ===========================================================================
+// Fixture: TODAY = 2026-06-15 (Mon), T = 2026-06-16, Y = 2026-06-14 (the
+// existing TODAY/TOMORROW/YESTERDAY constants above).
+
+describe('db/queries — M13 untagged filter', () => {
+  it('untaggedFilterReturnsOnlyRowsWithNoLiveLink', async () => {
+    await addContext('home', '@home')
+    await addContext('work', '@work')
+    await addItem({ id: 'a', status: 'next_action', created_at: ts(1) })
+    await addItem({ id: 'b', status: 'next_action', created_at: ts(2) })
+    await addItem({ id: 'c', status: 'next_action', created_at: ts(3) })
+    await addItem({ id: 'd', status: 'next_action', created_at: ts(4) })
+    await addLink('L1', 'a', 'home')
+    await addLink('L2', 'b', 'home')
+    await addLink('L3', 'b', 'work')
+
+    const rows = await engageList({ list: 'next', contextIds: [], untagged: true }, TODAY)
+    expect(rows.map((r) => r.id)).toEqual(['c', 'd'])
+  })
+
+  it('untaggedComposesWithContextsAsOr', async () => {
+    await addContext('home', '@home')
+    await addContext('work', '@work')
+    await addItem({ id: 'a', status: 'next_action', created_at: ts(1) })
+    await addItem({ id: 'b', status: 'next_action', created_at: ts(2) })
+    await addItem({ id: 'c', status: 'next_action', created_at: ts(3) })
+    await addItem({ id: 'd', status: 'next_action', created_at: ts(4) })
+    await addLink('L1', 'a', 'home')
+    await addLink('L2', 'b', 'home')
+    await addLink('L3', 'b', 'work')
+
+    const home = await engageList({ list: 'next', contextIds: ['home'], untagged: true }, TODAY)
+    expect(home.map((r) => r.id).sort()).toEqual(['a', 'b', 'c', 'd'])
+
+    const work = await engageList({ list: 'next', contextIds: ['work'], untagged: true }, TODAY)
+    expect(work.map((r) => r.id).sort()).toEqual(['b', 'c', 'd'])
+
+    const workOff = await engageList({ list: 'next', contextIds: ['work'], untagged: false }, TODAY)
+    expect(workOff.map((r) => r.id)).toEqual(['b'])
+  })
+
+  it('untaggedOffIsByteIdenticalToToday', async () => {
+    await addContext('home', '@home')
+    await addItem({ id: 'a', status: 'next_action', created_at: ts(1) })
+    await addItem({ id: 'b', status: 'next_action', created_at: ts(2) })
+    await addItem({ id: 'c', status: 'next_action', created_at: ts(3) })
+    await addLink('L1', 'a', 'home')
+
+    const withCtx = await engageList({ list: 'next', contextIds: ['home'], untagged: false }, TODAY)
+    expect(withCtx.map((r) => r.id)).toEqual(['a'])
+
+    const withoutCtx = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
+    expect(withoutCtx.map((r) => r.id)).toEqual(['a', 'b', 'c'])
+  })
+
+  it('untaggedAppliesOnEveryTab', async () => {
+    await addContext('c', '@c')
+    await addItem({ id: 'nextTagged', status: 'next_action', created_at: ts(1) })
+    await addItem({ id: 'nextUntagged', status: 'next_action', created_at: ts(2) })
+    await addItem({ id: 'schedTagged', status: 'next_action', defer_date: TOMORROW, created_at: ts(3) })
+    await addItem({ id: 'schedUntagged', status: 'next_action', defer_date: TOMORROW, created_at: ts(4) })
+    await addItem({ id: 'waitTagged', status: 'waiting_for', created_at: ts(5) })
+    await addItem({ id: 'waitUntagged', status: 'waiting_for', created_at: ts(6) })
+    await addItem({ id: 'somedayTagged', status: 'someday', created_at: ts(7) })
+    await addItem({ id: 'somedayUntagged', status: 'someday', created_at: ts(8) })
+    await addLink('l1', 'nextTagged', 'c')
+    await addLink('l2', 'schedTagged', 'c')
+    await addLink('l3', 'waitTagged', 'c')
+    await addLink('l4', 'somedayTagged', 'c')
+
+    for (const [list, untaggedId] of [
+      ['next', 'nextUntagged'],
+      ['scheduled', 'schedUntagged'],
+      ['waiting', 'waitUntagged'],
+      ['someday', 'somedayUntagged'],
+    ] as const) {
+      const rows = await engageList({ list, contextIds: [], untagged: true }, TODAY)
+      expect(rows.map((r) => r.id)).toEqual([untaggedId])
+    }
+  })
+
+  it('untaggedStillObeysTheMembershipFunction', async () => {
+    await addProject({ id: 'P' })
+    await addItem({ id: 'leader', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await addItem({ id: 'nonLeader', status: 'next_action', project_id: 'P', sort_key: 2 })
+    await addItem({ id: 'deferred', status: 'next_action', defer_date: TOMORROW })
+
+    const next = await engageList({ list: 'next', contextIds: [], untagged: true }, TODAY)
+    expect(next.map((r) => r.id)).toEqual(['leader'])
+
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: true }, TODAY)
+    expect(scheduled.map((r) => r.id)).toEqual(['deferred'])
+  })
+
+  it('aRowWhoseOnlyLinkIsTombstonedCountsAsUntagged', async () => {
+    await addContext('home', '@home')
+    await addItem({ id: 'x', status: 'next_action' })
+    await addLink('L', 'x', 'home', 0)
+
+    const untagged = await engageList({ list: 'next', contextIds: [], untagged: true }, TODAY)
+    expect(untagged.map((r) => r.id)).toEqual(['x'])
+
+    const byHome = await engageList({ list: 'next', contextIds: ['home'], untagged: false }, TODAY)
+    expect(byHome.map((r) => r.id)).toEqual([])
+  })
+
+  it('aRowWhoseOnlyContextWasDeletedCountsAsUntagged', async () => {
+    await addContext('home', '@home', 0)
+    await addItem({ id: 'x', status: 'next_action' })
+    await addLink('L', 'x', 'home', 1)
+
+    const untagged = await engageList({ list: 'next', contextIds: [], untagged: true }, TODAY)
+    expect(untagged.map((r) => r.id)).toEqual(['x'])
+
+    const map = await contextsForItems(['x'])
+    expect(map.get('x')).toEqual([])
+  })
+
+  it('untaggedCountIsPerListAndIgnoresContextChips', async () => {
+    await addContext('c', '@c')
+    await addItem({ id: 'n1', status: 'next_action' })
+    await addItem({ id: 'n2', status: 'next_action' })
+    await addItem({ id: 'nTagged', status: 'next_action' })
+    await addItem({ id: 'w1', status: 'waiting_for' })
+    await addItem({ id: 'wTagged', status: 'waiting_for' })
+    await addItem({ id: 'sTagged', status: 'someday' })
+    await addLink('l1', 'nTagged', 'c')
+    await addLink('l2', 'wTagged', 'c')
+    await addLink('l3', 'sTagged', 'c')
+
+    expect(await untaggedCount('next', TODAY)).toBe(2)
+    expect(await untaggedCount('waiting', TODAY)).toBe(1)
+    expect(await untaggedCount('someday', TODAY)).toBe(0)
+  })
+
+  it('untaggedCountEqualsTheFilteredListLength', async () => {
+    await addContext('c', '@c')
+    await addItem({ id: 'n1', status: 'next_action' })
+    await addItem({ id: 'nTagged', status: 'next_action' })
+    await addItem({ id: 'w1', status: 'waiting_for' })
+    await addItem({ id: 's1', status: 'someday' })
+    await addItem({ id: 'sch1', status: 'next_action', defer_date: TOMORROW })
+    await addLink('l1', 'nTagged', 'c')
+
+    for (const list of ['next', 'waiting', 'someday', 'scheduled'] as const) {
+      const count = await untaggedCount(list, TODAY)
+      const filtered = await engageList({ list, contextIds: [], untagged: true }, TODAY)
+      expect(count).toBe(filtered.length)
+    }
+  })
+
+  it('untaggedKeepsEachListsSort', async () => {
+    await addItem({ id: 'past', status: 'next_action', occurrence_date: `${YESTERDAY}T00:00`, created_at: ts(10) })
+    await addItem({ id: 'today', status: 'next_action', occurrence_date: `${TODAY}T09:00`, created_at: ts(20) })
+    await addItem({ id: 'undated1', status: 'next_action', created_at: ts(30) })
+    await addItem({ id: 'undated2', status: 'next_action', created_at: ts(40) })
+
+    const rows = await engageList({ list: 'next', contextIds: [], untagged: true }, TODAY)
+    expect(rows.map((r) => r.id)).toEqual(['past', 'today', 'undated1', 'undated2'])
+  })
+
+  it('theLeaderIsComputedBeforeTheUntaggedFilter', async () => {
+    await addContext('home', '@home')
+    await addProject({ id: 'P' })
+    await addItem({ id: 'L', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await addItem({ id: 'U', status: 'next_action', project_id: 'P', sort_key: 2 })
+    await addLink('link', 'L', 'home')
+
+    const rows = await engageList({ list: 'next', contextIds: [], untagged: true }, TODAY)
+    expect(rows.map((r) => r.id)).toEqual([])
+    expect(await leadingNextActionId('P')).toBe('L')
+  })
+
+  it('engageListStillUsesOnlyTheMembershipFunction', () => {
+    const src = queriesSource
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '')
+    const start = src.indexOf('export async function engageList')
+    expect(start).toBeGreaterThan(-1)
+    const braceStart = src.indexOf('{', start)
+    let depth = 0
+    let end = braceStart
+    for (let i = braceStart; i < src.length; i++) {
+      if (src[i] === '{') depth++
+      else if (src[i] === '}') {
+        depth--
+        if (depth === 0) {
+          end = i
+          break
+        }
+      }
+    }
+    const body = src.slice(braceStart, end + 1)
+    expect(body).toContain('engageTab(')
+    expect(body).not.toContain('isDeferred(')
+    expect(body).not.toContain('occurrence_date !== null')
   })
 })

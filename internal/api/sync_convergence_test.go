@@ -2715,3 +2715,176 @@ func TestConvergeCompletionBeatsAnEarlierTitleEdit(t *testing.T) {
 	assertMirrorsAgree(t, h, tok, a, b)
 	assertOutboxesEmpty(t, a, b)
 }
+
+// ===========================================================================
+// M13: three shapes the Engage row menu makes reachable in one tap. No Go
+// production file, no wire field and no tombstone path changes — these pin
+// that the existing LWW/tombstone rules already cover them.
+// ===========================================================================
+
+// TestConvergeParkARepeatWhileTheOtherDeviceCompletesIt — A parks (someday) a
+// weekly instance while B completes it and mints its successor, both offline,
+// in each HLC order. Whichever write is later wins the source row whole (LWW);
+// the minted successor is a SEPARATE row that neither write ever touches, so
+// it stays live on both regardless of who wins. When A's park wins, the
+// series ends up with two open (not done/trash) instances — the source
+// (someday, still open) and the successor (next_action) — the duplicate state
+// the amber ↻ marker already flags. No tombstone anywhere either way.
+func TestConvergeParkARepeatWhileTheOtherDeviceCompletesIt(t *testing.T) {
+	for _, bWinsRace := range []bool{false, true} {
+		h, tok := convergeRig(t)
+		a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+		b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+		a.createRecurringInstance("I", "water plants", "S",
+			"FREQ=WEEKLY;INTERVAL=1;BYDAY=MO", "2026-03-02T14:00", nil)
+		a.Sync()
+		b.Sync()
+
+		a.GoOffline()
+		b.GoOffline()
+		var minted string
+		if bWinsRace {
+			a.setItemStatus("I", "someday")
+			b.advanceWall(time.Minute) // B's write is later
+			minted = b.completeInstance("I", "2026-03-02")
+		} else {
+			minted = b.completeInstance("I", "2026-03-02")
+			a.advanceWall(time.Minute) // A's write is later
+			a.setItemStatus("I", "someday")
+		}
+		if minted == "" {
+			t.Fatalf("bWinsRace=%v: expected a minted successor", bWinsRace)
+		}
+		a.GoOnline()
+		b.GoOnline()
+		reconcile(a, b)
+
+		srv := serverState(t, h, tok)
+		wantStatus := "done"
+		if !bWinsRace {
+			wantStatus = "someday"
+		}
+		if srv["item|I"]["status"] != wantStatus {
+			t.Fatalf("bWinsRace=%v: I status = %v, want %v (last writer wins)", bWinsRace, srv["item|I"]["status"], wantStatus)
+		}
+
+		succ := srv["item|"+minted]
+		if succ == nil || succ["deleted_at"] != nil {
+			t.Fatalf("bWinsRace=%v: successor %s missing/tombstoned: %v", bWinsRace, minted, succ)
+		}
+		if succ["status"] != "next_action" {
+			t.Fatalf("bWinsRace=%v: successor status = %v, want next_action — never touched by A's write", bWinsRace, succ["status"])
+		}
+
+		for k, r := range srv {
+			if r["deleted_at"] != nil {
+				t.Fatalf("bWinsRace=%v: unexpected tombstone on %s", bWinsRace, k)
+			}
+		}
+
+		open := 0
+		for k, r := range srv {
+			if !strings.HasPrefix(k, "item|") || r["series_id"] != seriesUUID("S") {
+				continue
+			}
+			if st := fmt.Sprint(r["status"]); st != "done" && st != "trash" {
+				open++
+			}
+		}
+		wantOpen := 1
+		if !bWinsRace {
+			wantOpen = 2 // the source (someday, still open) plus the successor
+		}
+		if open != wantOpen {
+			t.Fatalf("bWinsRace=%v: open instances = %d, want %d", bWinsRace, open, wantOpen)
+		}
+		assertMirrorsAgree(t, h, tok, a, b)
+		assertOutboxesEmpty(t, a, b)
+	}
+}
+
+// TestConvergeParkOnOneDeviceRetagOnTheOther — A parks item X (someday); B
+// adds a context to X, a context-only edit that writes no item row. The two
+// writes touch different entities (the item row versus a new item_context
+// row) so neither can clobber the other: both converge on X someday AND
+// carrying B's new link.
+func TestConvergeParkOnOneDeviceRetagOnTheOther(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateItem("X", "X")
+	a.setItemStatus("X", "next_action")
+	a.CreateContext("home", "@home")
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	a.setItemStatus("X", "someday")
+	b.CreateLink("LH", "X", "home")
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["item|X"]["status"] != "someday" {
+		t.Fatalf("status = %v, want someday", srv["item|X"]["status"])
+	}
+	if srv["item_context|LH"] == nil || srv["item_context|LH"]["deleted_at"] != nil {
+		t.Fatalf("LH should be live: %v", srv["item_context|LH"])
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
+}
+
+// TestConvergeUnparkAndDelegateTheSameTask — A un-parks X to next_action; B
+// delegates X (waiting_for + delegated_to: "Sam"), concurrent and offline.
+// Both writes touch the SAME item row, so this is ordinary whole-row LWW —
+// documented here so nobody expects a field-level merge. Whichever write is
+// later wins the whole row: B's write wins with waiting_for + Sam; A's write
+// wins with next_action and delegated_to at A's row's (untouched, "") value.
+func TestConvergeUnparkAndDelegateTheSameTask(t *testing.T) {
+	for _, bWins := range []bool{false, true} {
+		h, tok := convergeRig(t)
+		a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+		b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+		a.CreateItem("X", "X")
+		a.setItemStatus("X", "someday")
+		a.Sync()
+		b.Sync()
+
+		a.GoOffline()
+		b.GoOffline()
+		if bWins {
+			a.setItemStatus("X", "next_action")
+			b.advanceWall(time.Minute) // B's write is later
+			b.SetItemFields("X", delegateFields("Sam"))
+		} else {
+			b.SetItemFields("X", delegateFields("Sam"))
+			a.advanceWall(time.Minute) // A's write is later
+			a.setItemStatus("X", "next_action")
+		}
+		a.GoOnline()
+		b.GoOnline()
+		reconcile(a, b)
+
+		srv := serverState(t, h, tok)
+		if bWins {
+			if srv["item|X"]["status"] != "waiting_for" || srv["item|X"]["delegated_to"] != "Sam" {
+				t.Fatalf("bWins: X = %v, want waiting_for + Sam", srv["item|X"])
+			}
+		} else {
+			if srv["item|X"]["status"] != "next_action" {
+				t.Fatalf("!bWins: status = %v, want next_action", srv["item|X"]["status"])
+			}
+			if srv["item|X"]["delegated_to"] != "" {
+				t.Fatalf("!bWins: delegated_to = %v, want \"\" (A's row's value — the whole row is LWW)", srv["item|X"]["delegated_to"])
+			}
+		}
+		assertMirrorsAgree(t, h, tok, a, b)
+		assertOutboxesEmpty(t, a, b)
+	}
+}

@@ -13,11 +13,12 @@ const LIST_LABEL: Record<EngageList, string> = {
 interface FilterBarProps {
   filters: EngageFilters
   onChange: (f: EngageFilters) => void
+  untaggedCount: number
 }
 
 // FilterBar: list tabs (single-select) + context chips (multi, OR). Two
 // dimensions only — no time filter, no energy filter.
-export function FilterBar({ filters, onChange }: FilterBarProps) {
+export function FilterBar({ filters, onChange, untaggedCount }: FilterBarProps) {
   const contexts = useLiveQuery(() => liveContexts(), [], [])
 
   function toggleCtx(id: string) {
@@ -29,6 +30,13 @@ export function FilterBar({ filters, onChange }: FilterBarProps) {
         : [...filters.contextIds, id],
     })
   }
+
+  function toggleNone() {
+    onChange({ ...filters, untagged: !filters.untagged })
+  }
+
+  const chipClass = (pressed: boolean) =>
+    'rounded-full border px-2 py-1 text-xs ' + (pressed ? 'bg-black text-white' : '')
 
   return (
     <div className="space-y-2">
@@ -49,18 +57,26 @@ export function FilterBar({ filters, onChange }: FilterBarProps) {
           </button>
         ))}
       </div>
-      {contexts.length > 0 && (
+      {(contexts.length > 0 || filters.untagged) && (
         <div className="flex flex-wrap gap-1">
+          {(filters.untagged || untaggedCount > 0) && (
+            <button
+              type="button"
+              aria-pressed={filters.untagged}
+              aria-label={`No context, ${untaggedCount} tasks`}
+              onClick={toggleNone}
+              className={chipClass(filters.untagged)}
+            >
+              {`None (${untaggedCount})`}
+            </button>
+          )}
           {contexts.map((c) => (
             <button
               key={c.id}
               type="button"
               aria-pressed={filters.contextIds.includes(c.id)}
               onClick={() => toggleCtx(c.id)}
-              className={
-                'rounded-full border px-2 py-1 text-xs ' +
-                (filters.contextIds.includes(c.id) ? 'bg-black text-white' : '')
-              }
+              className={chipClass(filters.contextIds.includes(c.id))}
             >
               {c.name}
             </button>

@@ -1,10 +1,11 @@
-// M7 §8.7 — the StatusBadge chip, plus the two Engage pins: the delegate name
-// becomes visible on the Waiting list, and Engage's `⋯` still opens only the
-// date editor (the deliberate scope line in §5.7).
+// M7 §8.7 — the StatusBadge chip, plus the Engage pin that the delegate name
+// becomes visible on the Waiting list. The sibling pin — that Engage's `⋯`
+// opened only the date editor — was M7/M11's deliberate scope line; M13
+// deleted it along with the pin, since the row menu now offers the status
+// verbs on purpose (see EngageRowMenu.test.tsx).
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
 import { StatusBadge } from './StatusBadge'
 import { Engage } from './engage/Engage'
 import { emptyRow, type ItemRow } from '../db/schema'
@@ -57,7 +58,7 @@ describe('Engage — M7 pins', () => {
       delegated_to: 'Alex',
     })
 
-    render(<Engage filters={{ list: 'waiting', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'waiting', contextIds: [], untagged: false }} />)
     await screen.findByText('chase the vendor')
     const alex = screen.getByText('Alex')
     const chip = alex.parentElement!
@@ -67,19 +68,4 @@ describe('Engage — M7 pins', () => {
     await settle()
   })
 
-  it('engageEllipsisStillOpensOnlyTheDateEditor', async () => {
-    await seedItem({ id: 'n', title: 'plain action', status: 'next_action' })
-
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
-    await screen.findByText('plain action')
-
-    await userEvent.click(screen.getByRole('button', { name: 'Edit dates for plain action' }))
-    await screen.findByLabelText('Defer until')
-    expect(screen.getByRole('tablist', { name: 'When mode' })).toBeInTheDocument()
-    expect(screen.queryByLabelText('Due')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Waiting for…' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Someday' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Move up' })).toBeNull()
-    await settle()
-  })
 })
