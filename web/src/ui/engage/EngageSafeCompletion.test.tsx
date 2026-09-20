@@ -118,33 +118,6 @@ describe('Engage — the inert title and the checkbox', () => {
     await settle()
   })
 
-  it('engageEllipsisIsNowLabelledDates', async () => {
-    await seedItem({ id: 'x', title: 'email Alex', status: 'next_action' })
-
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('email Alex')
-
-    const btn = screen.getByRole('button', { name: 'Edit dates for email Alex' })
-    expect(btn).toHaveTextContent('dates')
-    expect(document.body).not.toHaveTextContent('⋯')
-    await settle()
-  })
-
-  it('engageEllipsisStillOpensOnlyTheDateEditor', async () => {
-    await seedItem({ id: 'x', title: 'email Alex', status: 'next_action' })
-
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('email Alex')
-
-    await userEvent.click(screen.getByRole('button', { name: 'Edit dates for email Alex' }))
-
-    await screen.findByLabelText('Defer until')
-    expect(screen.queryByRole('button', { name: 'Waiting for…' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Someday' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Move up' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull()
-    await settle()
-  })
 })
 
 describe('Engage — the UndoBar', () => {

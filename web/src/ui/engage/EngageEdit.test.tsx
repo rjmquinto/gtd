@@ -192,9 +192,8 @@ describe('R3 — Engage rows drop "synced"', () => {
 
     const line = row.firstElementChild as HTMLElement
     const children = Array.from(line.children) as HTMLElement[]
-    expect(children.map((c) => c.tagName)).toEqual(['SPAN', 'DIV', 'BUTTON', 'BUTTON'])
-    expect(children[2]).toHaveAccessibleName('Edit X')
-    expect(children[3]).toHaveAccessibleName('Edit dates for X')
+    expect(children.map((c) => c.tagName)).toEqual(['SPAN', 'DIV', 'BUTTON'])
+    expect(children[2]).toHaveAccessibleName('Actions for X')
 
     for (const el of Array.from(row.querySelectorAll<HTMLElement>('*'))) {
       expect(el.className).not.toMatch(/\btext-green-600\b/)
@@ -204,7 +203,7 @@ describe('R3 — Engage rows drop "synced"', () => {
     expect(srOnlyNodes[0].parentElement!.textContent?.startsWith('+2')).toBe(true)
   })
 
-  it('engagePendingRowShowsPendingBeforeTheExpanders', async () => {
+  it('engagePendingRowShowsPendingBeforeTheMenu', async () => {
     await seedItem({ id: 'x', title: 'X', status: 'next_action' })
     await seedItem({ id: 'y', title: 'Y', status: 'next_action' })
     await seedItem({ id: 'z', title: 'Z', status: 'next_action' })
@@ -238,7 +237,7 @@ describe('R3 — Engage rows drop "synced"', () => {
       expect(pending.tagName).toBe('SPAN')
       expect(pending.className).toBe('shrink-0 text-xs text-amber-600')
       expect(pending.parentElement).toBe(row.firstElementChild)
-      expect(pending.nextElementSibling).toHaveAccessibleName(`Edit ${title}`)
+      expect(pending.nextElementSibling).toHaveAccessibleName(`Actions for ${title}`)
     }
     const zRow = screen.getByText('Z').closest('li')!
     expect(within(zRow).queryByText('pending')).toBeNull()
@@ -261,10 +260,8 @@ describe('R3 — Engage rows drop "synced"', () => {
     const line = row.firstElementChild as HTMLElement
     const liClassBefore = row.className
     const lineClassBefore = line.className
-    const editBefore = screen.getByRole('button', { name: 'Edit X' })
-    const datesBefore = screen.getByRole('button', { name: 'Edit dates for X' })
-    const editClassBefore = editBefore.className
-    const datesClassBefore = datesBefore.className
+    const menuBefore = screen.getByRole('button', { name: 'Actions for X' })
+    const menuClassBefore = menuBefore.className
 
     // Mirror a push's compare-and-clear: the outbox entry goes, nothing else.
     await db.outbox.where('[kind+id]').equals(['item', 'x']).delete()
@@ -274,11 +271,9 @@ describe('R3 — Engage rows drop "synced"', () => {
     expect(row.className).toBe(liClassBefore)
     expect(line.className).toBe(lineClassBefore)
     const childrenAfter = Array.from(line.children) as HTMLElement[]
-    expect(childrenAfter).toHaveLength(4)
-    expect(childrenAfter[2]).toHaveAccessibleName('Edit X')
-    expect(childrenAfter[3]).toHaveAccessibleName('Edit dates for X')
-    expect(childrenAfter[2].className).toBe(editClassBefore)
-    expect(childrenAfter[3].className).toBe(datesClassBefore)
+    expect(childrenAfter).toHaveLength(3)
+    expect(childrenAfter[2]).toHaveAccessibleName('Actions for X')
+    expect(childrenAfter[2].className).toBe(menuClassBefore)
   })
 
   it('engageMetaLineIsAProtectedHeadAndADroppableTail', async () => {
@@ -410,6 +405,160 @@ describe('R3 — Engage rows drop "synced"', () => {
 })
 
 // ===========================================================================
+// M13 §4.5/§4.9 — row layout after the `⋯` swap
+// ===========================================================================
+
+describe('M13 — row layout after the menu swap', () => {
+  it('engageSyncedRowLineIsCheckboxMainAndTheMenu', async () => {
+    await seedItem({ id: 'x', title: 'X', status: 'next_action' })
+    for (const [id, name] of [
+      ['c1', '@a'],
+      ['c2', '@b'],
+      ['c3', '@c'],
+    ] as const) {
+      await seedContext(id, name)
+      await seedLink(`l-${id}`, 'x', id)
+    }
+    render(<Engage filters={nextFilters} />)
+    const row = (await screen.findByText('X')).closest('li')!
+    await settle()
+
+    const line = row.firstElementChild as HTMLElement
+    const children = Array.from(line.children) as HTMLElement[]
+    expect(children.map((c) => c.tagName)).toEqual(['SPAN', 'DIV', 'BUTTON'])
+    expect(children[2]).toHaveAccessibleName('Actions for X')
+    expect(within(row).queryByText('synced')).toBeNull()
+    expect(within(row).queryByText('pending')).toBeNull()
+
+    const srOnlyNodes = row.querySelectorAll('.sr-only')
+    expect(srOnlyNodes).toHaveLength(1)
+    expect(srOnlyNodes[0].parentElement!.textContent?.startsWith('+2')).toBe(true)
+  })
+
+  it('engagePendingRowShowsPendingBeforeTheMenu', async () => {
+    await seedItem({ id: 'x', title: 'X', status: 'next_action' })
+    await seedItem({ id: 'y', title: 'Y', status: 'next_action' })
+    await seedContext('home', '@home')
+    await seedLink('ly', 'y', 'home')
+
+    await db.outbox.add({
+      kind: 'item',
+      id: 'x',
+      updated_at: (await db.items.get('x'))!.updated_at,
+      attempts: 0,
+      last_error: null,
+    })
+    await db.outbox.add({
+      kind: 'item_context',
+      id: 'ly',
+      updated_at: (await db.item_contexts.get('ly'))!.updated_at,
+      attempts: 0,
+      last_error: null,
+    })
+
+    render(<Engage filters={nextFilters} />)
+    await screen.findByText('X')
+    await screen.findByText('Y')
+    await settle()
+
+    for (const title of ['X', 'Y']) {
+      const row = screen.getByText(title).closest('li')!
+      const line = row.firstElementChild as HTMLElement
+      const children = Array.from(line.children) as HTMLElement[]
+      expect(children.map((c) => c.tagName)).toEqual(['SPAN', 'DIV', 'SPAN', 'BUTTON'])
+      expect(children[2].textContent).toBe('pending')
+      expect(children[3]).toHaveAccessibleName(`Actions for ${title}`)
+    }
+  })
+
+  it('theMenuButtonHasTheSameNameOnBothScreens', async () => {
+    await seedItem({ id: 'x', title: 'Shared Name', status: 'next_action' })
+    const engageRender = render(<Engage filters={nextFilters} />)
+    const engageRow = (await screen.findByText('Shared Name')).closest('li')!
+    const engageBtn = within(engageRow).getByRole('button', { name: 'Actions for Shared Name' })
+    engageRender.unmount()
+
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'y', title: 'Shared Name', status: 'next_action', project_id: 'P' })
+    render(<ProjectDetail projectId="P" />)
+    const projectRow = (await screen.findByText('Shared Name')).closest('li')!
+    const projectBtn = within(projectRow).getByRole('button', { name: 'Actions for Shared Name' })
+
+    expect(engageBtn.textContent).toBe('⋯')
+    expect(projectBtn.textContent).toBe('⋯')
+    expect(engageBtn.className).toBe(projectBtn.className)
+  })
+
+  it('theOpenMenuSitsBelowTheRowLineAndLeavesItUnchanged', async () => {
+    await seedItem({ id: 'x', title: 'X', status: 'next_action' })
+    render(<Engage filters={nextFilters} />)
+    const row = (await screen.findByText('X')).closest('li')!
+    const line = row.firstElementChild as HTMLElement
+    const lineClassBefore = line.className
+    const childClassesBefore = Array.from(line.children).map((c) => c.className)
+
+    await userEvent.click(within(row).getByRole('button', { name: 'Actions for X' }))
+
+    expect(row.children).toHaveLength(2)
+    expect(row.children[0]).toBe(line)
+    expect(row.children[1]).toHaveAttribute('aria-label', 'Action menu for X')
+    expect(line.className).toBe(lineClassBefore)
+    expect(Array.from(line.children).map((c) => c.className)).toEqual(childClassesBefore)
+  })
+
+  it('engageMetaLineIsUnchangedByTheMenu', async () => {
+    await seedProject({ id: 'P', title: 'Kitchen' })
+    await seedItem({
+      id: 'x',
+      title: 'X',
+      status: 'waiting_for',
+      delegated_to: 'Alex',
+      project_id: 'P',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrence_date: '2026-03-09T14:00',
+      series_id: 'series-x',
+    })
+    await seedItem({
+      id: 'x2',
+      title: 'X2',
+      status: 'next_action',
+      series_id: 'series-x',
+      occurrence_date: '2026-03-16T14:00',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+    })
+    for (const [id, name] of [
+      ['c1', '@a'],
+      ['c2', '@b'],
+      ['c3', '@c'],
+    ] as const) {
+      await seedContext(id, name)
+      await seedLink(`l-${id}`, 'x', id)
+    }
+
+    render(<Engage filters={{ list: 'waiting', contextIds: [], untagged: false }} />)
+    const row = (await screen.findByText('X')).closest('li')!
+    await within(row).findByText('@a')
+    const metaLine = within(row).getByText('@a').closest('div')!
+    const metaChildren = Array.from(metaLine.children) as HTMLElement[]
+
+    expect(metaLine.className).toBe(ROW_META)
+    const head = metaChildren[0]
+    expect(head.tagName).toBe('SPAN')
+    expect(head.className).toBe(ROW_HEAD)
+    const status = metaChildren[1]
+    expect(status.className).toBe(ROW_STATUS)
+    expect(status.childNodes).toHaveLength(0)
+    const projectChip = metaChildren[2]
+    expect(projectChip.textContent).toBe('Kitchen')
+    const repeatBadge = metaChildren[3]
+    expect(repeatBadge.textContent).toMatch(/^Repeats/)
+    const dupBadge = metaChildren[4]
+    expect(dupBadge.textContent).toBe('Repeating: 2 open — keep one')
+    expect(metaChildren).toHaveLength(5)
+  })
+})
+
+// ===========================================================================
 // M11 §7.8 — the row Edit panel on Engage
 // ===========================================================================
 
@@ -422,9 +571,18 @@ describe('M11 — Engage row Edit panel', () => {
     await seedLink('lx-home', 'x', 'home')
   }
 
+  // The M13 idiom: open the row's `⋯` menu, then click an entry. Located by
+  // the row's checkbox, not by its title text — a Dates panel showing the
+  // task-name heading duplicates the title text elsewhere on the page.
+  async function openMenu(title: string) {
+    const row = screen.getByRole('checkbox', { name: `Complete ${title}` }).closest('li')!
+    await userEvent.click(within(row).getByRole('button', { name: `Actions for ${title}` }))
+    return within(screen.getByRole('group', { name: `Action menu for ${title}` }))
+  }
+
   async function openEdit(title = 'Email Alex') {
-    const row = screen.getByText(title).closest('li')!
-    await userEvent.click(within(row).getByRole('button', { name: `Edit ${title}` }))
+    const menu = await openMenu(title)
+    await userEvent.click(menu.getByRole('button', { name: 'Edit: title, note, contexts…' }))
     const group = within(screen.getByRole('group', { name: `Editing ${title}` }))
     // The panel's liveLinked contexts query resolves asynchronously; flush it
     // before the caller asserts on chip pressed-state (settle.ts hygiene rule
@@ -437,19 +595,15 @@ describe('M11 — Engage row Edit panel', () => {
   it('engageRowHasAnEditControl', async () => {
     await seedFixture()
     render(<Engage filters={nextFilters} />)
-    const row = (await screen.findByText('Email Alex')).closest('li')!
+    await screen.findByText('Email Alex')
 
-    const editBtn = within(row).getByRole('button', { name: 'Edit Email Alex' })
-    const datesBtn = within(row).getByRole('button', { name: 'Edit dates for Email Alex' })
-    expect(editBtn.textContent).toBe('edit')
-    expect(editBtn.className).toBe(datesBtn.className)
+    const menu = await openMenu('Email Alex')
+    expect(
+      menu.getByRole('button', { name: 'Edit: title, note, contexts…' }),
+    ).toBeInTheDocument()
 
-    const line = editBtn.closest('[class]')!.parentElement!
-    const buttons = Array.from(line.querySelectorAll<HTMLElement>('button'))
-    expect(buttons.indexOf(editBtn) + 1).toBe(buttons.indexOf(datesBtn))
-
-    expect(within(row).queryByRole('button', { name: 'contexts' })).toBeNull()
-    expect(within(row).queryByText('contexts')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'contexts' })).toBeNull()
+    expect(screen.queryByText('contexts')).toBeNull()
   })
 
   it('engageEditPanelShowsTitleNoteAndContexts', async () => {
@@ -488,11 +642,12 @@ describe('M11 — Engage row Edit panel', () => {
   it('engageEditPanelDoesNotTakeFocus', async () => {
     await seedFixture()
     render(<Engage filters={nextFilters} />)
-    const row = (await screen.findByText('Email Alex')).closest('li')!
-    const editBtn = within(row).getByRole('button', { name: 'Edit Email Alex' })
-    await userEvent.click(editBtn)
+    await screen.findByText('Email Alex')
+    const menu = await openMenu('Email Alex')
+    await userEvent.click(menu.getByRole('button', { name: 'Edit: title, note, contexts…' }))
 
-    expect(document.activeElement).toBe(editBtn)
+    const group = screen.getByRole('group', { name: 'Editing Email Alex' })
+    expect(document.activeElement).not.toBe(within(group).getByLabelText('Title'))
   })
 
   it('engageContextOnlySaveWritesOnlyLinksInOneTransaction', async () => {
@@ -945,7 +1100,11 @@ describe('M11 — Engage row Edit panel', () => {
     await userEvent.click(group.getByRole('button', { name: '@home' }))
     await userEvent.click(group.getByRole('button', { name: 'Save' }))
 
-    await waitFor(() => expect(screen.queryByRole('group')).toBeNull())
+    // Save returns to the menu (M13), not the bare row.
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull(),
+    )
+    expect(screen.getByRole('group', { name: 'Action menu for Email Alex' })).toBeInTheDocument()
     const row = screen.getByText('Email Alex').closest('li')!
     await within(row).findByText('@errands')
   })
@@ -995,17 +1154,18 @@ describe('M11 — Engage row Edit panel', () => {
     await seedItem({ id: 'y', title: 'Second row', status: 'next_action' })
     render(<Engage filters={nextFilters} />)
     await screen.findByText('Email Alex')
-    const xRow = screen.getByText('Email Alex').closest('li')!
-    const yRow = screen.getByText('Second row').closest('li')!
 
-    await userEvent.click(within(xRow).getByRole('button', { name: 'Edit dates for Email Alex' }))
+    const xMenu1 = await openMenu('Email Alex')
+    await userEvent.click(xMenu1.getByRole('button', { name: 'Dates: defer, when…' }))
     await screen.findByLabelText('Defer until')
 
-    await userEvent.click(within(xRow).getByRole('button', { name: 'Edit Email Alex' }))
+    const xMenu2 = await openMenu('Email Alex')
+    await userEvent.click(xMenu2.getByRole('button', { name: 'Edit: title, note, contexts…' }))
     expect(screen.queryByLabelText('Defer until')).toBeNull()
     expect(screen.getByRole('group', { name: 'Editing Email Alex' })).toBeInTheDocument()
 
-    await userEvent.click(within(yRow).getByRole('button', { name: 'Edit Second row' }))
+    const yMenu = await openMenu('Second row')
+    await userEvent.click(yMenu.getByRole('button', { name: 'Edit: title, note, contexts…' }))
     expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull()
     expect(screen.getByRole('group', { name: 'Editing Second row' })).toBeInTheDocument()
     expect(await db.outbox.count()).toBe(0)

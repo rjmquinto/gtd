@@ -31,6 +31,16 @@ function renderAppAt(url: string) {
   return render(<App route={readRoute(window.location)} boot={emptyBoot} />)
 }
 
+// The M13 idiom: open the row's `⋯` menu, then click `Dates: defer, when…`.
+// Located by the row's checkbox, not by its title text, in case a panel
+// elsewhere on the page duplicates the title (the task-name heading).
+async function openDates(title: string) {
+  const row = screen.getByRole('checkbox', { name: `Complete ${title}` }).closest('li')!
+  await userEvent.click(within(row).getByRole('button', { name: `Actions for ${title}` }))
+  const menu = within(screen.getByRole('group', { name: `Action menu for ${title}` }))
+  await userEvent.click(menu.getByRole('button', { name: 'Dates: defer, when…' }))
+}
+
 describe('Engage — M5 dates', () => {
   it('engageDeferredItemAbsentFromNextPresentInScheduled', async () => {
     await seedItem({
@@ -126,7 +136,7 @@ describe('Engage — M5 dates', () => {
     render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plain')
 
-    await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
+    await openDates('plain')
     expect(screen.getByLabelText('Defer until')).toBeInTheDocument()
     expect(screen.getByRole('tablist', { name: 'When mode' })).toBeInTheDocument()
     expect(screen.queryByLabelText('Due')).toBeNull()
@@ -137,7 +147,7 @@ describe('Engage — M5 dates', () => {
     render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('dentist')
 
-    await userEvent.click(screen.getByRole('button', { name: /edit dates for dentist/i }))
+    await openDates('dentist')
     await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
     const dateInput = screen.getByLabelText('On date')
     fireEvent.change(dateInput, { target: { value: '2026-03-09' } })
@@ -166,7 +176,7 @@ describe('Engage — M5 dates', () => {
     render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('dentist')
 
-    await userEvent.click(screen.getByRole('button', { name: /edit dates for dentist/i }))
+    await openDates('dentist')
     await userEvent.click(screen.getByRole('tab', { name: 'No date' }))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
 
@@ -189,7 +199,7 @@ describe('Engage — M5 dates', () => {
     render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('weekly report')
 
-    await userEvent.click(screen.getByRole('button', { name: /edit dates for weekly report/i }))
+    await openDates('weekly report')
     // change ONLY the defer date
     const before = await db.items.get('x')
     const deferInput = screen.getByLabelText('Defer until')
@@ -221,7 +231,7 @@ describe('Engage — M5 dates', () => {
     render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('dentist')
 
-    await userEvent.click(screen.getByRole('button', { name: /edit dates for dentist/i }))
+    await openDates('dentist')
     // change ONLY the defer date
     const deferInput = screen.getByLabelText('Defer until')
     fireEvent.change(deferInput, { target: { value: '2099-03-08' } })
@@ -283,7 +293,7 @@ describe('Engage — M12 the task name is on top', () => {
     render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('Email Alex')
 
-    await userEvent.click(screen.getByRole('button', { name: /edit dates for email alex/i }))
+    await openDates('Email Alex')
     const panel = await screen.findByLabelText('Edit dates')
     const heading = panel.firstElementChild as HTMLElement
     expect(heading.tagName).toBe('H2')
@@ -296,9 +306,9 @@ describe('Engage — M12 the task name is on top', () => {
     const long = 'x'.repeat(500)
     await seedItem({ id: 'x', title: long, status: 'next_action' })
     render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
-    const rowTitleSpan = await screen.findByTitle(long)
+    await screen.findByTitle(long)
 
-    await userEvent.click(within(rowTitleSpan.closest('li')!).getByRole('button', { name: /edit dates for/i }))
+    await openDates(long)
     const heading = screen.getByRole('heading', { level: 2 })
     expect(heading.textContent).toBe(long)
     expect(heading.className).toContain('line-clamp-2')
@@ -315,7 +325,7 @@ describe('Engage — M12 the task name is on top', () => {
     render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('Email Alex')
 
-    await userEvent.click(screen.getByRole('button', { name: /edit dates for email alex/i }))
+    await openDates('Email Alex')
     const deferInput = screen.getByLabelText<HTMLInputElement>('Defer until')
     fireEvent.change(deferInput, { target: { value: '2099-01-01' } })
 
@@ -341,7 +351,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
 
     render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plan trip')
-    await userEvent.click(screen.getByRole('button', { name: /edit dates for plan trip/i }))
+    await openDates('plan trip')
     await userEvent.click(screen.getByRole('button', { name: 'Next Monday' }))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
 
@@ -360,7 +370,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
 
     render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plain')
-    await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
+    await openDates('plain')
 
     const deferInput = screen.getByLabelText('Defer until')
     const txSpy = vi.spyOn(db, 'transaction')
@@ -393,7 +403,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
 
     render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plain')
-    await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
+    await openDates('plain')
 
     const deferInput = screen.getByLabelText('Defer until')
     fireEvent.change(deferInput, { target: { value: '2026-06-15' } })
@@ -420,7 +430,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
 
     render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plain')
-    await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
+    await openDates('plain')
 
     const deferInput = screen.getByLabelText<HTMLInputElement>('Defer until')
     expect(deferInput.value).toBe('2026-06-01')
@@ -445,7 +455,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
 
     render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plain')
-    await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
+    await openDates('plain')
     await userEvent.click(screen.getByRole('button', { name: 'Clear' }))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
 
@@ -468,7 +478,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
 
     render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plain')
-    await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
+    await openDates('plain')
 
     const txSpy = vi.spyOn(db, 'transaction')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -477,6 +487,8 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     expect(await db.outbox.count()).toBe(0)
     expect(await db.items.get('x')).toEqual(before)
     expect(screen.queryByLabelText('Defer until')).toBeNull()
+    // The panel closes AND the menu is showing (M13) — not the bare row.
+    expect(screen.getByRole('group', { name: 'Action menu for plain' })).toBeInTheDocument()
   })
 
   // C12 — aDeferPickedBeforeMidnightIsRejectedAfterIt
@@ -487,7 +499,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
 
     render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plain')
-    await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
+    await openDates('plain')
     await userEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
     expect(screen.getByLabelText('Defer until')).toHaveValue('2026-06-22')
 
@@ -618,7 +630,7 @@ describe('Engage — M12 Scheduled and one tab per task', () => {
     renderAppAt('/engage?list=waiting')
     await screen.findByText('wait on Alex')
 
-    await userEvent.click(screen.getByRole('button', { name: 'Edit dates for wait on Alex' }))
+    await openDates('wait on Alex')
     await userEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
 

@@ -7,7 +7,7 @@ import { db } from '../../db/schema'
 import { readRoute } from '../../routes'
 import { deleteContext } from '../../db/mutate'
 import { signIn } from '../../test/helpers'
-import { seedContext, seedItem, seedLink, ts } from '../../test/seed'
+import { seedContext, seedItem, seedLink, settle, ts } from '../../test/seed'
 import type { BootState } from '../../boot'
 
 const emptyBoot: BootState = { value: '', submitted: false, hadFocus: false }
@@ -231,6 +231,16 @@ describe('Engage — M12 Scheduled', () => {
 
 // M13 — the "None" chip: filter, count, and the URL round trip.
 describe('Engage — M13 the None chip', () => {
+  async function openEdit(title: string) {
+    const row = screen.getByText(title).closest('li')!
+    await userEvent.click(within(row).getByRole('button', { name: `Actions for ${title}` }))
+    const menu = within(screen.getByRole('group', { name: `Action menu for ${title}` }))
+    await userEvent.click(menu.getByRole('button', { name: 'Edit: title, note, contexts…' }))
+    const group = within(screen.getByRole('group', { name: `Editing ${title}` }))
+    await settle()
+    return group
+  }
+
   it('noneChipSitsFirstInTheChipRowWithItsCount', async () => {
     await seedContext('home', '@home')
     await seedItem({ id: 'u1', title: 'u1', status: 'next_action' })
@@ -440,6 +450,29 @@ describe('Engage — M13 the None chip', () => {
     expect(noneChip).toHaveAttribute('aria-pressed', 'false')
   })
 
+  it('removingTheLastContextFromARowMovesItIntoNone', async () => {
+    await seedContext('home', '@home')
+    await seedItem({ id: 't', title: 'tagged action', status: 'next_action' })
+    await seedLink('l1', 't', 'home')
+
+    renderAppAt('/engage?list=next&ctx=home')
+    await screen.findByText('tagged action')
+    // Nothing is untagged yet.
+    expect(screen.queryByRole('button', { name: /No context/ })).toBeNull()
+
+    const group = await openEdit('tagged action')
+    await userEvent.click(group.getByRole('button', { name: '@home' }))
+    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+
+    // The row leaves the @home-filtered list (M11's existing rule).
+    await waitFor(() => expect(screen.queryByText('tagged action')).toBeNull())
+
+    renderAppAt('/engage?list=next')
+    await screen.findByText('tagged action')
+    const noneChip = await screen.findByRole('button', { name: 'No context, 1 tasks' })
+    await userEvent.click(noneChip)
+    await screen.findByText('tagged action')
+  })
 
   it('theFilterBarIssuesZeroFetches', async () => {
     await seedContext('home', '@home')
