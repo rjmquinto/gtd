@@ -199,4 +199,19 @@ describe('keys — the keymap', () => {
       ['#', '[', ']', 'Enter', 'Space', 'a', 'j', 'k', 's', 'w'].sort(),
     )
   })
+
+  it('keymapIsUnchangedByM13', () => {
+    // M13 adds the None chip and the Engage row menu, but no KEYMAP entry —
+    // the status verbs are reachable by thumb through the menu, not by a new
+    // key, and there is no `0` binding for the None chip.
+    expect(KEYMAP.screen.engage.map((e) => e.keys).sort()).toEqual(
+      ['/', '1–9', 'Enter', 'j', 'k'].sort(),
+    )
+    expect(KEYMAP.screen.project.map((e) => e.keys).sort()).toEqual(
+      ['#', '[', ']', 'Enter', 'Space', 'a', 'j', 'k', 's', 'w'].sort(),
+    )
+    for (const kind of ['engage', 'project'] as const) {
+      expect(KEYMAP.screen[kind].some((e) => e.keys === '0')).toBe(false)
+    }
+  })
 })
