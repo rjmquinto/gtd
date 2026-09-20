@@ -586,8 +586,8 @@ disabled while `isTyping()`:
   Pinned by `l2OffersDoItNowNextActionProjectDelegateDecomposeBackInThatOrder`.
 - **Engage's own `/` handler is gone** — `/` is global; Engage registers its
   filter bar's **selected** tab as the primary input. Since M12, Scheduled is
-  the first tab, so "the first button" would be Scheduled; the selected tab
-  keeps `/` on Next by default and follows the chosen list
+  the first tab, and since 1.6.1 it is also the default; the selected tab
+  keeps `/` on the open list and follows the chosen one
   (`slashFocusesTheSelectedTab`). `1`–`9` stay screen-local.
 - `d` / `r` are **panel-local** and collide with nothing: the organize panel
   owns its own handler, so clarify L2's `d` (do it now) is not mounted while it
@@ -769,8 +769,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   explicit "complete all" that writes N ops in one transaction.
 - **Engage.** Filter state lives in the URL, not in component state and not in
   Dexie. Two dimensions only: list and contexts. The tabs read Scheduled ·
-  Next · Waiting · Someday (M12), Next is the default, and each task is in at
-  most one tab (`queries.engageTab`, see `../../DOX.md`). The row follows the
+  Next · Waiting · Someday (M12), Scheduled is the default since 1.6.1, and
+  each task is in at most one tab (`queries.engageTab`, see `../../DOX.md`). The row follows the
   row contract above: an
   **inert title**, a leading completion checkbox, and one `completeRow` helper
   shared by the checkbox and the `Enter` key so the two can never diverge. A
@@ -1304,8 +1304,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   (the organize panel's contexts block), `item/TaskHeading.tsx` (M12: the
   task's name on top of the organize panel and the Who? step).
 - **Engage lists** — Scheduled · Next · Waiting · Someday, filtered by
-  context. Since M12 each task is in at most one tab (`queries.engageTab`),
-  Next stays the default, `/` focuses the selected tab, and the leader rule
+  context. Since M12 each task is in at most one tab (`queries.engageTab`);
+  since 1.6.1 Engage opens on Scheduled, `/` focuses the selected tab, and the leader rule
   covers Next and Scheduled, with dated project actions escaping it. Each row has `edit`
   and `dates` expanders, and shows `pending` only while a change waits to sync
   (link changes included), with nothing once synced. Start:

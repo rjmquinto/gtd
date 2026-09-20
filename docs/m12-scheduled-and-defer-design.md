@@ -1450,7 +1450,8 @@ asserts.
 - **One date formatter.** `DateBadges.tsx` and `Inbox.tsx` format no date
   themselves; both go through `dateLabel.ts`.
 - **Do not change the default list** or `parseEngageFilters`, and add no
-  `KEYMAP` entry.
+  `KEYMAP` entry. **Superseded in 1.6.1:** the user asked for Engage to open on
+  Scheduled, so `parseEngageFilters` now falls back to `'scheduled'`.
 - **Do not change `sortNext` or `sortScheduled`'s comparators.** Only
   `scheduledKey` is renamed to `showFromDay`.
 - **Keep the heading passive.** No `title` attribute, no handler, no tab stop.
@@ -1533,8 +1534,9 @@ asserts.
 - **U3 — as recommended.** A dated project task that isn't the project's next
   action shows in Scheduled, then in Next on its day. Undated and defer-only
   tasks further down a project stay out of Engage.
-- **U4 — as recommended.** Scheduled is first in the tab order, and Engage
-  opens on Next. `/` focuses the selected tab.
+- **U4 — as recommended, then amended.** Scheduled is first in the tab order.
+  M12 shipped with Engage still opening on Next; **in 1.6.1 the user changed
+  the default to Scheduled**. `/` focuses the selected tab.
 - **U5 — as recommended.** On Sundays only Tomorrow shows, and defer stays a
   date with no time.
 - **Who visibility — added by you.** Fixed in M12, by moving the who onto the

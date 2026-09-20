@@ -48,7 +48,8 @@ describe('Engage', () => {
     await seedLink('l1', 'nh', 'home')
     await seedLink('l2', 'wh', 'home')
 
-    renderAppAt('/engage')
+    // Not a test of the default view: ask for Next explicitly.
+    renderAppAt('/engage?list=next')
     await screen.findByRole('heading', { name: 'Engage', level: 1 })
     await screen.findByText('next home')
     await screen.findByText('next untagged')
@@ -102,21 +103,43 @@ describe('Engage', () => {
     ])
   })
 
-  // C23 — engageWithNoListParamSelectsNext
-  it('engageWithNoListParamSelectsNext', async () => {
+  // C23, amended in 1.6.1: Engage opens on Scheduled, not Next.
+  it('engageWithNoListParamSelectsScheduled', async () => {
     const first = renderAppAt('/engage')
     const tabs = await screen.findAllByRole('tab')
-    const nextTab = tabs.find((t) => t.textContent === 'Next')!
-    expect(nextTab).toHaveAttribute('aria-selected', 'true')
-    expect(tabs.indexOf(nextTab)).toBe(1)
     const scheduledTab = tabs.find((t) => t.textContent === 'Scheduled')!
-    expect(scheduledTab).toHaveAttribute('aria-selected', 'false')
+    expect(scheduledTab).toHaveAttribute('aria-selected', 'true')
+    expect(tabs.indexOf(scheduledTab)).toBe(0)
+    const nextTab = tabs.find((t) => t.textContent === 'Next')!
+    expect(nextTab).toHaveAttribute('aria-selected', 'false')
     first.unmount()
 
+    // an unknown list falls back to the default too
     renderAppAt('/engage?list=zzz')
     const tabs2 = await screen.findAllByRole('tab')
-    const nextTab2 = tabs2.find((t) => t.textContent === 'Next')!
-    expect(nextTab2).toHaveAttribute('aria-selected', 'true')
+    const scheduledTab2 = tabs2.find((t) => t.textContent === 'Scheduled')!
+    expect(scheduledTab2).toHaveAttribute('aria-selected', 'true')
+    expect(tabs2.find((t) => t.textContent === 'Next')!).toHaveAttribute('aria-selected', 'false')
+  })
+
+  it('clearAllFiltersReturnsToScheduled', async () => {
+    // The empty state's button resets to the DEFAULT view, which is Scheduled
+    // since 1.6.1 — not Next.
+    renderAppAt('/engage?list=waiting')
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Clear all filters' }),
+    )
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: 'Scheduled' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      ),
+    )
+    expect(screen.getByRole('tab', { name: 'Next' })).toHaveAttribute(
+      'aria-selected',
+      'false',
+    )
+    expect(window.location.search).toContain('list=scheduled')
   })
 
   it('engageCompleteRemovesRow', async () => {
@@ -182,7 +205,8 @@ describe('Engage — M12 Scheduled', () => {
       series_id: 'r',
     })
 
-    renderAppAt('/engage')
+    // The row starts in Next; the default view is Scheduled since 1.6.1.
+    renderAppAt('/engage?list=next')
     const checkbox = await screen.findByRole('checkbox', { name: 'Complete weekly standup' })
     await userEvent.click(checkbox)
 

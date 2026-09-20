@@ -451,8 +451,8 @@ the M7/M8/M11 terms: no Go production file, no migration, no `internal/domain`
 rule, no wire change, no Dexie `db.version()` bump, no endpoint, no `KEYMAP`
 change, no port pair, and **zero** lines of `mutate.ts`.
 - **One membership function.** `queries.engageTab(row, today, leaderOf)` puts
-  every task in at most one Engage tab — Scheduled · Next · Waiting · Someday,
-  with Next still the default. A next action waits in Scheduled until its
+  every task in at most one Engage tab — Scheduled · Next · Waiting · Someday.
+  **Engage opens on Scheduled** (1.6.1; M12 shipped with Next as the default). A next action waits in Scheduled until its
   *show-from day* (its defer date if set, otherwise its occurrence's day) and
   lands in Next at local midnight with no write. Someday ignores dates. A
   waiting-for task is snoozed into Scheduled **only by a future defer** (the
@@ -747,7 +747,7 @@ leaves on Save; staging an inline context create until Save; a keyboard verb, an
 count that depends on layout (a squeezed-away chip makes `+N` lie). From M12:
 a time of day on defer; a domain or server rule against a today-or-past defer
 (the server has no local today, and the mint writes such values); a repair
-sweep of existing past defers; Scheduled as the default tab; a Scheduled group
+sweep of existing past defers; a Scheduled group
 in the project view; minute-resolution landing; the who in the protected head
 (infeasible at 360 px pending); a year on date labels; a heading on the Edit
 panel, the Clarify project form or decompose; a sticky Commit or Save bar; and

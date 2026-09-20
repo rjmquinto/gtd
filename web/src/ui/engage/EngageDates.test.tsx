@@ -41,7 +41,8 @@ describe('Engage — M5 dates', () => {
     })
     await seedItem({ id: 'n', title: 'plain action', status: 'next_action' })
 
-    renderAppAt('/engage')
+    // Not a test of the default view: ask for Next explicitly (1.6.1).
+    renderAppAt('/engage?list=next')
     await screen.findByRole('heading', { name: 'Engage', level: 1 })
     await screen.findByText('plain action')
     expect(screen.queryByText('deferred action')).toBeNull()
@@ -527,7 +528,8 @@ describe('Engage — M12 Scheduled and one tab per task', () => {
     const before = await db.items.get('one-off')
     const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
 
-    renderAppAt('/engage')
+    // Not a test of the default view: ask for Next explicitly (1.6.1).
+    renderAppAt('/engage?list=next')
     await screen.findByText('undated one')
     expect(screen.queryByText('trash day')).toBeNull()
 

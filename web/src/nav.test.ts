@@ -16,7 +16,8 @@ describe('nav', () => {
     await waitFor(() =>
       expect(result.current).toEqual({
         kind: 'engage',
-        filters: { list: 'next', contextIds: [] },
+        // no ?list means the default, Scheduled since 1.6.1
+        filters: { list: 'scheduled', contextIds: [] },
       }),
     )
 
