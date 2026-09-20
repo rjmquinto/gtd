@@ -203,7 +203,7 @@ describe('R3 — Engage rows drop "synced"', () => {
     expect(srOnlyNodes[0].parentElement!.textContent?.startsWith('+2')).toBe(true)
   })
 
-  it('engagePendingRowShowsPendingBeforeTheMenu', async () => {
+  it('engagePendingWordIsAnAmberSpanBeforeTheMenu', async () => {
     await seedItem({ id: 'x', title: 'X', status: 'next_action' })
     await seedItem({ id: 'y', title: 'Y', status: 'next_action' })
     await seedItem({ id: 'z', title: 'Z', status: 'next_action' })
@@ -456,9 +456,12 @@ describe('M13 — row layout after the menu swap', () => {
       last_error: null,
     })
 
+    await seedItem({ id: 'z', title: 'Z', status: 'next_action' })
+
     render(<Engage filters={nextFilters} />)
     await screen.findByText('X')
     await screen.findByText('Y')
+    await screen.findByText('Z')
     await settle()
 
     for (const title of ['X', 'Y']) {
@@ -469,6 +472,12 @@ describe('M13 — row layout after the menu swap', () => {
       expect(children[2].textContent).toBe('pending')
       expect(children[3]).toHaveAccessibleName(`Actions for ${title}`)
     }
+
+    // L2's second half: a synced sibling carries no status word at all, so its
+    // row line is the three-child form.
+    const zLine = screen.getByText('Z').closest('li')!.firstElementChild as HTMLElement
+    expect(Array.from(zLine.children).map((c) => c.tagName)).toEqual(['SPAN', 'DIV', 'BUTTON'])
+    expect(within(zLine).queryByText('pending')).toBeNull()
   })
 
   it('theMenuButtonHasTheSameNameOnBothScreens', async () => {
