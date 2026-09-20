@@ -1,7 +1,7 @@
 # M13 — A "None" context filter, and a row menu on Engage (design + test plan)
 
-Status: **approved by the user, with U1–U5 all as recommended; ready to
-implement.** Nothing is built yet.
+Status: **built, test review PASS, browser acceptance (M-33) PASS** (§12).
+Approved by the user with U1–U5 all as recommended.
 - **U1** — the untagged count rides on the `None (3)` chip; there is no
   separate "untagged: 3" line.
 - **U2** — Engage rows trade `edit` and `dates` for a single `⋯`. The extra tap
@@ -1225,3 +1225,107 @@ Entries for `docs/operations.md`, numbered from **M-31**.
 
 **Ships as `VERSION` 1.7.0** on branch `m13-untagged-and-row-menu`, off `main`
 at v1.6.1.
+
+---
+
+## 12. As built, reviewed and measured
+
+**Built** on branch `m13-untagged-and-row-menu`, in the §8 commit plan's order:
+`ec18bac` (the none-filter and its count) · `c3d69b2` (the None chip) ·
+`0b77e96` (the shared who panel) · `efdae3b` (the Engage row menu) ·
+`c573699` (status moves with undo) · `7fac0fd` (a vacuous-test fix, below) ·
+`da7cc34` (the Go convergence cases) · `a6dcbf4` (VERSION 1.7.0) ·
+`35dccdb` (one name per test, from the review).
+
+**Four deviations from §8, all ruled acceptable at review:**
+1. **The verb wiring landed in commit 4, not 5**, because `ActionList.tsx`
+   cannot compile without `useUndo`'s `status` variant and M9 performs a real
+   Someday write. Commit 5 became test-only. The binding rule was that every
+   commit is green on its own, and it still is.
+2. **F12 moved from commit 2 to commit 4** — it opens the Edit panel through
+   `⋯`, which does not exist until commit 4.
+3. **Two files beyond §6.10's X7 needed the same mechanical rename**
+   (`engageOnePanelOpenAtATime`, `engageFilteredRowKeepingAnotherFilteredContextStays`);
+   `engageEditPanelDoesNotTakeFocus` became "focus is not on the Title field",
+   because the clicked button is now unmounted with the menu, and the new form
+   still fails if the panel ever autofocuses; and a **second copy** of the
+   deleted scope-pin lived in `StatusBadge.test.tsx` and went for X2's reason.
+   The X-list under-enumerated because it was built from names already read
+   rather than from a grep.
+4. **One of the new tests was vacuous and the implementer caught it.** F8
+   rendered a bare `<Engage filters={…}/>`, whose prop is frozen at mount, so
+   the count could not change either way. `7fac0fd` renders it through `<App>`
+   so the URL change reaches the prop, and asserts the settled value with
+   `getBy` after `settle()` — a `findBy` would also resolve against the stale
+   pre-click render.
+
+**Test review: PASS**, with two non-blocking findings, both acted on.
+- Every named case is present under its exact name (Q1–Q12, R1–R4, F1–F13,
+  M1–M10, T1–T18, W1–W9, N1–N8, L1–L6, G1–G3), and X1–X14 are applied.
+- **A duplicate test name**, `engagePendingRowShowsPendingBeforeTheMenu`, in
+  `EngageEdit.test.tsx` — **caused by this design**: X4 renamed the existing
+  M11 test to the name §6.9 had already given L2. The bodies were divergent and
+  both worth keeping, so `35dccdb` renamed the M11 one to
+  `engagePendingWordIsAnAmberSpanBeforeTheMenu` **and** gave L2 the synced
+  sibling §6.9 specified but its first implementation omitted — without which
+  the case named L2 asserted half its stated outcome.
+- **One equivalent mutant.** Deleting `who.trim()` from `WhoPanel` fails
+  nothing, because `checkDelegatedTo` trims canonically afterwards and its
+  return value is what is stored. The two trims differ only on M9's set (a
+  BOM-only who stores `''` through the panel and the BOM through
+  `setDelegatedTo`). Pre-existing since M7, carried verbatim by the extraction,
+  and **deliberately not fixed here** — it changes stored bytes and was not in
+  the approved test list. Recorded in `web/DOX.md`'s `delegated_to` bullet.
+
+**Mutation testing at review: 11 mutations, 10 caught**, each by the named case
+predicted for it — the count ignoring its tab (F7, Q8), untagged combining
+exclusively instead of OR (F6, Q2), menu entries not varying by status (M2,
+M4), undo restoring the wrong prior status (N2, T14), the who panel not
+reporting its save (N3, W9), a status move also clearing `defer_date` (six
+cases, incl. T15), the None chip rendering when nothing is untagged (F2, F12),
+`engageSearch` always emitting the parameter (R4 + five URL cases),
+`parseEngageFilters` accepting any non-zero value (R3), and — after the repair
+— the count respecting the context chips, which failed **F8 alone**.
+
+**Browser acceptance: M-33 PASS** (headless Chromium, real `gtdd` binary,
+360/390/412 px, M-25/M-30's harness, font and definitions, every row measured
+synced and pending, the project row as a control):
+
+| Viewport | Engage synced | predicted | Engage pending | predicted | M12 synced | Project control |
+| --- | --- | --- | --- | --- | --- | --- |
+| 360 | **236 px** | 236 | **187 px** | 184 | 175 | 224/236 (= M12) |
+| 390 | **266 px** | 266 | **217 px** | 214 | 205 | 254/266 (= M12) |
+| 412 | **288 px** | 288 | **239 px** | 236 | 227 | 276/288 (= M12) |
+
+- **+61 px at every viewport**, against the +62 px §3.2 predicted from the
+  M-25 numbers — a one-pixel estimate error in the button widths, in the
+  conservative direction.
+- **Engage's meta line now equals the project row's.** The project row never
+  carried the `edit`/`dates` buttons, so the two lists converging on the same
+  width is independent evidence that the gain came from the `⋯` swap alone.
+- **No M-25 or M-30 FAIL line on any row**: every closed row 60/61 px, every
+  `+N` fully inside the meta line, no sliver, no `synced` word, no sideways
+  overflow at any width.
+- **Opening the menu changes no geometry** — the row line stays 44 px and the
+  `⋯` button's x is unmoved (312/342/364) at all three widths — and
+  pending → synced still moves no row and no button.
+- **WARNs fell from 11 to 1.** The only survivor is `@computer` truncated on a
+  *pending* row at 360 px. Both clearances §3.2 predicted happened: the
+  deferred repeat's `From Thu 24 Sep` and the one-off's `On Wed 23 Sep, 2pm`
+  now render in full at 360 px.
+- Tab order, one-tab-per-task, row placements and the defer-earliest rule all
+  passed, with no page errors.
+
+**Two harness defects surfaced, and the product was correct in both:** the old
+harness assumed `/engage` defaults to Next, so it measured Scheduled twice
+(the default has been Scheduled since 1.6.1); and it expected two defer quick
+picks on a Sunday, when Tomorrow *is* next Monday and they legitimately dedupe
+to one chip. Both are now asserted in both directions.
+
+**Known, and not M13's to fix:** the branch still fails
+`engageEditIssuesZeroFetches`, the pre-existing flake that PR #19 fixes;
+`main` fails it too, and the implementer confirmed it fails on the pristine
+pre-M13 commit. A suite-wide sweep also found three test names duplicated
+before M13 — `clarifyEveryBranchWritesCorrectEntityAndStatus`,
+`projectDoneOffersCompleteAll` and `projectViewIssuesZeroFetches` — filed as a
+separate change.
