@@ -385,13 +385,29 @@ describe('Engage — M13 the None chip', () => {
     await seedLink('l1', 'h', 'home')
     await seedLink('l2', 'w', 'work')
 
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    renderAppAt('/engage?list=next')
     await screen.findByRole('button', { name: 'No context, 1 tasks' })
 
     await userEvent.click(screen.getByRole('button', { name: '@home' }))
-    await screen.findByRole('button', { name: 'No context, 1 tasks' })
+    await waitFor(() =>
+      expect(new URLSearchParams(window.location.search).get('ctx')).toBe('home'),
+    )
+    // Wait for any liveQuery recompute to settle, then assert the STABLE
+    // count with getBy — a findBy would also pass on a stale pre-click render
+    // it happens to catch before the recompute lands, which proves nothing.
+    await settle()
+    expect(
+      screen.getByRole('button', { name: 'No context, 1 tasks' }),
+    ).toBeInTheDocument()
+
     await userEvent.click(screen.getByRole('button', { name: '@home' }))
-    await screen.findByRole('button', { name: 'No context, 1 tasks' })
+    await waitFor(() =>
+      expect(new URLSearchParams(window.location.search).has('ctx')).toBe(false),
+    )
+    await settle()
+    expect(
+      screen.getByRole('button', { name: 'No context, 1 tasks' }),
+    ).toBeInTheDocument()
   })
 
   it('clearAllFiltersClearsNoneToo', async () => {
