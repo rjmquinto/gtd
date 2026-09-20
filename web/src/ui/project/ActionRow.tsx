@@ -1,7 +1,5 @@
-import { useState } from 'react'
 import type { ContextRow, ItemRow } from '../../db/schema'
 import {
-  delegateItem,
   moveAction,
   promoteNextAction,
   setItemStatus,
@@ -12,6 +10,7 @@ import { StatusBadge } from '../StatusBadge'
 import { ContextChips } from '../item/ContextChips'
 import { InlineItemEditor } from '../item/InlineItemEditor'
 import { WhoChip } from '../item/WhoChip'
+import { WhoPanel } from '../item/WhoPanel'
 import {
   ROW_HEAD,
   ROW_LINE,
@@ -179,10 +178,7 @@ export function ActionRow({
       )}
 
       {panel === 'waiting' && (
-        <WaitingPanel
-          item={item}
-          onClose={() => onPanel('menu')}
-        />
+        <WhoPanel item={item} onClose={() => onPanel('menu')} />
       )}
 
       {panel === 'dates' && (
@@ -215,70 +211,5 @@ function MenuButton({
     >
       {children}
     </button>
-  )
-}
-
-// WaitingPanel — the exact shape of InlineDateEditor: an inline, row-local form.
-// The input takes focus (autoFocus), so isTyping() is true and the screen key
-// handlers go quiet. The "who" is optional — Save with an empty field writes
-// delegated_to: ''. On throw (over 200 scalars) the message renders inline and
-// the panel stays open.
-function WaitingPanel({
-  item,
-  onClose,
-}: {
-  item: ItemRow
-  onClose: () => void
-}) {
-  const [who, setWho] = useState(item.delegated_to)
-  const [error, setError] = useState<string | null>(null)
-
-  async function submit(e: React.FormEvent) {
-    e.preventDefault()
-    try {
-      await delegateItem(item.id, who.trim())
-      onClose()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    }
-  }
-
-  return (
-    <form
-      aria-label="Waiting for"
-      className="w-full space-y-2 rounded border p-3"
-      onSubmit={(e) => void submit(e)}
-    >
-      <label className="block text-xs text-gray-500">
-        Waiting for who?
-        <input
-          aria-label="Waiting for who"
-          className="mt-1 w-full rounded border px-2 py-1 text-base"
-          value={who}
-          onChange={(e) => setWho(e.target.value)}
-          autoFocus
-        />
-      </label>
-      {error && (
-        <p role="alert" className="text-xs text-red-700">
-          {error}
-        </p>
-      )}
-      <div className="flex gap-2">
-        <button
-          type="submit"
-          className="rounded bg-black px-3 py-2 text-sm text-white"
-        >
-          Save
-        </button>
-        <button
-          type="button"
-          className="rounded border px-3 py-2 text-sm"
-          onClick={onClose}
-        >
-          Cancel
-        </button>
-      </div>
-    </form>
   )
 }
