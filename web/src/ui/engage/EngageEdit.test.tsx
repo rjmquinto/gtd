@@ -1152,6 +1152,16 @@ describe('M11 — Engage row Edit panel', () => {
       '@gym',
     )
     await userEvent.click(group.getByRole('button', { name: 'Create “@gym”' }))
+    // Creating a context CLEARS the filter box inside the picker, and only
+    // then does the full chip list come back. Reaching for @errands before
+    // that re-render finds a list still filtered to "@gym" — the same wait
+    // engageCreateInlineThenSave already does.
+    await waitFor(() =>
+      expect(group.getByRole('button', { name: '@gym' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    )
     await userEvent.click(group.getByRole('button', { name: '@errands' }))
     await userEvent.click(group.getByRole('button', { name: 'Save' }))
     await screen.findByText('edited once')
