@@ -9,10 +9,15 @@ import type { ItemRow } from '../../db/schema'
 //
 // `today` (from useToday) is threaded through so a deferred inbox item is held
 // back until its defer date arrives.
+//
+// Returns `undefined` until the underlying liveQuery resolves at least once —
+// callers that redirect away on an empty queue (Clarify does, back to Inbox)
+// must not treat "not loaded yet" as "empty," or a fresh mount with items
+// still in flight bounces straight back out before they ever render.
 export function useClarifyQueue(
   skip: ReadonlySet<string>,
   today: string,
-): ItemRow[] {
-  const all = useLiveQuery(() => inboxQueue(today), [today], [])
-  return all.filter((it) => !skip.has(it.id))
+): ItemRow[] | undefined {
+  const all = useLiveQuery(() => inboxQueue(today), [today])
+  return all?.filter((it) => !skip.has(it.id))
 }

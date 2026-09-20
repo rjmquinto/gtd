@@ -10,6 +10,10 @@ import { seedContext, seedItem, settle, ts } from '../../test/seed'
 
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn())
+  // Reset between tests: several tests wait for a navigation to '/inbox', and
+  // window.location persists across tests in this file — without this a later
+  // test's waitFor would pass vacuously on a PRIOR test's leftover pathname.
+  window.history.replaceState(null, '', '/clarify')
 })
 
 const TYPE_LABEL: Record<string, string> = {
@@ -86,11 +90,27 @@ describe('Clarify — queue and skip', () => {
     await userEvent.keyboard('r')
     await screen.findByDisplayValue('three')
     await userEvent.keyboard('t')
-    await screen.findByText(/inbox zero/i)
+    await waitFor(() => expect(window.location.pathname).toBe('/inbox'))
 
     expect((await db.items.get('a'))!.status).toBe('someday')
     expect((await db.items.get('b'))!.status).toBe('reference')
     expect((await db.items.get('c'))!.status).toBe('trash')
+  })
+
+  it('clarifyGoesToInboxInsteadOfShowingItsOwnEmptyScreen', async () => {
+    await seedItem({ id: 'a', title: 'only one' })
+    const lengthBefore = window.history.length
+
+    render(<Clarify />)
+    await screen.findByDisplayValue('only one')
+    await userEvent.keyboard('t')
+
+    await waitFor(() => expect(window.location.pathname).toBe('/inbox'))
+    // The empty moment replaces the history entry rather than pushing a new
+    // one — Back from /inbox should not land on a now-pointless empty Clarify.
+    expect(window.history.length).toBe(lengthBefore)
+    expect(screen.queryByText(/inbox zero/i)).toBeNull()
+    expect(screen.queryByRole('heading')).toBeNull()
   })
 
   it('clarifySkipDoesNotWrite', async () => {
@@ -99,7 +119,7 @@ describe('Clarify — queue and skip', () => {
     render(<Clarify />)
     await screen.findByDisplayValue('skip me')
     await userEvent.keyboard('k')
-    await screen.findByText(/inbox zero/i)
+    await waitFor(() => expect(window.location.pathname).toBe('/inbox'))
 
     expect(await db.outbox.count()).toBe(0)
     expect((await db.items.get('a'))!.status).toBe('inbox')
@@ -111,7 +131,7 @@ describe('Clarify — queue and skip', () => {
     const view = render(<Clarify />)
     await screen.findByDisplayValue('come back')
     await userEvent.keyboard('k')
-    await screen.findByText(/inbox zero/i)
+    await waitFor(() => expect(window.location.pathname).toBe('/inbox'))
     view.unmount()
 
     render(<Clarify />)
@@ -205,7 +225,7 @@ describe('Clarify — organize panel', () => {
     const links = await db.item_contexts.where('item_id').equals('x').toArray()
     expect(links).toHaveLength(1)
     expect(links[0].context_id).toBe('c1')
-    await screen.findByText(/inbox zero/i)
+    await waitFor(() => expect(window.location.pathname).toBe('/inbox'))
     await settle()
   })
 
@@ -236,7 +256,7 @@ describe('Clarify — organize panel', () => {
     expect(links[0].context_id).toBe('c1')
     expect(txSpy).toHaveBeenCalledTimes(1) // one applyLocal transaction
     expect(fetch).not.toHaveBeenCalled()
-    await screen.findByText(/inbox zero/i)
+    await waitFor(() => expect(window.location.pathname).toBe('/inbox'))
     await settle()
   })
 })
@@ -300,7 +320,7 @@ describe('Clarify — project branch', () => {
     expect(action.source_item_id).toBe('x')
 
     expect(await db.outbox.count()).toBe(3)
-    await screen.findByText(/inbox zero/i)
+    await waitFor(() => expect(window.location.pathname).toBe('/inbox'))
     await settle()
   })
 })
@@ -333,7 +353,7 @@ describe('Clarify — decompose', () => {
 
     expect(await db.outbox.count()).toBe(5)
     expect(fetch).not.toHaveBeenCalled()
-    await screen.findByText(/inbox zero/i)
+    await waitFor(() => expect(window.location.pathname).toBe('/inbox'))
     await settle()
   })
 
@@ -412,7 +432,7 @@ describe('Clarify — decompose', () => {
       expect((await db.items.get('x'))!.status).toBe('trash'),
     )
     expect(await getMeta('clarify_draft')).toBeUndefined()
-    await screen.findByText(/inbox zero/i)
+    await waitFor(() => expect(window.location.pathname).toBe('/inbox'))
     await settle()
   })
 

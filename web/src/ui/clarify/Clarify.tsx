@@ -41,7 +41,8 @@ export function Clarify() {
   const today = useToday()
   const [skip, setSkip] = useState<ReadonlySet<string>>(() => new Set())
   const queue = useClarifyQueue(skip, today)
-  const current: ItemRow | undefined = queue[0]
+  const loaded = queue !== undefined
+  const current: ItemRow | undefined = queue?.[0]
   const curId = current?.id ?? null
 
   const [level, setLevel] = useState<Level>('l1')
@@ -74,6 +75,20 @@ export function Clarify() {
     setEditError('')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [curId])
+
+  // The queue emptying is not a screen of its own. Inbox is the only source of
+  // truth for "anything left to clarify" — it already shows "Nothing to
+  // process" and a disabled "Process inbox" button — so bounce back to it
+  // rather than rendering a Clarify-local message that goes stale the moment
+  // the page reloads (it would show the greyed-out Inbox regardless, since the
+  // queue is derived fresh on every mount). `replace` so the empty moment
+  // never becomes its own back-button stop. Gated on `loaded`: the liveQuery's
+  // first render is ALSO curId === null, before it has ever run — without the
+  // gate, a fresh mount with items still in flight would redirect away before
+  // they ever appear.
+  useEffect(() => {
+    if (loaded && curId === null) navigate('/inbox', { replace: true })
+  }, [loaded, curId])
 
   // Restore the decompose draft only if its source is still a live inbox item
   // AND is the current head; discard it if the source is gone.
@@ -305,21 +320,8 @@ export function Clarify() {
     return () => document.removeEventListener('keydown', onKey)
   })
 
-  if (!current) {
-    return (
-      <section className="space-y-4">
-        <h1 className="text-lg font-semibold">Inbox zero</h1>
-        <p className="text-sm text-gray-600">Nothing left to clarify.</p>
-        <button
-          type="button"
-          className="rounded bg-black px-4 py-2 text-white"
-          onClick={() => navigate('/engage')}
-        >
-          Go to Engage
-        </button>
-      </section>
-    )
-  }
+  // Nothing to render here — the effect above is already sending us to /inbox.
+  if (!current) return null
 
   return (
     <section className="space-y-4">
