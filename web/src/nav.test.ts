@@ -17,7 +17,7 @@ describe('nav', () => {
       expect(result.current).toEqual({
         kind: 'engage',
         // no ?list means the default, Scheduled since 1.6.1
-        filters: { list: 'scheduled', contextIds: [] },
+        filters: { list: 'scheduled', contextIds: [], untagged: false },
       }),
     )
 

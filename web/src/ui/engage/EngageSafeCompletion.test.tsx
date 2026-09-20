@@ -20,7 +20,7 @@ import type { BootState } from '../../boot'
 import type { EngageFilters } from '../../routes'
 
 const emptyBoot: BootState = { value: '', submitted: false, hadFocus: false }
-const nextFilters: EngageFilters = { list: 'next', contextIds: [] }
+const nextFilters: EngageFilters = { list: 'next', contextIds: [], untagged: false }
 
 let fetchMock: ReturnType<typeof vi.fn>
 
@@ -195,7 +195,7 @@ describe('Engage — the UndoBar', () => {
       delegated_to: 'Alex',
     })
 
-    render(<Engage filters={{ list: 'waiting', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'waiting', contextIds: [], untagged: false }} />)
     await screen.findByText('chase invoice')
     await userEvent.click(screen.getByRole('checkbox', { name: 'Complete chase invoice' }))
     await screen.findByRole('button', { name: 'Undo' })

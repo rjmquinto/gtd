@@ -27,7 +27,7 @@ describe('Engage', () => {
     await seedItem({ id: 'b', title: 'newer action', status: 'next_action', created_at: ts(20) })
     await seedItem({ id: 'a', title: 'older action', status: 'next_action', created_at: ts(10) })
 
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
 
     const nextTab = await screen.findByRole('tab', { name: 'Next' })
     expect(nextTab).toHaveAttribute('aria-selected', 'true')
@@ -93,7 +93,7 @@ describe('Engage', () => {
 
   // C22 — engageTabsAreScheduledNextWaitingSomeday
   it('engageTabsAreScheduledNextWaitingSomeday', async () => {
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     const tabs = await screen.findAllByRole('tab')
     expect(tabs.map((t) => t.textContent)).toEqual([
       'Scheduled',
@@ -145,7 +145,7 @@ describe('Engage', () => {
   it('engageCompleteRemovesRow', async () => {
     await seedItem({ id: 'x', title: 'complete via enter', status: 'next_action' })
 
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('complete via enter')
 
     await userEvent.keyboard('{Enter}')
@@ -179,7 +179,7 @@ describe('Engage — M12 Scheduled', () => {
       occurrence_date: '2026-06-16T00:00',
     })
 
-    render(<Engage filters={{ list: 'scheduled', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
     const checkbox = await screen.findByRole('checkbox', { name: 'Complete future one-off' })
     await userEvent.click(checkbox)
 

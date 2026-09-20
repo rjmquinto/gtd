@@ -35,7 +35,7 @@ async function waitForContext(name: string): Promise<ContextRow> {
   })
 }
 
-const nextFilters: EngageFilters = { list: 'next', contextIds: [] }
+const nextFilters: EngageFilters = { list: 'next', contextIds: [], untagged: false }
 
 beforeEach(async () => {
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
@@ -89,7 +89,7 @@ describe('M11 §2.9 — the Engage row is a fixed one-line row', () => {
       await seedLink(`l-${id}`, 'x', id)
     }
 
-    render(<Engage filters={{ list: 'waiting', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'waiting', contextIds: [], untagged: false }} />)
     const titleSpan = await screen.findByTitle(bigTitle)
     const row = titleSpan.closest('li')!
 
@@ -311,7 +311,7 @@ describe('R3 — Engage rows drop "synced"', () => {
       await seedLink(`l-${id}`, 'x', id)
     }
 
-    render(<Engage filters={{ list: 'waiting', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'waiting', contextIds: [], untagged: false }} />)
     const row = (await screen.findByText('X')).closest('li')!
     await within(row).findByText('@a')
     const metaLine = within(row).getByText('@a').closest('div')!
@@ -898,7 +898,7 @@ describe('M11 — Engage row Edit panel', () => {
     await seedFixture()
     await seedItem({ id: 'y', title: 'Second row', status: 'next_action' })
     await seedLink('ly-home', 'y', 'home')
-    render(<Engage filters={{ list: 'next', contextIds: ['home'] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: ['home'], untagged: false }} />)
     await screen.findByText('Email Alex')
     const group = await openEdit()
 
@@ -917,7 +917,7 @@ describe('M11 — Engage row Edit panel', () => {
     await seedFixture()
     await seedItem({ id: 'y', title: 'Second row', status: 'next_action' })
     await seedLink('ly-home', 'y', 'home')
-    render(<Engage filters={{ list: 'next', contextIds: ['home'] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: ['home'], untagged: false }} />)
     await screen.findByText('Email Alex')
     const group = await openEdit()
 
@@ -938,7 +938,7 @@ describe('M11 — Engage row Edit panel', () => {
   it('engageFilteredRowKeepingAnotherFilteredContextStays', async () => {
     await seedFixture()
     await seedLink('lx-errands', 'x', 'errands')
-    render(<Engage filters={{ list: 'next', contextIds: ['home', 'errands'] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: ['home', 'errands'], untagged: false }} />)
     await screen.findByText('Email Alex')
     const group = await openEdit()
 
@@ -1187,7 +1187,7 @@ describe('M12 — the who on the title line', () => {
       await seedLink(`l-${id}`, 'X', id)
     }
 
-    render(<Engage filters={{ list: 'waiting', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'waiting', contextIds: [], untagged: false }} />)
     const titleSpan = await screen.findByTitle('follow up')
     const row = titleSpan.closest('li')!
     const titleLine = titleSpan.parentElement!.parentElement as HTMLElement
@@ -1232,7 +1232,7 @@ describe('M12 — the who on the title line', () => {
         defer_date: '2026-06-16',
       })
 
-      const engage = render(<Engage filters={{ list: 'scheduled', contextIds: [] }} />)
+      const engage = render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
       const bSpan = await screen.findByTitle('ping the vendor')
       const bRow = bSpan.closest('li')!
       const bTitleLine = bSpan.parentElement!.parentElement as HTMLElement
@@ -1268,13 +1268,13 @@ describe('M12 — the who on the title line', () => {
     await seedItem({ id: 'n', title: 'plain next', status: 'next_action' })
     await seedItem({ id: 's', title: 'parked one', status: 'someday' })
 
-    const nextRender = render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    const nextRender = render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     const nSpan = await screen.findByTitle('plain next')
     const nTitleLine = nSpan.parentElement!.parentElement as HTMLElement
     expect(nTitleLine.children).toHaveLength(1)
     nextRender.unmount()
 
-    render(<Engage filters={{ list: 'someday', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'someday', contextIds: [], untagged: false }} />)
     const sSpan = await screen.findByTitle('parked one')
     const sTitleLine = sSpan.parentElement!.parentElement as HTMLElement
     expect(sTitleLine.children).toHaveLength(1)

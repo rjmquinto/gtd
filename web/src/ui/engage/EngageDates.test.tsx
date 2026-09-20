@@ -92,7 +92,7 @@ describe('Engage — M5 dates', () => {
     await seedItem({ id: 'occ0', title: 'occ midnight', status: 'next_action', occurrence_date: '2026-06-15T00:00', created_at: ts(2) })
     await seedItem({ id: 'occ14', title: 'occ afternoon', status: 'next_action', occurrence_date: '2026-06-15T14:00', created_at: ts(3) })
 
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('late one')
 
     const rows = screen.getAllByRole('listitem')
@@ -115,7 +115,7 @@ describe('Engage — M5 dates', () => {
     await seedItem({ id: 'o1', title: 'late one', status: 'next_action', occurrence_date: '2026-06-10T00:00' })
     await seedItem({ id: 'o2', title: 'late two', status: 'next_action', occurrence_date: '2026-06-14T00:00' })
 
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('late one')
 
     expect(screen.queryByText(/overdue/i)).toBeNull()
@@ -123,7 +123,7 @@ describe('Engage — M5 dates', () => {
 
   it('engageInlineEditorHasNoDueField', async () => {
     await seedItem({ id: 'x', title: 'plain', status: 'next_action' })
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plain')
 
     await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
@@ -134,7 +134,7 @@ describe('Engage — M5 dates', () => {
 
   it('engageInlineEditorSetsAOneOff', async () => {
     await seedItem({ id: 'x', title: 'dentist', status: 'next_action' })
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('dentist')
 
     await userEvent.click(screen.getByRole('button', { name: /edit dates for dentist/i }))
@@ -163,7 +163,7 @@ describe('Engage — M5 dates', () => {
       status: 'next_action',
       occurrence_date: '2026-03-09T14:00',
     })
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('dentist')
 
     await userEvent.click(screen.getByRole('button', { name: /edit dates for dentist/i }))
@@ -186,7 +186,7 @@ describe('Engage — M5 dates', () => {
       series_id: 'x',
       occurrence_date: '2026-03-09T14:00',
     })
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('weekly report')
 
     await userEvent.click(screen.getByRole('button', { name: /edit dates for weekly report/i }))
@@ -218,7 +218,7 @@ describe('Engage — M5 dates', () => {
       status: 'next_action',
       occurrence_date: '2026-03-09T14:00',
     })
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('dentist')
 
     await userEvent.click(screen.getByRole('button', { name: /edit dates for dentist/i }))
@@ -251,7 +251,7 @@ describe('Engage — M5 dates', () => {
     const before = await db.items.get('x')
     const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
 
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await waitFor(() =>
       expect(screen.getByRole('heading', { name: 'Engage' })).toBeInTheDocument(),
     )
@@ -280,7 +280,7 @@ describe('Engage — M12 the task name is on top', () => {
   // C16 — engageDatesPanelShowsTheTaskNameOnTop
   it('engageDatesPanelShowsTheTaskNameOnTop', async () => {
     await seedItem({ id: 'x', title: 'Email Alex', status: 'next_action' })
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('Email Alex')
 
     await userEvent.click(screen.getByRole('button', { name: /edit dates for email alex/i }))
@@ -295,7 +295,7 @@ describe('Engage — M12 the task name is on top', () => {
   it('taskHeadingClampsALongTitle', async () => {
     const long = 'x'.repeat(500)
     await seedItem({ id: 'x', title: long, status: 'next_action' })
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     const rowTitleSpan = await screen.findByTitle(long)
 
     await userEvent.click(within(rowTitleSpan.closest('li')!).getByRole('button', { name: /edit dates for/i }))
@@ -312,7 +312,7 @@ describe('Engage — M12 the task name is on top', () => {
   // C19 — taskHeadingFollowsAPulledTitle
   it('taskHeadingFollowsAPulledTitle', async () => {
     await seedItem({ id: 'x', title: 'Email Alex', status: 'next_action' })
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('Email Alex')
 
     await userEvent.click(screen.getByRole('button', { name: /edit dates for email alex/i }))
@@ -339,7 +339,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     vi.setSystemTime(new Date(2026, 5, 17, 10, 0)) // Wed 2026-06-17
     await seedItem({ id: 'x', title: 'plan trip', status: 'next_action' })
 
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plan trip')
     await userEvent.click(screen.getByRole('button', { name: /edit dates for plan trip/i }))
     await userEvent.click(screen.getByRole('button', { name: 'Next Monday' }))
@@ -358,7 +358,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     await seedItem({ id: 'x', title: 'plain', status: 'next_action' })
     const before = await db.items.get('x')
 
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plain')
     await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
 
@@ -391,7 +391,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
     await seedItem({ id: 'x', title: 'plain', status: 'next_action' })
 
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plain')
     await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
 
@@ -418,7 +418,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     // a plain member of Next.
     await seedItem({ id: 'x', title: 'plain', status: 'next_action', defer_date: '2026-06-01' })
 
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plain')
     await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
 
@@ -443,7 +443,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
     await seedItem({ id: 'x', title: 'plain', status: 'next_action', defer_date: '2026-06-01' })
 
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plain')
     await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
     await userEvent.click(screen.getByRole('button', { name: 'Clear' }))
@@ -466,7 +466,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     })
     const before = await db.items.get('x')
 
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plain')
     await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
 
@@ -485,7 +485,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     vi.setSystemTime(new Date(2026, 5, 21, 23, 59, 0)) // Sun 2026-06-21 23:59
     await seedItem({ id: 'x', title: 'plain', status: 'next_action' })
 
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plain')
     await userEvent.click(screen.getByRole('button', { name: /edit dates for plain/i }))
     await userEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))

@@ -57,7 +57,7 @@ describe('Engage — M7 pins', () => {
       delegated_to: 'Alex',
     })
 
-    render(<Engage filters={{ list: 'waiting', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'waiting', contextIds: [], untagged: false }} />)
     await screen.findByText('chase the vendor')
     const alex = screen.getByText('Alex')
     const chip = alex.parentElement!
@@ -70,7 +70,7 @@ describe('Engage — M7 pins', () => {
   it('engageEllipsisStillOpensOnlyTheDateEditor', async () => {
     await seedItem({ id: 'n', title: 'plain action', status: 'next_action' })
 
-    render(<Engage filters={{ list: 'next', contextIds: [] }} />)
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('plain action')
 
     await userEvent.click(screen.getByRole('button', { name: 'Edit dates for plain action' }))

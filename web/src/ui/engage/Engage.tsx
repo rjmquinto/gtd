@@ -30,7 +30,7 @@ export function Engage({ filters }: { filters: EngageFilters }) {
 
   function clearAll() {
     // Back to the default view — Scheduled since 1.6.1, not Next.
-    setFilters({ list: 'scheduled', contextIds: [] })
+    setFilters({ list: 'scheduled', contextIds: [], untagged: false })
   }
 
   useEffect(() => {

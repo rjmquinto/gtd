@@ -20,7 +20,7 @@ import { seedContext, seedItem, seedProject, settle } from '../test/seed'
 import type { BootState } from '../boot'
 
 const emptyBoot: BootState = { value: '', submitted: false, hadFocus: false }
-const ENGAGE_FILTERS = { list: 'next' as const, contextIds: [] as string[] }
+const ENGAGE_FILTERS = { list: 'next' as const, contextIds: [] as string[], untagged: false }
 const ENGAGE_ROUTE: Route = { kind: 'engage', filters: ENGAGE_FILTERS }
 
 beforeEach(async () => {
