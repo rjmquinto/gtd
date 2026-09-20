@@ -584,8 +584,15 @@ describe('M11 — Engage row Edit panel', () => {
   // the row's checkbox, not by its title text — a Dates panel showing the
   // task-name heading duplicates the title text elsewhere on the page.
   async function openMenu(title: string) {
-    const row = screen.getByRole('checkbox', { name: `Complete ${title}` }).closest('li')!
-    await userEvent.click(within(row).getByRole('button', { name: `Actions for ${title}` }))
+    // Save and Cancel close a panel back to the MENU, not to a closed row
+    // (ActionList's onClose sets panel: 'menu'). The `⋯` button toggles, so
+    // clicking it in that state SHUTS the menu. Click only when it is not
+    // already showing — with a dates or edit panel open the menu is absent,
+    // so engageOnePanelOpenAtATime still clicks, as it must.
+    if (!screen.queryByRole('group', { name: `Action menu for ${title}` })) {
+      const row = screen.getByRole('checkbox', { name: `Complete ${title}` }).closest('li')!
+      await userEvent.click(within(row).getByRole('button', { name: `Actions for ${title}` }))
+    }
     return within(screen.getByRole('group', { name: `Action menu for ${title}` }))
   }
 
