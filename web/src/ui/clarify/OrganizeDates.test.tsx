@@ -14,6 +14,10 @@ import { seedContext, seedItem, settle, ts } from '../../test/seed'
 
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn())
+  // commit() below waits for a navigation to '/inbox', and window.location
+  // persists across tests in this file — without this reset a later test's
+  // wait would pass vacuously on a PRIOR test's leftover pathname.
+  window.history.replaceState(null, '', '/clarify')
 })
 
 async function openOrganize(): Promise<void> {
@@ -27,7 +31,7 @@ async function openOrganize(): Promise<void> {
 
 async function commit(): Promise<void> {
   await userEvent.click(screen.getByRole('button', { name: 'Commit' }))
-  await screen.findByText(/inbox zero/i)
+  await waitFor(() => expect(window.location.pathname).toBe('/inbox'))
   await settle()
 }
 
@@ -647,9 +651,9 @@ describe('clarify organize panel — an untouched panel keeps an existing schedu
     await openOrganize()
 
     // give it a real schedule this time (a genuine change on a fresh item).
-    // The queue is NOT empty afterward (the "other item" clarify helper's
-    // shared `commit()` would wait for "inbox zero", which never comes) —
-    // that is deliberate: it is what keeps 'u' reachable for the undo step.
+    // The queue is NOT empty afterward (the shared `commit()` helper would
+    // wait for a navigation to '/inbox', which never comes) — that is
+    // deliberate: it is what keeps 'u' reachable for the undo step.
     await userEvent.click(screen.getByRole('tab', { name: 'On a schedule' }))
     await userEvent.click(screen.getByRole('button', { name: 'Weekly' }))
     setDate('Anchor date', '2026-03-02')
