@@ -5,14 +5,18 @@ import { App } from '../../App'
 import { Engage } from './Engage'
 import { db } from '../../db/schema'
 import { readRoute } from '../../routes'
+import { deleteContext } from '../../db/mutate'
 import { signIn } from '../../test/helpers'
 import { seedContext, seedItem, seedLink, ts } from '../../test/seed'
 import type { BootState } from '../../boot'
 
 const emptyBoot: BootState = { value: '', submitted: false, hadFocus: false }
 
+let fetchMock: ReturnType<typeof vi.fn>
+
 beforeEach(async () => {
-  vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+  fetchMock = vi.fn(() => new Promise<Response>(() => {}))
+  vi.stubGlobal('fetch', fetchMock)
   await signIn()
   window.history.replaceState(null, '', '/')
 })
@@ -222,5 +226,233 @@ describe('Engage — M12 Scheduled', () => {
     const row = (await screen.findByText('weekly standup')).closest('li')!
     expect(within(row).getByText(/^Mon 22 Jun, 9am$/)).toBeInTheDocument()
     expect(within(row).getByRole('img')).toBeInTheDocument()
+  })
+})
+
+// M13 — the "None" chip: filter, count, and the URL round trip.
+describe('Engage — M13 the None chip', () => {
+  it('noneChipSitsFirstInTheChipRowWithItsCount', async () => {
+    await seedContext('home', '@home')
+    await seedItem({ id: 'u1', title: 'u1', status: 'next_action' })
+    await seedItem({ id: 'u2', title: 'u2', status: 'next_action' })
+    await seedItem({ id: 'u3', title: 'u3', status: 'next_action' })
+    await seedItem({ id: 't1', title: 't1', status: 'next_action' })
+    await seedLink('l1', 't1', 'home')
+
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    const noneChip = await screen.findByRole('button', { name: 'No context, 3 tasks' })
+    expect(noneChip).toHaveTextContent('None (3)')
+    expect(noneChip).toHaveAttribute('aria-pressed', 'false')
+    const homeChip = screen.getByRole('button', { name: '@home' })
+    expect(noneChip.parentElement).toBe(homeChip.parentElement)
+    const siblings = Array.from(noneChip.parentElement!.children)
+    expect(siblings[0]).toBe(noneChip)
+    expect(siblings).toContain(homeChip)
+  })
+
+  it('noneChipIsAbsentWhenNothingIsUntagged', async () => {
+    await seedContext('home', '@home')
+    await seedItem({ id: 't1', title: 't1', status: 'next_action' })
+    await seedLink('l1', 't1', 'home')
+
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    await screen.findByText('t1')
+    expect(screen.queryByRole('button', { name: /No context/ })).toBeNull()
+    expect(screen.queryByText(/None \(/)).toBeNull()
+    expect(screen.getByRole('button', { name: '@home' })).toBeInTheDocument()
+  })
+
+  it('noneChipStaysWhileOnEvenAtZero', async () => {
+    await seedContext('home', '@home')
+    await seedItem({ id: 'u1', title: 'u1', status: 'next_action' })
+
+    renderAppAt('/engage?list=next')
+    const noneChip = await screen.findByRole('button', { name: 'No context, 1 tasks' })
+    await userEvent.click(noneChip)
+    await waitFor(() => expect(window.location.search).toContain('untagged=1'))
+
+    const checkbox = await screen.findByRole('checkbox', { name: 'Complete u1' })
+    await userEvent.click(checkbox)
+    await waitFor(() => expect(screen.queryByText('u1')).toBeNull())
+
+    const noneAfter = await screen.findByRole('button', { name: 'No context, 0 tasks' })
+    expect(noneAfter).toHaveTextContent('None (0)')
+    expect(noneAfter).toHaveAttribute('aria-pressed', 'true')
+    await screen.findByText('Nothing matches. Loosen a filter.')
+  })
+
+  it('noneChipSurvivesDeletingEveryContext', async () => {
+    await seedContext('home', '@home')
+    await seedItem({ id: 't1', title: 'tagged one', status: 'next_action' })
+    await seedLink('l1', 't1', 'home')
+
+    renderAppAt('/engage?list=next&untagged=1')
+    await screen.findByRole('heading', { name: 'Engage', level: 1 })
+    await screen.findByText('Nothing matches. Loosen a filter.')
+
+    await deleteContext('home')
+
+    const noneChip = await screen.findByRole('button', { name: /No context/ })
+    expect(noneChip).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: '@home' })).toBeNull(),
+    )
+
+    await userEvent.click(noneChip)
+    await waitFor(() => expect(window.location.search).not.toContain('untagged'))
+    await screen.findByText('tagged one')
+  })
+
+  it('tappingNoneFiltersToUntaggedAndUpdatesTheUrl', async () => {
+    await seedContext('home', '@home')
+    await seedItem({ id: 'tagged', title: 'tagged', status: 'next_action' })
+    await seedItem({ id: 'untagged', title: 'untagged', status: 'next_action' })
+    await seedLink('l1', 'tagged', 'home')
+
+    renderAppAt('/engage?list=next')
+    await screen.findByText('tagged')
+    await screen.findByText('untagged')
+
+    const noneChip = await screen.findByRole('button', { name: 'No context, 1 tasks' })
+    await userEvent.click(noneChip)
+
+    await waitFor(() => expect(window.location.search).toBe('?list=next&untagged=1'))
+    await waitFor(() => expect(screen.queryByText('tagged')).toBeNull())
+    await screen.findByText('untagged')
+    expect(noneChip).toHaveAttribute('aria-pressed', 'true')
+
+    await userEvent.click(noneChip)
+    await waitFor(() => expect(window.location.search).toBe('?list=next'))
+    await screen.findByText('tagged')
+    await screen.findByText('untagged')
+  })
+
+  it('noneAndAContextChipAreOr', async () => {
+    await seedContext('home', '@home')
+    await seedContext('work', '@work')
+    await seedItem({ id: 'h', title: 'h task', status: 'next_action' })
+    await seedItem({ id: 'w', title: 'w task', status: 'next_action' })
+    await seedItem({ id: 'u', title: 'u task', status: 'next_action' })
+    await seedLink('l1', 'h', 'home')
+    await seedLink('l2', 'w', 'work')
+
+    renderAppAt('/engage?list=next')
+    await screen.findByText('h task')
+
+    await userEvent.click(await screen.findByRole('button', { name: 'No context, 1 tasks' }))
+    await userEvent.click(await screen.findByRole('button', { name: '@home' }))
+
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('list')).toBe('next')
+      expect(params.get('ctx')).toBe('home')
+      expect(params.get('untagged')).toBe('1')
+    })
+    await screen.findByText('h task')
+    await screen.findByText('u task')
+    expect(screen.queryByText('w task')).toBeNull()
+  })
+
+  it('theCountFollowsTheSelectedTab', async () => {
+    await seedContext('home', '@home')
+    await seedItem({ id: 'n1', title: 'n1', status: 'next_action' })
+    await seedItem({ id: 'n2', title: 'n2', status: 'next_action' })
+    await seedItem({ id: 'w1', title: 'w1', status: 'waiting_for' })
+
+    renderAppAt('/engage?list=next')
+    await screen.findByRole('button', { name: 'No context, 2 tasks' })
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Waiting' }))
+    await screen.findByRole('button', { name: 'No context, 1 tasks' })
+  })
+
+  it('theCountDoesNotChangeWhenAContextChipIsToggled', async () => {
+    await seedContext('home', '@home')
+    await seedContext('work', '@work')
+    await seedItem({ id: 'h', title: 'h task', status: 'next_action' })
+    await seedItem({ id: 'w', title: 'w task', status: 'next_action' })
+    await seedItem({ id: 'u', title: 'u task', status: 'next_action' })
+    await seedLink('l1', 'h', 'home')
+    await seedLink('l2', 'w', 'work')
+
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    await screen.findByRole('button', { name: 'No context, 1 tasks' })
+
+    await userEvent.click(screen.getByRole('button', { name: '@home' }))
+    await screen.findByRole('button', { name: 'No context, 1 tasks' })
+    await userEvent.click(screen.getByRole('button', { name: '@home' }))
+    await screen.findByRole('button', { name: 'No context, 1 tasks' })
+  })
+
+  it('clearAllFiltersClearsNoneToo', async () => {
+    renderAppAt('/engage?list=waiting&ctx=home&untagged=1')
+    await screen.findByText('Nothing matches. Loosen a filter.')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Clear all filters' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole('tab', { name: 'Scheduled' })).toHaveAttribute(
+        'aria-selected',
+        'true',
+      ),
+    )
+    const params = new URLSearchParams(window.location.search)
+    expect(params.has('ctx')).toBe(false)
+    expect(params.has('untagged')).toBe(false)
+  })
+
+  it('noneSurvivesAReload', async () => {
+    await seedItem({ id: 'u', title: 'untagged task', status: 'next_action' })
+    await seedContext('home', '@home')
+    await seedItem({ id: 't', title: 'tagged task', status: 'next_action' })
+    await seedLink('l1', 't', 'home')
+
+    renderAppAt('/engage?list=next&untagged=1')
+    const noneChip = await screen.findByRole('button', { name: /No context/ })
+    expect(noneChip).toHaveAttribute('aria-pressed', 'true')
+    await screen.findByText('untagged task')
+    expect(screen.queryByText('tagged task')).toBeNull()
+  })
+
+  it('numberKeysStillToggleContextsAndNeverNone', async () => {
+    await seedContext('home', '@home')
+    await seedContext('work', '@work')
+    await seedItem({ id: 'u', title: 'untagged', status: 'next_action' })
+
+    renderAppAt('/engage?list=next')
+    await screen.findByRole('button', { name: 'No context, 1 tasks' })
+
+    await userEvent.keyboard('1')
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('ctx')).toBe('home')
+    })
+    await userEvent.keyboard('2')
+    await waitFor(() => {
+      const params = new URLSearchParams(window.location.search)
+      expect(params.get('ctx')).toBe('home,work')
+    })
+    await userEvent.keyboard('0')
+
+    const params = new URLSearchParams(window.location.search)
+    expect(params.has('untagged')).toBe(false)
+    const noneChip = screen.getByRole('button', { name: /No context/ })
+    expect(noneChip).toHaveAttribute('aria-pressed', 'false')
+  })
+
+
+  it('theFilterBarIssuesZeroFetches', async () => {
+    await seedContext('home', '@home')
+    await seedItem({ id: 'u', title: 'untagged', status: 'next_action' })
+    await seedItem({ id: 't', title: 'tagged', status: 'next_action' })
+    await seedLink('l1', 't', 'home')
+
+    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    await screen.findByText('untagged')
+
+    await userEvent.click(await screen.findByRole('button', { name: 'No context, 1 tasks' }))
+    await userEvent.click(await screen.findByRole('button', { name: '@home' }))
+
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })
