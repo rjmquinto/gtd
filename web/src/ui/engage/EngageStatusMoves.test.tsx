@@ -263,8 +263,14 @@ describe('EngageStatusMoves — T10-T13 delegate from every tab', () => {
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('waiting_for'))
 
     view.rerender(<Engage filters={filters('scheduled')} />)
-    const row = (await screen.findByText('X')).closest('li')!
-    expect(within(row).getByText('Sam')).toBeInTheDocument()
+    // The row never LEAVES Scheduled — that is this case's whole point — so
+    // findByText('X') matches the pre-delegate render and waits for nothing.
+    // The waitFor above settled the DB, not the DOM. Wait for the who itself,
+    // re-resolving the row each poll because the liveQuery replaces the <li>.
+    await waitFor(() =>
+      expect(within(screen.getByText('X').closest('li')!).getByText('Sam')).toBeInTheDocument(),
+    )
+    const row = screen.getByText('X').closest('li')!
     expect(within(row).getByText('From Tue 16 Jun')).toBeInTheDocument()
     view.rerender(<Engage filters={filters('waiting')} />)
     await settle()
@@ -511,8 +517,12 @@ describe('EngageStatusMoves — W1-W9 the who panel on Engage', () => {
     expect((await db.items.get('x'))!.delegated_to).toBe('')
 
     view.rerender(<Engage filters={filters('waiting')} />)
-    const row = (await screen.findByText('X')).closest('li')!
-    expect(within(row).getByText('waiting')).toBeInTheDocument()
+    // Same shape as delegateFromScheduledWithAFutureDeferStaysInScheduled: X
+    // can still be on screen from the Next render, so findByText matches the
+    // stale row. Wait for the status word, not the title.
+    await waitFor(() =>
+      expect(within(screen.getByText('X').closest('li')!).getByText('waiting')).toBeInTheDocument(),
+    )
   })
 
   it('theEngageWhoPanelTrimsAWhitespaceOnlyWho', async () => {
