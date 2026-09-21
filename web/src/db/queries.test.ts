@@ -8,6 +8,7 @@ import {
   type ProjectRow,
 } from './schema'
 import type { EngageList } from '../routes'
+import { ruleMode } from '../domain/recurrence'
 import {
   contextsForItems,
   duplicateSeriesIds,
@@ -16,14 +17,14 @@ import {
   inboxDeferred,
   inboxQueue,
   isDeferred,
-  isUpcoming,
   leadingNextActionId,
   localToday,
+  nextStartDay,
+  notYet,
   openInstancesOfSeries,
   pendingItemIds,
   projectActions,
   projectSummaries,
-  showFromDay,
   untaggedCount,
 } from './queries'
 import {
@@ -296,64 +297,6 @@ describe('db/queries — M5 dates', () => {
     expect((await inboxDeferred(TODAY)).map((r) => r.id)).toEqual(['weekout'])
   })
 
-  it('engageNextExcludesDeferredIncludesAPastOccurrence', async () => {
-    await addItem({ id: 'plain', status: 'next_action' })
-    await addItem({ id: 'deferred', status: 'next_action', defer_date: TOMORROW })
-    await addItem({
-      id: 'past-occ',
-      status: 'next_action',
-      occurrence_date: `${YESTERDAY}T00:00`,
-    })
-
-    const rows = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
-    expect(rows.map((r) => r.id).sort()).toEqual(['past-occ', 'plain'])
-  })
-
-  // sortNextKeysOnOccurrenceThenCreated: occurrence ascending (including the
-  // time), then undated rows in (created_at, id) order.
-  it('sortNextKeysOnOccurrenceThenCreated', async () => {
-    await addItem({ id: 'z-undated', status: 'next_action', created_at: ts(9) })
-    await addItem({
-      id: 'x',
-      status: 'next_action',
-      occurrence_date: `${TODAY}T16:00`,
-      created_at: ts(1),
-    })
-    await addItem({
-      id: 'y',
-      status: 'next_action',
-      occurrence_date: `${TODAY}T09:00`,
-      created_at: ts(2),
-    })
-    await addItem({ id: 'w-undated', status: 'next_action', created_at: ts(5) })
-
-    const rows = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
-    // occurrence ascending (y before x, 09:00 before 16:00), then undated by
-    // (created_at, id) — w-undated (ts5) before z-undated (ts9).
-    expect(rows.map((r) => r.id)).toEqual(['y', 'x', 'w-undated', 'z-undated'])
-  })
-
-  // aPastOneOffSortsToTheTopOfNext: this is what replaces the overdue badge —
-  // a one-off dated in the past floats above everything, including a future
-  // one-off and undated rows.
-  it('aPastOneOffSortsToTheTopOfNext', async () => {
-    await addItem({ id: 'undated-1', status: 'next_action', created_at: ts(1) })
-    await addItem({ id: 'undated-2', status: 'next_action', created_at: ts(2) })
-    await addItem({
-      id: 'future',
-      status: 'next_action',
-      occurrence_date: `${NEXT_MONTH}T00:00`,
-    })
-    await addItem({
-      id: 'past',
-      status: 'next_action',
-      occurrence_date: `${YESTERDAY}T00:00`,
-    })
-
-    const rows = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
-    expect(rows[0].id).toBe('past')
-  })
-
   it('engageUndatedOrderIsUnchangedFromM4', async () => {
     await addItem({ id: 'k2', status: 'next_action', created_at: ts(2) })
     await addItem({ id: 'k4', status: 'next_action', created_at: ts(4) })
@@ -363,23 +306,6 @@ describe('db/queries — M5 dates', () => {
     const rows = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     // undated rows keep M4's (created_at, id) order among themselves
     expect(rows.map((r) => r.id)).toEqual(['k1', 'k2', 'k3', 'k4'])
-  })
-
-  it('engageWaitingExcludesDeferredSomedayShowsIt', async () => {
-    await addItem({ id: 'w', status: 'waiting_for', defer_date: TOMORROW })
-    await addItem({ id: 's', status: 'someday', defer_date: TOMORROW })
-
-    expect((await engageList({ list: 'waiting', contextIds: [], untagged: false }, TODAY)).map((r) => r.id)).toEqual([])
-    expect((await engageList({ list: 'someday', contextIds: [], untagged: false }, TODAY)).map((r) => r.id)).toEqual(['s'])
-  })
-
-  it('engageScheduledListsDeferredAndScheduled', async () => {
-    await addItem({ id: 'deferred', status: 'next_action', defer_date: TOMORROW, created_at: ts(1) })
-    await addItem({ id: 'occ', status: 'next_action', occurrence_date: `${NEXT_MONTH}T10:00`, created_at: ts(2) })
-    await addItem({ id: 'bare', status: 'next_action', created_at: ts(3) })
-
-    const rows = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
-    expect(rows.map((r) => r.id)).toEqual(['deferred', 'occ'])
   })
 
   // scheduledNoLongerAdmitsARowOnADueDateAlone: a row with no defer and no
@@ -407,20 +333,6 @@ describe('db/queries — M5 dates', () => {
     const rows = await engageList({ list: 'next', contextIds: ['ctx-errands'], untagged: false }, TODAY)
     expect(rows.map((r) => r.id)).toEqual(['s1'])
   })
-
-  it('deferredLeaderStillLeadsButIsFilteredFromEngage', async () => {
-    await addProject({ id: 'P' })
-    await addItem({ id: 'L', status: 'next_action', project_id: 'P', sort_key: 1, defer_date: NEXT_MONTH })
-    await addItem({ id: 'M', status: 'next_action', project_id: 'P', sort_key: 2 })
-
-    expect(await leadingNextActionId('P')).toBe('L') // date-blind
-    const rows = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
-    expect(rows.map((r) => r.id)).not.toContain('L')
-    expect(rows.map((r) => r.id)).not.toContain('M')
-    const p = (await projectSummaries()).find((s) => s.id === 'P')!
-    expect(p.stalled).toBe(false)
-  })
-
 
   it('openInstancesAndDuplicateFlagUseDifferentPredicates', async () => {
     // Series A: one open future + one open past
@@ -506,19 +418,6 @@ describe('db/queries — M7 action kinds', () => {
     expect(waiting.map((r) => r.id)).toEqual(['w'])
     const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(next.map((r) => r.id)).not.toContain('w')
-  })
-
-  it('deferredWaitingRowIsInScheduledNotWaiting', async () => {
-    await addItem({
-      id: 'w',
-      status: 'waiting_for',
-      defer_date: TOMORROW,
-    })
-
-    const waiting = await engageList({ list: 'waiting', contextIds: [], untagged: false }, TODAY)
-    expect(waiting.map((r) => r.id)).not.toContain('w')
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
-    expect(scheduled.map((r) => r.id)).toContain('w')
   })
 
   it('somedayProjectRowKeepsShowingWhenDeferred', async () => {
@@ -781,7 +680,8 @@ describe('db/queries — M11 pendingItemIds and editItem-neutral reads', () => {
 })
 
 // ===========================================================================
-// M12 — one Engage membership function: each task in at most one tab
+// M14 — the calendar membership model: a date decides the tab, unless it is
+// a chore; waiting always wins; membership never reads the clock (§3.1/§7.2)
 // ===========================================================================
 //
 // TODAY = 2026-06-15 (a Monday), Y = 2026-06-14, T = 2026-06-16,
@@ -789,7 +689,7 @@ describe('db/queries — M11 pendingItemIds and editItem-neutral reads', () => {
 // M5 suite above already uses.
 
 // fullRow builds a plain ItemRow object (no Dexie write) for the pure
-// engageTab/showFromDay/isUpcoming tests.
+// engageTab/nextStartDay/notYet tests.
 function fullRow(over: Partial<ItemRow> & { id: string }): ItemRow {
   return {
     title: 't',
@@ -813,18 +713,23 @@ function fullRow(over: Partial<ItemRow> & { id: string }): ItemRow {
   } as ItemRow
 }
 
-// The §3.4 table: 38 rows, each with its expected tab (null === "none").
-const M12_FIXTURE: { row: Partial<ItemRow> & { id: string }; tab: EngageList | null }[] = [
+// The §7.2 table: 46 rows, each with its expected M14 tab (null === "none").
+// Project P has undated leader PL; project Q has defer-only leader QL. Rows
+// 41-46 are the mode-split additions: 41-44 and p-chore-y (45) are chores
+// (AFTER=…, so §3.8 keeps them in Next); 46 carries an unclassifiable rule
+// (ruleMode -> null) and pins the safe-side default into Scheduled.
+const M14_FIXTURE: { row: Partial<ItemRow> & { id: string }; tab: EngageList | null }[] = [
   { row: { id: 'n-plain', status: 'next_action' }, tab: 'next' },
-  { row: { id: 'n-defer-t', status: 'next_action', defer_date: TOMORROW }, tab: 'scheduled' },
+  { row: { id: 'n-defer-t', status: 'next_action', defer_date: TOMORROW }, tab: 'next' },
   { row: { id: 'n-defer-today', status: 'next_action', defer_date: TODAY }, tab: 'next' },
   { row: { id: 'n-defer-y', status: 'next_action', defer_date: YESTERDAY }, tab: 'next' },
+  { row: { id: 'n-defer-f', status: 'next_action', defer_date: NEXT_MONTH }, tab: 'next' },
   { row: { id: 'n-occ-t', status: 'next_action', occurrence_date: `${TOMORROW}T09:00` }, tab: 'scheduled' },
-  { row: { id: 'n-occ-today-late', status: 'next_action', occurrence_date: `${TODAY}T23:30` }, tab: 'next' },
-  { row: { id: 'n-occ-y', status: 'next_action', occurrence_date: `${YESTERDAY}T00:00` }, tab: 'next' },
+  { row: { id: 'n-occ-today-late', status: 'next_action', occurrence_date: `${TODAY}T23:30` }, tab: 'scheduled' },
+  { row: { id: 'n-occ-y', status: 'next_action', occurrence_date: `${YESTERDAY}T00:00` }, tab: 'scheduled' },
   {
     row: { id: 'n-lead-elapsed', status: 'next_action', defer_date: YESTERDAY, occurrence_date: `${NEXT_MONTH}T10:00` },
-    tab: 'next',
+    tab: 'scheduled',
   },
   {
     row: { id: 'n-lead-pending', status: 'next_action', defer_date: TOMORROW, occurrence_date: `${NEXT_MONTH}T10:00` },
@@ -852,7 +757,7 @@ const M12_FIXTURE: { row: Partial<ItemRow> & { id: string }; tab: EngageList | n
       rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
       series_id: 'n-repeat-y',
     },
-    tab: 'next',
+    tab: 'scheduled',
   },
   { row: { id: 'PL', status: 'next_action', project_id: 'P', sort_key: 1 }, tab: 'next' },
   { row: { id: 'p-undated', status: 'next_action', project_id: 'P', sort_key: 2 }, tab: null },
@@ -862,7 +767,7 @@ const M12_FIXTURE: { row: Partial<ItemRow> & { id: string }; tab: EngageList | n
   },
   {
     row: { id: 'p-occ-y', status: 'next_action', project_id: 'P', sort_key: 4, occurrence_date: `${YESTERDAY}T00:00` },
-    tab: 'next',
+    tab: 'scheduled',
   },
   {
     row: { id: 'p-occ-t', status: 'next_action', project_id: 'P', sort_key: 5, occurrence_date: `${TOMORROW}T00:00` },
@@ -880,16 +785,16 @@ const M12_FIXTURE: { row: Partial<ItemRow> & { id: string }; tab: EngageList | n
     },
     tab: 'scheduled',
   },
-  { row: { id: 'QL', status: 'next_action', project_id: 'Q', sort_key: 1, defer_date: TOMORROW }, tab: 'scheduled' },
+  { row: { id: 'QL', status: 'next_action', project_id: 'Q', sort_key: 1, defer_date: TOMORROW }, tab: 'next' },
   { row: { id: 'q-undated', status: 'next_action', project_id: 'Q', sort_key: 2 }, tab: null },
   { row: { id: 'w-plain', status: 'waiting_for' }, tab: 'waiting' },
-  { row: { id: 'w-defer-t', status: 'waiting_for', defer_date: TOMORROW }, tab: 'scheduled' },
+  { row: { id: 'w-defer-t', status: 'waiting_for', defer_date: TOMORROW }, tab: 'waiting' },
   { row: { id: 'w-occ-t', status: 'waiting_for', occurrence_date: `${TOMORROW}T00:00` }, tab: 'waiting' },
   { row: { id: 'w-occ-y', status: 'waiting_for', occurrence_date: `${YESTERDAY}T00:00` }, tab: 'waiting' },
   { row: { id: 'w-in-p', status: 'waiting_for', project_id: 'P', sort_key: 0 }, tab: 'waiting' },
   {
     row: { id: 'w-lead', status: 'waiting_for', defer_date: TOMORROW, occurrence_date: `${NEXT_MONTH}T10:00` },
-    tab: 'scheduled',
+    tab: 'waiting',
   },
   {
     row: {
@@ -914,6 +819,7 @@ const M12_FIXTURE: { row: Partial<ItemRow> & { id: string }; tab: EngageList | n
     row: { id: 's-occ-t', status: 'someday', project_id: 'P', sort_key: 20, occurrence_date: `${TOMORROW}T00:00` },
     tab: 'someday',
   },
+  { row: { id: 's-occ-y', status: 'someday', occurrence_date: `${YESTERDAY}T00:00` }, tab: 'someday' },
   { row: { id: 'i-plain', status: 'inbox' }, tab: null },
   { row: { id: 'i-defer-t', status: 'inbox', defer_date: TOMORROW }, tab: null },
   { row: { id: 'r-ref', status: 'reference' }, tab: null },
@@ -929,24 +835,91 @@ const M12_FIXTURE: { row: Partial<ItemRow> & { id: string }; tab: EngageList | n
   },
   { row: { id: 't-trash', status: 'trash' }, tab: null },
   { row: { id: 'x-gone', status: 'next_action', live: 0 }, tab: null },
+  {
+    row: {
+      id: 'n-chore-t',
+      status: 'next_action',
+      occurrence_date: `${TOMORROW}T09:00`,
+      rrule: 'AFTER=14;UNIT=DAY',
+      series_id: 'n-chore-t',
+    },
+    tab: 'next',
+  },
+  {
+    row: {
+      id: 'n-chore-today',
+      status: 'next_action',
+      occurrence_date: `${TODAY}T09:00`,
+      rrule: 'AFTER=14;UNIT=DAY',
+      series_id: 'n-chore-today',
+    },
+    tab: 'next',
+  },
+  {
+    row: {
+      id: 'n-chore-y',
+      status: 'next_action',
+      occurrence_date: `${YESTERDAY}T09:00`,
+      rrule: 'AFTER=14;UNIT=DAY',
+      series_id: 'n-chore-y',
+    },
+    tab: 'next',
+  },
+  {
+    row: {
+      id: 'n-chore-lead',
+      status: 'next_action',
+      defer_date: TODAY,
+      occurrence_date: `${NEXT_MONTH}T09:00`,
+      rrule: 'AFTER=1;UNIT=WEEK',
+      series_id: 'n-chore-lead',
+    },
+    tab: 'next',
+  },
+  {
+    row: {
+      id: 'p-chore-y',
+      status: 'next_action',
+      project_id: 'P',
+      sort_key: 7,
+      occurrence_date: `${YESTERDAY}T09:00`,
+      rrule: 'AFTER=14;UNIT=DAY',
+      series_id: 'p-chore-y',
+    },
+    tab: 'next',
+  },
+  {
+    row: {
+      id: 'n-rule-weird',
+      status: 'next_action',
+      occurrence_date: `${TOMORROW}T09:00`,
+      rrule: 'WEIRD=1',
+      series_id: 'n-rule-weird',
+    },
+    tab: 'scheduled',
+  },
 ]
 
-const M12_LEADER_OF = (pid: string): string | null =>
+const M14_LEADER_OF = (pid: string): string | null =>
   pid === 'P' ? 'PL' : pid === 'Q' ? 'QL' : null
 
-describe('db/queries — M12 engageTab', () => {
+async function seedM14Fixture(): Promise<void> {
+  for (const { row } of M14_FIXTURE) await addItem(row)
+}
+
+describe('db/queries — M14 the calendar membership model', () => {
   it('engageTabTable', () => {
     const got: Record<string, EngageList | null> = {}
     const want: Record<string, EngageList | null> = {}
-    for (const { row, tab } of M12_FIXTURE) {
-      got[row.id] = engageTab(fullRow(row), TODAY, M12_LEADER_OF)
+    for (const { row, tab } of M14_FIXTURE) {
+      got[row.id] = engageTab(fullRow(row), M14_LEADER_OF)
       want[row.id] = tab
     }
     expect(got).toEqual(want)
   })
 
   it('engageListsPartitionTheMirror', async () => {
-    for (const { row } of M12_FIXTURE) await addItem(row)
+    await seedM14Fixture()
 
     const lists: EngageList[] = ['scheduled', 'next', 'waiting', 'someday']
     const seen = new Map<string, EngageList>()
@@ -960,10 +933,10 @@ describe('db/queries — M12 engageTab', () => {
       }
     }
 
-    const nonNullCount = M12_FIXTURE.filter((f) => f.tab !== null).length
+    const nonNullCount = M14_FIXTURE.filter((f) => f.tab !== null).length
     expect(unionSize).toBe(nonNullCount)
 
-    for (const { row, tab } of M12_FIXTURE) {
+    for (const { row, tab } of M14_FIXTURE) {
       if (tab === null) expect(seen.has(row.id)).toBe(false)
       else expect(seen.get(row.id)).toBe(tab)
     }
@@ -972,142 +945,226 @@ describe('db/queries — M12 engageTab', () => {
     expect(await leadingNextActionId('Q')).toBe('QL')
   })
 
-  it('showFromDayIsDeferElseOccurrenceDay', () => {
-    const mk = (defer: string | null, occ: string | null) =>
-      fullRow({ id: 'x', defer_date: defer, occurrence_date: occ })
-    expect(showFromDay(mk(null, null))).toBeNull()
-    expect(showFromDay(mk(TOMORROW, null))).toBe(TOMORROW)
-    expect(showFromDay(mk(null, `${TOMORROW}T14:00`))).toBe(TOMORROW)
-    expect(showFromDay(mk(YESTERDAY, `${TOMORROW}T14:00`))).toBe(YESTERDAY)
-    expect(showFromDay(mk(NEXT_MONTH, `${TOMORROW}T14:00`))).toBe(NEXT_MONTH)
-  })
+  it('aRowsTabNeverChangesWithTheClock', async () => {
+    // (a) engageTab is a pure function of the row and the leader lookup only.
+    expect(engageTab.length).toBe(2)
 
-  it('isUpcomingBoundaryIsStrict', () => {
-    expect(isUpcoming(fullRow({ id: 'a', defer_date: YESTERDAY }), TODAY)).toBe(false)
-    expect(isUpcoming(fullRow({ id: 'b', defer_date: TODAY }), TODAY)).toBe(false)
-    expect(isUpcoming(fullRow({ id: 'c', defer_date: TOMORROW }), TODAY)).toBe(true)
-    expect(
-      isUpcoming(fullRow({ id: 'd', occurrence_date: `${TODAY}T23:59` }), TODAY),
-    ).toBe(false)
-  })
-
-  it('aFutureOneOffIsInScheduledNotNext', async () => {
-    await addItem({ id: 'x', status: 'next_action', occurrence_date: `${TOMORROW}T09:00` })
-    expect(
-      (await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)).map((r) => r.id),
-    ).toContain('x')
-    expect(
-      (await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)).map((r) => r.id),
-    ).not.toContain('x')
-  })
-
-  // aPastOneOffIsInNextNotScheduled — REPLACES aPastOneOffIsStillInScheduled
-  it('aPastOneOffIsInNextNotScheduled', async () => {
-    await addItem({ id: 'past', status: 'next_action', occurrence_date: `${YESTERDAY}T00:00` })
-    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
-    expect(next[0].id).toBe('past')
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
-    expect(scheduled.map((r) => r.id)).not.toContain('past')
-  })
-
-  it('aOneOffTodayIsInNextWhateverItsTime', async () => {
-    await addItem({ id: 'midnight', status: 'next_action', occurrence_date: `${TODAY}T00:00`, created_at: ts(1) })
-    await addItem({ id: 'late', status: 'next_action', occurrence_date: `${TODAY}T23:59`, created_at: ts(2) })
-    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
-    expect(next.map((r) => r.id)).toEqual(['midnight', 'late'])
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
-    expect(scheduled.map((r) => r.id)).toEqual([])
-  })
-
-  it('aLeadTimeDeferBringsADatedRowIntoNextBeforeItsDay', async () => {
-    await addItem({ id: 'u', status: 'next_action', created_at: ts(1) })
-    await addItem({ id: 'past', status: 'next_action', occurrence_date: `${YESTERDAY}T00:00` })
-    await addItem({
-      id: 'lead',
-      status: 'next_action',
-      defer_date: YESTERDAY,
-      occurrence_date: `${NEXT_MONTH}T10:00`,
-    })
-
-    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
-    expect(next.map((r) => r.id)).toEqual(['past', 'lead', 'u'])
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
-    expect(scheduled.map((r) => r.id)).toEqual([])
-  })
-
-  it('aDeferLaterThanTheOccurrenceHoldsTheRow', async () => {
-    await addItem({
-      id: 'x',
-      status: 'next_action',
-      defer_date: TOMORROW,
-      occurrence_date: `${YESTERDAY}T00:00`,
-    })
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
-    expect(scheduled.map((r) => r.id)).toContain('x')
-    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
-    expect(next.map((r) => r.id)).not.toContain('x')
-    const nextAtT = await engageList({ list: 'next', contextIds: [], untagged: false }, TOMORROW)
-    expect(nextAtT.map((r) => r.id)).toContain('x')
-  })
-
-  it('aWaitingRowIsSnoozedOnlyByAFutureDefer', async () => {
-    await addItem({ id: 'a', status: 'waiting_for', defer_date: TOMORROW })
-    await addItem({ id: 'b', status: 'waiting_for', occurrence_date: `${TOMORROW}T00:00` })
-    await addItem({
-      id: 'c',
-      status: 'waiting_for',
-      defer_date: TOMORROW,
-      occurrence_date: `${NEXT_MONTH}T00:00`,
-    })
-    await addItem({
-      id: 'd',
-      status: 'waiting_for',
-      occurrence_date: `${NEXT_MONTH}T00:00`,
-      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
-      series_id: 'd',
-    })
-    await addItem({ id: 'e', status: 'waiting_for', occurrence_date: `${YESTERDAY}T00:00` })
-    await addItem({ id: 'f', status: 'waiting_for', defer_date: TODAY })
-    await addItem({
-      id: 'g',
-      status: 'waiting_for',
-      defer_date: YESTERDAY,
-      occurrence_date: `${NEXT_MONTH}T00:00`,
-    })
-
-    const at = async (today: string, list: 'waiting' | 'scheduled' | 'next') =>
-      (await engageList({ list, contextIds: [], untagged: false }, today)).map((r) => r.id).sort()
-
-    expect(await at(TODAY, 'scheduled')).toEqual(['a', 'c'])
-    expect(await at(TODAY, 'waiting')).toEqual(['b', 'd', 'e', 'f', 'g'])
-
-    for (const day of [TOMORROW, '2026-07-14']) {
-      expect(await at(day, 'waiting')).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g'])
+    // (b) a source scan of engageTab's own body: none of the live ways to
+    // reintroduce a clock, and none of the retired names either.
+    const src = queriesSource.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    const start = src.indexOf('export function engageTab')
+    expect(start).toBeGreaterThan(-1)
+    const braceStart = src.indexOf('{', start)
+    let depth = 0
+    let end = braceStart
+    for (let i = braceStart; i < src.length; i++) {
+      if (src[i] === '{') depth++
+      else if (src[i] === '}') {
+        depth--
+        if (depth === 0) {
+          end = i
+          break
+        }
+      }
     }
-    for (const day of [TODAY, TOMORROW, '2026-07-14']) {
-      expect(await at(day, 'next')).toEqual([])
+    const body = src.slice(braceStart, end + 1)
+    for (const forbidden of ['today', 'isDeferred(', 'notYet(', 'nextStartDay(', 'isUpcoming(', 'showFromDay(']) {
+      expect(body).not.toContain(forbidden)
+    }
+
+    // (c) the id set returned per list is identical on every day from
+    // 2026-06-10 to 2026-08-01 (53 days) — chores included.
+    await seedM14Fixture()
+    const days: string[] = []
+    for (const d = new Date(2026, 5, 10); d <= new Date(2026, 7, 1); d.setDate(d.getDate() + 1)) {
+      days.push(localToday(new Date(d)))
+    }
+    const idSetsByList: Record<EngageList, Set<string>[]> = {
+      scheduled: [],
+      next: [],
+      waiting: [],
+      someday: [],
+    }
+    for (const day of days) {
+      for (const list of ['scheduled', 'next', 'waiting', 'someday'] as const) {
+        const rows = await engageList({ list, contextIds: [], untagged: false }, day)
+        idSetsByList[list].push(new Set(rows.map((r) => r.id)))
+      }
+    }
+    for (const list of ['scheduled', 'next', 'waiting', 'someday'] as const) {
+      const first = idSetsByList[list][0]
+      for (const set of idSetsByList[list]) expect(set).toEqual(first)
     }
   })
 
-  it('somedayIgnoresDates', async () => {
-    await addItem({ id: 'a', status: 'someday', defer_date: TOMORROW })
-    await addItem({ id: 'b', status: 'someday', occurrence_date: `${TOMORROW}T00:00` })
-    await addItem({
-      id: 'c',
-      status: 'someday',
-      defer_date: TOMORROW,
-      occurrence_date: `${TOMORROW}T00:00`,
-    })
+  it('anyCalendarDatedNextActionIsInScheduledWhateverItsDefer', async () => {
+    await seedM14Fixture()
+    const calendarIds = [
+      'n-occ-t',
+      'n-occ-today-late',
+      'n-occ-y',
+      'n-lead-elapsed',
+      'n-lead-pending',
+      'n-defer-after-occ',
+      'n-repeat-f',
+      'n-repeat-y',
+      'n-rule-weird',
+    ]
+    const choreIds = ['n-chore-t', 'n-chore-today', 'n-chore-y', 'n-chore-lead', 'p-chore-y']
 
-    const someday = await engageList({ list: 'someday', contextIds: [], untagged: false }, TODAY)
-    expect(someday.map((r) => r.id).sort()).toEqual(['a', 'b', 'c'])
+    for (const day of [TODAY, TOMORROW, NEXT_MONTH, '2026-08-01']) {
+      const scheduled = new Set(
+        (await engageList({ list: 'scheduled', contextIds: [], untagged: false }, day)).map((r) => r.id),
+      )
+      const next = new Set(
+        (await engageList({ list: 'next', contextIds: [], untagged: false }, day)).map((r) => r.id),
+      )
+      for (const id of calendarIds) {
+        expect(scheduled.has(id)).toBe(true)
+        expect(next.has(id)).toBe(false)
+      }
+      for (const id of choreIds) {
+        expect(next.has(id)).toBe(true)
+        expect(scheduled.has(id)).toBe(false)
+      }
+    }
+  })
+
+  it('anUndatedNextActionIsInNextWhateverItsDefer', async () => {
+    await seedM14Fixture()
+    const ids = ['n-plain', 'n-defer-t', 'n-defer-today', 'n-defer-y', 'n-defer-f']
+    for (const day of [TODAY, '2026-08-01']) {
+      const next = new Set(
+        (await engageList({ list: 'next', contextIds: [], untagged: false }, day)).map((r) => r.id),
+      )
+      const scheduled = new Set(
+        (await engageList({ list: 'scheduled', contextIds: [], untagged: false }, day)).map((r) => r.id),
+      )
+      for (const id of ids) {
+        expect(next.has(id)).toBe(true)
+        expect(scheduled.has(id)).toBe(false)
+      }
+    }
+  })
+
+  it('waitingAlwaysWins', async () => {
+    await seedM14Fixture()
+    const ids = [
+      'w-plain',
+      'w-defer-t',
+      'w-occ-t',
+      'w-occ-y',
+      'w-in-p',
+      'w-lead',
+      'w-repeat-f',
+      'w-defer-today',
+      'w-defer-y-occ-f',
+    ]
+    for (const day of [TODAY, TOMORROW, '2026-07-14', NEXT_MONTH]) {
+      const waiting = new Set(
+        (await engageList({ list: 'waiting', contextIds: [], untagged: false }, day)).map((r) => r.id),
+      )
+      const scheduled = new Set(
+        (await engageList({ list: 'scheduled', contextIds: [], untagged: false }, day)).map((r) => r.id),
+      )
+      const next = new Set(
+        (await engageList({ list: 'next', contextIds: [], untagged: false }, day)).map((r) => r.id),
+      )
+      for (const id of ids) {
+        expect(waiting.has(id)).toBe(true)
+        expect(scheduled.has(id)).toBe(false)
+        expect(next.has(id)).toBe(false)
+      }
+    }
+  })
+
+  // somedayIgnoresEveryDateIncludingAPastOne — EXTENDS somedayIgnoresDates
+  // (M12) with row 34 (a past occurrence).
+  it('somedayIgnoresEveryDateIncludingAPastOne', async () => {
+    await seedM14Fixture()
+    const ids = ['s-plain', 's-defer-t', 's-occ-t', 's-occ-y']
+    for (const day of [TODAY, NEXT_MONTH]) {
+      const someday = new Set(
+        (await engageList({ list: 'someday', contextIds: [], untagged: false }, day)).map((r) => r.id),
+      )
+      for (const id of ids) expect(someday.has(id)).toBe(true)
+    }
     for (const list of ['scheduled', 'next', 'waiting'] as const) {
-      const rows = await engageList({ list, contextIds: [], untagged: false }, TODAY)
-      expect(rows.map((r) => r.id)).toEqual([])
+      const rows = new Set(
+        (await engageList({ list, contextIds: [], untagged: false }, TODAY)).map((r) => r.id),
+      )
+      for (const id of ids) expect(rows.has(id)).toBe(false)
     }
   })
 
-  it('aDatedProjectActionEscapesTheLeaderRule', async () => {
+  it('scheduledSortsByOccurrenceWithMissedWorkFirst', async () => {
+    await addItem({ id: 'far', status: 'next_action', occurrence_date: `${NEXT_MONTH}T00:00`, created_at: ts(1) })
+    await addItem({ id: 'soon', status: 'next_action', occurrence_date: `${TOMORROW}T09:00`, created_at: ts(2) })
+    await addItem({ id: 'todayLate', status: 'next_action', occurrence_date: `${TODAY}T16:00`, created_at: ts(3) })
+    await addItem({ id: 'todayEarly', status: 'next_action', occurrence_date: `${TODAY}T09:00`, created_at: ts(4) })
+    await addItem({ id: 'yest', status: 'next_action', occurrence_date: `${YESTERDAY}T16:00`, created_at: ts(5) })
+    await addItem({ id: 'old', status: 'next_action', occurrence_date: '2026-06-10T09:00', created_at: ts(6) })
+
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
+    expect(scheduled.map((r) => r.id)).toEqual(['old', 'yest', 'todayEarly', 'todayLate', 'soon', 'far'])
+  })
+
+  it('scheduledTiesBreakOnCreatedThenId', async () => {
+    await addItem({ id: 'b', status: 'next_action', occurrence_date: `${TOMORROW}T09:00`, created_at: ts(2) })
+    await addItem({ id: 'a', status: 'next_action', occurrence_date: `${TOMORROW}T09:00`, created_at: ts(1) })
+    let scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
+    expect(scheduled.map((r) => r.id)).toEqual(['a', 'b'])
+
+    await addItem({ id: 'y', status: 'next_action', occurrence_date: `${NEXT_MONTH}T09:00`, created_at: ts(9) })
+    await addItem({ id: 'x', status: 'next_action', occurrence_date: `${NEXT_MONTH}T09:00`, created_at: ts(9) })
+    scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
+    const tied = scheduled.filter((r) => r.occurrence_date === `${NEXT_MONTH}T09:00`)
+    expect(tied.map((r) => r.id)).toEqual(['x', 'y'])
+  })
+
+  it('nextSortsActionableFirstThenDeferredByDay', async () => {
+    await addItem({ id: 'u1', status: 'next_action', created_at: ts(1) })
+    await addItem({ id: 'u2', status: 'next_action', created_at: ts(2) })
+    await addItem({ id: 'past', status: 'next_action', defer_date: YESTERDAY, created_at: ts(3) })
+    await addItem({ id: 'today', status: 'next_action', defer_date: TODAY, created_at: ts(4) })
+    await addItem({ id: 'dF', status: 'next_action', defer_date: NEXT_MONTH, created_at: ts(5) })
+    await addItem({ id: 'dT', status: 'next_action', defer_date: TOMORROW, created_at: ts(6) })
+
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
+    expect(next.map((r) => r.id)).toEqual(['u1', 'u2', 'past', 'today', 'dT', 'dF'])
+  })
+
+  it('nextHoldsOnlyUndatedWorkAndChoresAndScheduledOnlyCommitments', async () => {
+    await seedM14Fixture()
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
+    for (const r of next) {
+      expect(r.status).toBe('next_action')
+      const isChoreRow = r.rrule !== null && ruleMode(r.rrule) === 'completion'
+      expect(r.occurrence_date === null || isChoreRow).toBe(true)
+    }
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
+    for (const r of scheduled) {
+      expect(r.status).toBe('next_action')
+      expect(r.occurrence_date).not.toBeNull()
+      expect(r.rrule === null || ruleMode(r.rrule) !== 'completion').toBe(true)
+    }
+    const waiting = await engageList({ list: 'waiting', contextIds: [], untagged: false }, TODAY)
+    for (const r of waiting) expect(r.status).toBe('waiting_for')
+  })
+
+  // scheduledHoldsOnlyDatedCommitments — REPLACES M12's
+  // scheduledHoldsNextActionsAndSnoozedWaitingRows.
+  it('scheduledHoldsOnlyDatedCommitments', async () => {
+    await seedM14Fixture()
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
+    for (const r of scheduled) {
+      expect(r.status).toBe('next_action')
+      expect(r.occurrence_date).not.toBeNull()
+      expect(r.rrule === null || ruleMode(r.rrule) !== 'completion').toBe(true)
+    }
+  })
+
+  it('aDatedProjectActionEscapesTheLeaderRuleIntoScheduledOnly', async () => {
     await addProject({ id: 'P' })
     await addItem({ id: 'L', status: 'next_action', project_id: 'P', sort_key: 1 })
     await addItem({
@@ -1125,42 +1182,34 @@ describe('db/queries — M12 engageTab', () => {
       occurrence_date: `${TOMORROW}T00:00`,
     })
 
-    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
-    expect(next.map((r) => r.id)).toEqual(['M', 'L'])
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
-    expect(scheduled.map((r) => r.id)).toEqual(['N'])
+    for (const day of [TODAY, TOMORROW, NEXT_MONTH]) {
+      const next = await engageList({ list: 'next', contextIds: [], untagged: false }, day)
+      expect(next.map((r) => r.id)).toEqual(['L'])
+      const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, day)
+      expect(scheduled.map((r) => r.id)).toEqual(['M', 'N'])
+    }
     expect(await leadingNextActionId('P')).toBe('L')
     const summary = (await projectSummaries()).find((s) => s.id === 'P')!
     expect(summary.stalled).toBe(false)
   })
 
-  it('anUndatedOrDeferredNonLeaderIsInNoTab', async () => {
-    await addProject({ id: 'P' })
+  it('anUndatedOrDeferOnlyNonLeaderIsStillInNoTab', async () => {
     await addItem({ id: 'L', status: 'next_action', project_id: 'P', sort_key: 1 })
     await addItem({ id: 'U', status: 'next_action', project_id: 'P', sort_key: 2 })
-    await addItem({
-      id: 'D',
-      status: 'next_action',
-      project_id: 'P',
-      sort_key: 3,
-      defer_date: TOMORROW,
-    })
+    await addItem({ id: 'D', status: 'next_action', project_id: 'P', sort_key: 3, defer_date: TOMORROW })
 
-    for (const list of ['scheduled', 'next', 'waiting', 'someday'] as const) {
-      const ids = (await engageList({ list, contextIds: [], untagged: false }, TODAY)).map((r) => r.id)
-      expect(ids).not.toContain('U')
-      expect(ids).not.toContain('D')
+    for (const day of [TODAY, TOMORROW, NEXT_MONTH]) {
+      for (const list of ['scheduled', 'next', 'waiting', 'someday'] as const) {
+        const ids = (await engageList({ list, contextIds: [], untagged: false }, day)).map((r) => r.id)
+        expect(ids).not.toContain('U')
+        expect(ids).not.toContain('D')
+      }
     }
     const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
     expect(next.map((r) => r.id)).toContain('L')
-
-    for (const list of ['scheduled', 'next', 'waiting', 'someday'] as const) {
-      const ids = (await engageList({ list, contextIds: [], untagged: false }, TOMORROW)).map((r) => r.id)
-      expect(ids).not.toContain('D')
-    }
   })
 
-  it('aFutureDatedLeaderHoldsItsProjectOutOfNext', async () => {
+  it('aDatedLeaderHoldsItsProjectOutOfNextPermanently', async () => {
     await addProject({ id: 'P' })
     await addItem({
       id: 'L',
@@ -1171,17 +1220,52 @@ describe('db/queries — M12 engageTab', () => {
     })
     await addItem({ id: 'M', status: 'next_action', project_id: 'P', sort_key: 2 })
 
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
-    expect(scheduled.map((r) => r.id)).toContain('L')
-    for (const list of ['scheduled', 'next', 'waiting', 'someday'] as const) {
-      const ids = (await engageList({ list, contextIds: [], untagged: false }, TODAY)).map((r) => r.id)
-      expect(ids).not.toContain('M')
+    for (const day of [TODAY, NEXT_MONTH, '2026-08-01']) {
+      const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, day)
+      expect(scheduled.map((r) => r.id)).toContain('L')
+      for (const list of ['scheduled', 'next', 'waiting', 'someday'] as const) {
+        const ids = (await engageList({ list, contextIds: [], untagged: false }, day)).map((r) => r.id)
+        expect(ids).not.toContain('M')
+      }
+      const next = await engageList({ list: 'next', contextIds: [], untagged: false }, day)
+      expect(next.map((r) => r.id)).toEqual([])
     }
-    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
-    expect(next.map((r) => r.id)).toEqual([])
     expect(await leadingNextActionId('P')).toBe('L')
     const summary = (await projectSummaries()).find((s) => s.id === 'P')!
     expect(summary.stalled).toBe(false)
+  })
+
+  it('aDeferOnlyLeaderIsInNextAndItsPeerStillDoesNotStepUp', async () => {
+    await addItem({ id: 'QL', status: 'next_action', project_id: 'Q', sort_key: 1, defer_date: TOMORROW })
+    await addItem({ id: 'q-undated', status: 'next_action', project_id: 'Q', sort_key: 2 })
+
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
+    expect(next.map((r) => r.id)).toContain('QL')
+    expect(isDeferred((await db.items.get('QL'))!, TODAY)).toBe(true)
+    for (const list of ['scheduled', 'next', 'waiting', 'someday'] as const) {
+      const ids = (await engageList({ list, contextIds: [], untagged: false }, TODAY)).map((r) => r.id)
+      expect(ids).not.toContain('q-undated')
+    }
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
+    expect(scheduled.map((r) => r.id)).toEqual([])
+  })
+
+  it('theLeaderIsStillComputedProjectWideBeforeTheFilters', async () => {
+    await addItem({ id: 'L', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await addItem({ id: 'D', status: 'next_action', project_id: 'P', sort_key: 2, defer_date: TOMORROW })
+    await addItem({ id: 'E', status: 'next_action', project_id: 'P', sort_key: 3, occurrence_date: `${TOMORROW}T00:00` })
+    await addLink('lh', 'L', 'ctx-home')
+    await addLink('ld', 'D', 'ctx-errands')
+    await addLink('le', 'E', 'ctx-errands')
+
+    const schedErrands = await engageList({ list: 'scheduled', contextIds: ['ctx-errands'], untagged: false }, TODAY)
+    expect(schedErrands.map((r) => r.id)).toEqual(['E'])
+    const schedHome = await engageList({ list: 'scheduled', contextIds: ['ctx-home'], untagged: false }, TODAY)
+    expect(schedHome.map((r) => r.id)).toEqual([])
+    const nextErrands = await engageList({ list: 'next', contextIds: ['ctx-errands'], untagged: false }, TODAY)
+    expect(nextErrands.map((r) => r.id)).toEqual([])
+    const nextHome = await engageList({ list: 'next', contextIds: ['ctx-home'], untagged: false }, TODAY)
+    expect(nextHome.map((r) => r.id)).toEqual(['L'])
   })
 
   it('scheduledLeaderIsProjectWideNotFilterScoped', async () => {
@@ -1213,94 +1297,43 @@ describe('db/queries — M12 engageTab', () => {
     expect(nextErrands.map((r) => r.id)).toEqual([])
   })
 
-  it('nextSortPutsMissedThenTodaysDatedWorkAboveUndated', async () => {
-    await addItem({ id: 'u1', status: 'next_action', created_at: ts(1) })
-    await addItem({ id: 'u2', status: 'next_action', created_at: ts(2) })
-    await addItem({ id: 'a', status: 'next_action', occurrence_date: '2026-06-12T00:00' })
-    await addItem({ id: 'b', status: 'next_action', occurrence_date: `${TODAY}T16:00` })
-    await addItem({ id: 'c', status: 'next_action', occurrence_date: `${TODAY}T09:00` })
+  it('aFutureOneOffIsInScheduledNotNext', async () => {
+    await addItem({ id: 'x', status: 'next_action', occurrence_date: `${TOMORROW}T09:00` })
+    expect(
+      (await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)).map((r) => r.id),
+    ).toContain('x')
+    expect(
+      (await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)).map((r) => r.id),
+    ).not.toContain('x')
+  })
+
+  it('anUndatedOrDeferredNonLeaderIsInNoTab', async () => {
+    await addProject({ id: 'P' })
+    await addItem({ id: 'L', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await addItem({ id: 'U', status: 'next_action', project_id: 'P', sort_key: 2 })
     await addItem({
-      id: 'lead',
+      id: 'D',
       status: 'next_action',
-      defer_date: YESTERDAY,
-      occurrence_date: `${NEXT_MONTH}T00:00`,
+      project_id: 'P',
+      sort_key: 3,
+      defer_date: TOMORROW,
     })
 
+    for (const list of ['scheduled', 'next', 'waiting', 'someday'] as const) {
+      const ids = (await engageList({ list, contextIds: [], untagged: false }, TODAY)).map((r) => r.id)
+      expect(ids).not.toContain('U')
+      expect(ids).not.toContain('D')
+    }
     const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
-    expect(next.map((r) => r.id)).toEqual(['a', 'c', 'b', 'lead', 'u1', 'u2'])
-  })
+    expect(next.map((r) => r.id)).toContain('L')
 
-  it('scheduledSortsByShowFromDay', async () => {
-    await addItem({ id: 'late', status: 'next_action', occurrence_date: `${TOMORROW}T16:00`, created_at: ts(1) })
-    await addItem({ id: 'early', status: 'next_action', occurrence_date: `${TOMORROW}T09:00`, created_at: ts(2) })
-    await addItem({
-      id: 'held',
-      status: 'next_action',
-      defer_date: '2026-06-17',
-      occurrence_date: `${NEXT_MONTH}T00:00`,
-      created_at: ts(3),
-    })
-    await addItem({ id: 'far', status: 'next_action', defer_date: NEXT_MONTH, created_at: ts(4) })
-
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
-    expect(scheduled.map((r) => r.id)).toEqual(['early', 'late', 'held', 'far'])
-  })
-
-  it('aRowsTabOnlyEverMovesFromScheduledToItsOwnTab', () => {
-    const days: string[] = []
-    for (const d = new Date(2026, 5, 10); d <= new Date(2026, 6, 20); d.setDate(d.getDate() + 1)) {
-      days.push(localToday(new Date(d)))
-    }
-    const seqOf = (row: Partial<ItemRow> & { id: string }) =>
-      days.map((day) => engageTab(fullRow(row), day, M12_LEADER_OF))
-
-    for (const { row, tab } of M12_FIXTURE) {
-      const seq = seqOf(row)
-      if (tab === null) {
-        // A row that is "none" at TODAY is "none" on every day.
-        expect(seq.every((t) => t === null)).toBe(true)
-        continue
-      }
-      if (row.status === 'someday') {
-        // Someday ignores dates entirely — never even a leading "scheduled"
-        // run. Checked directly, not via the strip-then-settle loop below,
-        // which would silently accept a "scheduled" prefix before settling.
-        expect(seq.every((t) => t === 'someday')).toBe(true)
-      }
-      let i = 0
-      while (i < seq.length && seq[i] === 'scheduled') i++
-      const settled = seq.slice(i)
-      expect(settled.length).toBeGreaterThan(0)
-      const value = settled[0]
-      expect(settled.every((t) => t === value)).toBe(true)
-      if (row.status === 'next_action') expect(value).toBe('next')
-      if (row.status === 'waiting_for') expect(value).toBe('waiting')
-      if (row.status === 'someday') expect(value).toBe('someday')
-    }
-
-    for (const id of ['w-occ-t', 'w-occ-y', 'w-in-p', 'w-repeat-f']) {
-      const row = M12_FIXTURE.find((f) => f.row.id === id)!.row
-      expect(seqOf(row).every((t) => t === 'waiting')).toBe(true)
-    }
-
-    for (const id of [
-      'n-defer-t',
-      'n-occ-t',
-      'n-lead-pending',
-      'n-defer-after-occ',
-      'n-repeat-f',
-      'p-occ-t',
-      'p-repeat-f',
-      'QL',
-      'w-defer-t',
-      'w-lead',
-    ]) {
-      const row = M12_FIXTURE.find((f) => f.row.id === id)!.row
-      expect(seqOf(row)[0]).toBe('scheduled')
+    for (const list of ['scheduled', 'next', 'waiting', 'someday'] as const) {
+      const ids = (await engageList({ list, contextIds: [], untagged: false }, TOMORROW)).map((r) => r.id)
+      expect(ids).not.toContain('D')
     }
   })
 
-  it('aRecurringInstanceWaitsInScheduledAndLandsInNextOnItsDay', async () => {
+  it('aCalendarRecurringInstanceStaysInScheduledBeforeAndAfterItsDay', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
       vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15 10:00
@@ -1317,47 +1350,20 @@ describe('db/queries — M12 engageTab', () => {
       const minted = await db.items.get(mintedId!)
       expect(minted!.occurrence_date).toBe('2026-06-22T09:00')
 
-      const at = async (today: string, list: 'next' | 'scheduled') =>
-        (await engageList({ list, contextIds: [], untagged: false }, today)).map((r) => r.id)
-
-      expect(await at(TODAY, 'scheduled')).toContain(mintedId)
-      expect(await at(TODAY, 'next')).not.toContain(mintedId)
-      expect(await at('2026-06-22', 'next')).toContain(mintedId)
-      expect(await at('2026-06-22', 'scheduled')).not.toContain(mintedId)
-      const nextAt29 = await at('2026-06-29', 'next')
-      expect(nextAt29[0]).toBe(mintedId)
+      for (const day of [TODAY, '2026-06-22', '2026-06-29']) {
+        const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, day)
+        expect(scheduled.map((r) => r.id)).toContain(mintedId)
+        const next = await engageList({ list: 'next', contextIds: [], untagged: false }, day)
+        expect(next.map((r) => r.id)).not.toContain(mintedId)
+      }
+      const scheduledAt29 = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, '2026-06-29')
+      expect(scheduledAt29[0].id).toBe(mintedId)
     } finally {
       vi.useRealTimers()
     }
   })
 
-  it('twoInstancesOfOneSeriesShareOneTab', async () => {
-    await addItem({
-      id: 's1',
-      status: 'next_action',
-      series_id: 'S',
-      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
-      occurrence_date: '2026-06-22T00:00',
-    })
-    await addItem({
-      id: 's2',
-      status: 'next_action',
-      series_id: 'S',
-      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
-      occurrence_date: '2026-06-23T00:00',
-    })
-
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
-    expect(scheduled.map((r) => r.id).sort()).toEqual(['s1', 's2'])
-    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
-    expect(next.map((r) => r.id)).toEqual([])
-    expect(await duplicateSeriesIds()).toContain('S')
-
-    const nextAt23 = await engageList({ list: 'next', contextIds: [], untagged: false }, '2026-06-23')
-    expect(nextAt23.map((r) => r.id)).toEqual(['s1', 's2'])
-  })
-
-  it('aMintedPastLeadTimeDeferIsNotAnErrorAndLandsInNext', async () => {
+  it('aMintedPastLeadTimeDeferIsNotAnErrorAndStaysInScheduled', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
       vi.setSystemTime(new Date(2026, 5, 15, 10, 0))
@@ -1376,13 +1382,314 @@ describe('db/queries — M12 engageTab', () => {
       expect(minted!.defer_date).toBe('2026-06-12')
       expect(isDeferred(minted!, TODAY)).toBe(false)
 
-      const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
-      expect(next.map((r) => r.id)).toContain(mintedId)
       const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
-      expect(scheduled.map((r) => r.id)).not.toContain(mintedId)
+      expect(scheduled.map((r) => r.id)).toContain(mintedId)
+      const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
+      expect(next.map((r) => r.id)).not.toContain(mintedId)
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('twoInstancesOfOneSeriesShareOneTabInBothModes', async () => {
+    await addItem({
+      id: 's1',
+      status: 'next_action',
+      series_id: 'S',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrence_date: '2026-06-22T00:00',
+    })
+    await addItem({
+      id: 's2',
+      status: 'next_action',
+      series_id: 'S',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrence_date: '2026-06-23T00:00',
+    })
+    await addItem({
+      id: 'c1',
+      status: 'next_action',
+      series_id: 'Cch',
+      rrule: 'AFTER=14;UNIT=DAY',
+      occurrence_date: '2026-06-22T00:00',
+    })
+    await addItem({
+      id: 'c2',
+      status: 'next_action',
+      series_id: 'Cch',
+      rrule: 'AFTER=14;UNIT=DAY',
+      occurrence_date: '2026-06-23T00:00',
+    })
+
+    for (const day of [TODAY, '2026-06-23', '2026-07-01']) {
+      const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, day)
+      expect(scheduled.map((r) => r.id).sort()).toEqual(['s1', 's2'])
+      const next = await engageList({ list: 'next', contextIds: [], untagged: false }, day)
+      const nextIds = new Set(next.map((r) => r.id))
+      expect(nextIds.has('s1')).toBe(false)
+      expect(nextIds.has('s2')).toBe(false)
+      expect(nextIds.has('c1')).toBe(true)
+      expect(nextIds.has('c2')).toBe(true)
+    }
+
+    // U2 (resolved): an overdue/due chore keeps its ordinary (created_at, id)
+    // position — both are ungreyed by 2026-07-01, so plain created order.
+    const nextAt0701 = await engageList({ list: 'next', contextIds: [], untagged: false }, '2026-07-01')
+    expect(nextAt0701.map((r) => r.id)).toEqual(['c1', 'c2'])
+
+    const dup = await duplicateSeriesIds()
+    expect(dup).toContain('S')
+    expect(dup).toContain('Cch')
+  })
+
+  it('aTombstonedRowIsInNoTabAndComesBackToTheTabItsDatesName', async () => {
+    await addItem({ id: 'd1', status: 'next_action', occurrence_date: `${TOMORROW}T00:00` })
+    await addItem({ id: 'w1', status: 'waiting_for', defer_date: TOMORROW })
+    await addItem({ id: 's1', status: 'someday', occurrence_date: `${YESTERDAY}T00:00` })
+
+    const refs1 = await deleteItem('d1')
+    const refs2 = await deleteItem('w1')
+    const refs3 = await deleteItem('s1')
+
+    for (const list of ['scheduled', 'next', 'waiting', 'someday'] as const) {
+      const ids = (await engageList({ list, contextIds: [], untagged: false }, TODAY)).map((r) => r.id)
+      expect(ids).not.toContain('d1')
+      expect(ids).not.toContain('w1')
+      expect(ids).not.toContain('s1')
+    }
+    expect(engageTab((await db.items.get('d1'))!, () => null)).toBeNull()
+    expect(engageTab((await db.items.get('w1'))!, () => null)).toBeNull()
+    expect(engageTab((await db.items.get('s1'))!, () => null)).toBeNull()
+
+    await undoDelete(refs1)
+    await undoDelete(refs2)
+    await undoDelete(refs3)
+
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
+    expect(scheduled.map((r) => r.id)).toContain('d1')
+    const waiting = await engageList({ list: 'waiting', contextIds: [], untagged: false }, TODAY)
+    expect(waiting.map((r) => r.id)).toContain('w1')
+    const someday = await engageList({ list: 'someday', contextIds: [], untagged: false }, TODAY)
+    expect(someday.map((r) => r.id)).toContain('s1')
+
+    expect((await db.items.get('d1'))!.occurrence_date).toBe(`${TOMORROW}T00:00`)
+    expect((await db.items.get('w1'))!.defer_date).toBe(TOMORROW)
+    expect((await db.items.get('s1'))!.occurrence_date).toBe(`${YESTERDAY}T00:00`)
+  })
+
+  it('queriesNoLongerExportsShowFromDayOrIsUpcoming', () => {
+    expect(queriesSource).not.toContain('showFromDay')
+    expect(queriesSource).not.toContain('isUpcoming')
+    expect(queriesSource).toContain('export function isDeferred')
+    expect(queriesSource).toMatch(/inboxQueue[\s\S]*?isDeferred\(/)
+    expect(queriesSource).toMatch(/inboxDeferred[\s\S]*?isDeferred\(/)
+    expect(queriesSource).not.toContain('isOverdue')
+    expect(queriesSource).not.toContain('isDueToday')
+    expect(queriesSource).not.toContain('overdueCount')
+    expect(queriesSource).not.toContain('due_date')
+  })
+
+  it('theInboxHoldbackIsUnchangedAndIsDeliberatelyDifferentFromNext', async () => {
+    await addItem({ id: 'plain', status: 'inbox', created_at: ts(1) })
+    await addItem({ id: 'today', status: 'inbox', defer_date: TODAY, created_at: ts(2) })
+    await addItem({ id: 'weekout', status: 'inbox', defer_date: NEXT_MONTH, created_at: ts(3) })
+    await addItem({ id: 'na-deferred', status: 'next_action', defer_date: NEXT_MONTH, created_at: ts(4) })
+
+    expect((await inboxQueue(TODAY)).map((r) => r.id)).toEqual(['plain', 'today'])
+    expect((await inboxDeferred(TODAY)).map((r) => r.id)).toEqual(['weekout'])
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
+    expect(next.map((r) => r.id)).toContain('na-deferred')
+  })
+
+  it('untaggedAndItsCountFollowTheNewMembership', async () => {
+    await addContext('c', '@c')
+    await addItem({ id: 'nu', status: 'next_action', created_at: ts(1) })
+    await addItem({ id: 'ns', status: 'next_action', occurrence_date: `${TOMORROW}T00:00`, created_at: ts(2) })
+    await addItem({ id: 'nd', status: 'next_action', defer_date: TOMORROW, created_at: ts(3) })
+    await addItem({
+      id: 'nc',
+      status: 'next_action',
+      occurrence_date: `${TOMORROW}T09:00`,
+      rrule: 'AFTER=14;UNIT=DAY',
+      series_id: 'nc',
+      created_at: ts(4),
+    })
+    await addItem({ id: 'nTagged', status: 'next_action', created_at: ts(5) })
+    await addItem({ id: 'sTagged', status: 'next_action', occurrence_date: `${TOMORROW}T00:00`, created_at: ts(6) })
+    await addItem({ id: 'wTagged', status: 'waiting_for', created_at: ts(7) })
+    await addItem({ id: 'somedayTagged', status: 'someday', created_at: ts(8) })
+    await addLink('l1', 'nTagged', 'c')
+    await addLink('l2', 'sTagged', 'c')
+    await addLink('l3', 'wTagged', 'c')
+    await addLink('l4', 'somedayTagged', 'c')
+
+    expect(await untaggedCount('next', TODAY)).toBe(3)
+    expect(await untaggedCount('scheduled', TODAY)).toBe(1)
+
+    const nextUntagged = await engageList({ list: 'next', contextIds: [], untagged: true }, TODAY)
+    expect(nextUntagged.map((r) => r.id)).toEqual(['nu', 'nd', 'nc'])
+
+    for (const list of ['next', 'scheduled', 'waiting', 'someday'] as const) {
+      const count = await untaggedCount(list, TODAY)
+      const filtered = await engageList({ list, contextIds: [], untagged: true }, TODAY)
+      expect(count).toBe(filtered.length)
+    }
+  })
+
+  it('aChoreIsInNextAndNeverInScheduled', async () => {
+    await seedM14Fixture()
+    await addItem({
+      id: 'control',
+      status: 'next_action',
+      occurrence_date: `${TOMORROW}T09:00`,
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      series_id: 'control',
+    })
+    const choreIds = ['n-chore-t', 'n-chore-today', 'n-chore-y', 'n-chore-lead', 'p-chore-y']
+
+    for (const day of [TODAY, TOMORROW, NEXT_MONTH, '2026-08-01']) {
+      const next = new Set(
+        (await engageList({ list: 'next', contextIds: [], untagged: false }, day)).map((r) => r.id),
+      )
+      const scheduled = new Set(
+        (await engageList({ list: 'scheduled', contextIds: [], untagged: false }, day)).map((r) => r.id),
+      )
+      for (const id of choreIds) {
+        expect(next.has(id)).toBe(true)
+        expect(scheduled.has(id)).toBe(false)
+      }
+      expect(scheduled.has('control')).toBe(true)
+    }
+  })
+
+  it('nextStartDayAndNotYetTable', () => {
+    const table: { row: Partial<ItemRow>; day: string | null; notYet: boolean }[] = [
+      { row: {}, day: null, notYet: false },
+      { row: { defer_date: TOMORROW }, day: TOMORROW, notYet: true },
+      { row: { defer_date: TODAY }, day: TODAY, notYet: false },
+      { row: { defer_date: YESTERDAY }, day: YESTERDAY, notYet: false },
+      {
+        row: { occurrence_date: `${TOMORROW}T09:00`, rrule: 'AFTER=14;UNIT=DAY' },
+        day: TOMORROW,
+        notYet: true,
+      },
+      {
+        row: { occurrence_date: `${TODAY}T09:00`, rrule: 'AFTER=14;UNIT=DAY' },
+        day: TODAY,
+        notYet: false,
+      },
+      {
+        row: { occurrence_date: `${YESTERDAY}T09:00`, rrule: 'AFTER=14;UNIT=DAY' },
+        day: YESTERDAY,
+        notYet: false,
+      },
+      {
+        row: { defer_date: TODAY, occurrence_date: `${NEXT_MONTH}T09:00`, rrule: 'AFTER=14;UNIT=DAY' },
+        day: TODAY,
+        notYet: false,
+      },
+      {
+        row: { defer_date: NEXT_MONTH, occurrence_date: `${TOMORROW}T09:00`, rrule: 'AFTER=14;UNIT=DAY' },
+        day: NEXT_MONTH,
+        notYet: true,
+      },
+      {
+        row: { occurrence_date: `${TOMORROW}T09:00`, rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO' },
+        day: TOMORROW,
+        notYet: true,
+      },
+    ]
+    for (const { row, day, notYet: expectNotYet } of table) {
+      const r = fullRow({ id: 'x', ...row })
+      expect(nextStartDay(r)).toBe(day)
+      expect(notYet(r, TODAY)).toBe(expectNotYet)
+    }
+  })
+
+  it('anUnknownRuleGrammarWithAnOccurrenceIsScheduled', async () => {
+    await addItem({ id: 'weird', status: 'next_action', occurrence_date: `${TOMORROW}T00:00`, rrule: 'WEIRD=1' })
+    await addItem({ id: 'empty', status: 'next_action', occurrence_date: `${TOMORROW}T00:00`, rrule: '' })
+    await addItem({
+      id: 'lower',
+      status: 'next_action',
+      occurrence_date: `${TOMORROW}T00:00`,
+      rrule: 'after=14;unit=day',
+    })
+    await addItem({
+      id: 'control',
+      status: 'next_action',
+      occurrence_date: `${TOMORROW}T00:00`,
+      rrule: 'AFTER=14;UNIT=DAY',
+      series_id: 'control',
+    })
+
+    expect(ruleMode('WEIRD=1')).toBeNull()
+    expect(ruleMode('')).toBeNull()
+    expect(ruleMode('after=14;unit=day')).toBeNull()
+
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
+    const scheduledIds = scheduled.map((r) => r.id)
+    expect(scheduledIds).toContain('weird')
+    expect(scheduledIds).toContain('empty')
+    expect(scheduledIds).toContain('lower')
+    expect(scheduledIds).not.toContain('control')
+
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
+    expect(next.map((r) => r.id)).toContain('control')
+  })
+
+  it('completingAChoreMintsTheNextOneIntoNextGreyed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2026, 5, 15, 10, 0))
+      await addItem({
+        id: 'r',
+        status: 'next_action',
+        occurrence_date: '2026-06-15T09:00',
+        rrule: 'AFTER=14;UNIT=DAY',
+        series_id: 'r',
+      })
+
+      const { mintedId } = await setItemStatus('r', 'done')
+      const minted = await db.items.get(mintedId!)
+      expect(minted!.occurrence_date).toBe('2026-06-29T09:00')
+
+      for (const day of [TODAY, '2026-06-28', '2026-06-29']) {
+        const next = await engageList({ list: 'next', contextIds: [], untagged: false }, day)
+        expect(next.map((r) => r.id)).toContain(mintedId)
+        const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, day)
+        expect(scheduled.map((r) => r.id)).not.toContain(mintedId)
+      }
+      expect(notYet(minted!, TODAY)).toBe(true)
+      expect(notYet(minted!, '2026-06-29')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('aChoreThatIsNotItsProjectsLeaderIsInNext', async () => {
+    await addProject({ id: 'P' })
+    await addItem({ id: 'L', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await addItem({
+      id: 'ch',
+      status: 'next_action',
+      project_id: 'P',
+      sort_key: 2,
+      occurrence_date: `${YESTERDAY}T09:00`,
+      rrule: 'AFTER=14;UNIT=DAY',
+      series_id: 'ch',
+    })
+    await addItem({ id: 'u', status: 'next_action', project_id: 'P', sort_key: 3 })
+
+    const next = await engageList({ list: 'next', contextIds: [], untagged: false }, TODAY)
+    expect(next.map((r) => r.id)).toContain('L')
+    expect(next.map((r) => r.id)).toContain('ch')
+    expect(next.map((r) => r.id)).not.toContain('u')
+    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
+    expect(scheduled.map((r) => r.id)).toEqual([])
+    expect(await leadingNextActionId('P')).toBe('L')
+    const summary = (await projectSummaries()).find((s) => s.id === 'P')!
+    expect(summary.stalled).toBe(false)
   })
 
   it('engageListUsesOnlyTheMembershipFunction', () => {
@@ -1419,25 +1726,6 @@ describe('db/queries — M12 engageTab', () => {
     for (const today of [TODAY, TOMORROW]) {
       const waiting = await engageList({ list: 'waiting', contextIds: [], untagged: false }, today)
       expect(waiting.map((r) => r.id)).toEqual(['w1', 'w2', 'w3', 'w4'])
-    }
-  })
-
-  it('scheduledHoldsNextActionsAndSnoozedWaitingRows', async () => {
-    await addItem({ id: 'n', status: 'next_action', occurrence_date: `${TOMORROW}T00:00` })
-    await addItem({ id: 'w', status: 'waiting_for', occurrence_date: `${TOMORROW}T00:00` })
-    await addItem({ id: 'wd', status: 'waiting_for', defer_date: TOMORROW })
-    await addItem({ id: 's', status: 'someday', defer_date: TOMORROW })
-
-    const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
-    expect(scheduled.map((r) => r.id)).toEqual(['n', 'wd'])
-
-    for (const { row } of M12_FIXTURE) await addItem(row)
-    const fixtureScheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
-    for (const r of fixtureScheduled) {
-      if (r.status === 'waiting_for') {
-        expect(r.defer_date).not.toBeNull()
-        expect(r.defer_date! > TODAY).toBe(true)
-      }
     }
   })
 })
@@ -1503,8 +1791,8 @@ describe('db/queries — M13 untagged filter', () => {
     await addContext('c', '@c')
     await addItem({ id: 'nextTagged', status: 'next_action', created_at: ts(1) })
     await addItem({ id: 'nextUntagged', status: 'next_action', created_at: ts(2) })
-    await addItem({ id: 'schedTagged', status: 'next_action', defer_date: TOMORROW, created_at: ts(3) })
-    await addItem({ id: 'schedUntagged', status: 'next_action', defer_date: TOMORROW, created_at: ts(4) })
+    await addItem({ id: 'schedTagged', status: 'next_action', occurrence_date: `${TOMORROW}T00:00`, created_at: ts(3) })
+    await addItem({ id: 'schedUntagged', status: 'next_action', occurrence_date: `${TOMORROW}T00:00`, created_at: ts(4) })
     await addItem({ id: 'waitTagged', status: 'waiting_for', created_at: ts(5) })
     await addItem({ id: 'waitUntagged', status: 'waiting_for', created_at: ts(6) })
     await addItem({ id: 'somedayTagged', status: 'someday', created_at: ts(7) })
@@ -1529,13 +1817,13 @@ describe('db/queries — M13 untagged filter', () => {
     await addProject({ id: 'P' })
     await addItem({ id: 'leader', status: 'next_action', project_id: 'P', sort_key: 1 })
     await addItem({ id: 'nonLeader', status: 'next_action', project_id: 'P', sort_key: 2 })
-    await addItem({ id: 'deferred', status: 'next_action', defer_date: TOMORROW })
+    await addItem({ id: 'dated', status: 'next_action', occurrence_date: `${TOMORROW}T00:00` })
 
     const next = await engageList({ list: 'next', contextIds: [], untagged: true }, TODAY)
     expect(next.map((r) => r.id)).toEqual(['leader'])
 
     const scheduled = await engageList({ list: 'scheduled', contextIds: [], untagged: true }, TODAY)
-    expect(scheduled.map((r) => r.id)).toEqual(['deferred'])
+    expect(scheduled.map((r) => r.id)).toEqual(['dated'])
   })
 
   it('aRowWhoseOnlyLinkIsTombstonedCountsAsUntagged', async () => {
@@ -1585,7 +1873,7 @@ describe('db/queries — M13 untagged filter', () => {
     await addItem({ id: 'nTagged', status: 'next_action' })
     await addItem({ id: 'w1', status: 'waiting_for' })
     await addItem({ id: 's1', status: 'someday' })
-    await addItem({ id: 'sch1', status: 'next_action', defer_date: TOMORROW })
+    await addItem({ id: 'sch1', status: 'next_action', occurrence_date: `${TOMORROW}T00:00` })
     await addLink('l1', 'nTagged', 'c')
 
     for (const list of ['next', 'waiting', 'someday', 'scheduled'] as const) {
@@ -1596,8 +1884,12 @@ describe('db/queries — M13 untagged filter', () => {
   })
 
   it('untaggedKeepsEachListsSort', async () => {
-    await addItem({ id: 'past', status: 'next_action', occurrence_date: `${YESTERDAY}T00:00`, created_at: ts(10) })
-    await addItem({ id: 'today', status: 'next_action', occurrence_date: `${TODAY}T09:00`, created_at: ts(20) })
+    // M14: a next-tab row is never dated (a date puts it in Scheduled), so
+    // the "not yet ungreyed" case is now expressed with a defer, per Q10's
+    // sortNext order — a past and a today defer are both ungreyed (rank 0),
+    // so plain (created_at, id) order still holds among these four.
+    await addItem({ id: 'past', status: 'next_action', defer_date: YESTERDAY, created_at: ts(10) })
+    await addItem({ id: 'today', status: 'next_action', defer_date: TODAY, created_at: ts(20) })
     await addItem({ id: 'undated1', status: 'next_action', created_at: ts(30) })
     await addItem({ id: 'undated2', status: 'next_action', created_at: ts(40) })
 

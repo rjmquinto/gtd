@@ -435,9 +435,9 @@ describe('clarify organize panel — M12 defer picks start tomorrow', () => {
     }
   })
 
-  // Architect review gap: nothing exercised the snooze end to end through
-  // the Delegate route — C7 only proves the guard's rejection there.
-  it('delegateRouteSnoozesIntoScheduled', async () => {
+  // M14: waiting always wins (R1) — a delegated task with a future defer
+  // stays in Waiting, never Scheduled. Renamed from delegateRouteSnoozesIntoScheduled.
+  it('delegateRouteWithADeferStaysInWaiting', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
     try {
@@ -465,14 +465,14 @@ describe('clarify organize panel — M12 defer picks start tomorrow', () => {
       expect(links).toHaveLength(1)
       clarify.unmount()
 
-      // Not in Waiting — the future defer snoozed it.
-      const waiting = render(<Engage filters={{ list: 'waiting', contextIds: [], untagged: false }} />)
+      // Not in Scheduled — waiting always wins (R1).
+      const scheduled = render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
       await settle()
       expect(screen.queryByText('branch')).toBeNull()
-      waiting.unmount()
+      scheduled.unmount()
 
-      // In Scheduled, showing the defer label and the who.
-      render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+      // In Waiting, showing the defer label and the who.
+      render(<Engage filters={{ list: 'waiting', contextIds: [], untagged: false }} />)
       const titleSpan = await screen.findByTitle('branch')
       const row2 = titleSpan.closest('li')!
       expect(within(row2).getByText('From Thu 18 Jun')).toBeInTheDocument()

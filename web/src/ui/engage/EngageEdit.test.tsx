@@ -386,7 +386,8 @@ describe('R3 — Engage rows drop "synced"', () => {
       rrule: null,
     })
 
-    render(<Engage filters={nextFilters} />)
+    // M14: both seeded rows carry an occurrence, so they are Scheduled rows.
+    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
     const wRow = (await screen.findByText('W')).closest('li')!
     await within(wRow).findByText('@a')
     const wHead = (within(wRow).getByText('@a').closest('div')!
@@ -1405,8 +1406,9 @@ describe('M12 — the who on the title line', () => {
     ).toBe(false)
   })
 
-  // C32 — theWhoFollowsTheRowIntoScheduledAndTheProjectView
-  it('theWhoFollowsTheRowIntoScheduledAndTheProjectView', async () => {
+  // C32 — theWhoFollowsTheRowIntoWaitingAndTheProjectView (M14: waiting
+  // always wins — a deferred waiting row is in Waiting, not Scheduled)
+  it('theWhoFollowsTheRowIntoWaitingAndTheProjectView', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
     try {
@@ -1418,7 +1420,7 @@ describe('M12 — the who on the title line', () => {
         defer_date: '2026-06-16',
       })
 
-      const engage = render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+      const engage = render(<Engage filters={{ list: 'waiting', contextIds: [], untagged: false }} />)
       const bSpan = await screen.findByTitle('ping the vendor')
       const bRow = bSpan.closest('li')!
       const bTitleLine = bSpan.parentElement!.parentElement as HTMLElement

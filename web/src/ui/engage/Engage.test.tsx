@@ -198,8 +198,9 @@ describe('Engage — M12 Scheduled', () => {
     await screen.findByText('future one-off')
   })
 
-  // C28 — aRepeatCompletedInNextReappearsOnlyInScheduled
-  it('aRepeatCompletedInNextReappearsOnlyInScheduled', async () => {
+  // C28 — aRepeatCompletedInScheduledReappearsInScheduled (M14: a schedule
+  // repeat is always in Scheduled, never in Next).
+  it('aRepeatCompletedInScheduledReappearsInScheduled', async () => {
     await seedItem({
       id: 'r',
       title: 'weekly standup',
@@ -209,13 +210,19 @@ describe('Engage — M12 Scheduled', () => {
       series_id: 'r',
     })
 
-    // The row starts in Next; the default view is Scheduled since 1.6.1.
-    renderAppAt('/engage?list=next')
+    // The row starts in Scheduled — the default view since 1.6.1.
+    renderAppAt('/engage?list=scheduled')
     const checkbox = await screen.findByRole('checkbox', { name: 'Complete weekly standup' })
     await userEvent.click(checkbox)
 
-    await waitFor(() => expect(screen.queryByText('weekly standup')).toBeNull())
-    expect(screen.queryAllByText('weekly standup')).toHaveLength(0)
+    // The minted successor carries the same title forward (mintOps), so it
+    // is the SAME title span — poll the DOM re-resolving the row and assert
+    // on its new date, not on the title disappearing.
+    await waitFor(() => {
+      const row = screen.getByText('weekly standup').closest('li')!
+      expect(within(row).getByText(/^Mon 22 Jun, 9am$/)).toBeInTheDocument()
+    })
+    expect(screen.queryAllByText('weekly standup')).toHaveLength(1)
 
     const nextTab = screen.getByRole('tab', { name: 'Next' })
     await userEvent.click(nextTab)
