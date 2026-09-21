@@ -250,8 +250,9 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     await waitFor(async () =>
       expect((await db.items.get('x'))!.defer_date).toBe('2026-06-22'),
     )
-    // M14: a future defer no longer removes the row from Next.
-    await waitFor(() => expect(screen.getByTitle('plan trip')).toBeInTheDocument())
+    // M14: a future defer no longer removes the row from Next — it greys it
+    // and demotes it instead (§3.5).
+    await waitFor(() => expect(screen.getByTitle('plan trip').className).toContain('text-gray-500'))
   })
 
   // C5 — aTypedTodayDeferIsRejectedAndWritesNothing

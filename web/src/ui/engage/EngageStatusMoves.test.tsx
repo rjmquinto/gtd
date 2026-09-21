@@ -142,6 +142,7 @@ describe('EngageStatusMoves — T4-T6 Make it a next action from Someday', () =>
     expect(await tabOf(view, 'X')).toBe('next')
     const row = screen.getByText('X').closest('li')!
     expect(within(row).getByText('From Tue 16 Jun')).toBeInTheDocument()
+    expect(screen.getByTitle('X').className).toContain('text-gray-500')
   })
 
   // T6 — M14: any occurrence (past included) lands in Scheduled, at the top.
@@ -199,6 +200,7 @@ describe('EngageStatusMoves — T7-T9 Make it a next action from Waiting', () =>
     expect(await tabOf(view, 'X')).toBe('next')
     const row = screen.getByText('X').closest('li')!
     expect(within(row).getByText('From Tue 16 Jun')).toBeInTheDocument()
+    expect(screen.getByTitle('X').className).toContain('text-gray-500')
   })
 
   it('makeItANextActionFromAWaitingRowWithAFutureOccurrenceLandsInScheduled', async () => {
@@ -257,6 +259,7 @@ describe('EngageStatusMoves — T10-T13 delegate from every tab', () => {
     await seedItem({ id: 'x', title: 'X', status: 'next_action', defer_date: T })
     const view = render(<Engage filters={filters('next')} />)
     await screen.findByText('X')
+    expect(screen.getByTitle('X').className).toContain('text-gray-500')
 
     const menu = await openMenu('X')
     await userEvent.click(menu.getByRole('button', { name: 'Waiting for…' }))
