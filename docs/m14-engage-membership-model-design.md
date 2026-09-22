@@ -1,8 +1,15 @@
 # M14 — Scheduled is a calendar, not a snooze (design + test plan)
 
-Status: **revision 2 — APPROVED, cleared for implementation.** U1 approved;
-U2 resolved to its recommended option (§3.8). §12 is the record of what was
-approved.
+Status: **built, test review PASS, DOX closeout done.** Approved at revision 2
+with U1 approved and U2 resolved to its recommended option (§3.8); §12 is the
+record of what was approved. Shipped as `VERSION` 1.8.0 on branch
+`m14-engage-membership-model`: `ada8095` (membership + both sorts) · `efe3e6e`
+(the grey) · `afb531b` (occurrence-first badges) · `6f50439` (VERSION) ·
+`647d539` (the deep-link case the test review asked for). Three corrections the
+review found in **this document's own X-list** are applied below and marked
+**[corrected at review]**; the durable lesson behind them lives in
+`web/DOX.md`'s Work Guidance, not here, because it is a testing-discipline rule
+that outlives this milestone.
 
 **What changed since the version you read (revision 1).** You approved the
 model and U1, and rejected one consequence: *"recurring tasks will not show up
@@ -992,14 +999,16 @@ to report, not a test to edit.**
 | X9 | `aDatedProjectActionEscapesTheLeaderRule`, `aFutureDatedLeaderHoldsItsProjectOutOfNext`, `twoInstancesOfOneSeriesShareOneTab`, `aRecurringInstanceWaitsInScheduledAndLandsInNextOnItsDay`, `aMintedPastLeadTimeDeferIsNotAnErrorAndLandsInNext`, `somedayIgnoresDates` | same | **Renamed and retargeted** to Q12, Q14, Q19, Q17, Q18, Q7 |
 | X10 | `untaggedAppliesOnEveryTab`, `untaggedStillObeysTheMembershipFunction`, `untaggedCountEqualsTheFilteredListLength`, `untaggedKeepsEachListsSort` | same (M13 block) | **Fixture only.** Rows meant to be *Scheduled* must carry an `occurrence_date`, not a `defer_date`; `untaggedKeepsEachListsSort`'s dated rows become deferred rows and its expected order becomes Q10's. Every assertion shape is unchanged |
 | X11 | `queriesExportsNoOverduePredicate` | same | Unchanged; Q21 is added beside it |
-| X12 | `engageDeferredItemAbsentFromNextPresentInScheduled`, `engageScheduledTabListsTickler`, `engagePastOccurrenceSortsFirstAndRendersOccurrenceTime`, `engageDeferredRowAppearsAfterMidnight`, `aDatedRowMovesFromScheduledToNextAtMidnight`, `aDatedWaitingRowStaysInWaitingASnoozedOneIsInScheduled`, `deferringAWaitingRowSnoozesItIntoScheduled`, `aSnoozedWaitingRowReturnsToWaitingOnItsDeferDay` | `engage/EngageDates.test.tsx` | **Deleted**, each replaced by a named C case (C1/C4, C5, C5/C6, C3, C7, C8, C9, and — for the last — nothing, because the snooze no longer exists). The Scheduled-tab-survives-a-reload half of `engageScheduledTabListsTickler` moves into C5 with a **dated** row |
+| X12 | `engageDeferredItemAbsentFromNextPresentInScheduled`, `engageScheduledTabListsTickler`, `engagePastOccurrenceSortsFirstAndRendersOccurrenceTime`, `engageDeferredRowAppearsAfterMidnight`, `aDatedRowMovesFromScheduledToNextAtMidnight`, `aDatedWaitingRowStaysInWaitingASnoozedOneIsInScheduled`, `deferringAWaitingRowSnoozesItIntoScheduled`, `aSnoozedWaitingRowReturnsToWaitingOnItsDeferDay` | `engage/EngageDates.test.tsx` | **Deleted**, each replaced by a named C case (C1/C4, C5, C5/C6, C3, C7, C8, C9, and — for the last — nothing, because the snooze no longer exists). **[corrected at review]** The claim that `engageScheduledTabListsTickler`'s *reload* half moves into C5 was wrong — C5 renders `<Engage filters={…}>` directly and never touches the URL. That half was restored as its own case in `engage/Engage.test.tsx`: **`aScheduledDeepLinkSelectsTheTabAndListsDatedWork`** (seed a dated row, `renderAppAt('/engage?list=scheduled')`, assert the row is listed and the tab is `aria-selected="true"`) |
+| X12b | `engageHeaderShowsNoOverdueCount` | same | **[corrected at review]** Omitted from this document's X-list. Its two seeded rows carry occurrences, so it renders from **Scheduled** now. Assertions unchanged |
 | X13 | `engageInlineEditorSetsAOneOff`, `engageInlineEditorClearsAOneOff`, `anUntouchedPanelDoesNotClearAnExistingSchedule`, `anUntouchedPanelDoesNotClearAOneOff` | same | **Mechanical only:** a row that carries an occurrence must be rendered from the **Scheduled** list, and a case that dates a Next row must follow the row into Scheduled (C10's idiom). Every write count, outbox count and fetch count is unchanged |
 | X14 | `nextMondayChipSavesNextMondayFromTheDatesPanel`, `aTypedTodayDeferIsRejectedAndWritesNothing`, `theDeferAlertClearsWhenTheFieldChanges`, `aLegacyPastDeferSurvivesAnUntouchedDatesPanel`, `clearingALegacyPastDeferStillWorks`, `anUntouchedDatesPanelSaveWritesNothing`, `aDeferPickedBeforeMidnightIsRejectedAfterIt` | same | **Verify, do not pre-emptively edit.** These are defer-picker cases on undated rows; the row now *stays* in Next after a successful save instead of leaving it. Only a case that asserted the row left the list changes, and only that assertion |
 | X15 | `aRepeatCompletedInNextReappearsOnlyInScheduled` | `engage/Engage.test.tsx` | **Renamed** `aRepeatCompletedInScheduledReappearsInScheduled`: the source instance now starts in Scheduled, so the setup renders `?list=scheduled`; the minted instance is still in Scheduled and still absent from Next |
 | X16 | `completingFromScheduledUndoesBackIntoScheduled` | same | **Unmodified** — its row is dated, so it starts and returns to Scheduled. Verify |
 | X17 | `somedayFromNextLandsInSomedayAndKeepsItsDates` (T1), `somedayFromScheduledKeepsItsFutureDefer` (T2) | `engage/EngageStatusMoves.test.tsx` | **Setup only.** T1's seeded row carries an occurrence, so it starts in **Scheduled** — rename to `somedayFromScheduledLandsInSomedayAndKeepsItsDates` and render Scheduled. T2's defer-only row starts in **Next** — rename to `somedayFromAGreyedNextRowKeepsItsFutureDefer`. Both keep their field-by-field date assertions verbatim |
 | X18 | `makeItANextActionFromSomedayWithAFutureDeferLandsInScheduled` (T5), `makeItANextActionFromSomedayWithAPastOccurrenceLandsAtTheTopOfNext` (T6), `makeItANextActionFromASnoozedWaitingRowStaysInScheduled` (T8), `delegateFromScheduledWithAFutureDeferStaysInScheduled` (T12) | same | **Landing tab changes.** T5 → `…LandsInNextGreyed`; T6 → `…LandsAtTheTopOfScheduled`; T8 → `makeItANextActionFromADeferredWaitingRowLandsInNextGreyed`; T12 → `delegateFromAGreyedNextRowLandsInWaiting`. C16 is the authority for each |
-| X19 | `makeItANextActionFromAWaitingRowWithAFutureOccurrenceLandsInScheduled` (T9), `delegateFromScheduledWithAFutureOccurrenceLandsInWaiting` (T11), `parkAndUnparkIsALosslessRoundTripForARepeat` (T16), `completingAParkedRepeatStillMintsTheNextInstance` (T17), `aStatusMoveWritesOnlyStatusAndCompletedAt` (T15) | same | **Unmodified** — every one of them already expects the tab the new model gives. Verify; a failure here is a defect |
+| X19 | `makeItANextActionFromAWaitingRowWithAFutureOccurrenceLandsInScheduled` (T9), `delegateFromScheduledWithAFutureOccurrenceLandsInWaiting` (T11), `aStatusMoveWritesOnlyStatusAndCompletedAt` (T15) | same | **Unmodified** — each already expects the tab the new model gives. T15 qualifies because its seed carries a defer **and** an occurrence, which was Scheduled under M12's `showFromDay` too, so it never moved. Verify; a failure here is a defect |
+| X19b | `parkAndUnparkIsALosslessRoundTripForARepeat` (T16), `completingAParkedRepeatStillMintsTheNextInstance` (T17) | same | **[corrected at review]** Both seed a `FREQ=WEEKLY` row with an occurrence, so both start in **Scheduled**, not Next. This document originally listed them as "must pass unmodified" — wrong. Both need the render-list swap; every assertion is unchanged |
 | X20 | `theWhoFollowsTheRowIntoScheduledAndTheProjectView` | `engage/EngageEdit.test.tsx` | **Renamed** `theWhoFollowsTheRowIntoWaitingAndTheProjectView`: its deferred waiting row is now in Waiting. The who-chip and head-badge assertions are unchanged (its head is still `From Tue 16 Jun` — no occurrence) |
 | X21 | `engageRowTitleTruncatesAndMetaLineNeverWraps`, `engageMetaLineIsAProtectedHeadAndADroppableTail`, `engageRepeatingRowShowsTheMarkerBeforeTheDate`, `engageSyncedRowLineIsCheckboxMainAndTheMenu`, `engageStatusWrapperIsEmptyWithoutAStatus` | same | **Verify, do not pre-emptively edit.** The first two seed `waiting_for` rows, which are unaffected; the others are structural. If one seeds a dated `next_action` into the `next` list, change **only** the list it renders |
 | X22 | `dateBadgesSplitIntoAHeadBadgeAndWholeTailBadges` | `dates/DateBadges.test.tsx` | Head/tail order updated per B1. Class strings, counts and the single-badge-tail-is-null case are unchanged |
@@ -1027,9 +1036,18 @@ to report, not a test to edit.**
   including `everyDateMutationGoesThroughWriteOp`'s 1 / 2 / 1 counts and
   `mutateExportsNoSetRecurrence`.
 - **`routes.test.ts`:** entire — `routes.ts` changes by zero lines.
-- **`engage/EngageSafeCompletion.test.tsx`**, **`engage/EngageRowMenu.test.tsx`**
-  and **`engage/Engage.test.tsx`** (bar X15): the whole undo set, the row-menu
-  set, the None-chip set, `undoBarSurvivesAFilterChange`, `engageIssuesZeroFetches`.
+- **`engage/EngageRowMenu.test.tsx`** and **`engage/Engage.test.tsx`** (bar
+  X15): the row-menu set, the None-chip set, `undoBarSurvivesAFilterChange`,
+  `engageIssuesZeroFetches`.
+- **`engage/EngageSafeCompletion.test.tsx` — [corrected at review].** This
+  document listed the file as must-pass-unmodified. **Three of its cases are
+  render-list swaps**: `undoOfARecurringCompletionRemovesTheMintedInstance`,
+  `undoOfAGuardSuppressedCompletionTombstonesNothing` and
+  `undoLeavesNoOrphanOutboxEntries` each seed a `FREQ=WEEKLY` "weekly chore"
+  with an occurrence, which is a Scheduled row under M14. Assertions, spies and
+  counts are unchanged. **The rest of the file is genuinely unmodified** — the
+  whole undo set, `engageTitleIsNotAButton`, `engageRowHasACompletionCheckbox`,
+  `undoBarUsesNoTimer`, `useUndoImportsOnlyMutate`.
 - **`project/`** entire, **`clarify/`** bar X23, **`inbox/`** entire,
   **`item/`** entire, **`dates/`** bar X22, **`keys.test.ts`** entire.
 - **`App.test.tsx`:** `bothRowsUseTheSharedRowLayout`,

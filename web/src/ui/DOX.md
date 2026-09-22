@@ -178,8 +178,9 @@ Both working lists render one fixed row, built from the class strings in
 - **The meta line is a protected head and a droppable tail (R3).**
   - **The head.** `ROW_HEAD` is `ROW_META`'s first child. The first item on a
     flex line can never wrap, so the head always shows. It holds, in order:
-    the ↻ marker (repeating rows only); the primary date badge (the deferral
-    if the row is deferred, otherwise the occurrence); the chip(s); `+N`.
+    the ↻ marker (repeating rows only); the primary date badge (**since M14 the
+    occurrence when the row has one, otherwise the deferral** — the head badge
+    must explain the row's placement); the chip(s); `+N`.
   - **The tail** is `ROW_META`'s remaining children, in this order:
     - `ROW_STATUS` (`min-w-0 grow basis-[3rem] max-w-max truncate empty:hidden`),
       wrapping `StatusBadge`, which since M12 renders `someday` only — a
@@ -227,6 +228,30 @@ Both working lists render one fixed row, built from the class strings in
   - **Measured by M-30** on `0fd5eed`: the chip last on the title line,
     ≥ 56 px and inside the row, in Waiting, Scheduled and the project view;
     `Sam` whole; a 200-character who cut to a 34 px text box at 360 px.
+- **The muted title — the one new visual state (M14).** On **Engage's Next tab
+  only**, a row that has not started yet renders its title span with
+  `text-gray-500` appended to `ROW_TITLE`: `muted = filters.list === 'next' &&
+  notYet(r, today)`, where `notYet` is `queries.ts`'s one predicate (the row's
+  defer date if it has one, else its chore occurrence's day, strictly after
+  today). One rule, so the two reasons to be grey cannot disagree.
+  - **The title span and nothing else.** Greying the `<li>` would inherit into
+    the context chips, whose `bg-gray-200` puts `#6b7280` at ≈3.9:1 — under the
+    4.5:1 floor the root DOX enforces by source scan — and would make the live
+    `⋯` button read as disabled. The title is the row's identity and the only
+    element carrying no colour of its own.
+  - **Zero geometry.** A colour utility changes no box, so M-25 / M-30 / M-33
+    cannot move; M-36 re-measures only as a control.
+    `engageRowTitleTruncatesAndMetaLineNeverWraps` uses `toContain(ROW_TITLE)`,
+    so appending keeps it green, and `rowLayout.ts` is untouched — the project
+    row never greys.
+  - **Colour is never the only carrier.** A greyed row always also renders a
+    date badge that explains it: `From <defer>` when a defer causes the grey,
+    the bare occurrence chip when a chore's due day does. No `sr-only` node is
+    added — inside `ROW_META`'s `overflow-hidden` that is the 468 px page bug
+    M11 fixed.
+  - **Next only.** In Waiting and Someday nothing is immediately actionable, so
+    a grey would distinguish nothing. The rule is one sentence: *grey means it
+    is in Next but has not started yet.*
 - **Trailing controls.**
   - Engage (M13): `pending` (only while a change waits — see below), then one
     `⋯` action menu. The `edit` and `dates` words are **gone**: a third control
@@ -798,9 +823,23 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
 - **Project -> done** never silently completes the open actions. It offers an
   explicit "complete all" that writes N ops in one transaction.
 - **Engage.** Filter state lives in the URL, not in component state and not in
-  Dexie. Two dimensions only: list and contexts. The tabs read Scheduled ·
-  Next · Waiting · Someday (M12), Scheduled is the default since 1.6.1, and
-  each task is in at most one tab (`queries.engageTab`, see `../../DOX.md`). The row follows the
+  Dexie: three dimensions — list, contexts and (M13) `untagged`. The tabs read
+  Scheduled · Next · Waiting · Someday (M12), Scheduled is the default since
+  1.6.1, and each task is in at most one tab (`queries.engageTab`, see
+  `../../DOX.md`). **What each tab means, since M14:**
+  - **Scheduled** is the calendar — every next action with an
+    `occurrence_date` that is not a chore, sorted by that date, so missed work
+    is first. It is the tab Engage opens on, which is why that is where the
+    overdue signal now lives.
+  - **Next** is everything you can just do: undated next actions, plus
+    **chores** (completion-anchored repeats), plus future-deferred rows, which
+    are greyed and sorted last rather than hidden (see "The muted title").
+  - **Waiting** holds every `waiting_for` row whatever its dates; **Someday**
+    ignores dates entirely.
+  - A row never moves between tabs because the clock advanced — only the grey
+    and Next's order change at midnight, with no write.
+
+  The row follows the
   row contract above: an
   **inert title**, a leading completion checkbox, and one `completeRow` helper
   shared by the checkbox and the `Enter` key so the two can never diverge. A
@@ -854,9 +893,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     while a retag sat unpushed. Since R3 a synced row shows no word at all (see
     "The one-line row"), so `pending` is the row's only sync signal.
   - **There is no overdue count** in either header, and nothing replaces it: a
-    past-dated one-off sorts to the top of Next (`../db/queries.ts`), which is
-    the job the count was doing. No past-date colour either — the chip stays
-    gray.
+    past-dated occurrence sorts to the top of **Scheduled** (`../db/queries.ts`,
+    M14 — it was the top of Next from M10 to M13), which is the job the count
+    was doing, and Engage opens on that tab. No past-date colour either — the
+    chip stays gray, and a test pins that a past badge's class equals a future
+    one's.
   - **A completed item with no project is still unreachable** — no screen lists
     `done` items. That is why completion is undoable rather than merely
     confirmed. A "recently completed" list is **cut, not deferred**: it belongs
@@ -945,7 +986,23 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     `seededOnceShowsOnADateSelectedAndEmitsOnceOnMount`).
   - **The badge tells a one-off from a repeat at a glance**: a one-off's single
     occurrence chip reads **`On Mon 9 Mar, 2pm`**; a repeat's reads bare
-    `Mon 9 Mar, 2pm` beside `Repeats …`. `T00:00` renders date-only.
+    `Mon 9 Mar, 2pm` beside `Repeats …`. `T00:00` renders date-only. So a chore
+    in Next reads as ↻ + a **bare** due day — *this is when it is next due*,
+    not *you have an appointment* — with no change to `DateBadges` beyond the
+    ordering below.
+  - **The occurrence is the primary (head) badge whenever the row has one
+    (M14); the defer is primary only without one.** The head is the row's one
+    protected element and must explain its placement. A `defer` + `occurrence`
+    row therefore shows its occurrence in the head and `From …` in the
+    droppable tail, which drops first on a narrow phone — correct, because on
+    that row the defer is inert for placement. `DateBadges` stays **tab-blind**
+    on purpose: one badge rule, two screens, four lists. Accepted cost: a chore
+    carrying both dates shows its due day and not its defer at 360 px.
+  - **`defer` + `occurrence` is legal, inert and kept.** The dates panel offers
+    both unconditionally — hiding Defer once a date is set would add a second
+    rule to the one panel M10 built to have exactly one, and clearing the date
+    would then revive a defer the user can no longer see. No warning, no
+    migration, no sweep.
   - **Defer dates read `From Sun 20 Sep` (M12)**, in the house date style with
     no year — on rows (`DateBadges`) and in the Inbox's Deferred group alike,
     through the one formatter `dates/dateLabel.ts::deferLabel`
@@ -999,7 +1056,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   Inbox and `DateBadges` tests), the M13 files
   `engage/EngageRowMenu.test.tsx` and `engage/EngageStatusMoves.test.tsx`
   (plus M13 blocks in `engage/Engage.test.tsx`, `engage/EngageEdit.test.tsx`
-  and `keys.test.ts`), and the M4/M5/M7/M8/M10/M11/M12 blocks in
+  and `keys.test.ts`), the M14 file `engage/EngageMembership.test.tsx` (the
+  calendar model on screen: the grey, the tab landings, the midnight
+  no-op, a pull moving a row between tabs, and the chore split — C1–C21;
+  plus M14 blocks in `dates/DateBadges.test.tsx` and
+  `engage/EngageDates.test.tsx`), and the M4/M5/M7/M8/M10/M11/M12 blocks in
   `../App.test.tsx`.
 - Tests that must keep asserting, because each maps to a way a screen silently
   breaks the contracts above: every clarify branch writing exactly the entity and
@@ -1021,11 +1082,14 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   in the rule; the mode toggle discarding the other mode's qualifiers; `d`/`r`
   focusing their controls while a literal keystroke into a focused date input
   does nothing else; the clarify queue and the inbox count skipping deferred
-  items while the collapsed "Deferred (N)" group still shows them; a deferred
-  row absent from `next` and present in `scheduled`; a `T00:00` occurrence
+  items while the collapsed "Deferred (N)" group still shows them — the Inbox's
+  defer rule is unchanged, and since M14 it is deliberately **different** from
+  Engage's (`../../DOX.md`); a **dated** row absent from `next` and present in
+  `scheduled` (M14 — it was a *deferred* row until then); a `T00:00` occurrence
   rendering date-only and any other time rendering with it;
-  `engageDeferredRowAppearsAfterMidnight` surfacing a row with **zero** writes,
-  **zero** outbox entries and **zero** fetches; the duplicate-series badge
+  `theGreyAndTheOrderClearAtMidnightWithNoWrite` crossing local midnight with
+  **zero** writes, **zero** outbox entries and **zero** fetches (it replaced
+  `engageDeferredRowAppearsAfterMidnight`); the duplicate-series badge
   appearing on **every** member and clearing when one is deleted; a deferred
   leader still filling the project slot with a badge and **no** stalled badge;
   and completing a recurring leader re-deriving the slot to the minted instance
@@ -1232,14 +1296,17 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
 - **The M12 screen tests that must keep asserting.** Each was proven by
   mutation at review — 25 of the architect's plus the implementer's seven; the
   two that first survived were closed in `659c60b`:
-  - **one tab per task:** `engageTabsAreScheduledNextWaitingSomeday`,
-    `engageWithNoListParamSelectsNext`, `slashFocusesTheSelectedTab`,
-    `aDatedRowMovesFromScheduledToNextAtMidnight`,
-    `aSnoozedWaitingRowReturnsToWaitingOnItsDeferDay`,
-    `deferringAWaitingRowSnoozesItIntoScheduled`,
-    `delegateRouteSnoozesIntoScheduled` (the Delegate route end to end),
+  - **one tab per task** (M14 rewrote this set with the rule; these are the
+    current names): `engageTabsAreScheduledNextWaitingSomeday`,
+    `engageWithNoListParamSelectsScheduled`, `slashFocusesTheSelectedTab`,
+    `aScheduledDeepLinkSelectsTheTabAndListsDatedWork`,
+    `aDatedRowDoesNotLeaveScheduledAtMidnight`,
+    `theGreyAndTheOrderClearAtMidnightWithNoWrite`,
+    `aWaitingRowWithAnyDatesStaysInWaiting`,
+    `deferringAWaitingRowFromTheRowMenuKeepsItInWaiting`,
+    `delegateRouteWithADeferStaysInWaiting` (the Delegate route end to end),
     `completingFromScheduledUndoesBackIntoScheduled` and
-    `aRepeatCompletedInNextReappearsOnlyInScheduled`;
+    `aRepeatCompletedInScheduledReappearsInScheduled`;
   - **the defer picker:** `deferFieldOffersTomorrowNextMondayAndClear`,
     `deferFieldOnSundayOffersTomorrowAndClear`,
     `aTypedTodayDeferIsRejectedAndWritesNothing`,
@@ -1290,9 +1357,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     `enterOnAFocusedMenuButtonActivatesItAndCompletesNothing` (the `isControl`
     pin on the new control) and `engageRowMenuIssuesZeroFetches`;
   - **every transition and its landing tab** (`engage/EngageStatusMoves.test.tsx`,
-    T1–T18): all three verbs from all four tabs, including the two that keep a
-    row in Scheduled, the delegate that sends a future-*occurrence* row
-    *backwards* into Waiting (only a defer snoozes), and
+    T1–T18): all three verbs from all four tabs, including the delegate that
+    sends a future-*occurrence* row into Waiting rather than leaving it on the
+    calendar (waiting always wins — M14's R1, which also retired the two M12
+    cases where a verb kept the row in Scheduled; they now land in Next,
+    greyed), and
     `unparkingANonLeaderProjectActionLeavesEngageEntirely` — the one move that
     takes a row out of Engage altogether, with undo as the way back.
     `aStatusMoveWritesOnlyStatusAndCompletedAt` compares the stored row against
@@ -1421,10 +1490,13 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `/` focuses the selected tab, and the leader rule covers Next and Scheduled,
   with dated project actions escaping it. Each row has one `⋯` action menu
   (M13), and shows `pending` only while a change waits to sync
-  (link changes included), with nothing once synced. Start:
+  (link changes included), with nothing once synced. **M14 settled what each
+  tab means** — Scheduled is the calendar (a dated next action, missed work
+  first), Next is undated work plus chores plus greyed not-yet rows, Waiting
+  and Someday ignore dates — and made membership clock-free. Start:
   `engage/Engage.tsx`. Files: `engage/FilterBar.tsx`, `engage/ActionList.tsx`,
   `engage/useEngageFilters.ts`, `../db/queries.ts` (`pendingItemIds`,
-  `engageTab`, `untaggedCount`), `../routes.ts` (`untagged`).
+  `engageTab`, `notYet`, `untaggedCount`), `../routes.ts` (`untagged`).
 - **One-line rows and context chips (M11)** — the one fixed 60 px row that
   Engage and the project view share.
   - A truncated title sits over a one-line meta line made of a **protected
@@ -1439,6 +1511,9 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     is positioned, so an `sr-only` node cannot widen the page.
   - Since M12 the title line carries the who of a waiting-for row in
     `WhoChip`, at a 56 px floor the title gives way to.
+  - Since M14 a Next row that has not started yet greys its **title span
+    only** (`text-gray-500`) — the one new visual state, and the only one that
+    changes no geometry.
 
   Start: `item/rowLayout.ts`. Files: `item/ContextChips.tsx`, `item/WhoChip.tsx`,
   `dates/DateBadges.tsx`, `engage/ActionList.tsx`, `project/ActionRow.tsx`,
@@ -1505,7 +1580,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   chips, its `min` and its Save-time guard (M12), the four-mode When control (no date / a one-off / calendar repeat / completion
   repeat) that reports a `WhenValue` and serialises any rule through the port,
   the `From <date>` / `On <date>` / repeats / duplicate-series badges (one
-  formatter, `dateLabel.ts`, shared with the Inbox) and the ↻
+  formatter, `dateLabel.ts`, shared with the Inbox; since M14 the occurrence is
+  the head badge whenever the row has one) and the ↻
   repeat marker (split by `part` into a row's head and tail), the human rule
   wording, and the inline editor that mounts the first two outside clarify and
   writes the When value only when it differs from the seed. Start:
