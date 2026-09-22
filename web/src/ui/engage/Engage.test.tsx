@@ -126,6 +126,29 @@ describe('Engage', () => {
     expect(tabs2.find((t) => t.textContent === 'Next')!).toHaveAttribute('aria-selected', 'false')
   })
 
+  // Restores half (b) of the retired engageScheduledTabListsTickler (M14's
+  // X12 wrongly claimed C5 absorbed it — C5 renders <Engage filters={…}>
+  // directly and never touches the URL): a cold, explicit deep link to
+  // Scheduled must render with that tab selected AND list the dated work,
+  // not just fall back to the default (engageWithNoListParamSelectsScheduled
+  // covers the no-param/garbage-param fallback).
+  it('aScheduledDeepLinkSelectsTheTabAndListsDatedWork', async () => {
+    await seedItem({
+      id: 'd',
+      title: 'dated work',
+      status: 'next_action',
+      occurrence_date: '2099-01-01T00:00',
+    })
+
+    renderAppAt('/engage?list=scheduled')
+
+    await screen.findByText('dated work')
+    expect(screen.getByRole('tab', { name: 'Scheduled' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+  })
+
   it('clearAllFiltersReturnsToScheduled', async () => {
     // The empty state's button resets to the DEFAULT view, which is Scheduled
     // since 1.6.1 — not Next.
