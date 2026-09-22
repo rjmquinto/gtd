@@ -1,16 +1,16 @@
 // DateBadges — the per-row scheduling badges shared by Engage, project detail
 // and Inbox.
 //
-//   From <date>                   blue  (defer_date strictly after today —
-//                                        the house date style, from
-//                                        ./dateLabel; also used by the
-//                                        Inbox's Deferred group, so the two
-//                                        wordings cannot drift)
 //   On <date>[, <time>]           gray  (occurrence chip, rrule === null — a
 //                                        one-off; "On " prefix is the at-a-
 //                                        glance tell)
 //   <date>[, <time>]              gray  (occurrence chip, rrule !== null —
 //                                        the first occurrence of a repeat)
+//   From <date>                   blue  (defer_date strictly after today —
+//                                        the house date style, from
+//                                        ./dateLabel; also used by the
+//                                        Inbox's Deferred group, so the two
+//                                        wordings cannot drift)
 //   Repeats <describeRule(rule)>  gray
 //   Repeating: N open — keep one  amber (every member of a duplicated series)
 //
@@ -18,16 +18,18 @@
 // other time renders with it. There is no overdue or due-today badge — M10
 // retired the deadline field entirely and nothing replaces it. A past
 // occurrence is not styled differently; the date itself is the signal, and
-// sortNext floats it to the top of the Next list.
+// the top-of-Scheduled sort order (queries.ts) is what surfaces it.
 //
-// R3.4 — `part` splits the badges for the protected-head/droppable-tail row
-// (rowLayout.ts's ROW_HEAD / ROW_META). Neither part renders a container
-// element: this always returns bare badge spans (a Fragment) or null, so the
-// caller places them directly. `'head'` is the primary badge — the deferral
-// if the row is deferred, otherwise the occurrence — and it TRUNCATES
-// (`min-w-0 shrink truncate`) rather than disappearing, because it is the
-// most useful item on the row. `'tail'` is every later badge (a repeat rule,
-// the duplicate count); each is `shrink-0` — whole or dropped by ROW_META's
+// R3.4/M14 §3.6 — `part` splits the badges for the protected-head/droppable-
+// tail row (rowLayout.ts's ROW_HEAD / ROW_META). Neither part renders a
+// container element: this always returns bare badge spans (a Fragment) or
+// null, so the caller places them directly. `'head'` is the primary badge —
+// the occurrence when the row has one, otherwise the defer badge — and it
+// TRUNCATES (`min-w-0 shrink truncate`) rather than disappearing, because it
+// is the most useful item on the row: the occurrence is what decided the
+// row's tab, so it is the fact that must survive a narrow phone. `'tail'` is
+// every later badge (the defer badge when demoted, a repeat rule, the
+// duplicate count); each is `shrink-0` — whole or dropped by ROW_META's
 // line-wrap, never partially shown, because a wrapped-away badge would
 // otherwise still claim its flex-basis width (a "ghost" gap) if it were
 // merely shrunk instead. `'all'` (the default) renders every badge in one
@@ -121,20 +123,23 @@ export function DateBadges({
 }: DateBadgesProps): JSX.Element | null {
   const badges: Badge[] = []
 
-  if (isDeferred(row, today)) {
-    badges.push({
-      key: 'deferred',
-      text: deferLabel(row.defer_date!),
-      className: 'bg-blue-100 text-blue-800',
-    })
-  }
-
+  // §3.6 — the occurrence is the primary (head) badge when present; the
+  // defer badge is demoted into the tail. It still renders unconditionally
+  // when there is no occurrence, so an undated deferred row is unchanged.
   if (row.occurrence_date !== null) {
     const formatted = formatOccurrence(row.occurrence_date)
     badges.push({
       key: 'occ',
       text: row.rrule === null ? `On ${formatted}` : formatted,
       className: 'bg-gray-100 text-gray-700',
+    })
+  }
+
+  if (isDeferred(row, today)) {
+    badges.push({
+      key: 'deferred',
+      text: deferLabel(row.defer_date!),
+      className: 'bg-blue-100 text-blue-800',
     })
   }
 

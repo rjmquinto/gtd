@@ -18,6 +18,7 @@ import actionRowSource from '../project/ActionRow.tsx?raw'
 const TODAY = '2026-06-15' // Mon
 const T = '2026-06-16' // Tue
 const Y = '2026-06-14' // Sun
+const F = '2026-07-15' // a month out
 
 let fetchMock: ReturnType<typeof vi.fn>
 
@@ -56,7 +57,9 @@ async function tabOf(view: ReturnType<typeof render>, title: string): Promise<En
 }
 
 describe('EngageStatusMoves — T1-T3 Someday from every tab', () => {
-  it('somedayFromNextLandsInSomedayAndKeepsItsDates', async () => {
+  // T1 — M14: this row carries an occurrence, so it starts in Scheduled
+  // (not Next, as under M12).
+  it('somedayFromScheduledLandsInSomedayAndKeepsItsDates', async () => {
     await seedItem({
       id: 'x',
       title: 'X',
@@ -64,7 +67,7 @@ describe('EngageStatusMoves — T1-T3 Someday from every tab', () => {
       defer_date: Y,
       occurrence_date: `${Y}T09:00`,
     })
-    const view = render(<Engage filters={filters('next')} />)
+    const view = render(<Engage filters={filters('scheduled')} />)
     await screen.findByText('X')
 
     const menu = await openMenu('X')
@@ -81,9 +84,10 @@ describe('EngageStatusMoves — T1-T3 Someday from every tab', () => {
     expect(stored!.occurrence_date).toBe(`${Y}T09:00`)
   })
 
-  it('somedayFromScheduledKeepsItsFutureDefer', async () => {
+  // T2 — M14: a defer-only row starts in Next (greyed), never Scheduled.
+  it('somedayFromAGreyedNextRowKeepsItsFutureDefer', async () => {
     await seedItem({ id: 'x', title: 'X', status: 'next_action', defer_date: T })
-    const view = render(<Engage filters={filters('scheduled')} />)
+    const view = render(<Engage filters={filters('next')} />)
     await screen.findByText('X')
 
     const menu = await openMenu('X')
@@ -125,7 +129,8 @@ describe('EngageStatusMoves — T4-T6 Make it a next action from Someday', () =>
     expect(await tabOf(view, 'X')).toBe('next')
   })
 
-  it('makeItANextActionFromSomedayWithAFutureDeferLandsInScheduled', async () => {
+  // T5 — M14: a defer-only row lands in Next, greyed (never Scheduled).
+  it('makeItANextActionFromSomedayWithAFutureDeferLandsInNextGreyed', async () => {
     await seedItem({ id: 'x', title: 'X', status: 'someday', defer_date: T })
     const view = render(<Engage filters={filters('someday')} />)
     await screen.findByText('X')
@@ -134,13 +139,15 @@ describe('EngageStatusMoves — T4-T6 Make it a next action from Someday', () =>
     await userEvent.click(menu.getByRole('button', { name: 'Make it a next action' }))
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('next_action'))
 
-    expect(await tabOf(view, 'X')).toBe('scheduled')
+    expect(await tabOf(view, 'X')).toBe('next')
     const row = screen.getByText('X').closest('li')!
     expect(within(row).getByText('From Tue 16 Jun')).toBeInTheDocument()
+    expect(screen.getByTitle('X').className).toContain('text-gray-500')
   })
 
-  it('makeItANextActionFromSomedayWithAPastOccurrenceLandsAtTheTopOfNext', async () => {
-    await seedItem({ id: 'u', title: 'Undated', status: 'next_action', created_at: ts(1) })
+  // T6 — M14: any occurrence (past included) lands in Scheduled, at the top.
+  it('makeItANextActionFromSomedayWithAPastOccurrenceLandsAtTheTopOfScheduled', async () => {
+    await seedItem({ id: 'decoy', title: 'Decoy', status: 'next_action', occurrence_date: `${F}T00:00` })
     await seedItem({
       id: 'x',
       title: 'X',
@@ -155,12 +162,12 @@ describe('EngageStatusMoves — T4-T6 Make it a next action from Someday', () =>
     await userEvent.click(menu.getByRole('button', { name: 'Make it a next action' }))
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('next_action'))
 
-    view.rerender(<Engage filters={filters('next')} />)
+    view.rerender(<Engage filters={filters('scheduled')} />)
     await screen.findByText('X')
-    await screen.findByText('Undated')
+    await screen.findByText('Decoy')
     const rows = screen.getAllByRole('listitem')
     expect(rows[0]).toHaveTextContent('X')
-    expect(rows[1]).toHaveTextContent('Undated')
+    expect(rows[1]).toHaveTextContent('Decoy')
   })
 })
 
@@ -179,25 +186,21 @@ describe('EngageStatusMoves — T7-T9 Make it a next action from Waiting', () =>
     expect(within(row).queryByText('Alex')).toBeNull()
   })
 
-  it('makeItANextActionFromASnoozedWaitingRowStaysInScheduled', async () => {
+  // T8 — M14: waiting always wins (R1), so a deferred waiting row starts in
+  // Waiting, not Scheduled; making it a next action lands it in Next, greyed.
+  it('makeItANextActionFromADeferredWaitingRowLandsInNextGreyed', async () => {
     await seedItem({ id: 'x', title: 'X', status: 'waiting_for', defer_date: T })
-    const view = render(<Engage filters={filters('scheduled')} />)
+    const view = render(<Engage filters={filters('waiting')} />)
     await screen.findByText('X')
 
     const menu = await openMenu('X')
     await userEvent.click(menu.getByRole('button', { name: 'Make it a next action' }))
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('next_action'))
 
-    view.rerender(<Engage filters={filters('waiting')} />)
-    await settle()
-    expect(screen.queryByText('X')).toBeNull()
-    view.rerender(<Engage filters={filters('next')} />)
-    await settle()
-    expect(screen.queryByText('X')).toBeNull()
-
-    view.rerender(<Engage filters={filters('scheduled')} />)
-    const row = (await screen.findByText('X')).closest('li')!
-    expect(within(row).queryByText('waiting')).toBeNull()
+    expect(await tabOf(view, 'X')).toBe('next')
+    const row = screen.getByText('X').closest('li')!
+    expect(within(row).getByText('From Tue 16 Jun')).toBeInTheDocument()
+    expect(screen.getByTitle('X').className).toContain('text-gray-500')
   })
 
   it('makeItANextActionFromAWaitingRowWithAFutureOccurrenceLandsInScheduled', async () => {
@@ -250,10 +253,13 @@ describe('EngageStatusMoves — T10-T13 delegate from every tab', () => {
     expect(within(row).getByText('Sam')).toBeInTheDocument()
   })
 
-  it('delegateFromScheduledWithAFutureDeferStaysInScheduled', async () => {
+  // T12 — M14: a defer-only next action starts in Next, greyed (never
+  // Scheduled); delegating it lands it in Waiting like any other row.
+  it('delegateFromAGreyedNextRowLandsInWaiting', async () => {
     await seedItem({ id: 'x', title: 'X', status: 'next_action', defer_date: T })
-    const view = render(<Engage filters={filters('scheduled')} />)
+    const view = render(<Engage filters={filters('next')} />)
     await screen.findByText('X')
+    expect(screen.getByTitle('X').className).toContain('text-gray-500')
 
     const menu = await openMenu('X')
     await userEvent.click(menu.getByRole('button', { name: 'Waiting for…' }))
@@ -262,19 +268,10 @@ describe('EngageStatusMoves — T10-T13 delegate from every tab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('waiting_for'))
 
-    view.rerender(<Engage filters={filters('scheduled')} />)
-    // The row never LEAVES Scheduled — that is this case's whole point — so
-    // findByText('X') matches the pre-delegate render and waits for nothing.
-    // The waitFor above settled the DB, not the DOM. Wait for the who itself,
-    // re-resolving the row each poll because the liveQuery replaces the <li>.
-    await waitFor(() =>
-      expect(within(screen.getByText('X').closest('li')!).getByText('Sam')).toBeInTheDocument(),
-    )
+    expect(await tabOf(view, 'X')).toBe('waiting')
     const row = screen.getByText('X').closest('li')!
     expect(within(row).getByText('From Tue 16 Jun')).toBeInTheDocument()
-    view.rerender(<Engage filters={filters('waiting')} />)
-    await settle()
-    expect(screen.queryByText('X')).toBeNull()
+    expect(within(row).getByText('Sam')).toBeInTheDocument()
   })
 
   it('delegateFromSomedayLandsInWaiting', async () => {
@@ -407,7 +404,9 @@ describe('EngageStatusMoves — T16-T17 park and a repeat', () => {
       rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
       series_id: 'x',
     })
-    const view = render(<Engage filters={filters('next')} />)
+    // M14: a schedule repeat (FREQ=…) carries an occurrence, so it starts in
+    // Scheduled, not Next.
+    const view = render(<Engage filters={filters('scheduled')} />)
     await screen.findByText('X')
 
     const menu = await openMenu('X')
@@ -517,7 +516,7 @@ describe('EngageStatusMoves — W1-W9 the who panel on Engage', () => {
     expect((await db.items.get('x'))!.delegated_to).toBe('')
 
     view.rerender(<Engage filters={filters('waiting')} />)
-    // Same shape as delegateFromScheduledWithAFutureDeferStaysInScheduled: X
+    // Same shape as delegateFromAGreyedNextRowLandsInWaiting: X
     // can still be on screen from the Next render, so findByText matches the
     // stale row. Wait for the status word, not the title.
     await waitFor(() =>

@@ -21,6 +21,11 @@ import type { EngageFilters } from '../../routes'
 
 const emptyBoot: BootState = { value: '', submitted: false, hadFocus: false }
 const nextFilters: EngageFilters = { list: 'next', contextIds: [], untagged: false }
+// M14: a schedule repeat (FREQ=…) carries an occurrence, so it is a
+// Scheduled row, not a Next one — the three "weekly chore" cases below seed
+// exactly that shape (a design/test-list gap found by running the suite;
+// mechanical fix only, same spirit as X13/X18/X21).
+const scheduledFilters: EngageFilters = { list: 'scheduled', contextIds: [], untagged: false }
 
 let fetchMock: ReturnType<typeof vi.fn>
 
@@ -199,7 +204,7 @@ describe('Engage — the UndoBar', () => {
     await seedContext('c1', '@home')
     await seedLink('lx', 'x', 'c1')
 
-    render(<Engage filters={nextFilters} />)
+    render(<Engage filters={scheduledFilters} />)
     await screen.findByText('weekly chore')
     await userEvent.click(screen.getByRole('checkbox', { name: 'Complete weekly chore' }))
 
@@ -245,7 +250,7 @@ describe('Engage — the UndoBar', () => {
     const sibBefore = await db.items.get('sib')
     const countBefore = await db.items.count()
 
-    render(<Engage filters={nextFilters} />)
+    render(<Engage filters={scheduledFilters} />)
     await screen.findByText('weekly chore')
     await userEvent.click(screen.getByRole('checkbox', { name: 'Complete weekly chore' }))
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('done'))
@@ -293,7 +298,7 @@ describe('Engage — the UndoBar', () => {
     await seedContext('c1', '@home')
     await seedLink('lx', 'x', 'c1')
 
-    render(<Engage filters={nextFilters} />)
+    render(<Engage filters={scheduledFilters} />)
     await screen.findByText('weekly chore')
     await userEvent.click(screen.getByRole('checkbox', { name: 'Complete weekly chore' }))
     await waitFor(async () =>

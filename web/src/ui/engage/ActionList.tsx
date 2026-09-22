@@ -4,6 +4,7 @@ import { db, type ContextRow } from '../../db/schema'
 import {
   contextsForItems,
   engageList,
+  notYet,
   pendingItemIds,
   seriesOpenCounts,
 } from '../../db/queries'
@@ -36,6 +37,14 @@ interface ActionListProps {
   today: string
   onClearFilters: () => void
 }
+
+// ROW_MUTED — the Next list's one de-emphasis class, title-only (§3.5). This
+// is the darkest-permitted muted tone (4.8:1 on white, above the 4.5:1
+// floor) — the lighter gray one shade down is under that floor and is
+// banned by a source scan (theme.test.ts). Never applied to anything but the
+// title span, so it cannot reach the context chips, the checkbox or the ⋯
+// button.
+const ROW_MUTED = 'text-gray-500'
 
 type ExpandedPanel = { id: string; panel: 'menu' | 'dates' | 'edit' | 'waiting' } | null
 
@@ -199,7 +208,9 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
         />
       )}
       <ul className="divide-y">
-        {rows.map((r, i) => (
+        {rows.map((r, i) => {
+          const muted = filters.list === 'next' && notYet(r, today)
+          return (
           <li
             key={r.id}
             aria-current={i === focus ? 'true' : undefined}
@@ -219,7 +230,7 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
               <div className={ROW_MAIN}>
                 <div className={ROW_TITLE_LINE}>
                   <div className={ROW_TITLE_BOX}>
-                    <span className={ROW_TITLE} title={r.title}>
+                    <span className={ROW_TITLE + (muted ? ' ' + ROW_MUTED : '')} title={r.title}>
                       {r.title}
                     </span>
                   </div>
@@ -344,7 +355,8 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
               />
             )}
           </li>
-        ))}
+          )
+        })}
       </ul>
     </div>
   )

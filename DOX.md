@@ -256,14 +256,15 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M13 complete — **v1 was reached at M6; M7–M13 are increments on top of
+M0–M14 complete — **v1 was reached at M6; M7–M14 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
 (validation parity), M10 (one-off dates, and the removal of `due_date`), M11
 (editing an action outside Clarify), M12 (one tab per task, defer from
-tomorrow, the who on the title line) and M13 (a "None" context filter and a
-row menu on Engage) are all in. The server has
+tomorrow, the who on the title line), M13 (a "None" context filter and a
+row menu on Engage) and M14 (Scheduled is a calendar: a task's date decides
+its tab, and a chore stays in Next) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -399,8 +400,9 @@ set and clear it: one four-tab When control and one `setWhen` entry point, so
 exactly one thing writes the field, plus a REST clear path. And it **removes
 `due_date` entirely** — column, wire field, domain field, the overdue and
 due-today badges and the Engage overdue count — with **nothing** in their
-place: a one-off whose day has passed sorts to the top of Next, which is the
-job the badge was doing, and *"an occurrence's time never makes anything
+place: a one-off whose day has passed sorts to the top of the dated list, which
+is the job the badge was doing — that list was Next until M14 moved dated work
+into Scheduled — and *"an occurrence's time never makes anything
 overdue"* stays literally true because nothing makes anything overdue.
 Migration `00005` **migrates before it drops** (every due date becomes
 `occurrence_date = <due>T00:00`), gives each migrated row a fresh `server_seq`
@@ -451,14 +453,13 @@ first Engage tab with each task in at most one tab — and is **client-only** on
 the M7/M8/M11 terms: no Go production file, no migration, no `internal/domain`
 rule, no wire change, no Dexie `db.version()` bump, no endpoint, no `KEYMAP`
 change, no port pair, and **zero** lines of `mutate.ts`.
-- **One membership function.** `queries.engageTab(row, today, leaderOf)` puts
-  every task in at most one Engage tab — Scheduled · Next · Waiting · Someday.
-  **Engage opens on Scheduled** (1.6.1; M12 shipped with Next as the default). A next action waits in Scheduled until its
-  *show-from day* (its defer date if set, otherwise its occurrence's day) and
-  lands in Next at local midnight with no write. Someday ignores dates. A
-  waiting-for task is snoozed into Scheduled **only by a future defer** (the
-  user's amended U2, "Keep the snooze"). A dated project action escapes the
-  one-per-project rule, while the derived leader stays date-blind.
+- **One membership function.** `queries.engageTab` puts every task in at most
+  one Engage tab — Scheduled · Next · Waiting · Someday — and **Engage opens on
+  Scheduled** (1.6.1; M12 shipped with Next as the default). Someday ignores
+  dates, a dated project action escapes the one-per-project rule, and the
+  derived leader stays date-blind. **M14 rewrote the rule itself** — what a
+  date means, what a defer does, and where a chore goes — so read the model in
+  M14's paragraph below, not here.
 - **Defer from tomorrow is a picker rule, not a data rule.** The chips are
   Tomorrow · Next Monday · Clear, the input's `min` is tomorrow, and Save or
   Commit rejects a *changed* value of today or earlier. It is enforced on the
@@ -514,6 +515,40 @@ line measured 236/266/288 px synced and 187/217/239 px pending at
 360/390/412 px — +61 px at every width, equal to the project row's, with no
 M-25 or M-30 failure on any row and the WARN list down from 11 to 1. Design,
 review and measurements: `docs/m13-untagged-and-row-menu-design.md`.
+
+M14 answered a rejection of M12's model rather than a feature request — *"my
+use case is chores — it is a task, not a commitment"* — and is **client-only
+on the M7/M8/M11/M12/M13 terms**: no Go file at all (not even a test), no
+migration, no `internal/domain` rule, no wire change, no Dexie `db.version()`
+bump, no endpoint, no index, no `KEYMAP` change, no port pair, **zero lines of
+`mutate.ts` and of `routes.ts`**. Three production files changed:
+`db/queries.ts`, `ui/engage/ActionList.tsx`, `ui/dates/DateBadges.tsx`.
+- **Scheduled became a calendar, not a snooze list.** A next action's
+  `occurrence_date` puts it in Scheduled, sorted by that date; no occurrence
+  means Next. So a task happening **today** is in Scheduled — the case M12's
+  show-from rule could not express, and the one that started the milestone.
+- **A chore is work, not a commitment.** The one exception: a repeat whose rule
+  is completion-anchored (`AFTER=…`, "14 days after I finish it") stays in
+  **Next**, greyed until due, while a calendar-anchored repeat (`FREQ=…`) is a
+  commitment and stays in Scheduled. The classifier is the existing `ruleMode`,
+  which gains its first production caller and reads no clock.
+- **Defer stopped hiding work.** A future-deferred next action is in Next,
+  sorted last and greyed (`text-gray-500` on the title span only — greying the
+  row would put chip text under the 4.5:1 contrast floor). The Inbox still
+  holds deferred items back, and that divergence is deliberate: a defer
+  postpones a *decision* there and de-emphasises *work* here.
+- **Waiting always wins.** M12's snooze is retired; a delegated task is in
+  Waiting whatever its dates.
+- **Membership stopped reading the clock.** `engageTab` lost its `today`
+  parameter, so no row can change tab at midnight, in any timezone, ever — a
+  property of the signature rather than of a sweep test. `showFromDay` and
+  `isUpcoming` are gone; the computation survives, rescoped, as
+  `nextStartDay` / `notYet`, which decide only Next's grey and order.
+- **The overdue signal moved to the top of Scheduled**, by sort order alone —
+  and Engage opens there. Still no colour, badge or count.
+
+Design, review and the retired-guarantee list:
+`docs/m14-engage-membership-model-design.md`.
 
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
@@ -640,9 +675,10 @@ and branch protection requiring the four PR checks).
   from Engage and the project view — one row-local panel, one changed-only
   `editItem` transaction — on a shared fixed-height row that shows context
   chips on both screens, with (M12) the task's name pinned on top of every
-  date and organize panel and (M13) a `None (N)` chip for untagged tasks plus
-  one `⋯` action menu per Engage row. Entirely client-side over the Dexie
-  mirror — one read
+  date and organize panel, (M13) a `None (N)` chip for untagged tasks plus
+  one `⋯` action menu per Engage row, and (M14) deferred work shown in Next —
+  greyed and sorted last — instead of hidden. Entirely client-side over the
+  Dexie mirror — one read
   module, the one existing write path, no new server endpoint. Start:
   `web/src/ui/clarify/Clarify.tsx`. Files: `web/src/ui/`, `web/src/ui/item/`,
   `web/src/db/queries.ts`, `web/src/db/mutate.ts`, `web/src/routes.ts`,
@@ -699,7 +735,7 @@ and branch protection requiring the four PR checks).
   ./web/src/ui.
 - **Manual verification** — the curl/Lighthouse end-to-end checks that are not
   in the automated gate (they need a live origin and Chrome), run with
-  `make verify HOST=<origin>`, plus the M-1…M-34 manual checklist in
+  `make verify HOST=<origin>`, plus the M-1…M-37 manual checklist in
   `docs/operations.md` (M-7 capture latency and M-13 the restore drill both now
   **pass** — 2026-09-05 and 2026-09-09; M-14, M-16, M-19 and M-22 to M-24 need a
   phone; M-18 is the M10 migration on the live deployment; M-25, the M11 row
@@ -710,7 +746,10 @@ and branch protection requiring the four PR checks).
   Chromium on `0fd5eed`, recorded in `docs/m12-scheduled-and-defer-design.md`
   §12; M-31, M-32 and M-34 are M13's phone checks, and M-33 — the row width
   after the `⋯` swap — **passed** in headless Chromium, recorded in
-  `docs/m13-untagged-and-row-menu-design.md` §12). Start: `scripts/verify.sh`.
+  `docs/m13-untagged-and-row-menu-design.md` §12; M-35 and M-37 are M14's
+  phone checks — the calendar model and the midnight grey — and M-36 is its
+  headless-Chromium re-measure, which must show **no** geometry change,
+  because M14 adds only a colour class). Start: `scripts/verify.sh`.
   Files: `docs/operations.md`, `Makefile`.
 - **CI / release** — Gitea Actions: four required PR checks (version bump, Go
   build/vet/test, web type-check/lint/test, and a committed-`web/dist` drift
@@ -731,17 +770,21 @@ and branch protection requiring the four PR checks).
   `web/src/pwa/`, `web/src/ui/ShareTarget.tsx`, `internal/api/static.go`. Detail
   in ./web, ./internal/api.
 
-- **Dates, one-offs & recurrence** — defer dates as a pure query-time filter,
-  one-off dated items (an `occurrence_date` with no rule), one Engage
-  membership function (M12) that puts each task in at most one tab — a next
-  action waits in Scheduled until its show-from day and lands in Next at local
-  midnight with no write, and a waiting-for task is snoozed into Scheduled only
-  by a future defer — a defer picker whose earliest choice is tomorrow, one
-  `From <date>` wording for defer dates, and two-mode repeating tasks (calendar-anchored with
-  roll-forward, completion-anchored from the actual completion day) whose next
-  instance is minted client-side in the same transaction as the completion. One
-  When control and one `setWhen` own the whole "when" fact. **No due date, no
-  overdue state, no scheduler, no cron, no server job, no reminders**; the
+- **Dates, one-offs & recurrence** — defer dates, one-off dated items (an
+  `occurrence_date` with no rule), and one Engage membership function
+  (`engageTab`, M12, rewritten by M14) that puts each task in at most one tab:
+  **a next action's occurrence sends it to Scheduled — the calendar — unless
+  its rule is completion-anchored, because a chore is work and belongs in
+  Next**; a defer never changes a tab, it only greys a Next row and sorts it
+  last; and a waiting-for task is always in Waiting. **Membership reads no
+  clock**, so no row changes tab at midnight in any timezone. Plus a defer
+  picker whose earliest choice is tomorrow, one `From <date>` wording for defer
+  dates, and two-mode repeating tasks (calendar-anchored with roll-forward,
+  completion-anchored from the actual completion day) whose next instance is
+  minted client-side in the same transaction as the completion. One When
+  control and one `setWhen` own the whole "when" fact. **No due date, no
+  overdue state, no scheduler, no cron, no server job, no reminders** — a
+  missed occurrence is simply first in Scheduled; the
   server stores and shape-validates four strings. Start:
   `internal/domain/recurrence.go`. Files: `internal/domain/dates.go`,
   `internal/domain/validate.go`, `internal/store/migrations/00004_dates.sql`,
@@ -757,14 +800,16 @@ and branch protection requiring the four PR checks).
   `internal/api/retire_due_date_convergence_test.go`, `web/src/db/schema.ts`,
   `docs/operations.md`. Detail in ./internal/store, ./internal/api, ./web.
 
-_v1 is complete (M0–M6); M7–M13 are increments on top of it. Next: the
-weekly review workflow — v2, which is where a "recently completed" list
+_v1 is complete (M0–M6); M7–M14 are increments on top of it. Next: adding a
+task directly from an Engage list (M15, designed against M14's model), then
+the weekly review workflow — v2, which is where a "recently completed" list
 belongs. M13 brought the status verbs into Engage's row controls ahead of that
 work, because the user asked for exactly them; `⋯` now means *this row's
-action menu* on both working lists, and still means nothing else. The
-row-width question the first M11 closeout left open was decided inside M11:
-Engage rows dropped the `synced` word, and repeating rows gained a ↻ marker
-(design doc R3 and R4)._
+action menu* on both working lists, and still means nothing else. M14 then
+settled what each Engage tab **means**: Scheduled is the calendar, Next is
+everything you can just do, and the user has said they intend to render
+Scheduled as an actual calendar view eventually — which M14 makes buildable,
+because that list is now exactly "the rows with a date, in date order"._
 _Deliberately cut, not deferred: time-available and energy fields and filters;
 `reference` and `inbox` as settable statuses from a project row; a status
 picker on the add-action field; bulk operations; a "recently completed" / `done`
@@ -809,7 +854,15 @@ untagged rows across tabs; Delete, Move up and Move down in the Engage row
 menu; undo for the project view's `w`/`s`; id-based row focus on Engage; a
 "defer indefinitely" control in the dates panel (Someday is a status, not a
 date); and hiding a parked task's date badges — showing them is the proof its
-dates were kept._
+dates were kept. From M14: a calendar view (M14 makes one buildable and does
+not build it); a "Later" heading, divider or collapsed group for the greyed
+rows in Next; greying anything but the title span, or greying in Waiting or
+Someday; any form of overdue beyond the plain ascending Scheduled sort; a
+horizon or day-grouping on Scheduled; a third tab or a "Chores" list; any new
+field to mark a task a chore (the rule's mode already says it); blocking or
+warning on `defer` + `occurrence`, or sweeping either away; and teaching
+`mintOps`, `setWhen` or the When control anything about tabs — the mode split
+is read-side only._
 
 ## Child DOX Index
 
@@ -830,7 +883,8 @@ dates were kept._
   shape, and embedded-PWA serving (cache rules, ETags, SPA fallback).
 - web/ — sub-root: the React + Dexie PWA — mirror, outbox, the six
   `internal/domain` ports, sync loop, client-side routing, the read-only query
-  layer with its one Engage membership function and its untagged filter, the
+  layer with its one clock-free Engage membership function (a date means
+  Scheduled, a chore means Next) and its untagged filter, the
   clarify/engage/project/dates
   screens, the recurrence mint, the row contract, the shared one-line row (with
   the who on its title line), the row Edit panel, the per-row action menu both

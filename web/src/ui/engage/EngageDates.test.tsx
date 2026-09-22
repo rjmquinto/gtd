@@ -6,15 +6,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { App } from '../../App'
 import { Engage } from './Engage'
 import { db } from '../../db/schema'
-import { readRoute } from '../../routes'
 import { signIn } from '../../test/helpers'
-import { seedItem, ts } from '../../test/seed'
-import type { BootState } from '../../boot'
-
-const emptyBoot: BootState = { value: '', submitted: false, hadFocus: false }
+import { seedItem } from '../../test/seed'
 
 beforeEach(async () => {
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
@@ -25,11 +20,6 @@ beforeEach(async () => {
 afterEach(() => {
   vi.useRealTimers()
 })
-
-function renderAppAt(url: string) {
-  window.history.replaceState(null, '', url)
-  return render(<App route={readRoute(window.location)} boot={emptyBoot} />)
-}
 
 // The M13 idiom: open the row's `⋯` menu, then click `Dates: defer, when…`.
 // Located by the row's checkbox, not by its title text, in case a panel
@@ -42,82 +32,6 @@ async function openDates(title: string) {
 }
 
 describe('Engage — M5 dates', () => {
-  it('engageDeferredItemAbsentFromNextPresentInScheduled', async () => {
-    await seedItem({
-      id: 'd',
-      title: 'deferred action',
-      status: 'next_action',
-      defer_date: '2099-01-01',
-    })
-    await seedItem({ id: 'n', title: 'plain action', status: 'next_action' })
-
-    // Not a test of the default view: ask for Next explicitly (1.6.1).
-    renderAppAt('/engage?list=next')
-    await screen.findByRole('heading', { name: 'Engage', level: 1 })
-    await screen.findByText('plain action')
-    expect(screen.queryByText('deferred action')).toBeNull()
-
-    await userEvent.click(await screen.findByRole('tab', { name: 'Scheduled' }))
-    await screen.findByText('deferred action')
-    expect(screen.getByText('From Thu 1 Jan')).toBeInTheDocument()
-    expect(screen.queryByText('plain action')).toBeNull()
-  })
-
-  it('engageScheduledTabListsTickler', async () => {
-    await seedItem({
-      id: 'd',
-      title: 'tickler item',
-      status: 'next_action',
-      defer_date: '2099-06-01',
-    })
-
-    renderAppAt('/engage')
-    await screen.findByRole('heading', { name: 'Engage', level: 1 })
-    await userEvent.click(await screen.findByRole('tab', { name: 'Scheduled' }))
-    await waitFor(() =>
-      expect(window.location.search).toBe('?list=scheduled'),
-    )
-    await screen.findByText('tickler item')
-
-    // reload at that URL — the tab survives the round trip
-    renderAppAt('/engage?list=scheduled')
-    expect(
-      (await screen.findAllByRole('tab', { name: 'Scheduled' }))[0],
-    ).toHaveAttribute('aria-selected', 'true')
-  })
-
-  // Replaces engageBadgesOverdueDueTodayAndOccurrenceTime (M5): the overdue /
-  // due-today badges are gone (M10, §3.9) and nothing replaces them. A past
-  // one-off sorts to the top instead, and the occurrence chip still renders
-  // date-only at midnight and with the time otherwise.
-  it('engagePastOccurrenceSortsFirstAndRendersOccurrenceTime', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 5, 15, 10, 0, 0)) // local 2026-06-15
-
-    await seedItem({ id: 'o1', title: 'late one', status: 'next_action', occurrence_date: '2026-06-10T00:00' })
-    await seedItem({ id: 'o2', title: 'late two', status: 'next_action', occurrence_date: '2026-06-14T00:00' })
-    await seedItem({ id: 'plain', title: 'no date', status: 'next_action', created_at: ts(1) })
-    // Today's own date — a future occurrence would now be in Scheduled, not
-    // Next (M12).
-    await seedItem({ id: 'occ0', title: 'occ midnight', status: 'next_action', occurrence_date: '2026-06-15T00:00', created_at: ts(2) })
-    await seedItem({ id: 'occ14', title: 'occ afternoon', status: 'next_action', occurrence_date: '2026-06-15T14:00', created_at: ts(3) })
-
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
-    await screen.findByText('late one')
-
-    const rows = screen.getAllByRole('listitem')
-    expect(rows[0]).toHaveTextContent('late one') // occurrence 06-10, sorts first
-    expect(rows[1]).toHaveTextContent('late two') // occurrence 06-14
-    expect(rows[2]).toHaveTextContent('occ midnight') // occurrence 06-15 00:00
-    expect(rows[3]).toHaveTextContent('occ afternoon') // occurrence 06-15 14:00
-    expect(rows[4]).toHaveTextContent('no date')
-
-    const occ0Row = screen.getByText('occ midnight').closest('li')!
-    expect(within(occ0Row).getByText(/15 Jun$/)).toBeInTheDocument()
-    const occ14Row = screen.getByText('occ afternoon').closest('li')!
-    expect(within(occ14Row).getByText(/15 Jun, 2pm$/)).toBeInTheDocument()
-  })
-
   it('engageHeaderShowsNoOverdueCount', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(2026, 5, 15, 10, 0, 0)) // local 2026-06-15
@@ -125,7 +39,8 @@ describe('Engage — M5 dates', () => {
     await seedItem({ id: 'o1', title: 'late one', status: 'next_action', occurrence_date: '2026-06-10T00:00' })
     await seedItem({ id: 'o2', title: 'late two', status: 'next_action', occurrence_date: '2026-06-14T00:00' })
 
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    // M14: a dated row (missed or not) is in Scheduled, not Next.
+    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
     await screen.findByText('late one')
 
     expect(screen.queryByText(/overdue/i)).toBeNull()
@@ -144,7 +59,7 @@ describe('Engage — M5 dates', () => {
 
   it('engageInlineEditorSetsAOneOff', async () => {
     await seedItem({ id: 'x', title: 'dentist', status: 'next_action' })
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    const view = render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
     await screen.findByText('dentist')
 
     await openDates('dentist')
@@ -163,6 +78,10 @@ describe('Engage — M5 dates', () => {
     expect(row!.rrule).toBeNull()
     // one write (setWhen); the untouched defer is no longer written (M12)
     expect(await db.outbox.where('[kind+id]').equals(['item', 'x']).count()).toBe(1)
+
+    // M14: an occurrence moves the row into Scheduled — follow it (C10's idiom).
+    await waitFor(() => expect(screen.queryByText('dentist')).toBeNull())
+    view.rerender(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
     await screen.findByText('On Mon 9 Mar, 2pm')
   })
 
@@ -173,7 +92,8 @@ describe('Engage — M5 dates', () => {
       status: 'next_action',
       occurrence_date: '2026-03-09T14:00',
     })
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    // M14: a row with an occurrence is a Scheduled row, not a Next one.
+    const view = render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
     await screen.findByText('dentist')
 
     await openDates('dentist')
@@ -184,7 +104,9 @@ describe('Engage — M5 dates', () => {
       expect((await db.items.get('x'))!.occurrence_date).toBeNull(),
     )
     expect((await db.items.get('x'))!.rrule).toBeNull()
-    await screen.findByText('dentist') // still in next
+    await waitFor(() => expect(screen.queryByText('dentist')).toBeNull())
+    view.rerender(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    await screen.findByText('dentist') // now in next
   })
 
   it('anUntouchedPanelDoesNotClearAnExistingSchedule', async () => {
@@ -196,7 +118,8 @@ describe('Engage — M5 dates', () => {
       series_id: 'x',
       occurrence_date: '2026-03-09T14:00',
     })
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    // M14: a schedule repeat (FREQ=…) is always in Scheduled.
+    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
     await screen.findByText('weekly report')
 
     await openDates('weekly report')
@@ -228,7 +151,8 @@ describe('Engage — M5 dates', () => {
       status: 'next_action',
       occurrence_date: '2026-03-09T14:00',
     })
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    // M14: a one-off (an occurrence with no rule) is always in Scheduled.
+    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
     await screen.findByText('dentist')
 
     await openDates('dentist')
@@ -245,38 +169,6 @@ describe('Engage — M5 dates', () => {
     expect(row!.rrule).toBeNull()
   })
 
-  it('engageDeferredRowAppearsAfterMidnight', async () => {
-    // Fake only Date, so useToday()'s real re-read paths still run. Crossing
-    // local midnight and firing useToday's visibility trigger must surface the
-    // row with ZERO writes and ZERO fetches — no job, nothing syncs.
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 5, 15, 23, 55, 0)) // local 2026-06-15
-
-    await seedItem({
-      id: 'x',
-      title: 'wakes tomorrow',
-      status: 'next_action',
-      defer_date: '2026-06-16',
-    })
-    const before = await db.items.get('x')
-    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
-
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
-    await waitFor(() =>
-      expect(screen.getByRole('heading', { name: 'Engage' })).toBeInTheDocument(),
-    )
-    expect(screen.queryByText('wakes tomorrow')).toBeNull()
-
-    // cross local midnight, then fire useToday's visibilitychange trigger
-    vi.setSystemTime(new Date(2026, 5, 16, 0, 0, 30))
-    document.dispatchEvent(new Event('visibilitychange'))
-
-    // the row surfaces from the today bump alone — no write, no fetch
-    await screen.findByText('wakes tomorrow')
-    expect(await db.outbox.count()).toBe(0)
-    expect((await db.items.get('x'))!.updated_at).toBe(before!.updated_at)
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
 })
 
 const HEADING_CLASS =
@@ -358,7 +250,9 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     await waitFor(async () =>
       expect((await db.items.get('x'))!.defer_date).toBe('2026-06-22'),
     )
-    await waitFor(() => expect(screen.queryByText('plan trip')).toBeNull())
+    // M14: a future defer no longer removes the row from Next — it greys it
+    // and demotes it instead (§3.5).
+    await waitFor(() => expect(screen.getByTitle('plan trip').className).toContain('text-gray-500'))
   })
 
   // C5 — aTypedTodayDeferIsRejectedAndWritesNothing
@@ -476,7 +370,8 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     })
     const before = await db.items.get('x')
 
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    // M14: this row carries an occurrence, so it is a Scheduled row.
+    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
     await screen.findByText('plain')
     await openDates('plain')
 
@@ -517,167 +412,5 @@ describe('Engage — M12 defer picks start tomorrow', () => {
       'Defer to tomorrow or later.',
     )
     expect((await db.items.get('x'))!.defer_date).toBeNull()
-  })
-})
-
-// ===========================================================================
-// M12 — Scheduled first, one tab per task, and the who / defer label
-// ===========================================================================
-
-describe('Engage — M12 Scheduled and one tab per task', () => {
-  // C25 — aDatedRowMovesFromScheduledToNextAtMidnight
-  it('aDatedRowMovesFromScheduledToNextAtMidnight', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 5, 21, 23, 55, 0)) // Sun 2026-06-21 23:55
-
-    await seedItem({
-      id: 'one-off',
-      title: 'trash day',
-      status: 'next_action',
-      occurrence_date: '2026-06-22T09:00',
-    })
-    await seedItem({ id: 'u', title: 'undated one', status: 'next_action', created_at: ts(1) })
-    const before = await db.items.get('one-off')
-    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
-
-    // Not a test of the default view: ask for Next explicitly (1.6.1).
-    renderAppAt('/engage?list=next')
-    await screen.findByText('undated one')
-    expect(screen.queryByText('trash day')).toBeNull()
-
-    await userEvent.click(screen.getByRole('tab', { name: 'Scheduled' }))
-    await screen.findByText('trash day')
-
-    // cross local midnight, then fire useToday's visibilitychange trigger
-    vi.setSystemTime(new Date(2026, 5, 22, 0, 0, 30))
-    document.dispatchEvent(new Event('visibilitychange'))
-
-    await waitFor(() => expect(screen.getByText('Nothing matches. Loosen a filter.')).toBeInTheDocument())
-
-    await userEvent.click(screen.getByRole('tab', { name: 'Next' }))
-    await screen.findByText('trash day')
-    const rows = screen.getAllByRole('listitem')
-    expect(rows[0]).toHaveTextContent('trash day')
-    expect(rows[1]).toHaveTextContent('undated one')
-
-    expect(await db.outbox.count()).toBe(0)
-    expect((await db.items.get('one-off'))!.updated_at).toBe(before!.updated_at)
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-
-  // C26 — aDatedWaitingRowStaysInWaitingASnoozedOneIsInScheduled
-  it('aDatedWaitingRowStaysInWaitingASnoozedOneIsInScheduled', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
-
-    await seedItem({
-      id: 'A',
-      title: 'awaiting parts',
-      status: 'waiting_for',
-      delegated_to: 'Alex',
-      occurrence_date: '2026-06-16T00:00',
-    })
-    await seedItem({
-      id: 'C',
-      title: 'weekly review',
-      status: 'waiting_for',
-      delegated_to: 'Cam',
-      occurrence_date: '2026-06-22T00:00',
-      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
-      series_id: 'C',
-    })
-    await seedItem({
-      id: 'B',
-      title: 'ping the vendor',
-      status: 'waiting_for',
-      delegated_to: 'Bea',
-      defer_date: '2026-06-20',
-    })
-
-    renderAppAt('/engage?list=waiting')
-    await screen.findByText('awaiting parts')
-    await screen.findByText('weekly review')
-    expect(screen.queryByText('ping the vendor')).toBeNull()
-
-    const aRow = screen.getByText('awaiting parts').closest('li')!
-    expect(within(aRow).getByText('On Tue 16 Jun')).toBeInTheDocument()
-    const cRow = screen.getByText('weekly review').closest('li')!
-    expect(within(cRow).getByRole('img')).toBeInTheDocument()
-
-    await userEvent.click(screen.getByRole('tab', { name: 'Scheduled' }))
-    await screen.findByText('ping the vendor')
-    expect(screen.queryByText('awaiting parts')).toBeNull()
-    expect(screen.queryByText('weekly review')).toBeNull()
-    const bRow = screen.getByText('ping the vendor').closest('li')!
-    expect(within(bRow).getByText('From Sat 20 Jun')).toBeInTheDocument()
-    const bTitleLine = (await within(bRow).findByTitle('ping the vendor')).parentElement!
-      .parentElement as HTMLElement
-    expect(bTitleLine.lastElementChild!.textContent).toBe('Waiting for Bea')
-  })
-
-  // C29 — deferringAWaitingRowSnoozesItIntoScheduled
-  it('deferringAWaitingRowSnoozesItIntoScheduled', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
-
-    await seedItem({
-      id: 'w',
-      title: 'wait on Alex',
-      status: 'waiting_for',
-      delegated_to: 'Alex',
-    })
-
-    renderAppAt('/engage?list=waiting')
-    await screen.findByText('wait on Alex')
-
-    await openDates('wait on Alex')
-    await userEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
-
-    await waitFor(async () =>
-      expect((await db.items.get('w'))!.defer_date).toBe('2026-06-16'),
-    )
-    await waitFor(() => expect(screen.queryByText('wait on Alex')).toBeNull())
-
-    await userEvent.click(screen.getByRole('tab', { name: 'Scheduled' }))
-    const row = (await screen.findByText('wait on Alex')).closest('li')!
-    expect(within(row).getByText('From Tue 16 Jun')).toBeInTheDocument()
-    const titleLine = (await within(row).findByTitle('wait on Alex')).parentElement!
-      .parentElement as HTMLElement
-    expect(titleLine.lastElementChild!.textContent).toBe('Waiting for Alex')
-  })
-
-  // C30 — aSnoozedWaitingRowReturnsToWaitingOnItsDeferDay
-  it('aSnoozedWaitingRowReturnsToWaitingOnItsDeferDay', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 5, 15, 23, 55, 0)) // Mon 2026-06-15 23:55
-
-    await seedItem({
-      id: 'w',
-      title: 'wait on Alex',
-      status: 'waiting_for',
-      delegated_to: 'Alex',
-      defer_date: '2026-06-16',
-      occurrence_date: '2026-06-30T00:00',
-    })
-    const before = await db.items.get('w')
-    const fetchMock = fetch as unknown as ReturnType<typeof vi.fn>
-
-    renderAppAt('/engage?list=scheduled')
-    await screen.findByText('wait on Alex')
-
-    vi.setSystemTime(new Date(2026, 5, 16, 0, 0, 30))
-    document.dispatchEvent(new Event('visibilitychange'))
-    await waitFor(() =>
-      expect(screen.getByText('Nothing matches. Loosen a filter.')).toBeInTheDocument(),
-    )
-
-    await userEvent.click(screen.getByRole('tab', { name: 'Waiting' }))
-    const row = (await screen.findByText('wait on Alex')).closest('li')!
-    expect(within(row).getByText('On Tue 30 Jun')).toBeInTheDocument()
-
-    expect(await db.outbox.count()).toBe(0)
-    expect((await db.items.get('w'))!.updated_at).toBe(before!.updated_at)
-    expect(fetchMock).not.toHaveBeenCalled()
   })
 })

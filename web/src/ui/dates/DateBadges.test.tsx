@@ -99,10 +99,13 @@ describe('DateBadges — M10', () => {
 // which bare badge spans come back, so the caller (ROW_HEAD / ROW_META) can
 // place the primary badge in the protected head and the rest in the
 // droppable tail.
+//
+// M14 §3.6/B1 — the occurrence is now the head badge when present, and the
+// defer badge is demoted into the tail.
 describe('DateBadges — R3 head/tail split', () => {
   it('dateBadgesSplitIntoAHeadBadgeAndWholeTailBadges', () => {
-    // A deferred, recurring row with a duplicate count: four badges —
-    // deferred (head), occurrence, repeat, duplicate (tail, in that order).
+    // A deferred, recurring, dated row with a duplicate count: four badges —
+    // occurrence (head), defer, repeat, duplicate (tail, in that order).
     const r = row({
       defer_date: '2099-01-01',
       occurrence_date: '2026-03-09T14:00',
@@ -116,16 +119,16 @@ describe('DateBadges — R3 head/tail split', () => {
     expect(marker).toHaveAttribute('role', 'img')
     expect(marker.className).toMatch(/\btext-amber-700\b/)
     const headBadge = head.container.children[1]
-    expect(headBadge.textContent).toBe('From Thu 1 Jan')
+    expect(headBadge.textContent).toBe('Mon 9 Mar, 2pm')
     expect(headBadge.className).toBe(
-      'rounded px-1 text-xs bg-blue-100 text-blue-800 min-w-0 shrink truncate',
+      'rounded px-1 text-xs bg-gray-100 text-gray-700 min-w-0 shrink truncate',
     )
     head.unmount()
 
     const tail = render(<DateBadges row={r} today={TODAY} duplicateCount={2} part="tail" />)
     const tailBadges = Array.from(tail.container.children)
     expect(tailBadges.map((b) => b.textContent)).toEqual([
-      'Mon 9 Mar, 2pm',
+      'From Thu 1 Jan',
       'Repeats every week on Monday',
       'Repeating: 2 open — keep one',
     ])
@@ -142,8 +145,8 @@ describe('DateBadges — R3 head/tail split', () => {
     expect(allBadges).toHaveLength(5)
     expect(allBadges[0]).toHaveAttribute('role', 'img')
     expect(allBadges.slice(1).map((b) => b.textContent)).toEqual([
-      'From Thu 1 Jan',
       'Mon 9 Mar, 2pm',
+      'From Thu 1 Jan',
       'Repeats every week on Monday',
       'Repeating: 2 open — keep one',
     ])
@@ -155,6 +158,132 @@ describe('DateBadges — R3 head/tail split', () => {
       <DateBadges row={single} today={TODAY} part="tail" />,
     )
     expect(singleTail.firstChild).toBeNull()
+  })
+})
+
+// ===========================================================================
+// M14 §3.6 / §7.4 — the occurrence is the primary badge; B1-B4
+// ===========================================================================
+
+describe('DateBadges — M14 occurrence-first head', () => {
+  const M14_TODAY = '2026-06-15'
+
+  // B1 — theOccurrenceIsThePrimaryBadgeWhenARowHasBoth
+  it('theOccurrenceIsThePrimaryBadgeWhenARowHasBoth', () => {
+    const r = row({
+      defer_date: '2099-01-01',
+      occurrence_date: '2026-03-09T14:00',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+    })
+
+    const head = render(<DateBadges row={r} today={M14_TODAY} duplicateCount={2} part="head" />)
+    expect(Array.from(head.container.children).map((c) => c.textContent)).toEqual([
+      '',
+      'Mon 9 Mar, 2pm',
+    ])
+    const headBadge = head.container.children[1]
+    expect(headBadge.className).toBe(
+      'rounded px-1 text-xs bg-gray-100 text-gray-700 min-w-0 shrink truncate',
+    )
+    head.unmount()
+
+    const tail = render(<DateBadges row={r} today={M14_TODAY} duplicateCount={2} part="tail" />)
+    const tailBadges = Array.from(tail.container.children)
+    expect(tailBadges.map((b) => b.textContent)).toEqual([
+      'From Thu 1 Jan',
+      'Repeats every week on Monday',
+      'Repeating: 2 open — keep one',
+    ])
+    for (const b of tailBadges) {
+      expect(b.className).toMatch(/\bshrink-0\b/)
+      expect(b.className).not.toMatch(/\btruncate\b/)
+      expect(b.className).not.toMatch(/\bmin-w-0\b/)
+    }
+    tail.unmount()
+
+    const all = render(<DateBadges row={r} today={M14_TODAY} duplicateCount={2} part="all" />)
+    expect(Array.from(all.container.children).map((c) => c.textContent)).toEqual([
+      '',
+      'Mon 9 Mar, 2pm',
+      'From Thu 1 Jan',
+      'Repeats every week on Monday',
+      'Repeating: 2 open — keep one',
+    ])
+    all.unmount()
+  })
+
+  // B2 — theDeferIsThePrimaryBadgeWhenThereIsNoOccurrence
+  it('theDeferIsThePrimaryBadgeWhenThereIsNoOccurrence', () => {
+    const a = row({ defer_date: '2099-01-01' })
+    const headA = render(<DateBadges row={a} today={M14_TODAY} part="head" />)
+    const badgeA = headA.container.children[0]
+    expect(badgeA.textContent).toBe('From Thu 1 Jan')
+    expect(badgeA.className).toBe(
+      'rounded px-1 text-xs bg-blue-100 text-blue-800 min-w-0 shrink truncate',
+    )
+    headA.unmount()
+
+    const b = row({ defer_date: '2099-01-01', rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO' })
+    const headB = render(<DateBadges row={b} today={M14_TODAY} part="head" />)
+    expect(Array.from(headB.container.children).map((c) => c.textContent)).toEqual([
+      '',
+      'From Thu 1 Jan',
+    ])
+    headB.unmount()
+  })
+
+  // B3 — aPastOccurrenceIsStyledExactlyLikeAFutureOne
+  it('aPastOccurrenceIsStyledExactlyLikeAFutureOne', () => {
+    const past = row({ id: 'past', occurrence_date: '2026-03-01T00:00', rrule: null })
+    const future = row({ id: 'future', occurrence_date: '2026-08-01T00:00', rrule: null })
+
+    const { container: pastC, unmount: unmountPast } = render(
+      <DateBadges row={past} today={M14_TODAY} part="head" />,
+    )
+    const { container: futureC, unmount: unmountFuture } = render(
+      <DateBadges row={future} today={M14_TODAY} part="head" />,
+    )
+    expect(pastC.children[0].className).toBe(futureC.children[0].className)
+    expect(pastC).not.toHaveTextContent(/overdue|due today|late/i)
+    expect(futureC).not.toHaveTextContent(/overdue|due today|late/i)
+    unmountPast()
+    unmountFuture()
+  })
+
+  // B4 — aChoreShowsItsDueDayBareWithTheRepeatInTheTail
+  it('aChoreShowsItsDueDayBareWithTheRepeatInTheTail', () => {
+    const chore = 'AFTER=14;UNIT=DAY'
+
+    // (a) no defer
+    const a = row({ occurrence_date: '2026-06-24T09:00', rrule: chore })
+    const headA = render(<DateBadges row={a} today={M14_TODAY} part="head" />)
+    expect(Array.from(headA.container.children).map((c) => c.textContent)).toEqual([
+      '',
+      'Wed 24 Jun, 9am',
+    ])
+    const markerA = screen.getByRole('img', { name: 'Repeats ' + describeRule(chore) })
+    expect(markerA).toBeInTheDocument()
+    headA.unmount()
+    const tailA = render(<DateBadges row={a} today={M14_TODAY} part="tail" />)
+    expect(tailA.container).toHaveTextContent(`Repeats ${describeRule(chore)}`)
+    tailA.unmount()
+
+    // (b) with a future defer — head is still the occurrence
+    const b = row({
+      defer_date: '2026-06-20',
+      occurrence_date: '2026-06-24T09:00',
+      rrule: chore,
+    })
+    const headB = render(<DateBadges row={b} today={M14_TODAY} part="head" />)
+    expect(Array.from(headB.container.children).map((c) => c.textContent)).toEqual([
+      '',
+      'Wed 24 Jun, 9am',
+    ])
+    headB.unmount()
+    const tailB = render(<DateBadges row={b} today={M14_TODAY} part="tail" />)
+    expect(tailB.container).toHaveTextContent('From Sat 20 Jun')
+    expect(tailB.container).toHaveTextContent(`Repeats ${describeRule(chore)}`)
+    tailB.unmount()
   })
 })
 
