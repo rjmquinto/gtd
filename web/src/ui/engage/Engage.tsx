@@ -43,6 +43,11 @@ export function Engage({ filters }: { filters: EngageFilters }) {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (isTyping(document.activeElement)) return
+      if (e.key === 'a') {
+        e.preventDefault()
+        addRef.current?.focus()
+        return
+      }
       if (e.key >= '1' && e.key <= '9') {
         const idx = Number(e.key) - 1
         const ctx = contexts[idx]

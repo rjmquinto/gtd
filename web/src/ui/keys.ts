@@ -102,6 +102,9 @@ export const KEYMAP: {
       { keys: 'Enter', label: 'Complete the focused action', action: 'complete' },
       { keys: '/', label: 'Focus the filter bar', action: 'focus' },
       { keys: '1–9', label: 'Toggle context 1–9', action: 'toggle' },
+      // M15: focuses the add-a-task field, the same precedent as the project
+      // screen's `a` (Add an action).
+      { keys: 'a', label: 'Add a task to this list', action: 'add' },
     ],
     projects: [],
     project: [

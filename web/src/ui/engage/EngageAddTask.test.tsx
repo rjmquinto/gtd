@@ -912,6 +912,75 @@ describe('EngageAddTask — the landing invariant', () => {
 })
 
 // ===========================================================================
+// Keyboard (K1-K4; K5 lives in ui/keys.test.ts)
+// ===========================================================================
+
+describe('EngageAddTask — keyboard', () => {
+  it('aFocusesTheAddFieldOnEngage', async () => {
+    render(<Engage filters={filters('next')} />)
+    await settle()
+    ;(document.activeElement as HTMLElement | null)?.blur()
+
+    fireEvent.keyDown(document.body, { key: 'a' })
+
+    expect(document.activeElement).toBe(
+      group('next').getByRole('textbox', { name: 'Add a task to Next' }),
+    )
+    expect(await db.items.count()).toBe(0)
+  })
+
+  it('aDoesNothingWhileTypingInAnotherField', async () => {
+    await seedItem({ id: 'x', title: 'X', status: 'next_action' })
+    render(<Engage filters={filters('next')} />)
+    await screen.findByText('X')
+    const row = screen.getByRole('checkbox', { name: 'Complete X' }).closest('li')!
+    await userEvent.click(within(row).getByRole('button', { name: 'Actions for X' }))
+    const menu = within(screen.getByRole('group', { name: 'Action menu for X' }))
+    await userEvent.click(menu.getByRole('button', { name: 'Edit: title, note, contexts…' }))
+    const titleField = await screen.findByLabelText('Title')
+
+    await userEvent.click(titleField)
+    await userEvent.clear(titleField)
+    await userEvent.type(titleField, 'abc')
+
+    expect(titleField).toHaveValue('abc')
+    expect(document.activeElement).toBe(titleField)
+    expect(await db.items.count()).toBe(1)
+  })
+
+  it('enterInTheAddFieldCompletesNoRow', async () => {
+    await seedItem({ id: 'a', title: 'Row A', status: 'next_action' })
+    render(<Engage filters={filters('next')} />)
+    await screen.findByText('Row A')
+    const before = await db.items.get('a')
+
+    const input = group('next').getByRole('textbox', { name: 'Add a task to Next' })
+    await userEvent.type(input, 'New via enter{Enter}')
+
+    await screen.findByText('New via enter')
+    const after = await db.items.get('a')
+    expect(after).toEqual(before)
+  })
+
+  it('screenVerbsDoNothingWhileTypingInTheAddField', async () => {
+    await seedContext('home', '@home')
+    await seedItem({ id: 'a', title: 'Row A', status: 'next_action' })
+    render(<Engage filters={filters('next')} />)
+    await screen.findByText('Row A')
+    const urlBefore = window.location.search
+
+    const input = group('next').getByRole('textbox', { name: 'Add a task to Next' })
+    await userEvent.click(input)
+    await userEvent.type(input, 'jk1')
+
+    expect(input).toHaveValue('jk1')
+    expect(document.activeElement).toBe(input)
+    expect(window.location.search).toBe(urlBefore)
+    expect((await db.items.get('a'))!.status).toBe('next_action')
+  })
+})
+
+// ===========================================================================
 // Capture-path scan (C1)
 // ===========================================================================
 
