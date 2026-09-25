@@ -60,10 +60,16 @@ function renderAppAt(url: string) {
   return render(<App route={readRoute(window.location)} boot={emptyBoot} />)
 }
 
+// groupElement — the raw group node, for structural (parentElement /
+// querySelector) assertions that `within()` cannot express.
+function groupElement(list: EngageList): HTMLElement {
+  return screen.getByRole('group', { name: `Add to ${TAB_LABEL[list]}` })
+}
+
 // group scopes every query to one tab's add form — E12: the form and an open
 // row panel can both be on screen, and their controls can share a name.
 function group(list: EngageList) {
-  return within(screen.getByRole('group', { name: `Add to ${TAB_LABEL[list]}` }))
+  return within(groupElement(list))
 }
 
 async function typeTitle(list: EngageList, title: string) {
@@ -990,5 +996,187 @@ describe('EngageAddTask — capture path', () => {
       expect(src).not.toMatch(/from ['"][^'"]*engage\/AddTask['"]/)
       expect(src).not.toMatch(/from ['"][^'"]*ui\/engage\//)
     }
+  })
+})
+
+// ===========================================================================
+// M16 — the declared layout (Y1-Y9, docs/m16-add-form-two-rows-design.md
+// §6.1). jsdom performs no layout, so these assert the DECLARED structure —
+// element parentage and class-string membership — never a width, a height
+// or a line count.
+// ===========================================================================
+
+describe('EngageAddTask — the declared layout (M16)', () => {
+  it('theCollapsedFormIsOneDeclaredRowOnNextWaitingAndSomeday', async () => {
+    for (const list of ['next', 'waiting', 'someday'] as const) {
+      const view = render(<Engage filters={filters(list)} />)
+      await settle()
+      const g = group(list)
+      const titleInput = g.getByRole('textbox', { name: `Add a task to ${TAB_LABEL[list]}` })
+      const submitBtn = g.getByRole('button', { name: `Add to ${TAB_LABEL[list]}` })
+      // Same CONTROLS ancestor — the title's direct parent, which also
+      // contains the submit button (nested inside the submit row).
+      const controls = titleInput.parentElement!
+      expect(controls.contains(submitBtn)).toBe(true)
+      expect(controls.className).toContain('flex')
+      expect(controls.className).toContain('items-center')
+      expect(controls.className).not.toContain('flex-wrap')
+      expect(controls.className).not.toContain('space-y-2')
+      expect(groupElement(list).querySelector('input[type=date]')).toBeNull()
+      view.unmount()
+    }
+  })
+
+  it('theScheduledCollapsedFormIsTwoDeclaredRows', async () => {
+    render(<Engage filters={filters('scheduled')} />)
+    await settle()
+    const g = group('scheduled')
+    const titleInput = g.getByRole('textbox', { name: 'Add a task to Scheduled' })
+    const submitBtn = g.getByRole('button', { name: 'Add to Scheduled' })
+
+    const controls = titleInput.parentElement!
+    expect(controls.className).toContain('space-y-2')
+    expect(controls.className).not.toContain('flex')
+
+    const submitRow = submitBtn.parentElement!
+    expect(submitRow.contains(collapsedDateInput())).toBe(true)
+    expect(submitRow.contains(titleInput)).toBe(false)
+    expect(submitRow.className).toContain('flex')
+    expect(submitRow.className).not.toContain('flex-wrap')
+  })
+
+  it('theTitleInputIsNeverAFlexSiblingOfTheDateInput', async () => {
+    for (const list of ['next', 'waiting', 'someday', 'scheduled'] as const) {
+      const view = render(<Engage filters={filters(list)} />)
+      await settle()
+      const g = group(list)
+      const dateInput = groupElement(list).querySelector('input[type=date]')
+      if (dateInput) {
+        const titleInput = g.getByRole('textbox', {
+          name: `Add a task to ${TAB_LABEL[list]}`,
+        })
+        expect(dateInput.parentElement).not.toBe(titleInput.parentElement)
+        expect(dateInput.parentElement!.contains(titleInput)).toBe(false)
+      }
+      view.unmount()
+    }
+  })
+
+  it('everyAddFormControlCarriesThe44pxFloor', async () => {
+    for (const list of ['next', 'waiting', 'someday', 'scheduled'] as const) {
+      const view = render(<Engage filters={filters(list)} />)
+      await settle()
+      const g = group(list)
+      expect(
+        g.getByRole('textbox', { name: `Add a task to ${TAB_LABEL[list]}` }).className,
+      ).toContain('min-h-[2.75rem]')
+      expect(g.getByRole('button', { name: `Add to ${TAB_LABEL[list]}` }).className).toContain(
+        'min-h-[2.75rem]',
+      )
+      if (list === 'scheduled') {
+        expect(collapsedDateInput().className).toContain('min-h-[2.75rem]')
+      }
+      view.unmount()
+    }
+  })
+
+  it('theTitleInputKeepsTheSixteenPixelFontFloor', async () => {
+    for (const list of ['next', 'waiting', 'someday', 'scheduled'] as const) {
+      const view = render(<Engage filters={filters(list)} />)
+      await settle()
+      const cls = group(list).getByRole('textbox', {
+        name: `Add a task to ${TAB_LABEL[list]}`,
+      }).className
+      expect(cls).toContain('text-base')
+      expect(cls).not.toContain('text-sm')
+      expect(cls).not.toContain('text-xs')
+      view.unmount()
+    }
+  })
+
+  it('noPartOfTheCollapsedFormUsesFlexWrap', async () => {
+    for (const list of ['next', 'waiting', 'someday', 'scheduled'] as const) {
+      const view = render(<Engage filters={filters(list)} />)
+      await settle()
+      const g = group(list)
+      const titleInput = g.getByRole('textbox', { name: `Add a task to ${TAB_LABEL[list]}` })
+      const submitBtn = g.getByRole('button', { name: `Add to ${TAB_LABEL[list]}` })
+      expect(titleInput.parentElement!.className).not.toContain('flex-wrap')
+      expect(submitBtn.parentElement!.className).not.toContain('flex-wrap')
+      view.unmount()
+    }
+  })
+
+  it('theScheduledTitleIsFullWidthAndTheDateIsTheOneThatGivesWay', async () => {
+    const scheduled = render(<Engage filters={filters('scheduled')} />)
+    await settle()
+    const scheduledTitle = group('scheduled').getByRole('textbox', {
+      name: 'Add a task to Scheduled',
+    })
+    expect(scheduledTitle.className).toContain('w-full')
+    expect(scheduledTitle.className).not.toContain('flex-1')
+    expect(scheduledTitle.className).not.toContain('min-w-0')
+
+    const dateCls = collapsedDateInput().className
+    expect(dateCls).toContain('min-w-0')
+    expect(dateCls).toContain('flex-1')
+    expect(dateCls).toContain('max-w-[14rem]')
+    scheduled.unmount()
+
+    const next = render(<Engage filters={filters('next')} />)
+    await settle()
+    const nextTitle = group('next').getByRole('textbox', { name: 'Add a task to Next' })
+    expect(nextTitle.className).toContain('min-w-0 flex-1')
+    expect(nextTitle.className).not.toContain('w-full')
+    next.unmount()
+  })
+
+  it('everyAccessibleNameInTheAddFormIsUnchanged', async () => {
+    for (const list of ['next', 'waiting', 'someday', 'scheduled'] as const) {
+      const view = render(<Engage filters={filters(list)} />)
+      await settle()
+      expect(screen.getByRole('group', { name: `Add to ${TAB_LABEL[list]}` })).toBeInTheDocument()
+      expect(
+        group(list).getByRole('textbox', { name: `Add a task to ${TAB_LABEL[list]}` }),
+      ).toBeInTheDocument()
+      expect(
+        group(list).getByRole('button', { name: `Add to ${TAB_LABEL[list]}` }),
+      ).toBeInTheDocument()
+      expect(
+        group(list).getByRole('button', { name: 'More options for the new task' }),
+      ).toBeInTheDocument()
+      if (list === 'scheduled') {
+        expect(group(list).getByLabelText('On date')).toBeInTheDocument()
+        expect(collapsedDateInput()).toHaveAttribute('id', 'add-when-date')
+      }
+      if (list === 'waiting') {
+        await openMore('waiting')
+        expect(
+          group('waiting').getByLabelText('Waiting for who (new task)'),
+        ).toBeInTheDocument()
+      }
+      view.unmount()
+    }
+  })
+
+  it('switchingIntoAndOutOfScheduledReusesTheSameTitleInput', async () => {
+    const view = render(<Engage filters={filters('next')} />)
+    await settle()
+    await typeTitle('next', 'Buy milk')
+    const before = group('next').getByRole('textbox', { name: 'Add a task to Next' })
+
+    view.rerender(<Engage filters={filters('scheduled')} />)
+    await settle()
+    const duringScheduled = group('scheduled').getByRole('textbox', {
+      name: 'Add a task to Scheduled',
+    })
+    expect(duringScheduled).toBe(before)
+    expect(duringScheduled).toHaveValue('Buy milk')
+
+    view.rerender(<Engage filters={filters('next')} />)
+    await settle()
+    const after = group('next').getByRole('textbox', { name: 'Add a task to Next' })
+    expect(after).toBe(before)
+    expect(after).toHaveValue('Buy milk')
   })
 })

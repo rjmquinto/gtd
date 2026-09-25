@@ -17,6 +17,21 @@
 // No `fetch`, no Dexie transaction (addTask owns the one write), no
 // `autoFocus` (Engage is a reading screen — see ../../DOX.md), no defer
 // field anywhere (§3.3 — a defer is an edit, never a create).
+//
+// The collapsed layout is DECLARED, not emergent (M16, docs/
+// m16-add-form-two-rows-design.md §2.2/§3.1). Scheduled renders two rows —
+// the title alone at full width, then the date and the submit button
+// together — because a native date input plus a label-sized button cannot
+// share a line with a typed field at phone widths without squeezing the
+// title to nothing; Next, Waiting and Someday stay one row. `flex-wrap` is
+// never used here: with the title at `min-w-0 flex-1` (single-row tabs) or
+// `w-full` (Scheduled) and the date at `min-w-0 flex-1`, nothing can
+// overflow sideways, so a wrap safety valve would only reintroduce a layout
+// nobody chose. `min-w-0` belongs on text that may truncate, never on a
+// field the user must type into — every other `min-w-0 flex-1` in this
+// codebase is on a truncating `<span>`; this file's title input is the only
+// one on an `<input>`, which is why it alone needs `w-full` on Scheduled
+// rather than sharing a flex line with a fixed-width sibling.
 
 import { useEffect, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
@@ -171,33 +186,42 @@ export function AddTask({ filters, today, inputRef }: AddTaskProps) {
       aria-label={`Add to ${tabLabel}`}
       className="space-y-2 rounded border p-2"
     >
-      <div className="flex flex-wrap items-center gap-2">
+      <div
+        className={
+          filters.list === 'scheduled' ? 'space-y-2' : 'flex items-center gap-2'
+        }
+      >
         <input
           ref={inputRef}
           aria-label={`Add a task to ${tabLabel}`}
-          className="min-w-0 flex-1 rounded border px-2 py-2 text-base"
+          className={
+            'min-h-[2.75rem] rounded border px-2 py-2 text-base ' +
+            (filters.list === 'scheduled' ? 'w-full' : 'min-w-0 flex-1')
+          }
           placeholder={`Add a task to ${tabLabel}…`}
           value={title}
           onChange={onTitleChange}
           onKeyDown={onTitleKeyDown}
         />
-        {filters.list === 'scheduled' && (
-          <input
-            type="date"
-            id="add-when-date"
-            aria-label="On date"
-            className="rounded border px-2 py-2 text-base"
-            value={anchorDate}
-            onChange={(e) => updateAnchorDate(e.target.value)}
-          />
-        )}
-        <button
-          type="button"
-          className="min-h-[2.75rem] shrink-0 rounded bg-black px-3 py-2 text-sm text-white"
-          onClick={() => void doSubmit()}
-        >
-          {`Add to ${tabLabel}`}
-        </button>
+        <div className="flex shrink-0 items-center justify-between gap-2">
+          {filters.list === 'scheduled' && (
+            <input
+              type="date"
+              id="add-when-date"
+              aria-label="On date"
+              className="min-h-[2.75rem] min-w-0 max-w-[14rem] flex-1 rounded border px-2 py-2 text-base"
+              value={anchorDate}
+              onChange={(e) => updateAnchorDate(e.target.value)}
+            />
+          )}
+          <button
+            type="button"
+            className="min-h-[2.75rem] shrink-0 rounded bg-black px-3 py-2 text-sm text-white"
+            onClick={() => void doSubmit()}
+          >
+            {`Add to ${tabLabel}`}
+          </button>
+        </div>
       </div>
 
       {hintNames.length > 0 && (
