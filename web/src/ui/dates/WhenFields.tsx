@@ -31,14 +31,28 @@ import {
 } from '../../domain/recurrence'
 import type { WhenValue } from '../../db/mutate'
 
+export type Mode = 'none' | 'once' | 'calendar' | 'completion'
+
 interface WhenFieldsProps {
   value: WhenValue
   today: string
   onChange: (v: WhenValue) => void
+  // modes — M15: restrict the visible tablist to a subset, in the existing
+  // relative order. Undefined (every pre-M15 mount) renders all four,
+  // byte-identical to before. A DISPLAY FILTER ONLY: it changes nothing about
+  // the emitted WhenValue, the mount-time re-emit or the seeding rules — the
+  // excluded tabs are simply absent from the DOM, never disabled or hidden.
+  modes?: Mode[]
 }
 
-type Mode = 'none' | 'once' | 'calendar' | 'completion'
 type MonthlyKind = 'day' | 'weekday'
+
+const MODE_TABS: [Mode, string][] = [
+  ['none', 'No date'],
+  ['once', 'On a date'],
+  ['calendar', 'On a schedule'],
+  ['completion', 'After I complete it'],
+]
 
 const FREQS: Freq[] = ['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY']
 const FREQ_LABEL: Record<Freq, string> = {
@@ -213,8 +227,9 @@ function seededCompletionDate(today: string, after: number, unit: Unit): string 
   }
 }
 
-export function WhenFields({ value, today, onChange }: WhenFieldsProps) {
+export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
   const [s, setS] = useState<EditorState>(() => initialState(value, today))
+  const modeTabs = modes ? MODE_TABS.filter(([m]) => modes.includes(m)) : MODE_TABS
   const set = (patch: Partial<EditorState>): void =>
     setS((cur) => ({ ...cur, ...patch }))
 
@@ -270,14 +285,7 @@ export function WhenFields({ value, today, onChange }: WhenFieldsProps) {
   return (
     <div className="space-y-3" aria-label="When">
       <div className="flex flex-wrap gap-1" role="tablist" aria-label="When mode">
-        {(
-          [
-            ['none', 'No date'],
-            ['once', 'On a date'],
-            ['calendar', 'On a schedule'],
-            ['completion', 'After I complete it'],
-          ] as [Mode, string][]
-        ).map(([m, label]) => (
+        {modeTabs.map(([m, label]) => (
           <button
             key={m}
             type="button"
