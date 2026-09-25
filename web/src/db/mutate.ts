@@ -519,6 +519,86 @@ export async function setWhen(id: string, w: WhenValue): Promise<void> {
   ])
 }
 
+export interface NewTask {
+  title: string
+  status: 'next_action' | 'waiting_for' | 'someday'
+  contextIds?: string[]
+  delegatedTo?: string
+  when?: WhenValue
+}
+
+// addTask is the Engage add form's one write: it creates a standalone task
+// and its context links in ONE applyLocal transaction. Every validation and
+// every read happens BEFORE the transaction opens:
+//   1. captureText TRUNCATES an over-long title into the new row's own note
+//      (mergeOverflow, §3.6) and throws only on a blank title — the add form
+//      is a capture-ish surface, but the AWAIT still happens (§4.4's
+//      never-clear-before-the-await rule), so throwing here is safe.
+//   2. The status must be one Engage can show. inbox/reference/done/trash
+//      have no read side here and throw (M7's standing rule: a write side
+//      with no read side loses the row).
+//   3. checkDelegatedTo(t.delegatedTo ?? '') throws over 200 scalars; its
+//      RETURN value is what gets stored, never the raw input.
+//   4. `when`, when present, is validated exactly as setWhen validates it:
+//      parseDateTime on the anchor (throws on a bare date), parseRule for a
+//      repeat (throws on malformed / mixed grammar). `series_id` is the NEW
+//      item's own id — the first instance is the series root. NewTask has no
+//      deferDate: the add form never sets one (§3.3) — this is the fourth
+//      and last occurrence-date writer, beside mintOps, clarifyToNextAction
+//      and setWhen (see mutateExportsNoSetRecurrence).
+//   5. Requested contexts are deduped; an id whose context is missing or
+//      tombstoned is DROPPED, never thrown — editItem's add-step rule.
+// project_id and sort_key are never written: the row is standalone
+// (emptyRow's null / 0). No new transaction site, no new stamped clock read,
+// meta.hlc write or upsertOutboxEntry call — the existing 1 / 2 / 1 counts
+// hold.
+export async function addTask(t: NewTask): Promise<string> {
+  const { value: title, overflow } = captureText('title', t.title, MAX_TITLE_LEN)
+  if (t.status !== 'next_action' && t.status !== 'waiting_for' && t.status !== 'someday') {
+    throw new Error(`addTask: status ${t.status} has no read side`)
+  }
+  const delegatedTo = checkDelegatedTo(t.delegatedTo ?? '')
+
+  const id = uuidv7()
+  const set: Record<string, unknown> = {
+    title,
+    status: t.status,
+    delegated_to: delegatedTo,
+  }
+  if (overflow) set.note = mergeOverflow('', overflow)
+
+  const when = t.when
+  if (when && when.kind === 'once') {
+    parseDateTime(when.occurrenceDate) // throws on a bare date
+    set.occurrence_date = when.occurrenceDate
+  } else if (when && when.kind === 'repeat') {
+    parseRule(when.rrule) // throws on malformed / mixed grammar; canonical-only
+    parseDateTime(when.occurrenceDate) // throws on a bare date
+    set.rrule = when.rrule
+    set.series_id = id // first instance is the series root
+    set.occurrence_date = when.occurrenceDate
+  }
+
+  const ops: LocalOp[] = [{ kind: 'item', id, set }]
+  const ids = [...new Set(t.contextIds ?? [])]
+  if (ids.length > 0) {
+    const contexts = await db.contexts.bulkGet(ids)
+    ids.forEach((cid, i) => {
+      const c = contexts[i]
+      if (c && c.live === 1) {
+        ops.push({
+          kind: 'item_context',
+          id: uuidv7(),
+          set: { item_id: id, context_id: cid },
+        })
+      }
+    })
+  }
+
+  await applyLocal(ops)
+  return id
+}
+
 // undoComplete is a NEW forward mutation, never a rollback — matching
 // undoClarify. It tombstones every id in entry.spawnedIds (the minted instance
 // and its links, present ONLY if the mint actually happened), restores
