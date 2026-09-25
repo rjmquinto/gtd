@@ -1544,6 +1544,19 @@ file/image sharing, the Badging API.
 - `npm --prefix web run build` (runs `tsc -b` then Vite), `npm --prefix web run
   lint`. The build must emit `dist/sw.js`, `dist/manifest.webmanifest`,
   `dist/icons/*.png` and `dist/assets/*.js`.
+- **Never run two gates at once.** `make test` and `make build-web` both run
+  `npm ci`, which **deletes and reinstalls `node_modules`**. A second run that
+  starts while the first is mid-install observes a half-installed tree and
+  fails as `tsc: not found` or as a worker crash inside vitest — both of which
+  read like a defect in the code and are not. Let a running gate finish (or its
+  leftover processes exit) rather than starting another or killing them
+  mid-install; a killed `npm ci` leaves exactly the broken tree that produces
+  the same symptom on the next run.
+- **An arbitrary Tailwind class only exists if the JIT scanned the source.** A
+  test that asserts a class *string* passes whether or not the rule was
+  emitted, so after adding one (`max-w-[14rem]`, `min-h-[2.75rem]`) check that
+  `dist/assets/index-*.css` actually contains the escaped selector. Otherwise
+  the class is inert in production and every suite stays green.
 - Backend bridge: `go build ./web` — the embed must resolve, which means
   `dist/index.html` and everything it references must be committed.
   `go test ./internal/api/` then checks it from the other side: the embed

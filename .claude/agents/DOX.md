@@ -28,6 +28,14 @@ Owns the agent markdown files here. Does not own harness config elsewhere
   "Milestone review gate"); the rest of the loop runs unsupervised.
 - Tool scoping by path is not enforceable in frontmatter; it lives in each
   agent's prompt. Tighten with a `PreToolUse` hook if that proves insufficient.
+- **An agent must collect every background task it started before it ends its
+  turn.** An orphaned `npm ci`, `vitest` or `tsc` keeps running into the next
+  turn and collides with whatever starts next: two concurrent `npm ci` runs
+  leave a half-installed `node_modules`, which then fails as `tsc: not found`
+  or a vitest worker crash — failures that look like defects in the code and
+  are not (see `../../web/DOX.md`, Verification). Either wait for the task and
+  read its result, or do not start it. Waiting a stray process out beats
+  killing it: a killed `npm ci` leaves the same broken tree behind.
 
 ## Verification
 - None automated. Sanity check: frontmatter parses, `model` and `tools` are

@@ -8,6 +8,23 @@ Branch: `m16-add-form-two-rows`, off `main` at **v1.9.0** (`1bed773`).
 Ships as `VERSION` **1.9.1** — a layout fix to a form M15 shipped. No behaviour,
 no validation, no write-path change.
 
+Status: **built, test review PASS.** `db78cda` (the declared layout + Y1–Y9) ·
+`48d1e6c` (`VERSION` 1.9.1 + M-40 rewritten).
+
+**One case's literal wording was wrong in this document and was corrected at
+review — recorded here rather than silently.** Y3's second assertion as first
+written, `titleInput.parentElement.contains(dateInput) === false`, is
+**unsatisfiable under §3.1's own DOM shape and discriminates nothing**: the
+title input's parent is the controls container, which contains the date input
+*transitively* (`Node.contains` walks all descendants), so the expression is
+`true` after the fix — and it was `true` before the fix too, where the two
+inputs were direct siblings. The implementer hit it, reported it instead of
+weakening the case, and implemented the discriminating form, which §6.1 now
+carries. The durable lesson, for any future structural pin: **`contains()`
+is transitive, so it can only prove a *negative* about a subtree that excludes
+the node — assert on the date input's own parent, never on an ancestor of
+both.**
+
 **The decision, up front.**
 
 1. **On Scheduled the collapsed add form becomes two declared rows** — the title
@@ -371,7 +388,7 @@ Nine cases. All render the Engage screen at the relevant tab and scope to
 | --- | --- | --- | --- |
 | Y1 | `theCollapsedFormIsOneDeclaredRowOnNextWaitingAndSomeday` | Table-driven over the three non-Scheduled tabs | The title input and the submit button have **the same** controls ancestor; that element's `className` contains `flex` and `items-center` and **does not** contain `flex-wrap` or `space-y-2`. No `input[type=date]` exists inside the group |
 | Y2 | `theScheduledCollapsedFormIsTwoDeclaredRows` | Scheduled, collapsed | The controls container (the title input's `parentElement`) has `space-y-2` and **not** `flex`; the submit button's `parentElement` **contains** the date input and **does not** contain the title input; that submit row's `className` contains `flex` and not `flex-wrap` |
-| Y3 | `theTitleInputIsNeverAFlexSiblingOfTheDateInput` | All four tabs | Wherever a collapsed `input[type=date]` exists, `dateInput.parentElement` does not contain the title input **and** `titleInput.parentElement.contains(dateInput)` is `false`. **This is the direct regression pin for the reported bug** — it fails on the M15 markup |
+| Y3 | `theTitleInputIsNeverAFlexSiblingOfTheDateInput` | All four tabs | Wherever a collapsed `input[type=date]` exists: `dateInput.parentElement` is **not** `titleInput.parentElement`, **and** `dateInput.parentElement.contains(titleInput)` is `false`. **This is the direct regression pin for the reported bug** — under the M15 markup the two inputs are direct siblings of one flex row, so both assertions fail. *(Corrected at review — the originally-written second assertion was the inverse and was vacuous; see the note at the head of this document. Tabs with no date input assert nothing here and are covered by Y1's `querySelector('input[type=date]') === null`.)* |
 | Y4 | `everyAddFormControlCarriesThe44pxFloor` | All four tabs | The title input, the submit button, and (Scheduled) the date input each carry `min-h-[2.75rem]`. Asserted per element, per tab — the title input is the one this milestone fixes |
 | Y5 | `theTitleInputKeepsTheSixteenPixelFontFloor` | All four tabs | The title input's `className` contains `text-base` and contains neither `text-sm` nor `text-xs` (Android zooms below 16 px) |
 | Y6 | `noPartOfTheCollapsedFormUsesFlexWrap` | All four tabs | Neither the controls container nor the submit row carries `flex-wrap`. Scoped to those two elements only — `More…`'s children legitimately wrap |

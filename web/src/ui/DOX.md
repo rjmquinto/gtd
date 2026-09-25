@@ -133,6 +133,18 @@ Concretely, for every row component in this folder:
   request.)
 - Every button carries an `aria-label` naming its verb **and its row**. An
   unlabelled icon button is a defect, not a style choice.
+- **`min-w-0` belongs on text that may truncate, never on a field that must be
+  typed into.** Every `min-w-0 flex-1` in this folder is on a truncating
+  `<span>` — `ItemList`, `UndoBar`, `ROW_TITLE_BOX`, `WhoChip`,
+  `DateBadges`'s head suffix — i.e. on something whose job is to give way. On
+  an `<input>` it removes the one floor the browser provides (an input's
+  intrinsic min-content width, measured at 218 px), so beside any fixed-width
+  sibling — a native `input[type=date]`, a button whose label is a tab's name —
+  the field collapses toward zero with no test failing: the Engage add form's
+  title input rendered **30.72 px** wide at 412 px that way (M16). If a typed
+  field must share a line with a fixed-width control, give the field its own
+  line or let the fixed control be the one that shrinks. jsdom cannot see this;
+  the measured check is M-40.
 - A destructive action that cannot be undone gets an explicit two-step confirm
   instead (`deleteProject`, "Complete all", `deleteContext`). Undo where undo is
   feasible; confirm where it is not; never neither.
@@ -863,9 +875,31 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
       target; autofocus would raise the Android keyboard over the list on every
       visit. `a` is the deliberate, opt-in way in.
     - **Per-tab fields — only what the tab's membership rule requires.**
-      Collapsed is `[title] [Add to <Tab>]` everywhere except Scheduled, which
-      also carries the date; `More…` holds contexts on every tab, the who on
-      Waiting, and the When control on Scheduled.
+      `More…` holds contexts on every tab, the who on Waiting, and the When
+      control on Scheduled.
+    - **The collapsed layout is declared, not emergent (M16).** Next, Waiting
+      and Someday render **one** line, `[title] [Add to <Tab>]`; Scheduled
+      renders **two** — the title alone at full width, then `[date] [Add to
+      Scheduled]` — at every width from 320 to 768 px. `flex-wrap` is not used
+      here: with the title at `min-w-0 flex-1` (single-row tabs) or `w-full`
+      (Scheduled) and the date at `min-w-0 max-w-[14rem] flex-1`, nothing can
+      overflow sideways, so a wrap valve would only reintroduce a layout nobody
+      chose — M15's did, giving three different shapes across 360→412 px and a
+      **30.72 px** title input at 412 px. Every control carries
+      `min-h-[2.75rem]`; the title input keeps `text-base`, because Android
+      zooms below 16 px. The DOM shape is **identical on every tab** (only two
+      class strings and the date input's presence vary), so switching tabs
+      reconciles rather than remounts and cannot drop an in-progress
+      composition. Geometry is M-40's job, in headless Chromium — jsdom does no
+      layout, so `EngageAddTask.test.tsx`'s Y1–Y9 assert element parentage and
+      class strings and **never** a width, a height or a line count.
+      Measurements, the rejected splits and the 320 px limit:
+      `docs/m16-add-form-two-rows-design.md`.
+    - **The `More…` disclosure is a 16 px text link**, the app-wide micro-link
+      pattern (`WhenFields`' *add a time*, `ItemList`'s `delete`), and is
+      deliberately outside M-40's 44 px floor. Raising all of them together is
+      an accessibility milestone; raising only this one makes the form
+      inconsistent with the app.
     - **Scheduled's date is seeded to *today*** and is what makes the row
       Scheduled. The single guard: if the date is cleared, the add is rejected
       inline with `Scheduled holds work that happens on a date — pick one.`,
@@ -1120,7 +1154,10 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   inheritance through `<App>`, form state, the landing invariant and the `a`
   key — F1–F36, L1–L8, K1–K4, C1; plus M15 blocks in `dates/WhenFields.test.tsx`
   for the `modes` prop and in `keys.test.ts` for the four pins that gained
-  `'a'`), the M14 file `engage/EngageMembership.test.tsx` (the
+  `'a'`; and M16's declared-layout block in the same file — Y1–Y9, element
+  parentage and class strings only, whose direct pin for the collapsed-title
+  bug is
+  `theTitleInputIsNeverAFlexSiblingOfTheDateInput`), the M14 file `engage/EngageMembership.test.tsx` (the
   calendar model on screen: the grey, the tab landings, the midnight
   no-op, a pull moving a row between tabs, and the chore split — C1–C21;
   plus M14 blocks in `dates/DateBadges.test.tsx` and
@@ -1561,11 +1598,12 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `engage/Engage.tsx`. Files: `engage/FilterBar.tsx`, `engage/ActionList.tsx`,
   `engage/useEngageFilters.ts`, `../db/queries.ts` (`pendingItemIds`,
   `engageTab`, `notYet`, `untaggedCount`), `../routes.ts` (`untagged`).
-- **Add a task from Engage (M15)** — a permanent one-line form above every
-  list that creates that tab's status, seeds Scheduled's date to today,
-  inherits the active context chips, and offers only the "when" modes that keep
-  the row on the tab it was added from. `a` focuses it; an add raises no undo
-  bar. Start: `engage/AddTask.tsx`. Files: `engage/Engage.tsx`,
+- **Add a task from Engage (M15, M16)** — a permanent form above every list
+  that creates that tab's status, seeds Scheduled's date to today, inherits the
+  active context chips, and offers only the "when" modes that keep the row on
+  the tab it was added from. Its collapsed layout is declared per tab (M16):
+  one line on Next, Waiting and Someday, two on Scheduled. `a` focuses it; an
+  add raises no undo bar. Start: `engage/AddTask.tsx`. Files: `engage/Engage.tsx`,
   `item/ContextPicker.tsx`, `dates/WhenFields.tsx` (the `modes` prop),
   `keys.ts`, `../db/mutate.ts` (`addTask`).
 - **One-line rows and context chips (M11)** — the one fixed 60 px row that
