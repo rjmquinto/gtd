@@ -256,15 +256,16 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M14 complete — **v1 was reached at M6; M7–M14 are increments on top of
+M0–M15 complete — **v1 was reached at M6; M7–M15 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
 (validation parity), M10 (one-off dates, and the removal of `due_date`), M11
 (editing an action outside Clarify), M12 (one tab per task, defer from
 tomorrow, the who on the title line), M13 (a "None" context filter and a
-row menu on Engage) and M14 (Scheduled is a calendar: a task's date decides
-its tab, and a chore stays in Next) are all in. The server has
+row menu on Engage), M14 (Scheduled is a calendar: a task's date decides
+its tab, and a chore stays in Next) and M15 (an add field on every Engage
+list) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -550,6 +551,41 @@ bump, no endpoint, no index, no `KEYMAP` change, no port pair, **zero lines of
 Design, review and the retired-guarantee list:
 `docs/m14-engage-membership-model-design.md`.
 
+M15 answered *"no way to add a new task under Next Actions, Someday,
+Scheduled, or Waiting"* with a permanent one-line add field at the top of every
+Engage list, creating that tab's status and inheriting the active context
+filter. It is **client-only** on the M7/M8/M11/M12/M13/M14 terms with one
+exception — `mutate.ts` gains its first export since M11 — and **zero lines of
+`queries.ts`, `routes.ts` and `ActionList.tsx`**.
+- **The binding invariant: an add lands in the list you are looking at, under
+  the filter you are looking at.** A task that disappears the moment you create
+  it is indistinguishable from one that was never created. Every other rule —
+  the per-tab fields, the inheritance table, the one guard — derives from it.
+- **Adding on Scheduled sets the date the task happens, seeded to today.** This
+  is the request M14 was built to make expressible; the old design's
+  "starts later, seeded to tomorrow" was rejected by the user and died with
+  M12's model. There is **no defer field on the add form at all**: under M14 a
+  defer changes no tab, so it is an edit, not a create.
+- **Each tab offers only the "when" modes that keep the row on that tab.**
+  Scheduled's When control is restricted to `On a date` and `On a schedule` —
+  `WhenFields` gained one optional `modes` prop, a pure display filter. Next
+  offers none: its rule requires nothing, so its form asks only for a title,
+  and a chore is created by adding the task and then setting *After I complete
+  it* from the row's `⋯` menu (**U6**, decided by the user).
+- **One new export, `addTask`**, which validates before the transaction opens,
+  stores `checkDelegatedTo`'s return value, seeds `series_id` from the new id,
+  drops dead contexts, and writes the item plus its links in **one**
+  `applyLocal` — no new transaction site, so the 1 / 2 / 1 source-scan counts
+  hold.
+- **Engage gains `a`** — the first `KEYMAP` change since M6, and the one
+  decision with a real cost: four `keymapIsUnchangedBy…` pins legitimately grew
+  by one key.
+- **An add raises no undo bar**, because `useUndo` holds one entry and an add's
+  entry would evict a mis-tapped completion's.
+
+Design, review and the U6 reasoning:
+`docs/m15-add-tasks-from-engage-design.md`.
+
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
 
@@ -676,10 +712,12 @@ and branch protection requiring the four PR checks).
   `editItem` transaction — on a shared fixed-height row that shows context
   chips on both screens, with (M12) the task's name pinned on top of every
   date and organize panel, (M13) a `None (N)` chip for untagged tasks plus
-  one `⋯` action menu per Engage row, and (M14) deferred work shown in Next —
-  greyed and sorted last — instead of hidden. Entirely client-side over the
+  one `⋯` action menu per Engage row, (M14) deferred work shown in Next —
+  greyed and sorted last — instead of hidden, and (M15) a permanent add field
+  at the top of every Engage list that creates that tab's status and inherits
+  the active context filter. Entirely client-side over the
   Dexie mirror — one read
-  module, the one existing write path, no new server endpoint. Start:
+  module, one write path, no new server endpoint. Start:
   `web/src/ui/clarify/Clarify.tsx`. Files: `web/src/ui/`, `web/src/ui/item/`,
   `web/src/db/queries.ts`, `web/src/db/mutate.ts`, `web/src/routes.ts`,
   `web/src/nav.ts`, `internal/api/sync_convergence_test.go`. Detail in ./web,
@@ -735,7 +773,7 @@ and branch protection requiring the four PR checks).
   ./web/src/ui.
 - **Manual verification** — the curl/Lighthouse end-to-end checks that are not
   in the automated gate (they need a live origin and Chrome), run with
-  `make verify HOST=<origin>`, plus the M-1…M-37 manual checklist in
+  `make verify HOST=<origin>`, plus the M-1…M-40 manual checklist in
   `docs/operations.md` (M-7 capture latency and M-13 the restore drill both now
   **pass** — 2026-09-05 and 2026-09-09; M-14, M-16, M-19 and M-22 to M-24 need a
   phone; M-18 is the M10 migration on the live deployment; M-25, the M11 row
@@ -749,7 +787,10 @@ and branch protection requiring the four PR checks).
   `docs/m13-untagged-and-row-menu-design.md` §12; M-35 and M-37 are M14's
   phone checks — the calendar model and the midnight grey — and M-36 is its
   headless-Chromium re-measure, which must show **no** geometry change,
-  because M14 adds only a colour class). Start: `scripts/verify.sh`.
+  because M14 adds only a colour class; M-38 and M-39 are M15's phone checks —
+  adding on each tab, and adding to Scheduled including the today seed — and
+  M-40 measures the add form's footprint, the only M15 check that can fail on
+  layout). Start: `scripts/verify.sh`.
   Files: `docs/operations.md`, `Makefile`.
 - **CI / release** — Gitea Actions: four required PR checks (version bump, Go
   build/vet/test, web type-check/lint/test, and a committed-`web/dist` drift
@@ -800,16 +841,17 @@ and branch protection requiring the four PR checks).
   `internal/api/retire_due_date_convergence_test.go`, `web/src/db/schema.ts`,
   `docs/operations.md`. Detail in ./internal/store, ./internal/api, ./web.
 
-_v1 is complete (M0–M6); M7–M14 are increments on top of it. Next: adding a
-task directly from an Engage list (M15, designed against M14's model), then
-the weekly review workflow — v2, which is where a "recently completed" list
-belongs. M13 brought the status verbs into Engage's row controls ahead of that
-work, because the user asked for exactly them; `⋯` now means *this row's
-action menu* on both working lists, and still means nothing else. M14 then
-settled what each Engage tab **means**: Scheduled is the calendar, Next is
-everything you can just do, and the user has said they intend to render
-Scheduled as an actual calendar view eventually — which M14 makes buildable,
-because that list is now exactly "the rows with a date, in date order"._
+_v1 is complete (M0–M6); M7–M15 are increments on top of it. Next: the weekly
+review workflow — v2, which is where a "recently completed" list belongs. M13
+brought the status verbs into Engage's row controls, because the user asked for
+exactly them; `⋯` now means *this row's action menu* on both working lists, and
+still means nothing else. M14 then settled what each Engage tab **means**:
+Scheduled is the calendar, Next is everything you can just do, and the user has
+said they intend to render Scheduled as an actual calendar view eventually —
+which M14 makes buildable, because that list is now exactly "the rows with a
+date, in date order". M15 closed the loop by letting a task be created directly
+into any of those lists, so a thought no longer has to pass through the inbox
+to reach the list it belongs in._
 _Deliberately cut, not deferred: time-available and energy fields and filters;
 `reference` and `inbox` as settable statuses from a project row; a status
 picker on the add-action field; bulk operations; a "recently completed" / `done`
@@ -862,7 +904,17 @@ horizon or day-grouping on Scheduled; a third tab or a "Chores" list; any new
 field to mark a task a chore (the rule's mode already says it); blocking or
 warning on `defer` + `occurrence`, or sweeping either away; and teaching
 `mintOps`, `setWhen` or the When control anything about tabs — the mode split
-is read-side only._
+is read-side only. From M15: a defer field on the add form, and any "this will
+land greyed at the bottom" warning (the form cannot set a defer, so the case
+cannot arise); a status picker or "where does this go?" dropdown on the add
+field; adding to a project from Engage (`project_id`, `sort_key`); `inbox` and
+`reference` as creatable statuses; a note field on the add form; offering a
+When mode that would move the row off the tab it was added from, or rejecting
+such a choice after the fact instead of omitting it; undo for an add; scrolling
+to, flashing or focusing the new row, and any toast or timer; autofocus on the
+add field, a `+` FAB, or a global "new task" button in the header or tab bar;
+title dedupe, multi-line paste splitting and bulk add; and refactoring
+`addProjectAction` into `addTask`._
 
 ## Child DOX Index
 

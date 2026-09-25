@@ -487,8 +487,14 @@ Both working lists render one fixed row, built from the class strings in
   row menu — from row-level sites only.** Out, each with a reason: reopen
   (non-destructive, same control again), "Complete all" and `deleteProject`
   (dialog-guarded, and the cascade makes an inverse a different and larger
-  transaction), `deleteContext` (same, and it loses tags, never items), and an
-  Edit or Dates save (`editAndDatesStillRaiseNoUndoBar`).
+  transaction), `deleteContext` (same, and it loses tags, never items), an
+  Edit or Dates save (`editAndDatesStillRaiseNoUndoBar`), and — since M15 — **an
+  add**. The add's reason is the sharpest of them: `useUndo` holds exactly one
+  entry and `record()` replaces it, so an add would evict the undo for a
+  completion the user may have just mis-tapped, trading a *recoverable
+  destructive* action for a *non-destructive* one. The add's confirmation is a
+  timer-free `role="status"` notice instead, and the row arrives visibly, which
+  is the opposite of the case undo exists for.
 - **The status verbs are undoable on Engage and NOT in the project view, and
   the asymmetry is the point.** M8 excluded the project view's `w`/`s` because
   *the row stays on screen* — its inverse is one visible keystroke away. On
@@ -603,7 +609,7 @@ disabled while `isTyping()`:
 | | `Enter` | make the focused row the next action — **also un-waits, un-parks and reopens** |
 | | `w` / `s` | waiting for someone (opens the row's inline who panel) / park as someday |
 | | `space` `#` | complete (skipped while that row's Edit panel is open) / delete the focused row |
-| Engage | `j` `k` `Enter` `1`–`9` (+ global `/`) | down / up / complete (skipped while that row's Edit panel is open) / toggle context 1–9; `/` focuses the filter bar's selected tab |
+| Engage | `a` `j` `k` `Enter` `1`–`9` (+ global `/`) | **add a task to this list (M15: focuses the add field)** / down / up / complete (skipped while that row's Edit panel is open) / toggle context 1–9; `/` focuses the filter bar's selected tab |
 
 - **Clarify's `?` is deleted** — its `level === 'help'` state and inline "Key
   help" panel are gone; `?` is the global overlay everywhere.
@@ -839,6 +845,49 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   - A row never moves between tabs because the clock advanced — only the grey
     and Next's order change at midnight, with no write.
 
+  - **A permanent add field sits above the list on every tab (M15,
+    `engage/AddTask.tsx`).** The binding invariant is that **an add lands in
+    the list you are looking at, under the filter you are looking at** — a task
+    that disappears the moment you create it is indistinguishable from one that
+    was never created.
+    - **Placement:** `Engage.tsx`'s child, between `FilterBar` and
+      `ActionList`, so the undo bar stays `ActionList`'s first child and its
+      52 px adjacency contract is untouched. `ActionList.tsx` changed by **zero
+      lines**. It renders on the empty state too — that is exactly when you
+      want to add something.
+    - **`role="group"`, not a `<form>`**: the disclosure contains
+      `ContextPicker`, whose filter input would submit a real form on Enter —
+      the same reason `InlineItemEditor` is not a form. Enter saves from the
+      title and who fields; Enter in the context filter does nothing.
+    - **No `autoFocus`, ever.** Engage is a reading screen and a deep-link
+      target; autofocus would raise the Android keyboard over the list on every
+      visit. `a` is the deliberate, opt-in way in.
+    - **Per-tab fields — only what the tab's membership rule requires.**
+      Collapsed is `[title] [Add to <Tab>]` everywhere except Scheduled, which
+      also carries the date; `More…` holds contexts on every tab, the who on
+      Waiting, and the When control on Scheduled.
+    - **Scheduled's date is seeded to *today*** and is what makes the row
+      Scheduled. The single guard: if the date is cleared, the add is rejected
+      inline with `Scheduled holds work that happens on a date — pick one.`,
+      keeping the typed text and writing nothing. A past date is **allowed** and
+      sorts to the top as missed work — Scheduled is the calendar, not the
+      future.
+    - **One value, two editors.** The collapsed date input and the `More…` When
+      control edit one `WhenValue` in component state; `addTask` receives
+      exactly one `when`, so M10's "one control owns the when fact" holds.
+    - **There is no defer field on this form**, and adding one is on the cut
+      list: under M14 a defer changes no tab, so it is an edit (`⋯` → *Dates*),
+      not a create. A consequence worth keeping: an add can never arrive greyed.
+    - **Inheritance is never invisible** — a muted `New tasks get @home, @work`
+      line names what will be attached, and `More…` shows the same set
+      pre-selected. Several chips are all inherited; `None` plus a chip means
+      the chip wins. The picker re-seeds from the filter on mount, on every
+      filter change, and after every successful add, which deliberately
+      discards a manual choice made in `More…`.
+    - **The submit button is named `Add to <Tab>`, not bare `Add`**, so it
+      cannot collide with another `Add` in an `<App>`-rendered tree.
+    - **An add raises no undo bar** — see "The undo contract".
+
   The row follows the
   row contract above: an
   **inert title**, a leading completion checkbox, and one `completeRow` helper
@@ -961,7 +1010,17 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `⋯` → `Dates: defer, when…` — via
   `dates/InlineDateEditor.tsx` outside clarify. They write through `mutate.ts`
   (`setItemDates`, `setWhen`) like every other screen and open no transaction
-  of their own.
+  of their own. **M15 added a fourth `WhenFields` mount, the Engage add form**,
+  which writes through `addTask` instead — the only mount that is not an edit
+  of an existing row.
+  - **`modes?: Mode[]` (M15) restricts which tabs the control renders**, and
+    nothing else. It defaults to all four, so every pre-M15 mount is
+    byte-identical; the add form passes `['once', 'calendar']` on Scheduled so
+    that no offered choice can move the new row off the tab it was added from.
+    It must never change the emitted `WhenValue`, the mount-time re-emit or the
+    seeding rules — `restrictingModesChangesNoEmittedValue` pins that, by
+    driving the same interactions through a restricted and an unrestricted
+    mount and comparing both payloads.
   - **One control owns the whole "when" fact**, so exactly one component writes
     `occurrence_date`. `WhenFields` has four tabs — `No date` · `On a date` ·
     `On a schedule` · `After I complete it` — and reports a `WhenValue`
@@ -1056,7 +1115,12 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   Inbox and `DateBadges` tests), the M13 files
   `engage/EngageRowMenu.test.tsx` and `engage/EngageStatusMoves.test.tsx`
   (plus M13 blocks in `engage/Engage.test.tsx`, `engage/EngageEdit.test.tsx`
-  and `keys.test.ts`), the M14 file `engage/EngageMembership.test.tsx` (the
+  and `keys.test.ts`), the M15 file `engage/EngageAddTask.test.tsx` (the add
+  form: shape and placement, creating on each tab, the two rejections, filter
+  inheritance through `<App>`, form state, the landing invariant and the `a`
+  key — F1–F36, L1–L8, K1–K4, C1; plus M15 blocks in `dates/WhenFields.test.tsx`
+  for the `modes` prop and in `keys.test.ts` for the four pins that gained
+  `'a'`), the M14 file `engage/EngageMembership.test.tsx` (the
   calendar model on screen: the grey, the tab landings, the midnight
   no-op, a pull moving a row between tabs, and the chore split — C1–C21;
   plus M14 blocks in `dates/DateBadges.test.tsx` and
@@ -1497,6 +1561,13 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `engage/Engage.tsx`. Files: `engage/FilterBar.tsx`, `engage/ActionList.tsx`,
   `engage/useEngageFilters.ts`, `../db/queries.ts` (`pendingItemIds`,
   `engageTab`, `notYet`, `untaggedCount`), `../routes.ts` (`untagged`).
+- **Add a task from Engage (M15)** — a permanent one-line form above every
+  list that creates that tab's status, seeds Scheduled's date to today,
+  inherits the active context chips, and offers only the "when" modes that keep
+  the row on the tab it was added from. `a` focuses it; an add raises no undo
+  bar. Start: `engage/AddTask.tsx`. Files: `engage/Engage.tsx`,
+  `item/ContextPicker.tsx`, `dates/WhenFields.tsx` (the `modes` prop),
+  `keys.ts`, `../db/mutate.ts` (`addTask`).
 - **One-line rows and context chips (M11)** — the one fixed 60 px row that
   Engage and the project view share.
   - A truncated title sits over a one-line meta line made of a **protected
@@ -1578,7 +1649,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `more/ContextManager.tsx`.
 - **Date and When controls** — the defer field with its Tomorrow / Next Monday
   chips, its `min` and its Save-time guard (M12), the four-mode When control (no date / a one-off / calendar repeat / completion
-  repeat) that reports a `WhenValue` and serialises any rule through the port,
+  repeat; since M15 restrictable to a subset through `modes`)
+  that reports a `WhenValue` and serialises any rule through the port,
   the `From <date>` / `On <date>` / repeats / duplicate-series badges (one
   formatter, `dateLabel.ts`, shared with the Inbox; since M14 the occurrence is
   the head badge whenever the row has one) and the ↻

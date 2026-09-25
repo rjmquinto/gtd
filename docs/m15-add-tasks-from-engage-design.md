@@ -1,9 +1,21 @@
 # M15 — Adding a task directly, from the list it belongs in (design + test plan)
 
-Status: **APPROVED, cleared for implementation.** U1, U3, U4 and U5 carried
-forward from the previous review; U6 resolved to its recommended option — the
-Next tab's add form does **not** offer chore creation (§3.5). §11 is the
-record of what was approved.
+Status: **built, test review PASS, DOX closeout done.** U1, U3, U4 and U5 were
+carried forward from the previous review; U2 was superseded by M14; U6 resolved
+to its recommended option — the Next tab's add form does **not** offer chore
+creation (§3.5). §11 is the record of what was approved. Shipped as `VERSION`
+1.9.0 on branch `m15-add-tasks-from-engage`: `1638757` (`addTask`) · `2b65130`
+(the `modes` prop) · `a624c7a` (the form) · `960284d` (the `a` key) · `eab1ca3`
+(the Go convergence cases) · `24ceca0` (VERSION and M-38…M-40).
+
+**The test review found no gap, and one reported finding was withdrawn.** It
+was reported that F20 and A7 omitted the `U+0085` blank-title case; both
+cases do carry it, embedded as a literal `C2 85` byte rather than a `''`
+escape, which made it invisible to two readers and was settled only by a byte
+dump. Nothing was changed in response. The durable lesson — write a
+non-printing discriminating input as an escape or a named constant — is
+recorded in `web/DOX.md`'s Work Guidance, where it outlives this milestone,
+along with the three latent query-shape hazards the review's sweep found.
 
 Branch: `m15-add-tasks-from-engage`, off `main` at **v1.8.0** (`9a46911`).
 Ships as `VERSION` **1.9.0** — user-visible behaviour changes, none breaking.

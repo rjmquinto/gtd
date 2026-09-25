@@ -10,7 +10,13 @@ hard — everything here is pure and deterministic.
 - `item.go`, `project.go`, `context.go`, `item_context.go` — the entity structs
   and their status enums (`Status`, `ProjectStatus`) with `Valid()`.
 - `transitions.go` — `(Status).CanTransitionTo(Status) bool`, the whole state
-  machine.
+  machine. **It governs *moves*, not creation: an item's first status may be
+  any valid status**, and no code path feeds an initial status through it.
+  `store.Apply` shape-validates a created row (`Status.Valid()`) and checks
+  nothing else about its status. That is why the client has been able to create
+  `next_action` rows since M4 (`addProjectAction`) and any of
+  `next_action` / `waiting_for` / `someday` since M15 (`addTask`) with **no
+  change in this package** — the finding that decided M15's scope.
 - `actions.go` — `ActionLess`, `LeadingNextAction`, `IsStalled`: the derived
   "single next action per project" and "stalled project" rules.
 - `validate.go` — `ValidateItem`, `ValidateProject`, `ValidateContext`,
