@@ -256,7 +256,7 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M15 complete — **v1 was reached at M6; M7–M15 are increments on top of
+M0–M16 complete — **v1 was reached at M6; M7–M16 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
@@ -264,8 +264,9 @@ capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (editing an action outside Clarify), M12 (one tab per task, defer from
 tomorrow, the who on the title line), M13 (a "None" context filter and a
 row menu on Engage), M14 (Scheduled is a calendar: a task's date decides
-its tab, and a chore stays in Next) and M15 (an add field on every Engage
-list) are all in. The server has
+its tab, and a chore stays in Next), M15 (an add field on every Engage
+list) and M16 (that add form's layout, declared rather than emergent) are
+all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -552,9 +553,9 @@ Design, review and the retired-guarantee list:
 `docs/m14-engage-membership-model-design.md`.
 
 M15 answered *"no way to add a new task under Next Actions, Someday,
-Scheduled, or Waiting"* with a permanent one-line add field at the top of every
+Scheduled, or Waiting"* with a permanent add field at the top of every
 Engage list, creating that tab's status and inheriting the active context
-filter. It is **client-only** on the M7/M8/M11/M12/M13/M14 terms with one
+filter (M16 later settled its collapsed layout per tab). It is **client-only** on the M7/M8/M11/M12/M13/M14 terms with one
 exception — `mutate.ts` gains its first export since M11 — and **zero lines of
 `queries.ts`, `routes.ts` and `ActionList.tsx`**.
 - **The binding invariant: an add lands in the list you are looking at, under
@@ -585,6 +586,32 @@ exception — `mutate.ts` gains its first export since M11 — and **zero lines 
 
 Design, review and the U6 reasoning:
 `docs/m15-add-tasks-from-engage-design.md`.
+
+M16 answered a bug report against M15's own form — *"under Scheduled … the
+textbox is barely visible, not even wide enough to show a single character"* —
+and is **one production file**, `ui/engage/AddTask.tsx`, changed for layout
+only: no behaviour, no validation, no write path, no accessible name, no Go
+file, no test deleted or loosened (all 49 M15 cases pass unmodified).
+- **The add form's collapsed layout is now declared, not emergent.** M15's one
+  `flex flex-wrap` row gave three different layouts across 360→412 px, none of
+  them chosen: the title input is `flex-1` with a zero basis, so the native
+  date input and a button whose width is **the tab's name** took their widths
+  first and the title took what was left — 30.72 px at 412 px, one clipped
+  glyph. `flex-wrap` is gone; **Scheduled renders two rows** (the title alone
+  at full width, then the date and the submit button), the other three tabs one
+  row, at every width from 320 to 768 px. Measured, not eyeballed: the numbers
+  and the rejected alternatives are in `docs/m16-add-form-two-rows-design.md`.
+- **Only Scheduled needed it**, verified rather than assumed — Next, Waiting and
+  Someday hold 162–247 px of title at 360 px — so the most-used screen pays
+  nothing. The cost is 52 px, on Scheduled, only at ≥ 392 px; at 360 px the form
+  was already two lines, just the wrong two.
+- **The title input was 42 px tall on all four tabs** and is now 44 px. M-40 was
+  written to catch exactly that and **never ran**; it is rewritten with a
+  title-**width** floor, a line-count rule and a date-width floor, which is what
+  it had been missing.
+- **The durable rule this leaves behind** is in `web/src/ui/DOX.md`'s row
+  contract: `min-w-0` belongs on text that may truncate, never on a field that
+  must be typed into.
 
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
@@ -788,9 +815,14 @@ and branch protection requiring the four PR checks).
   phone checks — the calendar model and the midnight grey — and M-36 is its
   headless-Chromium re-measure, which must show **no** geometry change,
   because M14 adds only a colour class; M-38 and M-39 are M15's phone checks —
-  adding on each tab, and adding to Scheduled including the today seed — and
-  M-40 measures the add form's footprint, the only M15 check that can fail on
-  layout). Start: `scripts/verify.sh`.
+  adding on each tab, and adding to Scheduled including the today seed, M-39
+  now also confirming Scheduled's two-row form — and **M-40 is M16's add-form
+  geometry check**: one declared line on Next/Waiting/Someday and two on
+  Scheduled, a title input at ≥ 50 % of the form and ≥ 150 px, every control
+  ≥ 44 px, the Scheduled date ≥ 137 px, and no M-25/M-30/M-33/M-36 row line
+  broken. It is the check that would have caught the bug M16 fixed: M15's
+  version of M-40 had no title-**width** floor and was never run, which is
+  exactly how a 30.72 px field shipped). Start: `scripts/verify.sh`.
   Files: `docs/operations.md`, `Makefile`.
 - **CI / release** — Gitea Actions: four required PR checks (version bump, Go
   build/vet/test, web type-check/lint/test, and a committed-`web/dist` drift
@@ -841,7 +873,7 @@ and branch protection requiring the four PR checks).
   `internal/api/retire_due_date_convergence_test.go`, `web/src/db/schema.ts`,
   `docs/operations.md`. Detail in ./internal/store, ./internal/api, ./web.
 
-_v1 is complete (M0–M6); M7–M15 are increments on top of it. Next: the weekly
+_v1 is complete (M0–M6); M7–M16 are increments on top of it. Next: the weekly
 review workflow — v2, which is where a "recently completed" list belongs. M13
 brought the status verbs into Engage's row controls, because the user asked for
 exactly them; `⋯` now means *this row's action menu* on both working lists, and
@@ -851,7 +883,8 @@ said they intend to render Scheduled as an actual calendar view eventually —
 which M14 makes buildable, because that list is now exactly "the rows with a
 date, in date order". M15 closed the loop by letting a task be created directly
 into any of those lists, so a thought no longer has to pass through the inbox
-to reach the list it belongs in._
+to reach the list it belongs in — and M16 made that form usable on the tab the
+user actually adds from._
 _Deliberately cut, not deferred: time-available and energy fields and filters;
 `reference` and `inbox` as settable statuses from a project row; a status
 picker on the add-action field; bulk operations; a "recently completed" / `done`
@@ -914,7 +947,16 @@ such a choice after the fact instead of omitting it; undo for an add; scrolling
 to, flashing or focusing the new row, and any toast or timer; autofocus on the
 add field, a `+` FAB, or a global "new task" button in the header or tab bar;
 title dedupe, multi-line paste splitting and bulk add; and refactoring
-`addProjectAction` into `addTask`._
+`addProjectAction` into `addTask`. From M16: two rows on Next, Waiting or
+Someday (measured unnecessary, and 52 px on the most-used screen is not free);
+a visible bare `Add` button with the tab name kept only as the accessible name
+(the recorded remedy **if** a tab is ever renamed longer than `Scheduled`, not
+part of this fix); a 44 px `More…` target, and any app-wide micro-link sweep
+(its own accessibility milestone); responsive breakpoints, container queries or
+any JS measurement in the component; moving the date behind `More…`, replacing
+`input[type=date]`, or labelling it visibly; and extracting the form's class
+strings into a shared module — `rowLayout.ts` exists because two screens share
+a row, and one call site does not need one._
 
 ## Child DOX Index
 
