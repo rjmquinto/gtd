@@ -6,7 +6,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { WhenFields } from './WhenFields'
+import { WhenFields, type Mode } from './WhenFields'
 import type { WhenValue } from '../../db/mutate'
 
 const TODAY = '2026-03-01'
@@ -16,10 +16,12 @@ const TODAY = '2026-03-01'
 // or later queries become ambiguous across both trees.
 let unmountCurrent: (() => void) | null = null
 
-function mount(value: WhenValue = { kind: 'none' }) {
+function mount(value: WhenValue = { kind: 'none' }, modes?: Mode[]) {
   unmountCurrent?.()
   const onChange = vi.fn<(v: WhenValue) => void>()
-  const { unmount } = render(<WhenFields value={value} today={TODAY} onChange={onChange} />)
+  const { unmount } = render(
+    <WhenFields value={value} today={TODAY} onChange={onChange} modes={modes} />,
+  )
   unmountCurrent = unmount
   return onChange
 }
@@ -194,5 +196,53 @@ describe('WhenFields', () => {
       expect(v.occurrenceDate).toBe('2026-03-02T14:00')
       expect(v.rrule).not.toMatch(/14/)
     }
+  })
+
+  // ===========================================================================
+  // M15 §4.3 — the `modes` prop: a display filter over the existing tablist,
+  // and nothing else (W1-W3).
+  // ===========================================================================
+
+  it('whenFieldsShowsAllFourModesByDefault', () => {
+    mount() // no `modes` prop — every pre-M15 mount
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs.map((t) => t.textContent)).toEqual([
+      'No date',
+      'On a date',
+      'On a schedule',
+      'After I complete it',
+    ])
+  })
+
+  it('whenFieldsRestrictsItsTablistToTheModesGiven', () => {
+    mount({ kind: 'none' }, ['once', 'calendar'])
+    let tabs = screen.getAllByRole('tab')
+    expect(tabs.map((t) => t.textContent)).toEqual(['On a date', 'On a schedule'])
+    expect(screen.queryByRole('tab', { name: 'No date' })).toBeNull()
+    expect(screen.queryByRole('tab', { name: 'After I complete it' })).toBeNull()
+
+    mount({ kind: 'none' }, ['none', 'completion'])
+    tabs = screen.getAllByRole('tab')
+    expect(tabs.map((t) => t.textContent)).toEqual(['No date', 'After I complete it'])
+    expect(screen.queryByRole('tab', { name: 'On a date' })).toBeNull()
+    expect(screen.queryByRole('tab', { name: 'On a schedule' })).toBeNull()
+  })
+
+  it('restrictingModesChangesNoEmittedValue', async () => {
+    const value: WhenValue = { kind: 'none' }
+    const restricted = mount(value, ['once', 'calendar'])
+    const restrictedMountCall = restricted.mock.calls[0][0]
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    fireEvent.change(screen.getByLabelText('On date'), { target: { value: '2026-03-09' } })
+    const restrictedFinal = last(restricted)
+
+    const unrestricted = mount(value)
+    const unrestrictedMountCall = unrestricted.mock.calls[0][0]
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    fireEvent.change(screen.getByLabelText('On date'), { target: { value: '2026-03-09' } })
+    const unrestrictedFinal = last(unrestricted)
+
+    expect(restrictedMountCall).toEqual(unrestrictedMountCall)
+    expect(restrictedFinal).toEqual(unrestrictedFinal)
   })
 })

@@ -195,7 +195,9 @@ describe('EngageRowMenu — M8 the menu follows its row', () => {
     const undoBtn = await screen.findByRole('button', { name: 'Undo' })
     await userEvent.click(undoBtn)
     await screen.findByText('X')
-    expect(screen.queryByRole('group')).toBeNull()
+    // M15: the add form is its own permanent `role="group"`, so this must be
+    // scoped to the row's own panel name rather than an unscoped query.
+    expect(screen.queryByRole('group', { name: 'Action menu for X' })).toBeNull()
   })
 })
 

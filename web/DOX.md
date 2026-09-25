@@ -619,6 +619,37 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
     it is deliberately **not** fixed here: the change alters stored bytes and
     belongs in its own commit with its own gate, not inside a milestone whose
     approved test list never mentioned it.
+- **`addTask(t: NewTask)` is the one entry point that creates a task outside
+  the inbox (M15)** — the Engage add form's only write. One `applyLocal`: the
+  item op, then one `item_context` op per surviving context id.
+  - **Creation is not a transition**, which is why this needed no
+    `internal/domain` change: `canTransitionTo` governs *moves*, and an item's
+    first status may be any valid status. See `../internal/domain/DOX.md`.
+  - **Three statuses only** — `next_action`, `waiting_for`, `someday`. `inbox`,
+    `reference`, `done` and `trash` throw: a write side with no read side loses
+    the row (M7's standing rule), and the tab *is* the status, so there is no
+    picker.
+  - **Every validation and every read happens before the transaction opens**:
+    `captureText` on the title (it **truncates** and routes the overflow into
+    the new row's own `note`, as `addProjectAction` does — this is a capture
+    surface, not a field edit), `checkDelegatedTo` on the who (**throws**, and
+    its *return value* is what is stored), and `parseDateTime` / `parseRule` on
+    a `when`.
+  - **`series_id` is the new item's own id** for a repeat — the first instance
+    is the series root — and is not written otherwise. `project_id` and
+    `sort_key` are **never** written: adding to a project is `AddAction`'s job.
+  - **A missing or tombstoned context id is dropped, never thrown**, exactly as
+    `editItem`'s add step does; ids are deduped.
+  - **It never writes `defer_date`.** `NewTask` has no such field: under M14 a
+    defer moves nothing between tabs, so it is an edit, not a create
+    (`addTaskNeverWritesADeferDate` scans the body and the stored row).
+  - It added **no** new transaction site, `clock.now()`, `meta.hlc` write or
+    `upsertOutboxEntry` call — the 1 / 2 / 1 counts hold — and
+    `addProjectAction` is deliberately **not** refactored into it: that one also
+    owns `project_id` and the `maxProjectSortKey + 1` rule.
+  - It is the **fourth** permitted `occurrence_date:` writer, so
+    `mutateExportsNoSetRecurrence` was tightened to brace-bound four functions
+    rather than three.
 - **`editItem(itemId, { title?, note?, contexts?: { add, remove } })` is the one
   entry point behind the row Edit panel (M11). It writes only what changed, in
   one transaction.**
@@ -772,7 +803,9 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
 - **`src/db/queries.ts` is the only path a screen reads the mirror through, and
   it never writes.** Screens call it inside `useLiveQuery`; they do not build
   Dexie queries themselves. Everything is client-side — none of M4, M5 or M7
-  added a server endpoint.
+  added a server endpoint, and **M15 changed this file by zero lines**: the add
+  form's one guard ("is there a date?") reads the component's own `WhenValue`,
+  not the read layer.
 - **`projectActions` already returns every live row of a project, with no status
   filter.** The project view's Next action / Other actions / Waiting for /
   Someday grouping is therefore derived in the component from `item.status`:
@@ -1360,6 +1393,28 @@ M14 added no Go convergence case: tab membership is a pure function of the
 converged row, its project's derived leader, and (for the grey only) the local
 day.
 
+**M15 (an add field on every Engage list) is client-only on the
+M7/M8/M11/M12/M13/M14 terms**, with one exception: `mutate.ts` gains its first
+export since M11. No migration, no wire change, no `db.version()` bump, no
+endpoint, no new index, no port pair, and **zero lines of `queries.ts`,
+`routes.ts` and `ActionList.tsx`**.
+
+What it adds to this subtree:
+- **One write entry point, `addTask`** — the rule is in "Local writes" above.
+- **One optional prop on `WhenFields`, `modes`** — a display filter over the
+  tablist it already renders, defaulting to all four so every pre-M15 mount is
+  byte-identical. It must never change the emitted `WhenValue`, the mount-time
+  re-emit or the seeding (`restrictingModesChangesNoEmittedValue`).
+- **One component, `src/ui/engage/AddTask.tsx`**, and one `KEYMAP` entry — see
+  `src/ui/DOX.md`.
+
+The binding invariant is **an add lands in the list you are looking at, under
+the filter you are looking at**; everything else derives from it, including why
+each tab offers only the "when" modes that keep the row on that tab. `addTask`
+itself is mode-blind — it can store a chore — and only the *form* restricts the
+choice (`addTaskCanCreateAChoreEvenThoughTheFormDoesNot`), so widening a tab's
+options later is a prop value, not a write-path change.
+
 There is **no scheduler, no cron, no server job, no notification and no
 reminder** anywhere in this. Defer is a query-time filter; the mint runs
 on a completion tap, which is a user action, not a timer. `useToday` is a render
@@ -1446,6 +1501,41 @@ file/image sharing, the Badging API.
   render) were missed and found only by running the suite. The fix in both
   cases was a one-line render-list swap with every assertion intact — the cost
   is the rework and the false confidence, not the change itself.
+- **Test hazard: when a screen gains a *permanent* element, sweep for nameless
+  role queries and for shared accessible names — not just for the roles you
+  added.** M15 put a permanent `role="group"` above every Engage list, and the
+  case it broke was not one of the shapes the change list had enumerated: it was
+  an unscoped, **nameless** `queryByRole('group')` in
+  `EngageRowMenu.test.tsx`, which the new group matched unconditionally. Build
+  the sweep three ways — by role, by *namelessness*, and by query prefix
+  (`screen.`, a destructured `const { getByRole } = render(…)`, `view.`) — and
+  separately grep for any accessible name the new element **shares** with an
+  existing one. Three hazards of exactly this kind survive today, all passing
+  only because of a fixture detail, all one change from breaking:
+  - `AddTask`'s collapsed Scheduled date input is deliberately labelled
+    `On date`, the same accessible name as `WhenFields`' own anchor row, so the
+    three unscoped `getByLabelText('On date')` calls in `EngageDates.test.tsx`
+    and `EngageMembership.test.tsx` are ambiguous the moment one of them renders
+    the **Scheduled** tab (all three currently render Next).
+    `EngageAddTask.test.tsx` avoids this for itself by querying `#add-when-date`
+    by id, and says so in a comment.
+  - About ten nameless `queryByRole('status')` assertions mean "no undo bar";
+    the `Added “X”` notice is also `role="status"` and would match — safe only
+    because those tests never add.
+  - `findAllByRole('tab')` in `engage/Engage.test.tsx` asserts the four list
+    tabs as an exact array; `AddTask` mounts a second tablist (When mode) on
+    Scheduled once `More…` is expanded.
+- **Test convention: when a test's discriminating input is a non-printing
+  character, write it as an escape or a named constant — never as a literal.**
+  `mutate.test.ts` already defines `const NEL = ''` and uses it at five
+  sites; two sites elsewhere embed the raw `C2 85` byte instead, and they are
+  the only two in the suite. The literal form is correct and passes, but it is
+  **invisible in every reader** — a reviewer sees `''` and concludes the case is
+  missing. That produced a false "missing coverage" finding at the M15 review
+  that two readers independently reached and only a byte dump (`cat -A`)
+  settled. It is also silently strippable by a reformatter, which would weaken
+  the test with no visible diff. Prefer the escape; if you must use a literal,
+  say so in a comment on the line.
 
 ## Verification
 - **`npm --prefix web run test`** — vitest + jsdom + `fake-indexeddb`, with
@@ -1929,9 +2019,11 @@ file/image sharing, the Badging API.
   points (clarify verbs, decomposition, undo, promote/move, project and context
   cascades), the date ones (`setItemDates`, `setWhen`, `undoComplete`), M7's
   `delegateItem` (which `clarifyDelegate` now aliases), M8's `undoDelete`
-  plus the `restore` op flag — the one way a row is ever un-tombstoned — and
+  plus the `restore` op flag — the one way a row is ever un-tombstoned —
   M11's `editItem` (changed-only, one transaction; `linkContext` /
-  `unlinkContext` are wrappers over it).
+  `unlinkContext` are wrappers over it) and M15's `addTask` (the one way a task
+  is created outside the inbox: three statuses, one transaction, no
+  `defer_date`, no `project_id`).
   Start: `src/db/mutate.ts`. Files: `src/db/schema.ts`, `src/db/meta.ts`.
 - **Recurrence mint** — completing a repeating item spawns its next instance in
   the **same transaction** as the completion: roll forward (calendar) or

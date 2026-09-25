@@ -122,7 +122,7 @@ describe('keys — the keymap', () => {
     // No scope gained a key — the engage and project binding sets are exactly
     // what M7 left them.
     expect(KEYMAP.screen.engage.map((e) => e.keys).sort()).toEqual(
-      ['/', '1–9', 'Enter', 'j', 'k'].sort(),
+      ['/', '1–9', 'Enter', 'a', 'j', 'k'].sort(), // M15 added 'a'
     )
     expect(KEYMAP.screen.project.map((e) => e.keys).sort()).toEqual(
       ['#', '[', ']', 'Enter', 'Space', 'a', 'j', 'k', 's', 'w'].sort(),
@@ -133,7 +133,7 @@ describe('keys — the keymap', () => {
     // M11 adds isControl (§2.7) and a row Edit panel, but no KEYMAP entry and
     // no `e`/`c`/`Esc` verb anywhere.
     expect(KEYMAP.screen.engage.map((e) => e.keys).sort()).toEqual(
-      ['/', '1–9', 'Enter', 'j', 'k'].sort(),
+      ['/', '1–9', 'Enter', 'a', 'j', 'k'].sort(), // M15 added 'a'
     )
     expect(KEYMAP.screen.project.map((e) => e.keys).sort()).toEqual(
       ['#', '[', ']', 'Enter', 'Space', 'a', 'j', 'k', 's', 'w'].sort(),
@@ -193,7 +193,7 @@ describe('keys — the keymap', () => {
       expect(KEYMAP.screen[kind].some((e) => e.keys === 'u')).toBe(false)
     }
     expect(KEYMAP.screen.engage.map((e) => e.keys).sort()).toEqual(
-      ['/', '1–9', 'Enter', 'j', 'k'].sort(),
+      ['/', '1–9', 'Enter', 'a', 'j', 'k'].sort(), // M15 added 'a'
     )
     expect(KEYMAP.screen.project.map((e) => e.keys).sort()).toEqual(
       ['#', '[', ']', 'Enter', 'Space', 'a', 'j', 'k', 's', 'w'].sort(),
@@ -205,13 +205,44 @@ describe('keys — the keymap', () => {
     // the status verbs are reachable by thumb through the menu, not by a new
     // key, and there is no `0` binding for the None chip.
     expect(KEYMAP.screen.engage.map((e) => e.keys).sort()).toEqual(
-      ['/', '1–9', 'Enter', 'j', 'k'].sort(),
+      ['/', '1–9', 'Enter', 'a', 'j', 'k'].sort(), // M15 added 'a'
     )
     expect(KEYMAP.screen.project.map((e) => e.keys).sort()).toEqual(
       ['#', '[', ']', 'Enter', 'Space', 'a', 'j', 'k', 's', 'w'].sort(),
     )
     for (const kind of ['engage', 'project'] as const) {
       expect(KEYMAP.screen[kind].some((e) => e.keys === '0')).toBe(false)
+    }
+  })
+
+  it('keymapEngageGainedOnlyTheAddKeyInM15', () => {
+    // K5 — the one KEYMAP change since M6: 'a' focuses Engage's add-a-task
+    // field. Every other scope, engage's own non-key assertions included, is
+    // untouched.
+    expect(KEYMAP.screen.engage.map((e) => e.keys).sort()).toEqual(
+      ['/', '1–9', 'Enter', 'a', 'j', 'k'].sort(),
+    )
+    expect(KEYMAP.screen.engage.filter((e) => e.keys === 'a')).toHaveLength(1)
+    expect(KEYMAP.screen.project.map((e) => e.keys).sort()).toEqual(
+      ['#', '[', ']', 'Enter', 'Space', 'a', 'j', 'k', 's', 'w'].sort(),
+    )
+    for (const kind of ALL_KINDS) {
+      if (kind === 'engage') continue
+      const before: Record<string, string[]> = {
+        app: [],
+        capture: [],
+        share: [],
+        inbox: [],
+        clarify: [
+          'a', 's', 'r', 't', 'k', 'u', 'd', 'n', 'p', 'w', 'x', 'Backspace',
+        ],
+        projects: [],
+        project: ['a', '[', ']', 'j', 'k', 'Enter', 'Space', '#', 'w', 's'],
+        more: [],
+      }
+      expect(KEYMAP.screen[kind].map((e) => e.keys).sort()).toEqual(
+        before[kind].sort(),
+      )
     }
   })
 })

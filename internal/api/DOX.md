@@ -372,6 +372,22 @@ table, and without it Lighthouse flags the manifest.
   pair `TestSyncRejectsATombstoneForAnInvalidRow` /
   `TestRepairingTheTitleUnblocksTheTombstone`, which pin both the defect and its
   only recovery.
+- The M15 block (three cases at the end of `sync_convergence_test.go`) is
+  **test-only** and pins that creating a task *outside the inbox* needs no
+  server change, because an item's first status is not a transition (see
+  `../domain/DOX.md`): `TestConvergeDirectlyCreatedTasksRoundTripAtEveryEngageStatus`
+  (three rows created directly as `next_action`, `waiting_for` with a who, and
+  `someday`, one carrying a context link — the server stores each with the
+  status it was created at, `created_at == updated_at`, the link live, and **no
+  rejection**); `TestConvergeTwoDevicesAddTheSameTitleOfflineKeepsBothRows`
+  (distinct UUIDv7 ids, so both rows land and stay live — there is no dedupe by
+  title and none is wanted); and
+  `TestConvergeAddWithAContextAnotherDeviceJustDeleted` (A links a new task to
+  `@home` while B deletes `@home` offline: the context is tombstoned, **A's link
+  survives** because B's cascade never saw it, and the item is untouched — the
+  documented dangling-link state, which M13's untagged rule already counts as
+  untagged so the chip and the filter agree). All three assert
+  `assertMirrorsAgree` and both outboxes empty.
 - The M13 block (three cases at the end of `sync_convergence_test.go`) is
   **test-only** and pins that the Engage row menu's verbs need no server
   change, because they are ordinary whole-row writes:

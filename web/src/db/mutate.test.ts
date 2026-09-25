@@ -6,6 +6,7 @@ import { __resetClockForTests, getMeta } from './meta'
 import { leadingNextActionId, projectActions } from './queries'
 import {
   addProjectAction,
+  addTask,
   applyLocal,
   captureItem,
   captureShared,
@@ -781,6 +782,234 @@ describe('mutate.test.ts / M5+M10 setItemDates + setWhen', () => {
     expect(row!.rrule).not.toContain('BYDAY')
     expect(row!.series_id).toBe(id)
     expect(row!.occurrence_date).toBe('2026-03-10T00:00')
+  })
+})
+
+// ===========================================================================
+// M15 — addTask: the Engage add form's one write (§4.1, A1-A14)
+// ===========================================================================
+
+describe('M15 mutate.test.ts / addTask', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  function ctxRow(id: string, name: string, live: 0 | 1 = 1): ContextRow {
+    return {
+      id,
+      name,
+      created_at: T0,
+      updated_at: T0,
+      deleted_at: live ? null : T0,
+      server_seq: 0,
+      live,
+    }
+  }
+
+  it('addTaskCreatesOneStandaloneItemInOneTransaction', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const txSpy = vi.spyOn(db, 'transaction')
+
+    const id = await addTask({ title: 'X', status: 'next_action' })
+
+    const row = await db.items.get(id)
+    expect(row).toBeDefined()
+    expect(row!.status).toBe('next_action')
+    expect(row!.created_at).toBe(row!.updated_at)
+    expect(row!.project_id).toBeNull()
+    expect(row!.sort_key).toBe(0)
+    expect(row!.delegated_to).toBe('')
+    expect(row!.note).toBe('')
+    expect(row!.defer_date).toBeNull()
+    expect(row!.rrule).toBeNull()
+    expect(row!.series_id).toBeNull()
+    expect(row!.occurrence_date).toBeNull()
+
+    expect(txSpy).toHaveBeenCalledTimes(1)
+    const entries = await db.outbox.where('[kind+id]').equals(['item', id]).toArray()
+    expect(entries).toHaveLength(1)
+    expect(await getMeta('hlc')).toBe(row!.updated_at)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('addTaskWritesItsContextLinksInTheSameTransaction', async () => {
+    await db.contexts.bulkAdd([ctxRow('c1', '@c1'), ctxRow('c2', '@c2')])
+    const txSpy = vi.spyOn(db, 'transaction')
+
+    const id = await addTask({
+      title: 'X',
+      status: 'next_action',
+      contextIds: ['c1', 'c2'],
+    })
+
+    const links = await db.item_contexts.where('item_id').equals(id).toArray()
+    expect(links).toHaveLength(2)
+    for (const l of links) {
+      expect(l.live).toBe(1)
+      expect(l.id).not.toBe(id)
+    }
+    expect(txSpy).toHaveBeenCalledTimes(1)
+    expect(await db.outbox.count()).toBe(3)
+  })
+
+  it('addTaskDropsADeadContextAndStillWritesTheItem', async () => {
+    await db.contexts.bulkAdd([ctxRow('live1', '@live1'), ctxRow('dead', '@dead', 0)])
+
+    const id = await addTask({
+      title: 'X',
+      status: 'next_action',
+      contextIds: ['live1', 'dead', 'absent'],
+    })
+
+    expect(await db.items.get(id)).toBeDefined()
+    const links = await db.item_contexts.where('item_id').equals(id).toArray()
+    expect(links).toHaveLength(1)
+    expect(links[0].context_id).toBe('live1')
+  })
+
+  it('addTaskStoresTheWhoItValidated', async () => {
+    const id = await addTask({
+      title: 'X',
+      status: 'waiting_for',
+      delegatedTo: '  Sam  ',
+    })
+    expect((await db.items.get(id))!.delegated_to).toBe('Sam')
+  })
+
+  it('addTaskThrowsOnAnOverlongWhoWithZeroWrites', async () => {
+    const hlcBefore = await getMeta('hlc')
+    await expect(
+      addTask({ title: 'X', status: 'waiting_for', delegatedTo: 'a'.repeat(201) }),
+    ).rejects.toThrow()
+    expect(await db.items.count()).toBe(0)
+    expect(await db.outbox.count()).toBe(0)
+    expect(await getMeta('hlc')).toBe(hlcBefore)
+  })
+
+  it('addTaskTruncatesAnOverlongTitleIntoTheNote', async () => {
+    const longTitle = 'x'.repeat(600)
+    const id = await addTask({ title: longTitle, status: 'next_action' })
+    const row = await db.items.get(id)
+    expect(countRunes(row!.title)).toBe(500)
+    expect(row!.title.endsWith('…')).toBe(true)
+    expect(row!.note).toBe(longTitle)
+  })
+
+  it('addTaskThrowsOnABlankTitleWithZeroWrites', async () => {
+    for (const blank of ['   ', '']) {
+      const hlcBefore = await getMeta('hlc')
+      await expect(addTask({ title: blank, status: 'next_action' })).rejects.toThrow()
+      expect(await db.items.count()).toBe(0)
+      expect(await db.outbox.count()).toBe(0)
+      expect(await getMeta('hlc')).toBe(hlcBefore)
+    }
+  })
+
+  it('addTaskRefusesAStatusItHasNoReadSideFor', async () => {
+    for (const status of ['inbox', 'reference', 'done', 'trash']) {
+      const hlcBefore = await getMeta('hlc')
+      await expect(
+        addTask({ title: 'X', status: status as never }),
+      ).rejects.toThrow()
+      expect(await db.items.count()).toBe(0)
+      expect(await db.outbox.count()).toBe(0)
+      expect(await getMeta('hlc')).toBe(hlcBefore)
+    }
+  })
+
+  it('addTaskWritesAOneOff', async () => {
+    const id = await addTask({
+      title: 'X',
+      status: 'next_action',
+      when: { kind: 'once', occurrenceDate: '2026-06-15T14:00' },
+    })
+    const row = await db.items.get(id)
+    expect(row!.occurrence_date).toBe('2026-06-15T14:00')
+    expect(row!.rrule).toBeNull()
+    expect(row!.series_id).toBeNull()
+    expect(row!.defer_date).toBeNull()
+  })
+
+  it('addTaskSeedsSeriesIdFromTheNewItemIdForARepeat', async () => {
+    const id = await addTask({
+      title: 'X',
+      status: 'next_action',
+      when: {
+        kind: 'repeat',
+        rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+        occurrenceDate: '2026-06-22T09:00',
+      },
+    })
+    const row = await db.items.get(id)
+    expect(row!.series_id).toBe(id)
+    expect(row!.rrule).toBe('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO')
+    expect(row!.occurrence_date).toBe('2026-06-22T09:00')
+  })
+
+  it('addTaskThrowsOnABadDateOrRuleBeforeTheTransaction', async () => {
+    const hlcBefore = await getMeta('hlc')
+    const txSpy = vi.spyOn(db, 'transaction')
+
+    await expect(
+      addTask({
+        title: 'X',
+        status: 'next_action',
+        when: { kind: 'once', occurrenceDate: '2026-06-19' },
+      }),
+    ).rejects.toThrow()
+    await expect(
+      addTask({
+        title: 'X',
+        status: 'next_action',
+        when: { kind: 'repeat', rrule: 'every monday', occurrenceDate: '2026-06-22T09:00' },
+      }),
+    ).rejects.toThrow()
+
+    expect(await db.items.count()).toBe(0)
+    expect(await db.outbox.count()).toBe(0)
+    expect(await getMeta('hlc')).toBe(hlcBefore)
+    expect(txSpy).not.toHaveBeenCalled()
+  })
+
+  it('addTaskIsOneOpPlusOneOpPerLink', async () => {
+    await db.contexts.bulkAdd([ctxRow('a', '@a'), ctxRow('b', '@b'), ctxRow('c', '@c')])
+    const txSpy = vi.spyOn(db, 'transaction')
+
+    await addTask({
+      title: 'X',
+      status: 'next_action',
+      contextIds: ['a', 'b', 'c'],
+    })
+
+    expect(await db.outbox.count()).toBe(4)
+    expect(txSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('addTaskNeverWritesADeferDate', async () => {
+    const bodyStart = mutateSource.indexOf('export async function addTask')
+    expect(bodyStart).toBeGreaterThanOrEqual(0)
+    const bodyEnd = mutateSource.indexOf('\n}\n', bodyStart)
+    const body = mutateSource.slice(bodyStart, bodyEnd)
+    expect(body).not.toContain('defer_date')
+
+    const id = await addTask({
+      title: 'X',
+      status: 'waiting_for',
+      contextIds: [],
+      delegatedTo: 'Sam',
+      when: { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-06-29T09:00' },
+    })
+    expect((await db.items.get(id))!.defer_date).toBeNull()
+  })
+
+  it('addTaskCanCreateAChoreEvenThoughTheFormDoesNot', async () => {
+    const id = await addTask({
+      title: 'water plants',
+      status: 'next_action',
+      when: { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-06-29T09:00' },
+    })
+    const row = await db.items.get(id)
+    expect(row!.rrule).toBe('AFTER=14;UNIT=DAY')
+    expect(row!.series_id).toBe(id)
   })
 })
 
@@ -1988,34 +2217,43 @@ describe('M9 mutate.test.ts / validation parity - the write path', () => {
   it('mutateExportsNoSetRecurrence', () => {
     expect(mutateSource).not.toMatch(/export (async )?function setRecurrence/)
     expect(mutateSource).toMatch(/export async function setWhen/)
+    expect(mutateSource).toMatch(/export async function addTask/)
 
-    // Every "occurrence_date:" write site outside mintOps and
-    // clarifyToNextAction is inside setWhen — the one entry point that owns
-    // the whole "when" fact.
+    // Every "occurrence_date:" write site is inside exactly ONE of FOUR
+    // bounded functions — mintOps, clarifyToNextAction, setWhen and (M15)
+    // addTask, the fourth writer. Tightened, not loosened, now that a fourth
+    // writer exists (web/DOX.md records this as the agreed response): assert
+    // there are exactly these four, and that a fifth writer anywhere in the
+    // file — one whose offset falls outside every bounded range — fails.
     const bounds = (fnSig: string): [number, number] => {
       const start = mutateSource.indexOf(fnSig)
       expect(start, fnSig).toBeGreaterThanOrEqual(0)
       const end = mutateSource.indexOf('\n}\n', start)
       return [start, end]
     }
-    const [mintStart, mintEnd] = bounds('async function mintOps')
-    const [clarifyStart, clarifyEnd] = bounds(
-      'export async function clarifyToNextAction',
-    )
-    const [whenStart, whenEnd] = bounds('export async function setWhen')
+    const ranges: [number, number][] = [
+      bounds('async function mintOps'),
+      bounds('export async function clarifyToNextAction'),
+      bounds('export async function setWhen'),
+      bounds('export async function addTask'),
+    ]
 
     const re = /occurrence_date:/g
     let m: RegExpExecArray | null
+    let total = 0
     while ((m = re.exec(mutateSource)) !== null) {
+      total++
       const idx = m.index
-      const inMint = idx > mintStart && idx < mintEnd
-      const inClarify = idx > clarifyStart && idx < clarifyEnd
-      const inWhen = idx > whenStart && idx < whenEnd
+      const inOne = ranges.some(([s, e]) => idx > s && idx < e)
       expect(
-        inMint || inClarify || inWhen,
-        `occurrence_date: write at offset ${idx} is outside mintOps / clarifyToNextAction / setWhen`,
+        inOne,
+        `occurrence_date: write at offset ${idx} is outside mintOps / clarifyToNextAction / setWhen / addTask`,
       ).toBe(true)
     }
+    // Sanity: the scan actually found writers, so a vacuously-true loop (all
+    // four ranges collapsing to zero matches) cannot pass this test by doing
+    // nothing.
+    expect(total).toBeGreaterThan(0)
   })
 
   it('applyRemoteIsNotValidated', async () => {
