@@ -3,6 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { liveContexts, untaggedCount } from '../../db/queries'
 import type { EngageFilters } from '../../routes'
 import { FilterBar } from './FilterBar'
+import { AddTask } from './AddTask'
 import { ActionList } from './ActionList'
 import { useEngageFilters } from './useEngageFilters'
 import { useToday } from '../dates/useToday'
@@ -23,6 +24,7 @@ export function Engage({ filters }: { filters: EngageFilters }) {
     0,
   )
   const barRef = useRef<HTMLDivElement>(null)
+  const addRef = useRef<HTMLInputElement>(null)
 
   // Focus lands on the selected tab — the tablist convention (M12 §3.3),
   // in place of the bar's first button.
@@ -69,6 +71,7 @@ export function Engage({ filters }: { filters: EngageFilters }) {
           untaggedCount={noneCount}
         />
       </div>
+      <AddTask filters={filters} today={today} inputRef={addRef} />
       <ActionList filters={filters} today={today} onClearFilters={clearAll} />
     </section>
   )
