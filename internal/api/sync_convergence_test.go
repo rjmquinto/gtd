@@ -2888,3 +2888,166 @@ func TestConvergeUnparkAndDelegateTheSameTask(t *testing.T) {
 		assertOutboxesEmpty(t, a, b)
 	}
 }
+
+// ===========================================================================
+// M15: three test-only cases pinning that a task created directly — never
+// having held `inbox` — round-trips and converges on the same LWW/tombstone
+// rules every other row already uses. No Go production file changes.
+// ===========================================================================
+
+// TestConvergeDirectlyCreatedTasksRoundTripAtEveryEngageStatus — A creates
+// three items that were NEVER `inbox`: a next_action (with a context link), a
+// waiting_for with a who, and a someday. `store.Apply` shape-validates only —
+// there is no cross-field check tying an item's FIRST status to `inbox` — so
+// all three round-trip verbatim.
+func TestConvergeDirectlyCreatedTasksRoundTripAtEveryEngageStatus(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateContext("home", "@home")
+	a.create("item", map[string]any{
+		"id": "N", "title": "next", "note": "", "status": "next_action",
+		"project_id": nil, "completed_at": nil,
+	})
+	a.CreateLink("LN", "N", "home")
+	a.create("item", map[string]any{
+		"id": "W", "title": "waiting", "note": "", "status": "waiting_for",
+		"project_id": nil, "completed_at": nil, "delegated_to": "Sam",
+	})
+	a.create("item", map[string]any{
+		"id": "S", "title": "someday", "note": "", "status": "someday",
+		"project_id": nil, "completed_at": nil,
+	})
+	a.Sync()
+	b.Sync()
+
+	for _, id := range []string{"N", "W", "S"} {
+		if r := a.rejectionFor("item", id); r != "" {
+			t.Fatalf("%s rejected: %q", id, r)
+		}
+	}
+
+	srv := serverState(t, h, tok)
+	want := map[string]string{"N": "next_action", "W": "waiting_for", "S": "someday"}
+	for id, wantStatus := range want {
+		row := srv["item|"+id]
+		if row == nil {
+			t.Fatalf("%s missing from server", id)
+		}
+		if row["status"] != wantStatus {
+			t.Fatalf("%s status = %v, want %v", id, row["status"], wantStatus)
+		}
+		if row["created_at"] != row["updated_at"] {
+			t.Fatalf("%s created_at != updated_at: %v vs %v", id, row["created_at"], row["updated_at"])
+		}
+	}
+	if srv["item|W"]["delegated_to"] != "Sam" {
+		t.Fatalf("W delegated_to = %v, want Sam", srv["item|W"]["delegated_to"])
+	}
+	if srv["item_context|LN"] == nil || srv["item_context|LN"]["deleted_at"] != nil {
+		t.Fatalf("LN not live: %v", srv["item_context|LN"])
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
+}
+
+// TestConvergeTwoDevicesAddTheSameTitleOfflineKeepsBothRows — A and B each
+// create a task titled "Call Bob" offline, with distinct client-minted
+// UUIDv7 ids. There is no server-side dedupe by title, so both rows land and
+// stay live — the milestone deliberately does not warn about or merge them
+// (E17).
+func TestConvergeTwoDevicesAddTheSameTitleOfflineKeepsBothRows(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	idA := domain.NewID()
+	idB := domain.NewID()
+	if idA == idB {
+		t.Fatal("ids collided")
+	}
+	a.create("item", map[string]any{
+		"id": idA, "title": "Call Bob", "note": "", "status": "next_action",
+		"project_id": nil, "completed_at": nil,
+	})
+	b.create("item", map[string]any{
+		"id": idB, "title": "Call Bob", "note": "", "status": "next_action",
+		"project_id": nil, "completed_at": nil,
+	})
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	if r := a.rejectionFor("item", idA); r != "" {
+		t.Fatalf("A's row rejected: %q", r)
+	}
+	if r := b.rejectionFor("item", idB); r != "" {
+		t.Fatalf("B's row rejected: %q", r)
+	}
+
+	srv := serverState(t, h, tok)
+	for _, id := range []string{idA, idB} {
+		row := srv["item|"+id]
+		if row == nil || row["deleted_at"] != nil {
+			t.Fatalf("%s missing or tombstoned: %v", id, row)
+		}
+		if row["title"] != "Call Bob" {
+			t.Fatalf("%s title = %v, want Call Bob", id, row["title"])
+		}
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
+}
+
+// TestConvergeAddWithAContextAnotherDeviceJustDeleted — A creates a task
+// linked to @home; concurrently and offline, B deletes @home (never having
+// heard of A's new link, so its cascade cannot touch it). Both sync: @home is
+// tombstoned, A's link is still LIVE, and the item is unchanged — the
+// documented dangling-link state (E21), which `checkParents` accepts because
+// a tombstoned parent still satisfies the FK.
+func TestConvergeAddWithAContextAnotherDeviceJustDeleted(t *testing.T) {
+	h, tok := convergeRig(t)
+	a := newFakeClient(t, h, tok, "A", "00000000000000AA", 0)
+	b := newFakeClient(t, h, tok, "B", "00000000000000BB", 0)
+
+	a.CreateContext("home", "@home")
+	a.Sync()
+	b.Sync()
+
+	a.GoOffline()
+	b.GoOffline()
+	itemID := domain.NewID()
+	a.create("item", map[string]any{
+		"id": itemID, "title": "water plants", "note": "", "status": "next_action",
+		"project_id": nil, "completed_at": nil,
+	})
+	linkID := domain.NewID()
+	a.CreateLink(linkID, itemID, "home")
+	b.deleteContext("home")
+	a.GoOnline()
+	b.GoOnline()
+	reconcile(a, b)
+
+	srv := serverState(t, h, tok)
+	if srv["context|home"]["deleted_at"] == nil {
+		t.Fatalf("home not tombstoned: %v", srv["context|home"])
+	}
+	link := srv["item_context|"+linkID]
+	if link == nil || link["deleted_at"] != nil {
+		t.Fatalf("link not live: %v", link)
+	}
+	item := srv["item|"+itemID]
+	if item == nil || item["deleted_at"] != nil {
+		t.Fatalf("item missing or tombstoned: %v", item)
+	}
+	if item["title"] != "water plants" {
+		t.Fatalf("item title = %v, want water plants", item["title"])
+	}
+	assertMirrorsAgree(t, h, tok, a, b)
+	assertOutboxesEmpty(t, a, b)
+}
