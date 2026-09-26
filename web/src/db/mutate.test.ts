@@ -266,6 +266,7 @@ function itemRow(over: Partial<ItemRow> & { id: string }): ItemRow {
     rrule: null,
     series_id: null,
     occurrence_date: null,
+    occurrence_minutes: null,
     created_at: T0,
     updated_at: T0,
     deleted_at: null,
@@ -689,11 +690,11 @@ describe('mutate.test.ts / M5+M10 setItemDates + setWhen', () => {
     // assertion below can actually distinguish "series_id preserved" from
     // "series_id was null and stayed null" — the latter would let a once
     // write of series_id: null silently destroy provenance and still pass.
-    await setWhen(id, { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-01T00:00' })
+    await setWhen(id, { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-01T00:00', occurrenceMinutes: null })
     const series = (await db.items.get(id))!.series_id
     expect(series).toBe(id)
 
-    await setWhen(id, { kind: 'once', occurrenceDate: '2026-03-09T14:00' })
+    await setWhen(id, { kind: 'once', occurrenceDate: '2026-03-09T14:00', occurrenceMinutes: null })
     const row = await db.items.get(id)
     expect(row!.occurrence_date).toBe('2026-03-09T14:00')
     expect(row!.rrule).toBeNull()
@@ -704,7 +705,7 @@ describe('mutate.test.ts / M5+M10 setItemDates + setWhen', () => {
   it('setWhenNoneClearsBothRuleAndAnchor', async () => {
     const id = await captureItem('x')
     await setItemStatus(id, 'next_action')
-    await setWhen(id, { rrule: 'AFTER=14;UNIT=DAY', kind: 'repeat', occurrenceDate: '2026-03-10T00:00' })
+    await setWhen(id, { rrule: 'AFTER=14;UNIT=DAY', kind: 'repeat', occurrenceDate: '2026-03-10T00:00', occurrenceMinutes: null })
     await setWhen(id, { kind: 'none' })
     const row = await db.items.get(id)
     expect(row!.rrule).toBeNull()
@@ -717,7 +718,7 @@ describe('mutate.test.ts / M5+M10 setItemDates + setWhen', () => {
     for (const rrule of ['FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=1', 'AFTER=14;UNIT=DAY']) {
       const id = await captureItem('chore ' + rrule)
       await setItemStatus(id, 'next_action')
-      await setWhen(id, { kind: 'repeat', rrule, occurrenceDate: '2026-03-09T00:00' })
+      await setWhen(id, { kind: 'repeat', rrule, occurrenceDate: '2026-03-09T00:00', occurrenceMinutes: null })
       const row = await db.items.get(id)
       expect(row!.series_id).toBe(id)
       expect(row!.rrule).toBe(rrule)
@@ -728,9 +729,9 @@ describe('mutate.test.ts / M5+M10 setItemDates + setWhen', () => {
   it('setWhenDoesNotOverwriteAnExistingSeriesId', async () => {
     const id = await captureItem('x')
     await setItemStatus(id, 'next_action')
-    await setWhen(id, { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-09T00:00' })
+    await setWhen(id, { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-09T00:00', occurrenceMinutes: null })
     const series = (await db.items.get(id))!.series_id
-    await setWhen(id, { kind: 'repeat', rrule: 'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=1', occurrenceDate: '2026-04-01T00:00' })
+    await setWhen(id, { kind: 'repeat', rrule: 'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=1', occurrenceDate: '2026-04-01T00:00', occurrenceMinutes: null })
     expect((await db.items.get(id))!.series_id).toBe(series)
   })
 
@@ -738,10 +739,10 @@ describe('mutate.test.ts / M5+M10 setItemDates + setWhen', () => {
     await db.items.add(itemRow({ id: 'x', status: 'next_action' }))
     const hlcBefore = await getMeta('hlc')
     await expect(
-      setWhen('x', { kind: 'once', occurrenceDate: '2026-03-09' }),
+      setWhen('x', { kind: 'once', occurrenceDate: '2026-03-09', occurrenceMinutes: null }),
     ).rejects.toThrow()
     await expect(
-      setWhen('x', { kind: 'repeat', rrule: 'every monday', occurrenceDate: '2026-03-09T00:00' }),
+      setWhen('x', { kind: 'repeat', rrule: 'every monday', occurrenceDate: '2026-03-09T00:00', occurrenceMinutes: null }),
     ).rejects.toThrow()
     // The repeat branch must ALSO validate the anchor itself — a valid rrule
     // paired with a bare-date anchor. assertStorable does not catch a bare
@@ -749,7 +750,7 @@ describe('mutate.test.ts / M5+M10 setItemDates + setWhen', () => {
     // and without it the server rejects the row `invalid`: stuck in the
     // outbox and undeletable.
     await expect(
-      setWhen('x', { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-09' }),
+      setWhen('x', { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-09', occurrenceMinutes: null }),
     ).rejects.toThrow()
     expect((await db.items.get('x'))!.rrule).toBeNull()
     expect((await db.items.get('x'))!.occurrence_date).toBeNull()
@@ -761,7 +762,7 @@ describe('mutate.test.ts / M5+M10 setItemDates + setWhen', () => {
     await db.items.add(itemRow({ id: 'x', status: 'next_action' }))
     for (const rrule of ['every monday', 'AFTER=0;UNIT=DAY', 'FREQ=DAILY;INTERVAL=1;UNIT=DAY']) {
       await expect(
-        setWhen('x', { kind: 'repeat', rrule, occurrenceDate: '2026-03-09T00:00' }),
+        setWhen('x', { kind: 'repeat', rrule, occurrenceDate: '2026-03-09T00:00', occurrenceMinutes: null }),
       ).rejects.toThrow()
     }
     expect((await db.items.get('x'))!.rrule).toBeNull()
@@ -775,13 +776,86 @@ describe('mutate.test.ts / M5+M10 setItemDates + setWhen', () => {
       kind: 'repeat',
       rrule: 'FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU',
       occurrenceDate: '2026-03-10T00:00',
+      occurrenceMinutes: null,
     })
-    await setWhen(id, { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-10T00:00' })
+    await setWhen(id, { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-03-10T00:00', occurrenceMinutes: null })
     const row = await db.items.get(id)
     expect(row!.rrule).toBe('AFTER=14;UNIT=DAY')
     expect(row!.rrule).not.toContain('BYDAY')
     expect(row!.series_id).toBe(id)
     expect(row!.occurrence_date).toBe('2026-03-10T00:00')
+  })
+
+  // W5
+  it('setWhenOnceWritesTheOccurrenceAndItsMinutes', async () => {
+    const id = await captureItem('meet')
+    await setItemStatus(id, 'next_action')
+    await setWhen(id, { kind: 'once', occurrenceDate: '2026-06-19T14:00', occurrenceMinutes: 60 })
+    const row = await db.items.get(id)
+    expect(row!.occurrence_date).toBe('2026-06-19T14:00')
+    expect(row!.occurrence_minutes).toBe(60)
+    expect(row!.rrule).toBeNull()
+    expect(await db.outbox.where('[kind+id]').equals(['item', id]).count()).toBe(1)
+  })
+
+  // W6
+  it('setWhenRepeatWritesTheMinutesAndSeedsTheSeries', async () => {
+    const id = await captureItem('team sync')
+    await setItemStatus(id, 'next_action')
+    await setWhen(id, {
+      kind: 'repeat',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrenceDate: '2026-06-22T14:00',
+      occurrenceMinutes: 90,
+    })
+    const row = await db.items.get(id)
+    expect(row!.rrule).toBe('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO')
+    expect(row!.series_id).toBe(id)
+    expect(row!.occurrence_date).toBe('2026-06-22T14:00')
+    expect(row!.occurrence_minutes).toBe(90)
+  })
+
+  // W7
+  it('setWhenNoneClearsTheMinutesToo', async () => {
+    const id = await captureItem('x')
+    await setItemStatus(id, 'next_action')
+    await setWhen(id, {
+      kind: 'repeat',
+      rrule: 'AFTER=14;UNIT=DAY',
+      occurrenceDate: '2026-06-19T14:00',
+      occurrenceMinutes: 90,
+    })
+    const series = (await db.items.get(id))!.series_id
+    await setWhen(id, { kind: 'none' })
+    const row = await db.items.get(id)
+    expect(row!.rrule).toBeNull()
+    expect(row!.occurrence_date).toBeNull()
+    expect(row!.occurrence_minutes).toBeNull()
+    expect(row!.series_id).toBe(series) // provenance kept
+  })
+
+  // W8
+  it('setWhenThrowsOnAnOutOfRangeMinutesBeforeTheTransaction', async () => {
+    await db.items.add(itemRow({ id: 'x', status: 'next_action' }))
+    const hlcBefore = await getMeta('hlc')
+    const txSpy = vi.spyOn(db, 'transaction')
+    for (const bad of [0, 1440, 90.5]) {
+      await expect(
+        setWhen('x', { kind: 'once', occurrenceDate: '2026-03-09T14:00', occurrenceMinutes: bad }),
+      ).rejects.toThrow()
+    }
+    expect(await db.outbox.count()).toBe(0)
+    expect(await getMeta('hlc')).toEqual(hlcBefore)
+    expect(txSpy).not.toHaveBeenCalled()
+  })
+
+  // W9
+  it('setWhenAcceptsANullMinutesOnADatedRow', async () => {
+    const id = await captureItem('meet')
+    await setItemStatus(id, 'next_action')
+    await setWhen(id, { kind: 'once', occurrenceDate: '2026-06-19T14:00', occurrenceMinutes: 90 })
+    await setWhen(id, { kind: 'once', occurrenceDate: '2026-06-19T14:00', occurrenceMinutes: null })
+    expect((await db.items.get(id))!.occurrence_minutes).toBeNull()
   })
 })
 
@@ -920,7 +994,7 @@ describe('M15 mutate.test.ts / addTask', () => {
     const id = await addTask({
       title: 'X',
       status: 'next_action',
-      when: { kind: 'once', occurrenceDate: '2026-06-15T14:00' },
+      when: { kind: 'once', occurrenceDate: '2026-06-15T14:00', occurrenceMinutes: null },
     })
     const row = await db.items.get(id)
     expect(row!.occurrence_date).toBe('2026-06-15T14:00')
@@ -937,6 +1011,7 @@ describe('M15 mutate.test.ts / addTask', () => {
         kind: 'repeat',
         rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
         occurrenceDate: '2026-06-22T09:00',
+        occurrenceMinutes: null,
       },
     })
     const row = await db.items.get(id)
@@ -953,14 +1028,14 @@ describe('M15 mutate.test.ts / addTask', () => {
       addTask({
         title: 'X',
         status: 'next_action',
-        when: { kind: 'once', occurrenceDate: '2026-06-19' },
+        when: { kind: 'once', occurrenceDate: '2026-06-19', occurrenceMinutes: null },
       }),
     ).rejects.toThrow()
     await expect(
       addTask({
         title: 'X',
         status: 'next_action',
-        when: { kind: 'repeat', rrule: 'every monday', occurrenceDate: '2026-06-22T09:00' },
+        when: { kind: 'repeat', rrule: 'every monday', occurrenceDate: '2026-06-22T09:00', occurrenceMinutes: null },
       }),
     ).rejects.toThrow()
 
@@ -984,32 +1059,63 @@ describe('M15 mutate.test.ts / addTask', () => {
     expect(txSpy).toHaveBeenCalledTimes(1)
   })
 
-  it('addTaskNeverWritesADeferDate', async () => {
-    const bodyStart = mutateSource.indexOf('export async function addTask')
-    expect(bodyStart).toBeGreaterThanOrEqual(0)
-    const bodyEnd = mutateSource.indexOf('\n}\n', bodyStart)
-    const body = mutateSource.slice(bodyStart, bodyEnd)
-    expect(body).not.toContain('defer_date')
+  // W11 — retargets the pre-M17 addTaskNeverWritesADeferDate (X3): request A
+  // is the user's explicit reversal of M15's rule.
+  it('addTaskWritesADeferDate', async () => {
+    const id = await addTask({ title: 'X', status: 'next_action', deferDate: '2026-06-16' })
+    expect((await db.items.get(id))!.defer_date).toBe('2026-06-16')
+  })
 
-    const id = await addTask({
-      title: 'X',
-      status: 'waiting_for',
-      contextIds: [],
-      delegatedTo: 'Sam',
-      when: { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-06-29T09:00' },
-    })
+  it('addTaskWritesNoDeferDateWhenNoneIsGiven', async () => {
+    const id = await addTask({ title: 'X', status: 'next_action' })
     expect((await db.items.get(id))!.defer_date).toBeNull()
   })
 
-  it('addTaskCanCreateAChoreEvenThoughTheFormDoesNot', async () => {
+  // W12
+  it('addTaskThrowsOnAMalformedDeferDateWithZeroWrites', async () => {
+    for (const bad of ['2026-06-31', 'tomorrow']) {
+      const hlcBefore = await getMeta('hlc')
+      await expect(
+        addTask({ title: 'X', status: 'next_action', deferDate: bad }),
+      ).rejects.toThrow()
+      expect(await db.items.count()).toBe(0)
+      expect(await db.outbox.count()).toBe(0)
+      expect(await getMeta('hlc')).toBe(hlcBefore)
+    }
+  })
+
+  // W10
+  it('addTaskWritesAnEndTime', async () => {
+    const txSpy = vi.spyOn(db, 'transaction')
+    const id = await addTask({
+      title: 'X',
+      status: 'next_action',
+      when: { kind: 'once', occurrenceDate: '2026-06-19T14:00', occurrenceMinutes: 60 },
+    })
+    const row = await db.items.get(id)
+    expect(row!.occurrence_date).toBe('2026-06-19T14:00')
+    expect(row!.occurrence_minutes).toBe(60)
+    expect(txSpy).toHaveBeenCalledTimes(1)
+  })
+
+  // W13 — retargets the pre-M17 addTaskCanCreateAChoreEvenThoughTheFormDoesNot
+  // (X6): the entry point was already mode-blind; the form now uses it (§3.6).
+  it('addTaskCreatesAChoreSeededToToday', async () => {
+    freezeToday(2026, 6, 15)
     const id = await addTask({
       title: 'water plants',
       status: 'next_action',
-      when: { kind: 'repeat', rrule: 'AFTER=14;UNIT=DAY', occurrenceDate: '2026-06-29T09:00' },
+      when: {
+        kind: 'repeat',
+        rrule: 'AFTER=14;UNIT=DAY',
+        occurrenceDate: '2026-06-15T00:00',
+        occurrenceMinutes: null,
+      },
     })
     const row = await db.items.get(id)
     expect(row!.rrule).toBe('AFTER=14;UNIT=DAY')
     expect(row!.series_id).toBe(id)
+    expect(row!.occurrence_date).toBe('2026-06-15T00:00')
   })
 })
 
@@ -1126,6 +1232,49 @@ describe('mutate.test.ts / M5 recurrence mint on completion', () => {
     expect(m.occurrence_date).toBe('2026-03-30T14:00')
     expect(m.defer_date).toBe('2026-03-27')
     expect('due_date' in m).toBe(false)
+  })
+
+  // W14
+  it('theMintCarriesTheOccurrenceMinutesVerbatim', async () => {
+    for (const rrule of ['FREQ=WEEKLY;INTERVAL=1;BYDAY=MO', 'AFTER=14;UNIT=DAY']) {
+      await db.items.clear()
+      freezeToday(2026, 3, 2)
+      await seedRecurring({
+        id: 'i1',
+        rrule,
+        occurrence_date: '2026-03-02T14:00',
+        occurrence_minutes: 60,
+      })
+      const { mintedId } = await setItemStatus('i1', 'done')
+      expect((await db.items.get(mintedId!))!.occurrence_minutes, rrule).toBe(60)
+      vi.useRealTimers()
+    }
+  })
+
+  // W15 — the ellipsize self-heal, applied to the new field.
+  it('theMintDropsAnOutOfRangeLegacyMinutesValue', async () => {
+    freezeToday(2026, 3, 2)
+    await seedRecurring({ id: 'i1', occurrence_minutes: 1440 })
+    const { mintedId } = await setItemStatus('i1', 'done')
+    expect(mintedId).not.toBeNull()
+    expect((await db.items.get(mintedId!))!.occurrence_minutes).toBeNull()
+  })
+
+  // W16 — the two mechanisms (defer offset, minutes carry) are independent.
+  it('theMintStillCarriesTheDeferOffsetAndTheMinutes', async () => {
+    freezeToday(2026, 3, 24)
+    await seedRecurring({
+      id: 'i1',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrence_date: '2026-03-02T14:00',
+      defer_date: '2026-02-27', // 3 days before
+      occurrence_minutes: 60,
+    })
+    const { mintedId } = await setItemStatus('i1', 'done')
+    const m = await db.items.get(mintedId!)
+    expect(m!.occurrence_date).toBe('2026-03-30T14:00')
+    expect(m!.defer_date).toBe('2026-03-27')
+    expect(m!.occurrence_minutes).toBe(60)
   })
 
   it('completeMintsContextLinksWithFreshIds', async () => {
@@ -1292,6 +1441,30 @@ describe('mutate.test.ts / M10 one-off completion', () => {
     expect(entries).toHaveLength(1)
     expect(entries[0].id).toBe('x')
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  // W20
+  it('aOneOffWithAnEndMintsNothingOnCompletion', async () => {
+    await db.items.add(
+      itemRow({
+        id: 'x',
+        status: 'next_action',
+        occurrence_date: '2026-03-09T14:00',
+        occurrence_minutes: 60,
+        rrule: null,
+        series_id: null,
+      }),
+    )
+    const result = await setItemStatus('x', 'done')
+    expect(result).toEqual({ mintedId: null, spawned: [] })
+    expect(await db.items.count()).toBe(1)
+    await undoComplete({
+      sourceId: 'x',
+      priorStatus: 'next_action',
+      priorCompletedAt: null,
+      spawnedIds: result.spawned,
+    })
+    expect(await db.items.count()).toBe(1) // its own undo tombstones nothing
   })
 
   it('undoCompleteOfAOneOffTombstonesNothing', async () => {
@@ -2171,6 +2344,20 @@ describe('M9 mutate.test.ts / validation parity - the write path', () => {
     expect(await getMeta('hlc')).toEqual(hlcBefore)
   })
 
+  // W17
+  it('assertStorableRejectsABadOccurrenceMinutesOp', async () => {
+    const hlcBefore = await getMeta('hlc')
+    await expect(
+      applyLocal([{ kind: 'item', id: 'z', set: { occurrence_minutes: 1440 } }]),
+    ).rejects.toThrow(/assertStorable/)
+    await expect(
+      applyLocal([{ kind: 'item', id: 'z', set: { occurrence_minutes: 90.5 } }]),
+    ).rejects.toThrow(/assertStorable/)
+    expect(await db.items.count()).toBe(0)
+    expect(await db.outbox.count()).toBe(0)
+    expect(await getMeta('hlc')).toEqual(hlcBefore)
+  })
+
   it('writeOpIgnoresFieldsNotPresentInSet', async () => {
     await db.items.add(itemRow({ id: 'X', status: 'next_action', title: A501 }))
     await applyLocal([{ kind: 'item', id: 'X', set: { status: 'done' } }])
@@ -2254,6 +2441,20 @@ describe('M9 mutate.test.ts / validation parity - the write path', () => {
     // four ranges collapsing to zero matches) cannot pass this test by doing
     // nothing.
     expect(total).toBeGreaterThan(0)
+
+    // M17: occurrence_minutes: writers are the SAME four functions, no fifth.
+    const reMin = /occurrence_minutes:/g
+    let totalMin = 0
+    while ((m = reMin.exec(mutateSource)) !== null) {
+      totalMin++
+      const idx = m.index
+      const inOne = ranges.some(([s, e]) => idx > s && idx < e)
+      expect(
+        inOne,
+        `occurrence_minutes: write at offset ${idx} is outside mintOps / clarifyToNextAction / setWhen / addTask`,
+      ).toBe(true)
+    }
+    expect(totalMin).toBeGreaterThan(0)
   })
 
   it('applyRemoteIsNotValidated', async () => {

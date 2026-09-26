@@ -21,10 +21,19 @@ import type { WhenValue } from '../../db/mutate'
 // a real schedule) reappeared in the organize panel after being fixed here.
 export function seededWhen(item: ItemRow): WhenValue {
   if (item.rrule !== null && item.occurrence_date !== null) {
-    return { kind: 'repeat', rrule: item.rrule, occurrenceDate: item.occurrence_date }
+    return {
+      kind: 'repeat',
+      rrule: item.rrule,
+      occurrenceDate: item.occurrence_date,
+      occurrenceMinutes: item.occurrence_minutes,
+    }
   }
   if (item.occurrence_date !== null) {
-    return { kind: 'once', occurrenceDate: item.occurrence_date }
+    return {
+      kind: 'once',
+      occurrenceDate: item.occurrence_date,
+      occurrenceMinutes: item.occurrence_minutes,
+    }
   }
   return { kind: 'none' }
 }
@@ -33,11 +42,20 @@ export function seededWhen(item: ItemRow): WhenValue {
 // value from a mount-time effect, so "onChange fired" is never sufficient to
 // tell whether the user actually touched the control — this comparison is
 // the only reliable signal, and every caller that seeds WhenFields from an
-// existing row must use it before writing.
+// existing row must use it before writing. occurrenceMinutes (M17) MUST be
+// compared too: without it, an end-only edit would look unchanged and write
+// nothing (E22).
 export function sameWhen(a: WhenValue, b: WhenValue): boolean {
   if (a.kind !== b.kind) return false
   if (a.kind === 'none') return true
-  if (a.kind === 'once') return a.occurrenceDate === (b as typeof a).occurrenceDate
+  if (a.kind === 'once') {
+    const bb = b as typeof a
+    return a.occurrenceDate === bb.occurrenceDate && a.occurrenceMinutes === bb.occurrenceMinutes
+  }
   const bb = b as typeof a
-  return a.rrule === bb.rrule && a.occurrenceDate === bb.occurrenceDate
+  return (
+    a.rrule === bb.rrule &&
+    a.occurrenceDate === bb.occurrenceDate &&
+    a.occurrenceMinutes === bb.occurrenceMinutes
+  )
 }
