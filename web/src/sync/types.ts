@@ -21,6 +21,9 @@ export interface WireItem {
   rrule: string | null // FREQ=… (mode 1) or AFTER=… (mode 2)
   series_id: string | null
   occurrence_date: string | null // YYYY-MM-DDTHH:MM, local wall time
+  // M17: the occurrence's length in whole minutes, 1..1439; null means no
+  // end. Always an explicit key, never absent.
+  occurrence_minutes: number | null
   created_at: string
   updated_at: string
   deleted_at: string | null
