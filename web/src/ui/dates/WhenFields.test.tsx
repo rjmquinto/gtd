@@ -52,7 +52,7 @@ describe('WhenFields', () => {
     await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
     fireEvent.change(screen.getByLabelText('On time'), { target: { value: '14:00' } })
 
-    expect(last(onChange)).toEqual({ kind: 'once', occurrenceDate: '2026-03-09T14:00' })
+    expect(last(onChange)).toEqual({ kind: 'once', occurrenceDate: '2026-03-09T14:00', occurrenceMinutes: null })
     expect(last(onChange)).not.toHaveProperty('rrule')
   })
 
@@ -61,7 +61,7 @@ describe('WhenFields', () => {
     await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
     fireEvent.change(screen.getByLabelText('On date'), { target: { value: '2026-03-09' } })
 
-    expect(last(onChange)).toEqual({ kind: 'once', occurrenceDate: '2026-03-09T00:00' })
+    expect(last(onChange)).toEqual({ kind: 'once', occurrenceDate: '2026-03-09T00:00', occurrenceMinutes: null })
   })
 
   it('switchingRepeatToOnceKeepsTheAnchorAndDropsTheRule', async () => {
@@ -69,15 +69,16 @@ describe('WhenFields', () => {
       kind: 'repeat',
       rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
       occurrenceDate: '2026-03-02T09:00',
+      occurrenceMinutes: null,
     }
     const onChange = mount(seeded)
     await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
 
-    expect(last(onChange)).toEqual({ kind: 'once', occurrenceDate: '2026-03-02T09:00' })
+    expect(last(onChange)).toEqual({ kind: 'once', occurrenceDate: '2026-03-02T09:00', occurrenceMinutes: null })
   })
 
   it('switchingOnceToRepeatKeepsTheAnchorAsTheFirstOccurrence', async () => {
-    const seeded: WhenValue = { kind: 'once', occurrenceDate: '2026-03-02T09:00' }
+    const seeded: WhenValue = { kind: 'once', occurrenceDate: '2026-03-02T09:00', occurrenceMinutes: null }
     const onChange = mount(seeded)
     await userEvent.click(screen.getByRole('tab', { name: 'On a schedule' }))
     // Weekly + Monday is the default weekday state; no further click needed.
@@ -92,7 +93,7 @@ describe('WhenFields', () => {
   })
 
   it('noDateEmitsTheClearValue', async () => {
-    const seeded: WhenValue = { kind: 'once', occurrenceDate: '2026-03-02T09:00' }
+    const seeded: WhenValue = { kind: 'once', occurrenceDate: '2026-03-02T09:00', occurrenceMinutes: null }
     const onChange = mount(seeded)
     await userEvent.click(screen.getByRole('tab', { name: 'No date' }))
 
@@ -106,7 +107,7 @@ describe('WhenFields', () => {
   // value that silently disagrees with what was seeded — exactly what an
   // untouched panel's Save must never do.
   it('seededOnceShowsOnADateSelectedAndEmitsOnceOnMount', () => {
-    const seeded: WhenValue = { kind: 'once', occurrenceDate: '2026-03-09T14:00' }
+    const seeded: WhenValue = { kind: 'once', occurrenceDate: '2026-03-09T14:00', occurrenceMinutes: null }
     const onChange = mount(seeded)
 
     expect(screen.getByRole('tab', { name: 'On a date' })).toHaveAttribute(
@@ -196,6 +197,202 @@ describe('WhenFields', () => {
       expect(v.occurrenceDate).toBe('2026-03-02T14:00')
       expect(v.rrule).not.toMatch(/14/)
     }
+  })
+
+  // ===========================================================================
+  // M17 — an end time on a dated anchor (N1-N17)
+  // ===========================================================================
+
+  it('noEndControlUntilAStartTimeExists', async () => {
+    mount()
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    expect(screen.queryByRole('button', { name: 'add an end' })).toBeNull()
+    expect(screen.queryByLabelText('On end time')).toBeNull()
+
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    expect(screen.getByRole('button', { name: 'add an end' })).toBeInTheDocument()
+  })
+
+  it('addAnEndSeedsOneHourLater', async () => {
+    const onChange = mount()
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    fireEvent.change(screen.getByLabelText('On time'), { target: { value: '14:00' } })
+    await userEvent.click(screen.getByRole('button', { name: 'add an end' }))
+
+    expect(screen.getByLabelText('On end time')).toHaveValue('15:00')
+    const v = last(onChange)
+    expect(v.kind === 'once' && v.occurrenceMinutes).toBe(60)
+  })
+
+  it('addAnEndWrapsItsSeedAtMidnight', async () => {
+    const onChange = mount()
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    fireEvent.change(screen.getByLabelText('On time'), { target: { value: '23:30' } })
+    await userEvent.click(screen.getByRole('button', { name: 'add an end' }))
+
+    expect(screen.getByLabelText('On end time')).toHaveValue('00:30')
+    const v = last(onChange)
+    expect(v.kind === 'once' && v.occurrenceMinutes).toBe(60)
+  })
+
+  it('editingTheEndSetsTheDuration', async () => {
+    const onChange = mount()
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    fireEvent.change(screen.getByLabelText('On time'), { target: { value: '14:00' } })
+    await userEvent.click(screen.getByRole('button', { name: 'add an end' }))
+    fireEvent.change(screen.getByLabelText('On end time'), { target: { value: '15:30' } })
+
+    const v = last(onChange)
+    expect(v.kind === 'once' && v.occurrenceMinutes).toBe(90)
+  })
+
+  it('editingTheEndBeforeTheStartWrapsToTheNextDay', async () => {
+    const onChange = mount()
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    fireEvent.change(screen.getByLabelText('On time'), { target: { value: '23:30' } })
+    await userEvent.click(screen.getByRole('button', { name: 'add an end' }))
+    fireEvent.change(screen.getByLabelText('On end time'), { target: { value: '00:15' } })
+
+    const v = last(onChange)
+    expect(v.kind === 'once' && v.occurrenceMinutes).toBe(45)
+    expect(screen.getByText(/ends 12:15am the next day/)).toBeInTheDocument()
+  })
+
+  it('editingTheStartShiftsTheEndAndKeepsTheDuration', async () => {
+    const onChange = mount()
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    fireEvent.change(screen.getByLabelText('On time'), { target: { value: '14:00' } })
+    await userEvent.click(screen.getByRole('button', { name: 'add an end' }))
+    fireEvent.change(screen.getByLabelText('On time'), { target: { value: '16:00' } })
+
+    expect(screen.getByLabelText('On end time')).toHaveValue('17:00')
+    const v = last(onChange)
+    expect(v.kind === 'once' && v.occurrenceMinutes).toBe(60)
+  })
+
+  it('anEndEqualToTheStartEmitsNoEndAndSaysSo', async () => {
+    const onChange = mount()
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    fireEvent.change(screen.getByLabelText('On time'), { target: { value: '14:00' } })
+    await userEvent.click(screen.getByRole('button', { name: 'add an end' }))
+    fireEvent.change(screen.getByLabelText('On end time'), { target: { value: '14:00' } })
+
+    const v = last(onChange)
+    expect(v.kind === 'once' && v.occurrenceMinutes).toBeNull()
+    const line = screen.getByText('An end must be after the start — no end will be saved.')
+    expect(line).toBeInTheDocument()
+    expect(line).not.toHaveAttribute('role', 'alert')
+  })
+
+  it('removeEndClearsTheMinutes', async () => {
+    const onChange = mount()
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    fireEvent.change(screen.getByLabelText('On time'), { target: { value: '14:00' } })
+    await userEvent.click(screen.getByRole('button', { name: 'add an end' }))
+    await userEvent.click(screen.getByRole('button', { name: 'remove end' }))
+
+    expect(screen.queryByLabelText('On end time')).toBeNull()
+    const v = last(onChange)
+    expect(v.kind === 'once' && v.occurrenceMinutes).toBeNull()
+    expect(v.kind === 'once' && v.occurrenceDate).toBe('2026-03-01T14:00')
+  })
+
+  it('removeTimeClearsTheEndToo', async () => {
+    const onChange = mount()
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    fireEvent.change(screen.getByLabelText('On time'), { target: { value: '14:00' } })
+    await userEvent.click(screen.getByRole('button', { name: 'add an end' }))
+    await userEvent.click(screen.getByRole('button', { name: 'remove time' }))
+
+    const v = last(onChange)
+    expect(v.kind === 'once' && v.occurrenceDate.endsWith('T00:00')).toBe(true)
+    expect(v.kind === 'once' && v.occurrenceMinutes).toBeNull()
+  })
+
+  it('theDurationLineReadsTheCurrentWindow', async () => {
+    mount()
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    fireEvent.change(screen.getByLabelText('On time'), { target: { value: '14:00' } })
+    await userEvent.click(screen.getByRole('button', { name: 'add an end' }))
+    expect(screen.getByText('1 hour')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('On end time'), { target: { value: '15:30' } })
+    expect(screen.getByText('1 hour 30 minutes')).toBeInTheDocument()
+
+    // 1439 minutes (23h59m) from a real time-of-day anchor always crosses
+    // midnight (a start of exactly 00:00 has no time at all — rule 1), so
+    // the line also carries the "next day" suffix; match by substring.
+    fireEvent.change(screen.getByLabelText('On end time'), { target: { value: '13:59' } })
+    expect(screen.getByText(/23 hours 59 minutes/)).toBeInTheDocument()
+  })
+
+  it('theEndControlIsAbsentInCompletionMode', async () => {
+    mount()
+    await userEvent.click(screen.getByRole('tab', { name: 'After I complete it' }))
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    expect(screen.queryByRole('button', { name: 'add an end' })).toBeNull()
+    expect(screen.queryByLabelText('Next due end time')).toBeNull()
+  })
+
+  it('switchingBetweenOnceAndScheduleKeepsTheEnd', async () => {
+    const onChange = mount()
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    fireEvent.change(screen.getByLabelText('On time'), { target: { value: '14:00' } })
+    await userEvent.click(screen.getByRole('button', { name: 'add an end' }))
+
+    await userEvent.click(screen.getByRole('tab', { name: 'On a schedule' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Weekly' }))
+    let v = last(onChange)
+    expect(v.kind === 'repeat' && v.occurrenceMinutes).toBe(60)
+
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    v = last(onChange)
+    expect(v.kind === 'once' && v.occurrenceMinutes).toBe(60)
+  })
+
+  it('switchingIntoCompletionModeDropsTheEnd', async () => {
+    const onChange = mount()
+    await userEvent.click(screen.getByRole('tab', { name: 'On a schedule' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Weekly' }))
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    fireEvent.change(screen.getByLabelText('Anchor time'), { target: { value: '14:00' } })
+    await userEvent.click(screen.getByRole('button', { name: 'add an end' }))
+
+    await userEvent.click(screen.getByRole('tab', { name: 'After I complete it' }))
+    const v = last(onChange)
+    expect(v.kind === 'repeat' && v.occurrenceMinutes).toBeNull()
+  })
+
+  it('aSeededEndIsShownOnMount', () => {
+    const seeded: WhenValue = {
+      kind: 'repeat',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrenceDate: '2026-06-22T14:00',
+      occurrenceMinutes: 60,
+    }
+    const onChange = mount(seeded)
+    expect(screen.getByLabelText('Anchor end time')).toHaveValue('15:00')
+    expect(onChange.mock.calls[0][0]).toEqual(seeded)
+  })
+
+  it('completionModeSeedsItsAnchorToTodayNotTodayPlusN', async () => {
+    mount()
+    await userEvent.click(screen.getByRole('tab', { name: 'After I complete it' }))
+    expect(screen.getByLabelText('Next due date')).toHaveValue(TODAY)
+    fireEvent.change(screen.getByLabelText('After'), { target: { value: '14' } })
+    expect(screen.getByLabelText('Next due date')).toHaveValue(TODAY)
+    fireEvent.change(screen.getByLabelText('Unit'), { target: { value: 'WEEK' } })
+    expect(screen.getByLabelText('Next due date')).toHaveValue(TODAY)
   })
 
   // ===========================================================================

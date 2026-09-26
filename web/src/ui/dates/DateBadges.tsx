@@ -127,7 +127,7 @@ export function DateBadges({
   // defer badge is demoted into the tail. It still renders unconditionally
   // when there is no occurrence, so an undated deferred row is unchanged.
   if (row.occurrence_date !== null) {
-    const formatted = formatOccurrence(row.occurrence_date)
+    const formatted = formatOccurrence(row.occurrence_date, row.occurrence_minutes)
     badges.push({
       key: 'occ',
       text: row.rrule === null ? `On ${formatted}` : formatted,
