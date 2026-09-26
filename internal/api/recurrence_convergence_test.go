@@ -92,6 +92,16 @@ func (c *fakeClient) completeInstance(id, today string) string {
 		"completed_at":    nil,
 		"defer_date":      nil,
 	}
+	// M17: occurrence_minutes is carried VERBATIM, with no offset — the mirror
+	// of mintOps' carry-forward. The validOccurrenceMinutes guard is the same
+	// self-heal ellipsize(title) already is: identity for a valid row, null for
+	// a legacy/foreign row holding an out-of-range value.
+	row["occurrence_minutes"] = nil
+	if v, ok := cur["occurrence_minutes"].(float64); ok {
+		if n := int(v); domain.ValidOccurrenceMinutes(n) {
+			row["occurrence_minutes"] = n
+		}
+	}
 	if d := asStr(cur["defer_date"]); d != "" {
 		off := domain.Date(dateOf(occ)).DiffDays(domain.Date(d))
 		row["defer_date"] = string(domain.Date(nextDate).AddDays(-off))
