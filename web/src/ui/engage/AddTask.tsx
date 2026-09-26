@@ -40,6 +40,9 @@ import { liveContexts } from '../../db/queries'
 import { isBlank } from '../../domain/validate'
 import { ContextPicker } from '../item/ContextPicker'
 import { WhenFields } from '../dates/WhenFields'
+import { DateField } from '../dates/DateFields'
+import { deferError } from '../dates/deferChoice'
+import { formatOccurrence } from '../dates/dateLabel'
 import type { EngageFilters, EngageList } from '../../routes'
 
 interface AddTaskProps {
@@ -62,6 +65,13 @@ const TAB_LABEL: Record<EngageList, string> = {
 // forced by the invariant, not a choice).
 const SCHEDULED_MODES = ['once', 'calendar'] as const
 
+// Next's chore modes (M17, U6-reopened): restricted to the two that keep the
+// row on Next. `On a date` / `On a schedule` are forced absent — either would
+// move the created row to Scheduled (engageTab's occurrence_date !== null &&
+// !isChore(r) rule) and break the invariant that an add lands in the list
+// you are looking at.
+const NEXT_MODES = ['none', 'completion'] as const
+
 function statusFor(list: EngageList): NewTask['status'] {
   if (list === 'waiting') return 'waiting_for'
   if (list === 'someday') return 'someday'
@@ -70,7 +80,7 @@ function statusFor(list: EngageList): NewTask['status'] {
 
 function defaultWhenFor(list: EngageList, today: string): WhenValue {
   return list === 'scheduled'
-    ? { kind: 'once', occurrenceDate: `${today}T00:00` }
+    ? { kind: 'once', occurrenceDate: `${today}T00:00`, occurrenceMinutes: null }
     : { kind: 'none' }
 }
 
@@ -84,6 +94,9 @@ export function AddTask({ filters, today, inputRef }: AddTaskProps) {
   const [selCtx, setSelCtx] = useState<string[]>(filters.contextIds)
   const [who, setWho] = useState('')
   const [when, setWhen] = useState<WhenValue>(() => defaultWhenFor(filters.list, today))
+  // defer (M17, U5) — Next's add-form-only defer field. The seed is always
+  // null, so any set value counts as changed (E40).
+  const [defer, setDefer] = useState<string | null>(null)
   // whenGen forces WhenFields to remount (re-seed) on an EXTERNAL change to
   // `when` — see the module comment. Bumped, never read for its value.
   const [whenGen, setWhenGen] = useState(0)
@@ -106,6 +119,7 @@ export function AddTask({ filters, today, inputRef }: AddTaskProps) {
     setWho('')
     setWhen(defaultWhenFor(filters.list, today))
     setWhenGen((g) => g + 1)
+    setDefer(null)
     setError(null)
     setAdded(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -127,9 +141,12 @@ export function AddTask({ filters, today, inputRef }: AddTaskProps) {
     setWhen((cur) => {
       if (d === '') return { kind: 'none' }
       const time = cur.kind !== 'none' ? cur.occurrenceDate.slice(11, 16) : '00:00'
+      // M17: preserve the end (occurrenceMinutes) when the collapsed date
+      // input rewrites only the anchor's date — E24.
+      const minutes = cur.kind !== 'none' ? cur.occurrenceMinutes : null
       return cur.kind === 'repeat'
-        ? { kind: 'repeat', rrule: cur.rrule, occurrenceDate: `${d}T${time}` }
-        : { kind: 'once', occurrenceDate: `${d}T${time}` }
+        ? { kind: 'repeat', rrule: cur.rrule, occurrenceDate: `${d}T${time}`, occurrenceMinutes: minutes }
+        : { kind: 'once', occurrenceDate: `${d}T${time}`, occurrenceMinutes: minutes }
     })
     setWhenGen((g) => g + 1)
   }
@@ -140,6 +157,14 @@ export function AddTask({ filters, today, inputRef }: AddTaskProps) {
       setError(SCHEDULED_EMPTY_DATE_ERROR)
       return
     }
+    if (filters.list === 'next' && defer !== null) {
+      // The seed is always null, so any set value counts as changed (E40).
+      const err = deferError(defer, null, today)
+      if (err) {
+        setError(err)
+        return
+      }
+    }
     try {
       await addTask({
         title,
@@ -147,10 +172,12 @@ export function AddTask({ filters, today, inputRef }: AddTaskProps) {
         contextIds: selCtx,
         delegatedTo: filters.list === 'waiting' ? who : undefined,
         when,
+        deferDate: filters.list === 'next' ? defer : undefined,
       })
       const justAdded = title
       setTitle('')
       setWho('')
+      setDefer(null)
       setError(null)
       setAdded(justAdded)
       setSelCtx(filters.contextIds)
@@ -276,6 +303,35 @@ export function AddTask({ filters, today, inputRef }: AddTaskProps) {
                 modes={[...SCHEDULED_MODES]}
               />
             </div>
+          )}
+          {filters.list === 'next' && (
+            <>
+              <div className="space-y-1">
+                <span className="text-xs text-gray-500">When</span>
+                <WhenFields
+                  key={whenGen}
+                  value={when}
+                  today={today}
+                  onChange={setWhen}
+                  modes={[...NEXT_MODES]}
+                />
+              </div>
+              <DateField
+                label="Defer until"
+                inputId="add-defer"
+                value={defer}
+                today={today}
+                onChange={(v) => {
+                  setError(null)
+                  setDefer(v)
+                }}
+              />
+              {defer !== null && (
+                <p className="text-xs text-gray-500">
+                  {`Starts ${formatOccurrence(`${defer}T00:00`)} — it will sit at the bottom of Next until then.`}
+                </p>
+              )}
+            </>
           )}
         </div>
       )}

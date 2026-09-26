@@ -8,7 +8,6 @@ import { Clarify } from './Clarify'
 import { Engage } from '../engage/Engage'
 import { db } from '../../db/schema'
 import { localToday } from '../../db/queries'
-import { addDays } from '../../domain/dates'
 import { describeRule } from '../dates/describeRule'
 import { seedContext, seedItem, settle, ts } from '../../test/seed'
 
@@ -225,7 +224,9 @@ describe('clarify organize panel — dates & recurrence', () => {
     )
     fireEvent.change(screen.getByLabelText('After'), { target: { value: '14' } })
 
-    const seeded = addDays(localToday(), 14)
+    // U4: a fresh completion-mode anchor seeds to TODAY, not today + N — the
+    // "N after completion" arithmetic only ever runs at completion time.
+    const seeded = localToday()
     expect(screen.getByLabelText('Next due date')).toHaveValue(seeded)
 
     await commit()

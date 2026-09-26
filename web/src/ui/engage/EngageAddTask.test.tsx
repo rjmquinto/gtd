@@ -191,6 +191,28 @@ describe('EngageAddTask — shape and placement', () => {
     expect(g.queryByLabelText(/Waiting for who/)).toBeNull()
   })
 
+  // N30 — the collapsed DOM is byte-unchanged on every tab: no defer input,
+  // no When tablist, no end input, anywhere but Scheduled's own date input.
+  it('theCollapsedFormIsByteUnchangedOnEveryTab', async () => {
+    for (const list of ['next', 'waiting', 'someday', 'scheduled'] as const) {
+      const view = render(<Engage filters={filters(list)} />)
+      await settle()
+      const g = group(list)
+      expect(g.getAllByRole('textbox')).toHaveLength(1)
+      expect(g.getByRole('button', { name: `Add to ${TAB_LABEL[list]}` })).toBeInTheDocument()
+      expect(g.getByRole('button', { name: 'More options for the new task' })).toBeInTheDocument()
+      if (list === 'scheduled') {
+        expect(g.getByLabelText('On date')).toBeInTheDocument()
+      } else {
+        expect(g.queryByLabelText('On date')).toBeNull()
+      }
+      expect(g.queryByRole('tablist', { name: 'When mode' })).toBeNull()
+      expect(g.queryByText('Defer until')).toBeNull()
+      expect(g.queryByLabelText('On end time')).toBeNull()
+      view.unmount()
+    }
+  })
+
   it('moreOpensTheSharedContextPickerOnEveryTab', async () => {
     for (const list of ['next', 'waiting', 'someday', 'scheduled'] as const) {
       const view = render(<Engage filters={filters(list)} />)
@@ -229,7 +251,10 @@ describe('EngageAddTask — shape and placement', () => {
     }
   })
 
-  it('moreOnScheduledOffersOnlyTheTwoDatedWhenModes', async () => {
+  // N33 — the Scheduled half of the pre-M17
+  // moreOnScheduledOffersOnlyTheTwoDatedWhenModes, unchanged in content, now
+  // also asserting no defer field (X5).
+  it('moreOnScheduledStillOffersOnlyTheTwoDatedModesAndNoDefer', async () => {
     const scheduled = render(<Engage filters={filters('scheduled')} />)
     await settle()
     await openMore('scheduled')
@@ -240,28 +265,68 @@ describe('EngageAddTask — shape and placement', () => {
     ])
     expect(group('scheduled').queryByRole('tab', { name: 'No date' })).toBeNull()
     expect(group('scheduled').queryByRole('tab', { name: 'After I complete it' })).toBeNull()
+    expect(group('scheduled').queryByText('Defer until')).toBeNull()
+    expect(groupElement('scheduled').querySelector('#add-defer')).toBeNull()
     scheduled.unmount()
+  })
 
-    for (const list of ['next', 'waiting', 'someday'] as const) {
+  // N32 — the pre-M17 second loop narrowed to Waiting and Someday: Next gains
+  // its own chore tablist (N31), so it is no longer part of this "offers
+  // nothing" assertion (X5).
+  it('moreOnWaitingAndSomedayStillOfferNoWhenAndNoDefer', async () => {
+    for (const list of ['waiting', 'someday'] as const) {
       const view = render(<Engage filters={filters(list)} />)
       await settle()
       await openMore(list)
-      expect(group(list).queryByRole('tablist', { name: 'When mode' })).toBeNull()
+      const g = group(list)
+      expect(g.queryByRole('tablist', { name: 'When mode' })).toBeNull()
+      expect(g.queryByLabelText('On date')).toBeNull()
+      expect(g.queryByText('Defer until')).toBeNull()
+      expect(groupElement(list).querySelector('#add-defer')).toBeNull()
       view.unmount()
     }
   })
 
-  it('noDeferFieldExistsAnywhereInTheAddForm', async () => {
+  // N31 — Next's chore modes: restricted to `No date` / `After I complete
+  // it`, with `On a date` / `On a schedule` absent from the DOM (either would
+  // move the row to Scheduled).
+  it('moreOnNextOffersTheTwoChoreModesAndTheDeferField', async () => {
+    const view = render(<Engage filters={filters('next')} />)
+    await settle()
+    await openMore('next')
+    const g = group('next')
+    const tablist = g.getByRole('tablist', { name: 'When mode' })
+    expect(within(tablist).getAllByRole('tab').map((t) => t.textContent)).toEqual([
+      'No date',
+      'After I complete it',
+    ])
+    expect(g.queryByRole('tab', { name: 'On a date' })).toBeNull()
+    expect(g.queryByRole('tab', { name: 'On a schedule' })).toBeNull()
+    expect(g.getByText('Defer until')).toBeInTheDocument()
+    expect(groupElement('next').querySelector('#add-defer')).not.toBeNull()
+    expect(g.getByLabelText('Contexts')).toBeInTheDocument()
+    view.unmount()
+  })
+
+  // X4 — retargets the pre-M17 noDeferFieldExistsAnywhereInTheAddForm:
+  // present on Next expanded; absent on Next collapsed and on all three
+  // other tabs in both states.
+  it('theDeferFieldExistsOnNextOnly', async () => {
     for (const list of ['next', 'waiting', 'someday', 'scheduled'] as const) {
       const view = render(<Engage filters={filters(list)} />)
       await settle()
       const g = group(list)
       expect(g.queryByText('Defer until')).toBeNull()
       await openMore(list)
-      expect(g.queryByText('Defer until')).toBeNull()
-      expect(g.queryByRole('button', { name: 'Tomorrow' })).toBeNull()
-      expect(g.queryByRole('button', { name: 'Next Monday' })).toBeNull()
-      expect(screen.getByRole('group', { name: `Add to ${TAB_LABEL[list]}` }).querySelector('#add-defer')).toBeNull()
+      if (list === 'next') {
+        expect(g.getByText('Defer until')).toBeInTheDocument()
+        expect(groupElement(list).querySelector('#add-defer')).not.toBeNull()
+      } else {
+        expect(g.queryByText('Defer until')).toBeNull()
+        expect(g.queryByRole('button', { name: 'Tomorrow' })).toBeNull()
+        expect(g.queryByRole('button', { name: 'Next Monday' })).toBeNull()
+        expect(groupElement(list).querySelector('#add-defer')).toBeNull()
+      }
       view.unmount()
     }
   })
@@ -489,6 +554,252 @@ describe('EngageAddTask — creating', () => {
 // ===========================================================================
 // Rejections (F21-F23)
 // ===========================================================================
+
+// ===========================================================================
+// M17 — chores and a defer from Next's add form, an end time on Scheduled
+// ===========================================================================
+
+describe('EngageAddTask — M17 chores, defers and end times', () => {
+  // N34 — the case that resolves U6.
+  it('addingAChoreOnNextLandsInNextUndatedGreyFree', async () => {
+    const view = render(<Engage filters={filters('next')} />)
+    await settle()
+    await typeTitle('next', 'Water the plants')
+    await openMore('next')
+    await userEvent.click(group('next').getByRole('tab', { name: 'After I complete it' }))
+    fireEvent.change(group('next').getByLabelText('After'), { target: { value: '14' } })
+    await submitAdd('next')
+
+    await screen.findByText('Water the plants')
+    expect(await tabOf(view, 'Water the plants')).toBe('next')
+    const row = (await itemByTitle('Water the plants'))!
+    expect(row.status).toBe('next_action')
+    expect(row.rrule).toBe('AFTER=14;UNIT=DAY')
+    expect(row.occurrence_date).toBe(`${TODAY}T00:00`)
+    expect(row.series_id).toBe(row.id)
+    const titleEl = screen.getByTitle('Water the plants')
+    expect(titleEl.className).not.toContain('text-gray-500')
+    const li = titleEl.closest('li')!
+    expect(within(li).getByRole('img')).toBeInTheDocument() // the ↻ marker
+  })
+
+  // N35
+  it('theChoreAnchorSeedsToTodayInTheAddForm', async () => {
+    render(<Engage filters={filters('next')} />)
+    await settle()
+    await typeTitle('next', 'Water the plants')
+    await openMore('next')
+    await userEvent.click(group('next').getByRole('tab', { name: 'After I complete it' }))
+    fireEvent.change(group('next').getByLabelText('After'), { target: { value: '30' } })
+    await submitAdd('next')
+
+    await screen.findByText('Water the plants')
+    const row = (await itemByTitle('Water the plants'))!
+    expect(row.occurrence_date).toBe(`${TODAY}T00:00`)
+  })
+
+  // N36 — the full chore loop from one form.
+  it('completingAFreshlyAddedChoreMintsTheNextOneGreyed', async () => {
+    render(<Engage filters={filters('next')} />)
+    await settle()
+    await typeTitle('next', 'Water the plants')
+    await openMore('next')
+    await userEvent.click(group('next').getByRole('tab', { name: 'After I complete it' }))
+    fireEvent.change(group('next').getByLabelText('After'), { target: { value: '14' } })
+    await submitAdd('next')
+    await screen.findByText('Water the plants')
+    const source = (await itemByTitle('Water the plants'))!
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Complete Water the plants' })
+    await userEvent.click(checkbox)
+
+    await waitFor(async () => expect((await db.items.get(source.id))!.status).toBe('done'))
+    const minted = (await db.items.toArray()).find(
+      (i) => i.series_id === source.series_id && i.id !== source.id,
+    )!
+    expect(minted.status).toBe('next_action')
+    expect(minted.occurrence_date).toBe('2026-06-29T00:00')
+    await screen.findByTitle('Water the plants')
+    const mintedTitleEl = screen.getByTitle('Water the plants')
+    expect(mintedTitleEl.className).toContain('text-gray-500')
+  })
+
+  // N37
+  it('addingOnNextWithADeferLandsInNextGreyedAndSaysSo', async () => {
+    const view = render(<Engage filters={filters('next')} />)
+    await settle()
+    await typeTitle('next', 'Renew passport')
+    await openMore('next')
+    fireEvent.change(group('next').getByLabelText('Defer until'), { target: { value: T } })
+    expect(group('next').getByText(/it will sit at the bottom of Next until then/)).toBeInTheDocument()
+    await submitAdd('next')
+
+    await screen.findByText('Renew passport')
+    expect(await tabOf(view, 'Renew passport')).toBe('next')
+    const row = (await itemByTitle('Renew passport'))!
+    expect(row.defer_date).toBe(T)
+    const titleEl = screen.getByTitle('Renew passport')
+    expect(titleEl.className).toContain('text-gray-500')
+  })
+
+  // N38
+  it('aTodayOrPastDeferIsRejectedInline', async () => {
+    render(<Engage filters={filters('next')} />)
+    await settle()
+    await typeTitle('next', 'Renew passport')
+    await openMore('next')
+    for (const bad of [TODAY, Y]) {
+      fireEvent.change(group('next').getByLabelText('Defer until'), { target: { value: bad } })
+      await submitAdd('next')
+      const alert = await screen.findByRole('alert')
+      expect(alert.textContent).toBe('Defer to tomorrow or later.')
+    }
+    expect(await db.items.count()).toBe(0)
+    expect(await db.outbox.count()).toBe(0)
+    expect(group('next').getByRole('textbox', { name: 'Add a task to Next' })).toHaveValue('Renew passport')
+  })
+
+  // N39
+  it('theDeferFieldsEarliestPickIsTomorrow', async () => {
+    render(<Engage filters={filters('next')} />)
+    await settle()
+    await openMore('next')
+    expect(group('next').getByLabelText('Defer until')).toHaveAttribute('min', T)
+    expect(group('next').getByRole('button', { name: 'Tomorrow' })).toBeInTheDocument()
+    expect(group('next').getByRole('button', { name: 'Next Monday' })).toBeInTheDocument()
+  })
+
+  // N40
+  it('theDeferFieldResetsAfterAnAddAndOnATabSwitch', async () => {
+    const view = render(<Engage filters={filters('next')} />)
+    await settle()
+    await typeTitle('next', 'first')
+    await openMore('next')
+    fireEvent.change(group('next').getByLabelText('Defer until'), { target: { value: T } })
+    await submitAdd('next')
+    await screen.findByText('first')
+    expect(group('next').getByLabelText('Defer until')).toHaveValue('')
+
+    fireEvent.change(group('next').getByLabelText('Defer until'), { target: { value: T } })
+    view.rerender(<Engage filters={filters('someday')} />)
+    await settle()
+    view.rerender(<Engage filters={filters('next')} />)
+    await settle()
+    // More… stays open across the tab round trip (its own state); no need to
+    // re-open it.
+    expect(group('next').getByLabelText('Defer until')).toHaveValue('')
+
+    await typeTitle('next', 'second')
+    await submitAdd('next')
+    await screen.findByText('second')
+    const row = (await itemByTitle('second'))!
+    expect(row.defer_date).toBeNull()
+  })
+
+  // N41
+  it('addingAnEndTimeOnScheduled', async () => {
+    render(<Engage filters={filters('scheduled')} />)
+    await settle()
+    await typeTitle('scheduled', 'Dentist')
+    await openMore('scheduled')
+    await userEvent.click(group('scheduled').getByRole('tab', { name: 'On a date' }))
+    await userEvent.click(group('scheduled').getByRole('button', { name: 'add a time' }))
+    fireEvent.change(group('scheduled').getByLabelText('On time'), { target: { value: '09:00' } })
+    await userEvent.click(group('scheduled').getByRole('button', { name: 'add an end' }))
+    fireEvent.change(group('scheduled').getByLabelText('On end time'), { target: { value: '10:30' } })
+    await submitAdd('scheduled')
+
+    await screen.findByText('Dentist')
+    const row = (await itemByTitle('Dentist'))!
+    expect(row.occurrence_date).toBe(`${TODAY}T09:00`)
+    expect(row.occurrence_minutes).toBe(90)
+    const li = screen.getByTitle('Dentist').closest('li')!
+    expect(within(li).getByText('On Mon 15 Jun, 9–10:30am')).toBeInTheDocument()
+  })
+
+  // N42
+  it('addingARepeatWithAnEndOnScheduled', async () => {
+    render(<Engage filters={filters('scheduled')} />)
+    await settle()
+    await typeTitle('scheduled', 'Team sync')
+    await openMore('scheduled')
+    await userEvent.click(group('scheduled').getByRole('tab', { name: 'On a schedule' }))
+    fireEvent.change(group('scheduled').getByLabelText('Anchor date'), { target: { value: '2026-06-22' } })
+    await userEvent.click(group('scheduled').getByRole('button', { name: 'add a time' }))
+    fireEvent.change(group('scheduled').getByLabelText('Anchor time'), { target: { value: '14:00' } })
+    await userEvent.click(group('scheduled').getByRole('button', { name: 'add an end' }))
+    fireEvent.change(group('scheduled').getByLabelText('Anchor end time'), { target: { value: '15:00' } })
+    await submitAdd('scheduled')
+
+    await screen.findByText('Team sync')
+    const row = (await itemByTitle('Team sync'))!
+    expect(row.rrule).toBe('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO')
+    expect(row.occurrence_date).toBe('2026-06-22T14:00')
+    expect(row.occurrence_minutes).toBe(60)
+    expect(row.series_id).toBe(row.id)
+  })
+
+  // N43
+  it('theCollapsedDateEditDoesNotLoseTheEnd', async () => {
+    render(<Engage filters={filters('scheduled')} />)
+    await settle()
+    await typeTitle('scheduled', 'Checkup')
+    await openMore('scheduled')
+    await userEvent.click(group('scheduled').getByRole('button', { name: 'add a time' }))
+    fireEvent.change(group('scheduled').getByLabelText('On time'), { target: { value: '14:00' } })
+    await userEvent.click(group('scheduled').getByRole('button', { name: 'add an end' }))
+    fireEvent.change(group('scheduled').getByLabelText('On end time'), { target: { value: '15:00' } })
+
+    fireEvent.change(collapsedDateInput(), { target: { value: '2026-06-20' } })
+    await submitAdd('scheduled')
+
+    await screen.findByText('Checkup')
+    const row = (await itemByTitle('Checkup'))!
+    expect(row.occurrence_date).toBe('2026-06-20T14:00')
+    expect(row.occurrence_minutes).toBe(60)
+  })
+
+  // N44
+  it('switchingTabsClearsTheEndAndTheDefer', async () => {
+    const view = render(<Engage filters={filters('scheduled')} />)
+    await settle()
+    await openMore('scheduled')
+    await userEvent.click(group('scheduled').getByRole('button', { name: 'add a time' }))
+    fireEvent.change(group('scheduled').getByLabelText('On time'), { target: { value: '14:00' } })
+    await userEvent.click(group('scheduled').getByRole('button', { name: 'add an end' }))
+    fireEvent.change(group('scheduled').getByLabelText('On end time'), { target: { value: '15:00' } })
+
+    view.rerender(<Engage filters={filters('next')} />)
+    await settle()
+    view.rerender(<Engage filters={filters('scheduled')} />)
+    await settle()
+
+    await typeTitle('scheduled', 'Fresh')
+    await submitAdd('scheduled')
+    await screen.findByText('Fresh')
+    const row = (await itemByTitle('Fresh'))!
+    expect(row.occurrence_minutes).toBeNull()
+  })
+
+  // N45
+  it('theAddFormStillIssuesZeroFetches', async () => {
+    for (const list of ['next', 'scheduled'] as const) {
+      const view = render(<Engage filters={filters(list)} />)
+      await settle()
+      await openMore(list)
+      if (list === 'next') {
+        await userEvent.click(group(list).getByRole('tab', { name: 'After I complete it' }))
+        fireEvent.change(group(list).getByLabelText('Defer until'), { target: { value: T } })
+      } else {
+        await userEvent.click(group(list).getByRole('button', { name: 'add a time' }))
+        fireEvent.change(group(list).getByLabelText('On time'), { target: { value: '09:00' } })
+        await userEvent.click(group(list).getByRole('button', { name: 'add an end' }))
+      }
+      view.unmount()
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
 
 describe('EngageAddTask — rejections', () => {
   it('addingOnScheduledWithTheDateClearedIsRejected', async () => {
@@ -1080,6 +1391,35 @@ describe('EngageAddTask — the declared layout (M16)', () => {
     }
   })
 
+  // N46 — every new BUTTON carries the floor except the documented app-wide
+  // 16px text-link exception (`add an end` / `remove end` / `More…`); the
+  // native date/time inputs follow the file's existing convention (py-2
+  // sizing, not the arbitrary class — the same as every pre-M17 anchor
+  // input in this file).
+  it('everyNewAddFormControlCarriesThe44pxFloor', async () => {
+    const next = render(<Engage filters={filters('next')} />)
+    await settle()
+    await openMore('next')
+    for (const tab of group('next').getAllByRole('tab')) {
+      expect(tab.className).toContain('min-h-[2.75rem]')
+    }
+    expect(group('next').getByRole('button', { name: 'More options for the new task' }).className).not.toContain(
+      'min-h-[2.75rem]',
+    )
+    next.unmount()
+
+    const scheduled = render(<Engage filters={filters('scheduled')} />)
+    await settle()
+    await openMore('scheduled')
+    const g = group('scheduled')
+    await userEvent.click(g.getByRole('button', { name: 'add a time' }))
+    fireEvent.change(g.getByLabelText('On time'), { target: { value: '09:00' } })
+    expect(g.getByRole('button', { name: 'add an end' }).className).not.toContain('min-h-[2.75rem]')
+    await userEvent.click(g.getByRole('button', { name: 'add an end' }))
+    expect(g.getByRole('button', { name: 'remove end' }).className).not.toContain('min-h-[2.75rem]')
+    scheduled.unmount()
+  })
+
   it('theTitleInputKeepsTheSixteenPixelFontFloor', async () => {
     for (const list of ['next', 'waiting', 'someday', 'scheduled'] as const) {
       const view = render(<Engage filters={filters(list)} />)
@@ -1154,6 +1494,19 @@ describe('EngageAddTask — the declared layout (M16)', () => {
         expect(
           group('waiting').getByLabelText('Waiting for who (new task)'),
         ).toBeInTheDocument()
+      }
+      // M17: the new names this milestone adds.
+      if (list === 'next') {
+        await openMore('next')
+        expect(group('next').getByRole('tablist', { name: 'When mode' })).toBeInTheDocument()
+        expect(group('next').getByText('Defer until')).toBeInTheDocument()
+      }
+      if (list === 'scheduled') {
+        await openMore('scheduled')
+        await userEvent.click(group('scheduled').getByRole('tab', { name: 'On a date' }))
+        await userEvent.click(group('scheduled').getByRole('button', { name: 'add a time' }))
+        await userEvent.click(group('scheduled').getByRole('button', { name: 'add an end' }))
+        expect(group('scheduled').getByLabelText('On end time')).toBeInTheDocument()
       }
       view.unmount()
     }
