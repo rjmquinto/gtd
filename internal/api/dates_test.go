@@ -189,7 +189,7 @@ func TestSyncItemRowCarriesBothRuleGrammars(t *testing.T) {
 func TestDateFieldsAreExplicitNullNotAbsent(t *testing.T) {
 	a := newAPI(t)
 	created := createItem(t, a, map[string]any{"title": "no dates"})
-	keys := []string{"defer_date", "rrule", "series_id", "occurrence_date"}
+	keys := []string{"defer_date", "rrule", "series_id", "occurrence_date", "occurrence_minutes"}
 
 	row := syncItemRowByID(t, a, created["id"].(string))
 	for _, k := range keys {
@@ -226,9 +226,9 @@ func TestSyncProjectRowHasNoDateFields(t *testing.T) {
 	var p map[string]any
 	mustDecode(t, rec, &p)
 	row := syncProjectRowByID(t, a, p["id"].(string))
-	for _, k := range []string{"defer_date", "rrule", "series_id", "occurrence_date"} {
+	for _, k := range []string{"defer_date", "rrule", "series_id", "occurrence_date", "occurrence_minutes"} {
 		if _, ok := row[k]; ok {
-			t.Errorf("project sync row has %q — M5 dates are items only", k)
+			t.Errorf("project sync row has %q — M5/M17 dates are items only", k)
 		}
 	}
 }

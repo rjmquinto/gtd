@@ -12,23 +12,24 @@ type contextRef struct {
 }
 
 type itemDTO struct {
-	ID             string       `json:"id"`
-	Title          string       `json:"title"`
-	Note           string       `json:"note"`
-	Status         string       `json:"status"`
-	ProjectID      *string      `json:"project_id"`
-	DelegatedTo    string       `json:"delegated_to"`
-	SortKey        float64      `json:"sort_key"`
-	SourceItemID   *string      `json:"source_item_id"`
-	DeferDate      *string      `json:"defer_date"`
-	RRule          *string      `json:"rrule"`
-	SeriesID       *string      `json:"series_id"`
-	OccurrenceDate *string      `json:"occurrence_date"`
-	CompletedAt    *string      `json:"completed_at"`
-	CreatedAt      string       `json:"created_at"`
-	UpdatedAt      string       `json:"updated_at"`
-	ServerSeq      int64        `json:"server_seq"`
-	Contexts       []contextRef `json:"contexts"`
+	ID                string       `json:"id"`
+	Title             string       `json:"title"`
+	Note              string       `json:"note"`
+	Status            string       `json:"status"`
+	ProjectID         *string      `json:"project_id"`
+	DelegatedTo       string       `json:"delegated_to"`
+	SortKey           float64      `json:"sort_key"`
+	SourceItemID      *string      `json:"source_item_id"`
+	DeferDate         *string      `json:"defer_date"`
+	RRule             *string      `json:"rrule"`
+	SeriesID          *string      `json:"series_id"`
+	OccurrenceDate    *string      `json:"occurrence_date"`
+	OccurrenceMinutes *int         `json:"occurrence_minutes"`
+	CompletedAt       *string      `json:"completed_at"`
+	CreatedAt         string       `json:"created_at"`
+	UpdatedAt         string       `json:"updated_at"`
+	ServerSeq         int64        `json:"server_seq"`
+	Contexts          []contextRef `json:"contexts"`
 }
 
 type projectDTO struct {
@@ -86,23 +87,24 @@ func (s *server) itemDTOWithContexts(ctx context.Context, it domain.Item) (itemD
 		refs = append(refs, contextRef{ID: c.Id, Name: c.Name})
 	}
 	return itemDTO{
-		ID:             it.Id,
-		Title:          it.Title,
-		Note:           it.Note,
-		Status:         string(it.Status),
-		ProjectID:      it.ProjectID,
-		DelegatedTo:    it.DelegatedTo,
-		SortKey:        it.SortKey,
-		SourceItemID:   it.SourceItemID,
-		DeferDate:      it.DeferDate,
-		RRule:          it.Rrule,
-		SeriesID:       it.SeriesID,
-		OccurrenceDate: it.OccurrenceDate,
-		CompletedAt:    it.CompletedAt,
-		CreatedAt:      it.CreatedAt,
-		UpdatedAt:      it.UpdatedAt,
-		ServerSeq:      it.ServerSeq,
-		Contexts:       refs,
+		ID:                it.Id,
+		Title:             it.Title,
+		Note:              it.Note,
+		Status:            string(it.Status),
+		ProjectID:         it.ProjectID,
+		DelegatedTo:       it.DelegatedTo,
+		SortKey:           it.SortKey,
+		SourceItemID:      it.SourceItemID,
+		DeferDate:         it.DeferDate,
+		RRule:             it.Rrule,
+		SeriesID:          it.SeriesID,
+		OccurrenceDate:    it.OccurrenceDate,
+		OccurrenceMinutes: it.OccurrenceMinutes,
+		CompletedAt:       it.CompletedAt,
+		CreatedAt:         it.CreatedAt,
+		UpdatedAt:         it.UpdatedAt,
+		ServerSeq:         it.ServerSeq,
+		Contexts:          refs,
 	}, nil
 }
 
