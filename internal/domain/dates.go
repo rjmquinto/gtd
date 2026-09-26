@@ -265,3 +265,15 @@ func (t DateTime) TimeOfDay() string { return string(t[11:16]) }
 func (t DateTime) WithDate(d Date) DateTime {
 	return DateTime(string(d) + string(t[10:]))
 }
+
+// --- occurrence length (M17) -------------------------------------------------
+
+// MaxOccurrenceMinutes is the largest legal occurrence length: 1439 minutes,
+// i.e. strictly less than 24 hours. Multi-day spans are out of the model.
+const MaxOccurrenceMinutes = 1439
+
+// ValidOccurrenceMinutes reports whether n is a legal occurrence length:
+// 0 < n < 1440. NULL/absent is handled by the caller.
+func ValidOccurrenceMinutes(n int) bool {
+	return n > 0 && n <= MaxOccurrenceMinutes
+}

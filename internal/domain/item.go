@@ -46,9 +46,13 @@ type Item struct {
 	Rrule          *string
 	SeriesID       *string
 	OccurrenceDate *string
-	CompletedAt    *string
-	CreatedAt      string
-	UpdatedAt      string
-	DeletedAt      *string
-	ServerSeq      int64
+	// OccurrenceMinutes is the occurrence's length in whole minutes, 1..1439;
+	// NULL means no end. Meaningless without OccurrenceDate and inert in that
+	// state (M17, U8).
+	OccurrenceMinutes *int
+	CompletedAt       *string
+	CreatedAt         string
+	UpdatedAt         string
+	DeletedAt         *string
+	ServerSeq         int64
 }
