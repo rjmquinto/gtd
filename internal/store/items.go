@@ -50,9 +50,16 @@ type ItemPatch struct {
 	ClearDeferDate      bool
 	ClearRRule          bool
 	ClearOccurrenceDate bool
+
+	// OccurrenceMinutes (M17) is the occurrence's length in whole minutes.
+	// ClearOccurrenceMinutes wins over the value, on the same "clear wins"
+	// terms as the other three clearable scheduling fields — a state the UI
+	// can enter must be one it can leave.
+	OccurrenceMinutes      *int
+	ClearOccurrenceMinutes bool
 }
 
-const itemCols = `id, title, note, status, project_id, delegated_to, sort_key, source_item_id, defer_date, rrule, series_id, occurrence_date, completed_at, created_at, updated_at, deleted_at, server_seq`
+const itemCols = `id, title, note, status, project_id, delegated_to, sort_key, source_item_id, defer_date, rrule, series_id, occurrence_date, occurrence_minutes, completed_at, created_at, updated_at, deleted_at, server_seq`
 
 // Create inserts a new item. If in.Id is empty a fresh UUIDv7 is generated.
 // created_at/updated_at are stamped and a new server_seq is assigned.
@@ -79,10 +86,10 @@ func (s *ItemStore) Create(ctx context.Context, in domain.Item) (domain.Item, er
 		}
 		in.ServerSeq = seq
 		_, err = tx.ExecContext(ctx,
-			`INSERT INTO items (`+itemCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO items (`+itemCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			in.Id, in.Title, in.Note, string(in.Status), in.ProjectID,
 			in.DelegatedTo, in.SortKey, in.SourceItemID,
-			in.DeferDate, in.Rrule, in.SeriesID, in.OccurrenceDate,
+			in.DeferDate, in.Rrule, in.SeriesID, in.OccurrenceDate, in.OccurrenceMinutes,
 			in.CompletedAt, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
 		return err
 	})
@@ -186,6 +193,13 @@ func (s *ItemStore) Update(ctx context.Context, id string, patch ItemPatch) (dom
 			v := *patch.OccurrenceDate
 			cur.OccurrenceDate = &v
 		}
+		switch {
+		case patch.ClearOccurrenceMinutes:
+			cur.OccurrenceMinutes = nil
+		case patch.OccurrenceMinutes != nil:
+			v := *patch.OccurrenceMinutes
+			cur.OccurrenceMinutes = &v
+		}
 		now := s.db.clock.Now().String()
 		switch {
 		case cur.Status == domain.StatusDone && cur.CompletedAt == nil:
@@ -200,10 +214,10 @@ func (s *ItemStore) Update(ctx context.Context, id string, patch ItemPatch) (dom
 		cur.ServerSeq = seq
 		cur.UpdatedAt = now
 		_, err = tx.ExecContext(ctx,
-			`UPDATE items SET title = ?, note = ?, status = ?, project_id = ?, delegated_to = ?, sort_key = ?, source_item_id = ?, defer_date = ?, rrule = ?, series_id = ?, occurrence_date = ?, completed_at = ?, updated_at = ?, server_seq = ? WHERE id = ?`,
+			`UPDATE items SET title = ?, note = ?, status = ?, project_id = ?, delegated_to = ?, sort_key = ?, source_item_id = ?, defer_date = ?, rrule = ?, series_id = ?, occurrence_date = ?, occurrence_minutes = ?, completed_at = ?, updated_at = ?, server_seq = ? WHERE id = ?`,
 			cur.Title, cur.Note, string(cur.Status), cur.ProjectID,
 			cur.DelegatedTo, cur.SortKey, cur.SourceItemID,
-			cur.DeferDate, cur.Rrule, cur.SeriesID, cur.OccurrenceDate,
+			cur.DeferDate, cur.Rrule, cur.SeriesID, cur.OccurrenceDate, cur.OccurrenceMinutes,
 			cur.CompletedAt, cur.UpdatedAt, cur.ServerSeq, id)
 		if err != nil {
 			return err
@@ -282,20 +296,21 @@ type rowScanner interface {
 
 func scanItem(r rowScanner) (domain.Item, error) {
 	var (
-		it             domain.Item
-		status         string
-		projectID      sql.NullString
-		sourceItemID   sql.NullString
-		deferDate      sql.NullString
-		rrule          sql.NullString
-		seriesID       sql.NullString
-		occurrenceDate sql.NullString
-		completedAt    sql.NullString
-		deletedAt      sql.NullString
+		it                domain.Item
+		status            string
+		projectID         sql.NullString
+		sourceItemID      sql.NullString
+		deferDate         sql.NullString
+		rrule             sql.NullString
+		seriesID          sql.NullString
+		occurrenceDate    sql.NullString
+		occurrenceMinutes sql.NullInt64
+		completedAt       sql.NullString
+		deletedAt         sql.NullString
 	)
 	err := r.Scan(&it.Id, &it.Title, &it.Note, &status, &projectID,
 		&it.DelegatedTo, &it.SortKey, &sourceItemID,
-		&deferDate, &rrule, &seriesID, &occurrenceDate,
+		&deferDate, &rrule, &seriesID, &occurrenceDate, &occurrenceMinutes,
 		&completedAt, &it.CreatedAt, &it.UpdatedAt, &deletedAt, &it.ServerSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Item{}, fmt.Errorf("%w: item", domain.ErrNotFound)
@@ -321,6 +336,10 @@ func scanItem(r rowScanner) (domain.Item, error) {
 	}
 	if occurrenceDate.Valid {
 		it.OccurrenceDate = &occurrenceDate.String
+	}
+	if occurrenceMinutes.Valid {
+		v := int(occurrenceMinutes.Int64)
+		it.OccurrenceMinutes = &v
 	}
 	if completedAt.Valid {
 		it.CompletedAt = &completedAt.String
