@@ -367,6 +367,32 @@ meanwhile is not rejected; the server simply drops the key.
 
 Checklist items **M-18**, **M-19** and **M-20** below are the acceptance tests.
 
+## Upgrading to 1.10.0 (M17): an occurrence's length
+
+1.10.0 adds `occurrence_minutes` — a dated task's optional end, stored as a
+duration in whole minutes (1..1439), never an end datetime. Migration `00006`
+runs automatically on the first start: **one** `ALTER TABLE items ADD COLUMN
+occurrence_minutes INTEGER`, nullable, no default, no CHECK, no index, no data
+change. It is purely additive and self-neutralising — there is nothing to
+count beforehand and no pre-flight step, unlike `00005`. The pre-migration
+snapshot still fires (schema version 5 → 6) and is logged the same way:
+
+```sh
+docker compose pull && docker compose up -d
+docker compose logs --tail=50 gtdd     # expect: "pre-migration snapshot written" path=…/pre-migration-5-….db
+```
+
+**Relaunch every installed client** (see *Installing the PWA*) after the
+deploy. This is the one step that is not optional: a pre-1.10.0 client's
+`WireItem` has no `occurrence_minutes` key at all, so any row it pushes after
+the deploy silently drops that row's end time (whole-row last-writer-wins —
+the same class of cost as M10's `due_date` relaunch step, and there is no way
+around it). A pre-1.10.0 client's own reads are unaffected either way: the old
+`formatOccurrence` never looked at the key, so a row it pulls renders exactly
+as it did before — there is no `Due undefined`-style cosmetic defect here.
+
+Checklist items **M-41** through **M-44** below are the acceptance tests.
+
 ## Release verification
 
 `make test` is Go + node only — no Chrome, no network. The checks below need a
@@ -416,6 +442,10 @@ against `make run` locally or the tunnel host.
 | M-38 | **Adding a task on each Engage tab (M15), phone, offline.** Airplane mode, installed PWA, at least three contexts and a few tasks. Engage → each tab: the add field is the first thing under the chips, one line, and the keyboard does **not** open by itself. Type a title and add on each tab in turn. Each time: the row appears **in the tab you are on**, `Added "…"` shows, and the field clears. With `@home` selected, add a task: it carries `@home` and stays visible. With `@home` **and** `@errands` selected, it carries both and the hint line says so. With only `None` selected, it carries none and is still listed. Waiting → `More…` → a name → add: the row shows the who chip. Reconnect: every task appears on the desktop client within one sync interval, with the pending count back to zero. | phone |
 | M-39 | **Adding to Scheduled (M15), phone, offline.** Scheduled: the date field shows **today** before you touch anything. Add a task: it is in Scheduled, reading `On <today>`, among today's work. Change the date to yesterday and add: it lands at the **top** of Scheduled as missed work, with no error and no colour. Clear the date and add: an inline error, nothing created, the title still in the field. `More…`: the When control offers **only** `On a date` and `On a schedule`. Set a weekly repeat and add; the row shows ↻ and is in Scheduled. Complete it and confirm the next instance appears in Scheduled. Leave the app open past local midnight with a task dated tomorrow: it is **still in Scheduled** afterwards, and the pending count does not move. **(M16)** On Scheduled the title field is a full-width row of its own, with the date and the Add button on the line below. | phone |
 | M-40 | **The add form's geometry (M16): headless Chromium, then the phone by eye.** M-25's/M-30's/M-33's/M-36's harness and font, run against the real `gtdd` binary on a fresh database (M-33's method), at **360/390/412px**, with **320px and 768px recorded, not blocking**. Each of the four Engage tabs, collapsed and with `More…` open. **Record** per tab and width: the number of rendered lines in the collapsed form; the title input's width and its share of the form's inner content width; the date input's width (Scheduled); the submit button's width; every control's height; the form's height collapsed and expanded; and how many rows remain visible at 360×640. **FAIL** on any of: (1) sideways overflow (`documentElement.scrollWidth > innerWidth`, or `innerWidth` ≠ the device width); (2) the title input narrower than **50% of the form's inner content width, or narrower than 150px**, on any tab at 360/390/412; (3) more than **one** rendered line in the collapsed form on Next, Waiting or Someday, or more or fewer than **two** on Scheduled, at any width from 360 to 768px; (4) the title input, the date input or the submit button measuring under **44px** tall; (5) the title input's computed `font-size` under **16px**; (6) the Scheduled date input narrower than **137px** at 360px or wider (below that its year clips — measured); (7) the date input or the submit button sharing a rendered line with the title input on Scheduled; (8) the form rendering below the undo bar or below the list, or outside the group's border; (9) **any M-25, M-30, M-33 or M-36 FAIL line on any row** — `ActionList.tsx` is byte-unchanged, so no row element may move by more than 0.5px. **WARN** (record, do not block): at 320px the Scheduled date input measures about 115px and clips its year — below this project's 360px floor; the `More…` disclosure is a 16px text link, the app-wide micro-link pattern, deliberately out of M16's scope. **Expected** (DejaVu Sans in the harness; Roboto is narrower, so the phone has **more** margin, never less): one line on Next/Waiting/Someday with the title at 195.3/175.4/162.5px at 360, 225.3/205.4/192.5 at 390, 247.3/227.4/214.5 at 412; two lines on Scheduled with the title at the full 310/340/362px and the date at 154.7/184.7/206.7px; every control 44px tall; form height 89px on the single-row tabs and 141px on Scheduled at every width. | headless Chromium + phone |
+| M-41 | **(M17) The badge and the expanded form, measured.** M-25's/M-30's/M-33's/M-40's harness and font, against the real `gtdd` binary on a fresh database, at **360/390/412px** (320 and 768 recorded, not blocking). Seed one row of each shape: undated, defer-only, one-off with no time, one-off with a time, one-off with a time **and an end**, weekly repeat with an end, overnight window, chore. **Record** the head badge's natural and rendered width per shape and width, and the expanded add-form height on Next and Scheduled. **FAIL** on any of: sideways overflow; a chip below its 44px floor; `+N` clipped or wrapped; a visible meta-line item between 0 and 16px; any closed row not 60px (61 with the divider); the ↻ marker not exactly 16px and first in the head; a `synced` word on Engage; **any element moving by more than 0.5px versus the same seed without an end** (the badge's text may truncate; nothing else may move); any M-25/M-30/M-33/M-36/M-40 collapsed-form FAIL line. **WARN and record, do not block:** the widths at which a range badge truncates — expected 360px for every range and possibly 390px for an overnight one, since a bare `2pm` date already truncates at 360px. | headless Chromium + phone |
+| M-42 | **(M17) An end time end to end, on the phone, offline.** Airplane mode, installed PWA. Engage → Scheduled → `More…` → `On a date`, a time, `add an end`; confirm the duration line; add. Confirm the row's `9–10:30am` badge. Then `⋯` → `Dates` on an existing row: change only the defer and Save, confirm **the end survives**; reopen, change only the end, Save, confirm it is written. Make one overnight window (11:30pm → 12:15am) and confirm the badge's `+1` and the panel's `the next day`. Reconnect and confirm the desktop client shows the same window within one sync interval. | phone |
+| M-43 | **(M17) Two devices, both offline.** A sets a recurring "every Monday 2–3pm"; B completes the current instance. Both go online. Confirm both settle on **one** open successor at 2–3pm on the next Monday, with an **empty outbox on each**. Then repeat with both devices completing the same instance and confirm two instances, both 2–3pm, and that deleting one is a one-action fix. | two devices |
+| M-44 | **(M17) The migration on the live deployment.** `gtdd backup` first, then the new image; confirm the pre-migration snapshot is logged, `/healthz` reports the new revision, and an installed client shows existing dated rows **unchanged** before it is relaunched. Then relaunch every installed client — a pre-M17 build that pushes a row will silently drop that row's end time (E12), so this step is not optional. | live deployment |
 
 ### M-25 arithmetic (R3)
 
