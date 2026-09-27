@@ -87,12 +87,14 @@ describe('ui/dates/dateLabel — M17 end times', () => {
     expect(formatOccurrence('2026-03-09T23:00', 1439)).toBe('Mon 9 Mar, 11pm–10:59pm+1')
   })
 
-  // Y5 — written as an escape, not a literal.
+  // Y5 — written as an escape, not a literal: an en dash and a hyphen are
+  // indistinguishable in most review fonts.
   it('theSeparatorIsAnEnDashWithNoSpaces', () => {
+    const EN_DASH = '–'
     const got = formatOccurrence('2026-03-09T14:00', 60)
-    expect(got).toContain('–')
+    expect(got).toContain(EN_DASH)
     expect(got).not.toContain(' - ')
-    expect(got).not.toContain(' – ')
+    expect(got).not.toContain(` ${EN_DASH} `)
     expect(got).not.toContain('to')
   })
 

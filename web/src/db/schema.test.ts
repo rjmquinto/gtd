@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import Dexie from 'dexie'
 import { GtdDB, db, emptyRow, type ItemContextRow, type ItemRow } from './schema'
+import schemaSource from './schema.ts?raw'
 
 // --- v1 fixture -----------------------------------------------------------
 
@@ -69,10 +70,6 @@ async function makeV4(name: string): Promise<Dexie> {
   await d.open()
   return d
 }
-
-// The exact v5 schema, frozen — byte-identical to v4 (M17 adds a column, not
-// an index).
-const V5_STORES = V4_STORES
 
 // A v4 item row — the M5/M10 four scheduling keys, no due_date (M10 already
 // removed it), no occurrence_minutes (M17 hasn't landed yet). That is the
@@ -766,9 +763,21 @@ describe('db/schema — v5 upgrade (M17: occurrence_minutes)', () => {
     }
   })
 
-  // W26
+  // W26 — V4_STORES/V5_STORES above are frozen TEST fixtures, not read from
+  // schema.ts, so comparing them to each other proves nothing about the real
+  // file: it would stay green even if v5's actual `.stores({...})` literal
+  // drifted. Extract the real object literal that follows each
+  // `this.version(N)` call in the source and compare THOSE, so a stray index
+  // added to the real v5 schema fails this test.
+  function storesBlockFor(version: number): string {
+    const re = new RegExp(`this\\.version\\(${version}\\)\\s*\\.stores\\(\\{([\\s\\S]*?)\\}\\)`)
+    const m = schemaSource.match(re)
+    if (!m) throw new Error(`no .stores({...}) found for this.version(${version}) in schema.ts`)
+    return m[1].replace(/\s+/g, ' ').trim()
+  }
+
   it('v5StoresIsByteIdenticalToV4', () => {
-    expect(V5_STORES).toEqual(V4_STORES)
+    expect(storesBlockFor(5)).toBe(storesBlockFor(4))
   })
 })
 

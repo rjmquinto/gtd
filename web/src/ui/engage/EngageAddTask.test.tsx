@@ -759,8 +759,9 @@ describe('EngageAddTask — M17 chores, defers and end times', () => {
     expect(row.occurrence_minutes).toBe(60)
   })
 
-  // N44
-  it('switchingTabsClearsTheEndAndTheDefer', async () => {
+  // N44 — the defer half is covered separately by
+  // theDeferFieldResetsAfterAnAddAndOnATabSwitch; this one is the end alone.
+  it('switchingTabsClearsTheEnd', async () => {
     const view = render(<Engage filters={filters('scheduled')} />)
     await settle()
     await openMore('scheduled')
