@@ -1052,6 +1052,7 @@ grep -rn "occurrence_date\|ValidateItemDates\|itemCols\|table_info\|NumField" in
 | X15 | `noDueDateAnywhereInTheClient`, `mutateExportsNoSetRecurrence`, `everyMutationGoesThroughWriteOp`, `everyDateMutationGoesThroughWriteOp`, `genericMutateIsNotReachableFromTheUi`, `restoreOpFlagIsTheOnlyWayToClearDeletedAt`, `undoIsNeverARollback`, `validateIsSmallEnoughForTheCapturePath`, `recurrenceNotOnTheCapturePath`, `bothRowsUseTheSharedRowLayout`, `queriesExportsNoOverduePredicate`, `queriesNoLongerExportsShowFromDayOrIsUpcoming` | `mutate.test.ts`, `App.test.tsx`, `queries.test.ts` | **Verify unmodified** (W19 extends one assertion *inside* `mutateExportsNoSetRecurrence` rather than loosening it) |
 | X16 | `TestNoDueDateAnywhereInGo`, `TestStatusCheckMatchesDomainValid`, `TestSqliteTextLenMatchesSqliteLength`, `TestNoRowThatValidateChangePassesCanFailATableCheck`, `TestDownToReachesTheRequestedVersion`, `TestMigration00004AddsNoIndex`, `TestMigration00004DownOrderIsNotLoadBearing`, the whole of `retire_due_date_test.go` | `internal/` | **Verify unmodified.** `00006` adds no CHECK, no index and no status, and every `downTo` target is unchanged |
 | X17 | `internal/api/dates_test.go`'s `TestDateFieldsAreExplicitNullNotAbsent` | `internal/api/` | **Extended** to five keys (P2). Every existing key assertion intact |
+| X18 | `TestSnapshotBeforeMigrationRunsWhenPending`, `TestSnapshotSkippedOnAFreshDatabase`, `TestSnapshotFailureAbortsOpenAndTheMigration`, `TestSnapshotDisabledSkipsEvenWhenPending`, `TestSnapshotSizeGuardSkipsALargeDatabase` | `internal/store/backup_test.go` | **Added at the test review — this row was missing from the sweep above.** Five `gooseVersionRaw(…) != 5` head-version literals become `!= 6`. Mechanical, and *not* a weakening: the assertion is still "the DB reached head", equally strict, against the new head; every surrounding assertion (the snapshot taken at v3, no `defer_date` in the snapshot, the skip and size-guard cases) is untouched. **Why it was missed, recorded because it will recur:** the sweep grepped the *field* shapes (`occurrence_date`, `ValidateItemDates`, `itemCols`, `table_info`, `NumField`) and a bare integer literal matches none of them. **A migration's data shape includes the head version number itself.** Add `grep -rn "gooseVersionRaw\|GetDBVersion" internal --include=*_test.go` to the sweep for any milestone that lands a migration. (`downTo(t, db, N)` targets are *not* affected — `downTo` loops to an absolute version, which is exactly why it exists; all eighteen existing call sites are unchanged.) A sibling of the same class, inside the swept set but not enumerated as a row: `sync/loop.test.ts`'s exact pushed-wire-row key set, which legitimately gains `occurrence_minutes` |
 
 ### 6.10 Must pass unmodified
 
@@ -1148,10 +1149,35 @@ is the gate.
 9. `chore: VERSION 1.10.0`, plus M-41…M-44 in `docs/operations.md` and the
    upgrade section for `00006`.
 
-Commits 1–3 are each green alone because the new field is additive and nullable
-everywhere. Commit 6 is the one that `tsc -b` will drive: making
-`occurrenceMinutes` required on `WhenValue` breaks every construction site, and
-that is the point.
+Commit 6 is the one that `tsc -b` will drive: making `occurrenceMinutes`
+required on `WhenValue` breaks every construction site, and that is the point.
+
+**Correction, recorded at the test review — the original claim here was wrong.**
+This section first said *"commits 1–3 are each green alone because the new field
+is additive and nullable everywhere"*. That is true of the **column** and false
+of the **function**: `ValidateItemDates` gaining a required fifth parameter
+breaks all three of its callers, in three different packages, in the same
+instant. Verified by checking the commits out and building each:
+
+```
+acb11a1 (domain only)     go build ./... exit 1 — internal/store/sync_apply.go:620
+bd5b4c9 (domain + store)  go build ./... exit 1 — internal/api/items.go:92
+4b00f49 (domain + store + api)  go build ./... exit 0
+```
+
+**The deviation is blessed as necessary and disclosed, not a shortcut.** The
+only ways to make the intermediate commits build are a variadic parameter, an
+options struct, or a throwaway compatibility shim — and each of those destroys
+the property §3.8 and §9 rely on, that *the compiler enumerates every call
+site*, which is the entire safety argument for changing the arity at all.
+Trading that for a green intermediate commit would be trading a real guarantee
+for a cosmetic one. This is the same mechanism §8 already accepted one commit
+later ("commit 6 is the one that `tsc -b` will drive … that is the point"),
+arriving three commits earlier than this plan anticipated. The final state is
+green, each of the three commits is a coherent logical unit, and `main` only
+ever sees the merge. **The durable rule this leaves:** a commit plan may not
+promise per-commit greenness across a change that alters an exported signature
+used by more than one package — say so up front, or squash those commits.
 
 **DOX delta** — the architect's closeout, after `make test` is green:
 

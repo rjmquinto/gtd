@@ -395,6 +395,19 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   contained a due date — `src/domain/` never mentioned one — so it is six pairs
   before and six after, with no fixture edited on either side. Do not go
   looking for a TypeScript twin of the Go-only `ValidateItemDates` table.
+- **M17 added the occurrence length and touched no pair either — it added one
+  shared fixture to the `dates` pair.** The *entire* shared semantic is the
+  integer bound (`MAX_OCCURRENCE_MINUTES` / `validOccurrenceMinutes` here,
+  `MaxOccurrenceMinutes` / `ValidOccurrenceMinutes` in Go), asserted on both sides
+  against the 11-row `occurrenceMinutesFixture`. **Every piece of end-time
+  arithmetic is TypeScript-only** — the midnight wrap, the shared-meridiem
+  elision, the `+1` suffix and the duration wording all live in
+  `src/ui/dates/dateLabel.ts`, on `describeRule.ts`'s standing precedent that Go
+  never renders. So it is **six pairs before M17 and six after**. Do not go
+  looking for a Go twin of `endTimeOfDay` or `durationLabel`; there is none and
+  there should be none. `checkOccurrenceMinutes` is the TS-only
+  canonical-returning, throwing variant, the same extra `validate.ts` has over
+  `validate.go`.
 - **M14 gave `ruleMode` its first production caller and touched no pair
   either.** `src/db/queries.ts` imports it to classify a repeat as a chore or a
   commitment. That is a *use* of an existing port, not a new pair: the grammar
@@ -412,9 +425,14 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   if either fails, both roll back.
 - **`assertStorable(kind, set)` is `writeOp`'s first statement — and its last
   line of defence.** The one local write path is also the one local validation
-  point. It **asserts, it does not repair**: it checks only the text fields
+  point. It **asserts, it does not repair**: it checks only the fields
   actually *present* in `op.set` (ops are partial patches) and throws if one is
-  not already canonical. An entry point that forgets to trim, truncate or
+  not already canonical. Since M17 that covers one **non-text** field —
+  `occurrence_minutes` must be `null` or a whole number in `1..1439` — because it
+  is the second field after `sort_key` whose malformed value is a whole-batch 400
+  rather than a per-row rejection, and that class of hazard deserves the same
+  last-line-of-defence `sort_key`'s `finiteKey()` gets. An entry point that
+  forgets to trim, truncate or
   overflow therefore fails loudly in test rather than minting a row that wedges
   on the wire — which is exactly how the pre-M9 holes got in. Because
   `applyLocal` wraps its ops in one transaction, a throw aborts the whole
@@ -482,11 +500,25 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   M8's `undoDelete(refs)` and M11's `editItem`.
 - **`setWhen(id, w: WhenValue)` is the one entry point that edits the "when"
   fact** — it replaced `setRecurrence` in M10. `WhenValue` is `{kind:'none'}`
-  (clears `rrule` **and** `occurrence_date`; `series_id` kept as provenance),
-  `{kind:'once', occurrenceDate}` (a one-off: the anchor, `rrule: null`, no
-  `series_id` write) or `{kind:'repeat', rrule, occurrenceDate}` (`series_id`
+  (clears `rrule`, `occurrence_date` **and** `occurrence_minutes`; `series_id`
+  kept as provenance),
+  `{kind:'once', occurrenceDate, occurrenceMinutes}` (a one-off: the anchor,
+  `rrule: null`, no
+  `series_id` write) or `{kind:'repeat', rrule, occurrenceDate, occurrenceMinutes}`
+  (`series_id`
   defaults to the item's own id on first set, never overwritten). It validates
-  and **throws before** the transaction opens. The only other writers of
+  and **throws before** the transaction opens.
+  - **`occurrenceMinutes` (M17) is REQUIRED on both dated shapes, `number | null`,
+    and that is deliberate.** Optional would let a construction site forget it and
+    silently leave a stale length behind; required makes `tsc -b` name every site,
+    the same discipline `../internal/domain/DOX.md` credits for the Go arity
+    changes. It is the occurrence's **length** in whole minutes (`0 < n < 1440`),
+    validated by `checkOccurrenceMinutes` before the transaction opens — never an
+    end datetime, for the reasons in `../internal/domain/DOX.md`.
+  - **`{kind:'none'}` clearing all three is load-bearing.** The server tolerates a
+    length with no anchor (it is inert), but a stale one would reappear as an end
+    time the user never asked for the next time they set a date. Client stricter
+    than server, the direction M9 permits. The only other writers of
   `occurrence_date` are `clarifyToNextAction` (the same `WhenValue`, inside the
   status-change transaction) and `mintOps` (the successor) —
   `mutateExportsNoSetRecurrence` pins it. `WhenValue` is declared in
@@ -522,6 +554,16 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
     functions from a component file breaks react-refresh's boundary
     (`only-export-components`) and dragged that component into the clarify
     chunk. Every host of `WhenFields` must reuse them rather than re-derive.
+  - **Both of them must know about every field on `WhenValue`, and M17's length
+    is the worked example of why.** If `seededWhen` did not read
+    `occurrence_minutes` from the row, opening the Dates panel to change an
+    unrelated defer and saving would **clear** an existing end time — gap 5's
+    defect, in a new field. If `sameWhen` did not compare it, an end-only change
+    would look untouched and write **nothing**. The two failures are opposite and
+    both silent, which is why they are pinned separately
+    (`anUntouchedDatesPanelSaveDoesNotClearAnExistingEnd`,
+    `anEndOnlyChangeIsWritten`). **Any future field on `WhenValue` inherits both
+    obligations.**
   - Pinned by both mutation directions: reinstating the original bug fails the
     untouched and undo-round-trip tests; a guard that swallows every write fails
     the changing/clearing tests. Tests (full names, so they grep):
@@ -640,16 +682,24 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
     `sort_key` are **never** written: adding to a project is `AddAction`'s job.
   - **A missing or tombstoned context id is dropped, never thrown**, exactly as
     `editItem`'s add step does; ids are deduped.
-  - **It never writes `defer_date`.** `NewTask` has no such field: under M14 a
-    defer moves nothing between tabs, so it is an edit, not a create
-    (`addTaskNeverWritesADeferDate` scans the body and the stored row).
+  - **It writes `defer_date` when given one (M17), and only Next's form gives
+    one.** `NewTask.deferDate?: string | null`, validated with `parseDate` before
+    the transaction opens. This **reverses** M15's rule (*"a defer is an edit,
+    never a create"*) at the user's explicit request: under M14 a defer changes no
+    tab, so a deferred add still lands in Next — greyed and sorted last — and the
+    form says so before you add. The old pin `addTaskNeverWritesADeferDate` is
+    replaced by `addTaskWritesADeferDate` +
+    `addTaskWritesNoDeferDateWhenNoneIsGiven`. The *device-side* tomorrow-or-later
+    guard stays in the form (`deferError`), never here — see the defer-picker rule
+    below.
   - It added **no** new transaction site, `clock.now()`, `meta.hlc` write or
     `upsertOutboxEntry` call — the 1 / 2 / 1 counts hold — and
     `addProjectAction` is deliberately **not** refactored into it: that one also
     owns `project_id` and the `maxProjectSortKey + 1` rule.
   - It is the **fourth** permitted `occurrence_date:` writer, so
     `mutateExportsNoSetRecurrence` was tightened to brace-bound four functions
-    rather than three.
+    rather than three. Since M17 that test bounds `occurrence_minutes:` to the
+    **same four** functions — the length has no writer of its own, by design.
 - **`editItem(itemId, { title?, note?, contexts?: { add, remove } })` is the one
   entry point behind the row Edit panel (M11). It writes only what changed, in
   one transaction.**
@@ -716,14 +766,28 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   from it is off by a day near midnight for anyone not on UTC, which would
   corrupt every completion-mode interval.
 - Carried forward to the new instance **verbatim**: `title`, `note`,
-  `project_id`, `sort_key`, `delegated_to`, `rrule`, `series_id`, and the time
+  `project_id`, `sort_key`, `delegated_to`, `rrule`, `series_id`,
+  `occurrence_minutes`, and the time
   of day. `sort_key` verbatim is load-bearing — a `maxKey + 1` computation would
   march the series to the end of its project every cycle, and it is what lets
   the project's next-action slot re-derive to the new instance with **no promote
   write**. Status is always `next_action`; `source_item_id` records the
   completed instance; `defer_date` keeps its whole-day offset from the
-  occurrence (there is no other date to carry). The id is a plain `uuidv7()`,
+  occurrence. The id is a plain `uuidv7()`,
   and so is each re-minted context link.
+- **`occurrence_minutes` is carried verbatim, and `defer_date` as an offset — the
+  asymmetry is the point, not an inconsistency (M17).** A defer date is an
+  *absolute day* that must be re-expressed against the new occurrence
+  (`diffDays` out, `addDays` back). A length is *already relative*, so the mint
+  copies the integer and is done: no arithmetic, no re-anchoring, and **no
+  month-end case at all** — `BYMONTHDAY=31` walking 31 Jan → 28 Feb → 31 Mar and
+  `AFTER=1;UNIT=MONTH` clamping both move the date only, so "every Monday 2–3pm"
+  is 2–3pm on every instance forever. **Do not "unify" the two mechanisms**;
+  `theMintStillCarriesTheDeferOffsetAndTheMinutes` pins them side by side. The
+  copy is guarded by `validOccurrenceMinutes`, which is the same self-heal
+  `ellipsize(cur.title, MAX_TITLE_LEN)` is: identity for every valid row, `null`
+  for a legacy or foreign row holding an out-of-range value, so a completion is
+  never turned into a thrown error.
 - **An edit carries forward because the mint reads the row as it is at
   completion (M11).**
   - Edit and then complete on one device, and the successor has the new title
@@ -806,6 +870,16 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   added a server endpoint, and **M15 changed this file by zero lines**: the add
   form's one guard ("is there a date?") reads the component's own `WhenValue`,
   not the read layer.
+- **M17 changed this file by zero lines too, and `occurrence_minutes` appears in
+  it zero times** (`queriesNeverReadsTheOccurrenceMinutes` is a source scan). A
+  task's **length** is presentation plus storage: it does not reach `engageTab`,
+  `isChore`, `nextStartDay`, `notYet`, `sortNext`, `sortScheduled`, `isDeferred`,
+  `openInstancesOfSeries`, `duplicateSeriesIds` or `untaggedCount`. Two rows
+  identical but for a length are in the same tab in the same order
+  (`aMinutesBearingRowIsInTheSameTabAsOneWithout`). Do not teach any of them about
+  it — Scheduled still sorts by `occurrence_date` alone, and the end's *date* is
+  deliberately never stored, so there is nothing here to sort by even if someone
+  wanted to.
 - **`projectActions` already returns every live row of a project, with no status
   filter.** The project view's Next action / Other actions / Waiting for /
   Someday grouping is therefore derived in the component from `item.status`:
@@ -1029,15 +1103,19 @@ Keep them distinct; the docs used to conflate the first two.
 | # | Trigger | Server response | Blast radius |
 | --- | --- | --- | --- |
 | 1 | A row the server's `validateChange` rejects — over-long or blank-after-trim required text, an over-long `delegated_to`, a malformed date or rule, an unknown status | 200, that row `rejected: invalid` | **That row only.** Its outbox entry never clears |
-| 2 | A body the server cannot decode — a non-finite `sort_key` (JSON has no `NaN`/`Infinity`), malformed JSON | **400 for the whole batch** | The **entire outbox**: 400 is not a case the loop handles, so it falls to the catch-all retry and nothing behind the bad row ever ships |
+| 2 | A body the server cannot decode — a non-finite `sort_key` (JSON has no `NaN`/`Infinity`), a non-integer `occurrence_minutes` (`90.5`, `"90"`, `1e400` — the field is `*int` in Go), malformed JSON | **400 for the whole batch** | The **entire outbox**: 400 is not a case the loop handles, so it falls to the catch-all retry and nothing behind the bad row ever ships |
 | 3 | A real SQLite constraint failure inside `Apply`'s single transaction — a required-text value that passes the domain check but violates `length(col) BETWEEN 1 AND max` | **500**, whole transaction rolled back | The **entire outbox**, via the 5xx backoff branch |
 
 Mechanism 3 was the worst of the three and the only one reachable with **plain
 ASCII** (a 500-character title plus a trailing space; a title of one `U+0000`).
 It is closed on the server by `storableText` in
 `../internal/store/sync_apply.go` and on the client by `stripNul` +
-`assertStorable`. Mechanism 2 is closed by `finiteKey()` / `renumberProject()`.
-Mechanism 1 is closed by the `check*` family at every entry point.
+`assertStorable`. Mechanism 2 is closed by `finiteKey()` / `renumberProject()`
+for `sort_key`, and by `checkOccurrenceMinutes` + `assertStorable` for the
+occurrence length — whose value is computed with integer arithmetic over
+two-digit substrings and so cannot be fractional by construction. **Both guards
+are load-bearing; do not simplify either away.** Mechanism 1 is closed by the
+`check*` family at every entry point.
 
 **A rejected row cannot be deleted, either.** `validateChange` runs *before*
 `deleted_at` is looked at and has no tombstone exemption, so a row the server
@@ -1073,7 +1151,7 @@ un-tombstoning load-bearing, so an exempted tombstone would store a row a later
   after `cursor = 0` but before the final page resumes in re-enqueue mode. The
   server side is unchanged — see `internal/api/DOX.md`.
 
-### Dexie schema (version 4)
+### Dexie schema (version 5)
 ```
 items:         'id, live, status, [live+status], project_id,
                 [live+project_id], [live+status+project_id], series_id'
@@ -1091,6 +1169,21 @@ every `items` row. The key has to go, not merely be ignored: `toWireRow` strips
 only `live`, so a mirror row that kept it would push a dead key forever. For the
 same reason `emptyRow('item')` no longer carries it, or a row first built from
 an op would reintroduce it after the upgrade cleaned the rest.
+
+**Version 5 (M17) adds `occurrence_minutes`, and its `.stores()` is
+byte-identical to v4** — a new column, not a new index, because the read layer
+never filters or sorts by the length (`queries.ts` changes by zero lines). The
+v5 upgrade does exactly one thing: backfill the key to `null` on every `items`
+row. `emptyRow('item')` carries it for the same reason v4 had to drop
+`due_date`, and `src/test/seed.ts` and `src/test/helpers.ts` default it too —
+otherwise a seeded row has the key **absent** rather than `null`, which is a
+different value from the mirror's and makes a `!== null` guard lie.
+**The `.stores()` claim is now actually tested:** `v5StoresIsByteIdenticalToV4`
+reads `schema.ts?raw` and compares the real object literal following each
+`this.version(N)` call. It used to compare two frozen *test fixtures* to each
+other, which could never fail whatever `schema.ts` contained — a vacuous guard
+caught at the M17 test review. **Any future `vNStoresIsByteIdenticalTo…` must
+read the source, not a fixture.**
 
 Mirror rows are the wire row plus `live`. Any schema change needs a new
 `db.version(n)` with an upgrade function — never edit an earlier version in
@@ -1122,8 +1215,9 @@ project" case must be queried as `[live+status]` plus a JS
 **Every upgrade function is the most dangerous code in the client.** v2
 backfills `delegated_to: ''`, `sort_key: 0`, `source_item_id: null` on items and
 `source_item_id: null` on projects; v3 backfills the five M5 date keys to `null`
-on items; v4 deletes `due_date` from items. v3 and v4 **touch `projects` not at
-all**. All three MUST NOT touch `updated_at`, `created_at`, `deleted_at`, `live`
+on items; v4 deletes `due_date` from items; v5 backfills
+`occurrence_minutes: null` on items. v3, v4 and v5 **touch `projects` not at
+all**. All four MUST NOT touch `updated_at`, `created_at`, `deleted_at`, `live`
 or `server_seq`, MUST NOT add or modify any `outbox` entry, and MUST NOT call
 `ensureClock`, `writeOp` or anything in `mutate.ts`. If one stamped an HLC and
 enqueued, every device would push its entire mirror on upgrade and the last
@@ -1245,8 +1339,11 @@ recurrence** — defer dates, one-off dated items, a four-tab Engage list
 calendar, Next is undated work plus chores plus greyed not-yet rows, and
 membership reads no clock (M14)** — and two-mode repeating
 tasks that mint their
-own next instance on completion. There is no due date and no overdue anything.
-Adding a task directly from an Engage list is M15; the weekly review is v2.
+own next instance on completion, **and (M17) an optional end time on a dated
+task — stored as a duration in minutes, under 24 hours, carried verbatim across
+every mint**. There is no due date and no overdue anything.
+Adding a task directly from an Engage list is M15, with a chore and a defer
+addable from Next since M17; the weekly review is v2.
 
 **M7 (action kinds inside a project) is client-only and is entirely inside
 `src/ui/` plus one new `mutate.ts` export.** No Go production file, no
@@ -1412,8 +1509,36 @@ The binding invariant is **an add lands in the list you are looking at, under
 the filter you are looking at**; everything else derives from it, including why
 each tab offers only the "when" modes that keep the row on that tab. `addTask`
 itself is mode-blind — it can store a chore — and only the *form* restricts the
-choice (`addTaskCanCreateAChoreEvenThoughTheFormDoesNot`), so widening a tab's
-options later is a prop value, not a write-path change.
+choice, so widening a tab's options later is a prop value, not a write-path
+change. **M17 exercised exactly that:** Next's form now passes
+`modes={['none','completion']}` and the pin moved from
+`addTaskCanCreateAChoreEvenThoughTheFormDoesNot` to
+`addTaskCreatesAChoreSeededToToday` — the entry point did not change.
+
+**M17 (an end time on dated tasks, and chores and defers from Next) is the first
+milestone since M10 to change the Go domain, the schema and the wire**, and only
+the second ever to add a column. On this side: Dexie **v5**, `WireItem` gains
+`occurrence_minutes: number | null`, `WhenValue`'s two dated shapes gain a
+**required** `occurrenceMinutes`, `NewTask` gains `deferDate`, and
+`src/domain/dates.ts` gains the integer bound. **Zero lines of `queries.ts`,
+`routes.ts` and `ActionList.tsx`**; no new index, endpoint, `KEYMAP` entry, undo
+variant, transaction site or port pair.
+
+What it adds to this subtree:
+- **One stored field, `occurrence_minutes`** — a **length**, not an end datetime.
+  The reasoning is in `../internal/domain/DOX.md` and it is the decision a later
+  milestone will want to reverse without knowing the cost.
+- **Three TS-only helpers in `src/ui/dates/dateLabel.ts`** — `endTimeOfDay`,
+  `durationLabel`, `formatClockTime` — plus `formatOccurrence`'s optional second
+  argument. Not a port; Go never renders.
+- **Two reversals, both at the user's explicit request:** M15's "no defer on the
+  add form" (now Next only), and M15's **U6** "no chore creation from Next" (now
+  offered). U6's stated objection — a new chore would arrive greyed — is removed
+  rather than worked around, because a fresh chore now seeds to **today** and
+  `notYet` is strict.
+- **One deletion:** `WhenFields`' `seededCompletionDate` (`today + N`) is gone, in
+  every host, with no flag. Why it must not vary by call site is in
+  `../internal/domain/DOX.md` under `NextOccurrence`.
 
 There is **no scheduler, no cron, no server job, no notification and no
 reminder** anywhere in this. Defer is a query-time filter; the mint runs
@@ -1491,9 +1616,20 @@ file/image sharing, the Badging API.
   shape and renders it from a hard-coded list — including tests whose subject
   is something else entirely (undo, layout, badges), which is exactly why they
   get overlooked. **Sweep for the data shape, not for the feature name:**
-  `grep -rn "occurrence_date\|defer_date\|FREQ=\|AFTER=" web/src --include=*.test.tsx`
+  `grep -rn "occurrence_date\|defer_date\|occurrence_minutes\|FREQ=\|AFTER=" web/src --include=*.test.tsx`
   and check, for every hit, which list its `render(<Engage filters=…>)` or
-  `renderAppAt('/engage?list=…')` uses. This has now cost two milestones: the
+  `renderAppAt('/engage?list=…')` uses. **Sweep the rendered *wording* too**, not
+  only the seeded data: a change to `formatOccurrence` invalidates every
+  hard-coded badge string, so
+  `grep -rn "am'\|pm'\|On Mon\|On Tue\|formatOccurrence" web/src --include=*.test.ts --include=*.test.tsx`
+  belongs in the same pass (M17's badge change was safe only because a
+  minutes-free row formats byte-identically — `formatOccurrenceIsUnchangedWithoutMinutes`
+  is what makes that a guarantee rather than a hope).
+  **And when a milestone lands a migration, the shape includes the head schema
+  version**: `grep -rn "gooseVersionRaw\|GetDBVersion" . --include=*_test.go`, or
+  five assertions in `../internal/store/backup_test.go` go stale in a way no
+  field-name grep can see. That one was missed in M17's change list and caught
+  only by running the suite. This has now cost four milestones: the
   M13 review recorded a change list "built from names already read rather than
   from a grep", and M14's list repeated it in the other direction — it swept
   `AFTER=` but not `FREQ=`, so four cases in `EngageSafeCompletion.test.tsx`
@@ -1814,6 +1950,48 @@ file/image sharing, the Badging API.
     `queriesNoLongerExportsShowFromDayOrIsUpcoming`.
 
   The screen half is listed in `src/ui/DOX.md`.
+- The M17 suite must keep asserting, because each maps to a way an end time is
+  silently lost or a chore lands wrong. The port
+  (`src/domain/dates.test.ts`): `occurrenceMinutesFixtureClientAgrees` over the
+  **shared** 11-row table, both edges in both directions;
+  `checkOccurrenceMinutesReturnsTheValueToStore`;
+  `checkOccurrenceMinutesThrowsOnANonWholeNumber` (`90.5`, `NaN`, `Infinity`,
+  `'60'`) — **the guard that keeps mechanism 2 unreachable**;
+  `datesPortStillHasNoDateOrHash` unmodified. The write path
+  (`mutate.test.ts`): the `setWhen…` minutes set (`once` and `repeat` storing it,
+  `none` clearing **all three** fields with `series_id` kept, an out-of-range or
+  fractional value throwing with **zero** writes, **zero** outbox entries,
+  `meta.hlc` unmoved and the transaction spy at **0**, and `null` removing an
+  existing length); `addTaskWritesAnEndTime`, `addTaskWritesADeferDate` /
+  `…NoDeferDateWhenNoneIsGiven` / `addTaskThrowsOnAMalformedDeferDateWithZeroWrites`,
+  and `addTaskCreatesAChoreSeededToToday`;
+  `theMintCarriesTheOccurrenceMinutesVerbatim` **in both modes**;
+  `theMintDropsAnOutOfRangeLegacyMinutesValue` (the completion still **succeeds**);
+  `theMintStillCarriesTheDeferOffsetAndTheMinutes` (the two mechanisms side by
+  side); `assertStorableRejectsABadOccurrenceMinutesOp` aborting the **whole**
+  transaction; `aOneOffWithAnEndMintsNothingOnCompletion`; and
+  `mutateExportsNoSetRecurrence` extended to bound `occurrence_minutes:` to the
+  **same four** writers, with a non-zero match count so it cannot pass vacuously.
+  The mirror (`schema.test.ts`, against a **real v4** database): the five
+  `v5Upgrade…` cases (backfill to `null`; sync columns untouched on items **and**
+  projects; the outbox byte-identical including `seq`/`attempts`/`last_error`; no
+  HLC stamped; `projects` untouched) plus `v5StoresIsByteIdenticalToV4` **read
+  from `schema.ts?raw`** and `emptyRowItemHasTheOccurrenceMinutesKey`;
+  `wireItemTypeHasOccurrenceMinutes` (`sync/types.test.ts`). The read path
+  (`queries.test.ts`): `queriesNeverReadsTheOccurrenceMinutes` and
+  `aMinutesBearingRowIsInTheSameTabAsOneWithout` — the "zero lines" claim made
+  executable. The formatter (`dateLabel.test.ts`):
+  `formatOccurrenceIsUnchangedWithoutMinutes` (**the case that keeps every
+  pre-M17 badge assertion in the suite green** — `null`, `undefined` and absent
+  all byte-identical), `formatOccurrenceIgnoresMinutesOnAMidnightStart`,
+  `formatOccurrenceRendersARangeTable` (six exact strings),
+  `theSharedMeridiemIsElidedOnlyWhenTheWindowDoesNotWrap` (the rule that stops
+  `11pm–10:59pm` reading backwards), `theSeparatorIsAnEnDashWithNoSpaces`,
+  `endTimeOfDayWrapsAtMidnight` (including the `00:00` boundary a `>=`/`>` slip
+  would mis-flag), `durationLabelTable` and
+  `dateLabelStillHasNoGoTwinObligation`.
+  The screen half is in `src/ui/DOX.md`; the convergence half in
+  `../internal/api/DOX.md`.
 - The M13 read and routing suite must keep asserting, because each maps to a
   way the None filter silently lies:
   - **`queries.test.ts`:** `untaggedFilterReturnsOnlyRowsWithNoLiveLink`;
@@ -2026,7 +2204,7 @@ file/image sharing, the Badging API.
 ## Feature Map
 - **Frontend embed bridge** — exposes the built `dist/` tree to the Go server.
   Start: `web.go`. Files: `dist/`.
-- **Local mirror and the single write path** — the Dexie schema (v4), the `live`
+- **Local mirror and the single write path** — the Dexie schema (v5), the `live`
   flag, and the one transaction (`writeOp`) that writes a row plus its outbox
   reference, entered from `applyLocal` and `captureShared`; plus the M4 entry
   points (clarify verbs, decomposition, undo, promote/move, project and context
@@ -2036,12 +2214,13 @@ file/image sharing, the Badging API.
   M11's `editItem` (changed-only, one transaction; `linkContext` /
   `unlinkContext` are wrappers over it) and M15's `addTask` (the one way a task
   is created outside the inbox: three statuses, one transaction, no
-  `defer_date`, no `project_id`).
+  `project_id`, and — since M17 — an optional `deferDate`).
   Start: `src/db/mutate.ts`. Files: `src/db/schema.ts`, `src/db/meta.ts`.
 - **Recurrence mint** — completing a repeating item spawns its next instance in
   the **same transaction** as the completion: roll forward (calendar) or
-  completion-date-plus-interval (completion mode), a plain UUIDv7 id, fields and
-  date offsets carried forward, a soft guard against double-advancing, and an
+  completion-date-plus-interval (completion mode), a plain UUIDv7 id, fields
+  carried forward — the defer date as an **offset**, the occurrence's length
+  **verbatim** — a soft guard against double-advancing, and an
   undo that tombstones only what it actually minted. Start: `src/db/mutate.ts`
   (`setItemStatus`). Files: `src/domain/recurrence.ts`, `src/db/queries.ts`
   (`openInstancesOfSeries`, `duplicateSeriesIds`).
@@ -2058,7 +2237,8 @@ file/image sharing, the Badging API.
   Files: `src/domain/actions.ts`, `src/domain/dates.ts`.
 - **TypeScript ports of `internal/domain`** — the HLC codec, the status
   transition machine, the derived-next-action rule, the civil date/datetime
-  types, the two recurrence grammars and the text-validation rules, each
+  types, the two recurrence grammars, the occurrence-length bound and the
+  text-validation rules, each
   asserted against its Go test's fixture table. Start: `src/domain/actions.ts`.
   Files: `src/domain/transitions.ts`, `src/domain/dates.ts`,
   `src/domain/recurrence.ts`, `src/domain/validate.ts`, `src/sync/hlc.ts`.
@@ -2145,15 +2325,18 @@ file/image sharing, the Badging API.
   its Tomorrow / Next Monday chips, a `min` of tomorrow and the Save-time guard
   (M12, `deferChoice.ts`), the four-mode When control (`No date` / `On a date` /
   `On a schedule` / `After I complete it`) that reports a `WhenValue` and
-  serialises any rule through the port, the `setWhen` entry point, the
-  `From <date>` / `On <date>` / repeats / duplicate-series badges (one
+  serialises any rule through the port, the `setWhen` entry point, **M17's
+  optional end time — two time-of-day boxes behind `add an end`, a live duration
+  line, and a length stored in minutes under 24 hours** —
+  the `From <date>` / `On <date>` / `2–3pm` range / repeats / duplicate-series
+  badges (one
   formatter, `dateLabel.ts`, shared with the Inbox) and the ↻ repeat
   marker (split by `part` into a row's head and tail), the inline editor
   mounted from an Engage row and a project action row, and `useToday` — the
   midnight + visibility render trigger that makes a defer date arrive without a
   job. Start: `src/ui/dates/WhenFields.tsx`. Files: `src/ui/dates/`,
   `src/domain/recurrence.ts`, `src/domain/dates.ts`, `src/db/queries.ts`,
-  `src/db/mutate.ts` (`setWhen`, `WhenValue`), `src/db/schema.ts` (v4),
+  `src/db/mutate.ts` (`setWhen`, `WhenValue`), `src/db/schema.ts` (v5),
   `src/routes.ts`. Detail in ./src/ui.
 - **Instant-capture boot path** — the pre-React boot shell in `index.html` (and
   its `<head>` guard that keeps it off screen URLs), the
@@ -2183,6 +2366,8 @@ file/image sharing, the Badging API.
   status moves, undoable on Engage only), the
   row Edit panel, the
   keyboard verb table (with `isControl`), the date / When controls (the
-  tomorrow rule and the one date formatter), the task-name heading, the who on
-  the title line, the Engage tab order, and the first-commit / lazy-screen
-  rules.
+  tomorrow rule, the one date formatter, and M17's optional end time with its
+  today-seeded chore anchor), the task-name heading, the who on
+  the title line, the Engage tab order and its add form (per-tab fields,
+  including Next's chore modes and defer field), and the first-commit /
+  lazy-screen rules.

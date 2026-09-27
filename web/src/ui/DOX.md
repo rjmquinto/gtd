@@ -874,9 +874,43 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     - **No `autoFocus`, ever.** Engage is a reading screen and a deep-link
       target; autofocus would raise the Android keyboard over the list on every
       visit. `a` is the deliberate, opt-in way in.
-    - **Per-tab fields — only what the tab's membership rule requires.**
-      `More…` holds contexts on every tab, the who on Waiting, and the When
-      control on Scheduled.
+    - **Per-tab fields — only what the tab's membership rule requires, plus (on
+      Next) what the user asked for.** `More…` holds contexts on every tab, the
+      who on Waiting, the When control on Scheduled (`On a date` /
+      `On a schedule`) and — since M17 — the When control on **Next** restricted
+      to `No date` / `After I complete it`, together with a `Defer until` field.
+      Waiting and Someday hold contexts and nothing else.
+    - **Next offers the chore modes, and only those (M17, reversing M15's U6).**
+      `modes={['none','completion']}`. `On a date` and `On a schedule` stay absent
+      and that is **forced, not chosen**: either would make
+      `occurrence_date !== null && !isChore(r)` true, sending the row to
+      **Scheduled** and breaking the binding invariant. There is no guard and no
+      rejection, because Next's rule requires nothing — `No date` (the default)
+      creates an ordinary Next task exactly as before. M15 declined this on the
+      grounds that a new chore would arrive greyed at the bottom of Next; that is
+      no longer true, because a fresh completion-mode anchor now seeds to **today**
+      and `notYet` is strict, so the row is live and in its ordinary
+      `(created_at, id)` place (`addingAChoreOnNextLandsInNextUndatedGreyFree`).
+    - **Next has a defer field; no other tab does (M17, reversing M15's cut).**
+      `DateField` + `deferChoice` unchanged: chips `Tomorrow` · `Next Monday` ·
+      `Clear`, `min` tomorrow, and `deferError(value, null, today)` run **before**
+      `addTask` — a today-or-past value shows `Defer to tomorrow or later.` in the
+      form's existing `role="alert"`, keeps the typed text and writes nothing.
+      Not on Scheduled (a defer there is inert for placement, so it would be
+      noise), not on Waiting or Someday (out of scope by the user's own
+      statement).
+      - **The consequence is named at the point of choice, not warned about
+        afterwards.** When a defer is set, `More…` shows one muted line:
+        `Starts <date> — it will sit at the bottom of Next until then.` No alert,
+        no block. M15 cut "any 'this will land greyed at the bottom' warning"
+        *because the form could not set a defer*; it can now, and this is the
+        honest form of the invariant — the row **is** in the tab, and the form says
+        where to look. It describes a deliberate choice; it does not flag a mistake.
+      - Both new fields reset after a successful add and on a tab switch, like the
+        who.
+    - **No new control is in the collapsed row on any tab.** Everything M17 adds
+      is behind `More…`, so the collapsed DOM is byte-unchanged and every M16
+      geometry case passes unmodified (`theCollapsedFormIsByteUnchangedOnEveryTab`).
     - **The collapsed layout is declared, not emergent (M16).** Next, Waiting
       and Someday render **one** line, `[title] [Add to <Tab>]`; Scheduled
       renders **two** — the title alone at full width, then `[date] [Add to
@@ -909,9 +943,9 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     - **One value, two editors.** The collapsed date input and the `More…` When
       control edit one `WhenValue` in component state; `addTask` receives
       exactly one `when`, so M10's "one control owns the when fact" holds.
-    - **There is no defer field on this form**, and adding one is on the cut
-      list: under M14 a defer changes no tab, so it is an edit (`⋯` → *Dates*),
-      not a create. A consequence worth keeping: an add can never arrive greyed.
+    - **One value, two editors** applies to the length too: the collapsed date
+      input rewrites only the anchor's *date*, preserving the time **and** the
+      length (`theCollapsedDateEditDoesNotLoseTheEnd`).
     - **Inheritance is never invisible** — a muted `New tasks get @home, @work`
       line names what will be attached, and `More…` shows the same set
       pre-selected. Several chips are all inherited; `None` plus a chip means
@@ -1049,16 +1083,18 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   of an existing row.
   - **`modes?: Mode[]` (M15) restricts which tabs the control renders**, and
     nothing else. It defaults to all four, so every pre-M15 mount is
-    byte-identical; the add form passes `['once', 'calendar']` on Scheduled so
+    byte-identical; the add form passes `['once', 'calendar']` on Scheduled and
+    (since M17) `['none', 'completion']` on Next, so
     that no offered choice can move the new row off the tab it was added from.
     It must never change the emitted `WhenValue`, the mount-time re-emit or the
     seeding rules — `restrictingModesChangesNoEmittedValue` pins that, by
     driving the same interactions through a restricted and an unrestricted
     mount and comparing both payloads.
   - **One control owns the whole "when" fact**, so exactly one component writes
-    `occurrence_date`. `WhenFields` has four tabs — `No date` · `On a date` ·
+    `occurrence_date` **and `occurrence_minutes`**. `WhenFields` has four tabs —
+    `No date` · `On a date` ·
     `On a schedule` · `After I complete it` — and reports a `WhenValue`
-    (`../db/mutate.ts`): `none` clears rule **and** anchor, `once` is a one-off
+    (`../db/mutate.ts`): `none` clears rule, anchor **and length**, `once` is a one-off
     (anchor row labelled `On`, date defaulting to today, `add a time` as for a
     repeat anchor, `T00:00` when no time is chosen — never a bare date),
     the two repeat modes emit a rule **serialised through the port**, never by
@@ -1068,6 +1104,54 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     tablist wraps (`flex-wrap`) so four ≥44 px tabs fit a phone. A separate
     "Happens on" field beside Defer was **rejected**: two components writing
     `occurrence_date` can disagree. Defer stays separate — it is orthogonal.
+  - **An optional END TIME on a dated anchor (M17), and it lives here so both
+    call sites get it once.** `AnchorRow` gains a second `type="time"` box behind
+    an `add an end` micro-link (`remove end` to clear), a `to` separator, and a
+    live line stating the result. Because `WhenFields` is one component with four
+    mounts, the add form **and** every row's Dates panel gained the feature with
+    no second implementation. Eight rules, each pinned:
+    1. **An end requires a start time.** `add an end` renders only once
+       `anchorTime !== null`; `remove time` clears the end too. A date-only
+       (`T00:00`) occurrence has no end, and `DateBadges` ignores a length on one.
+       *Inherited wart:* `initialState` maps a stored `00:00` to `anchorTime =
+       null`, so a task starting at exactly midnight cannot have an end. Named,
+       not fixed — fixing it means distinguishing "no time" from "midnight" on the
+       wire.
+    2. **Seed: start + 60 minutes, wrapped** (`23:30` → `00:30`).
+    3. **Editing `Starts` shifts `Ends` by the same delta**, preserving the
+       duration — the calendar-app convention, and what removes the whole class of
+       accidental 23-hour windows created by moving a start past a fixed end.
+       Editing `Ends` sets the duration, wrapping if it is at or before the start.
+    4. **The live line is the surface for the wrap and for the one error**:
+       `1 hour` · `1 hour 30 minutes` · `45 minutes — ends 12:15am the next day` ·
+       and, when the two times are equal,
+       `An end must be after the start — no end will be saved.` in
+       `text-red-700`, emitting `occurrenceMinutes: null`. It is **not** a
+       `role="alert"`: nothing failed, this is a live validity note at the control,
+       and `WhenFields` has no error surface by design (it degrades to a valid
+       `WhenValue`, exactly as `buildRule` returns `null` for weekly-with-no-day).
+       The words carry the meaning, not the colour.
+    5. **`On a date` and `On a schedule` only — never a chore's anchor.**
+       `AnchorRow` takes an `allowEnd` flag and `completion` mode passes `false`. A
+       chore's date is a *due day*, not an appointment. Switching **into**
+       `completion` drops the end; switching between `once` and `calendar` keeps it.
+    6. **`< 24 h` is enforced by the input's shape, not by a check the user can
+       trip.** Two times-of-day and
+       `((end − start) + 1440) mod 1440` cannot express 24 hours or more, so the
+       only rejectable case is equality. Multi-day spans are out of the model.
+    7. **The stored value is a LENGTH in minutes, never an end datetime** — see
+       `../../../internal/domain/DOX.md` for why, and do not "improve" it.
+    8. **Nothing enters any collapsed add row.** The control is behind `More…` on
+       every tab, so M16's collapsed geometry is byte-unchanged and its cases pass
+       unmodified.
+  - **A fresh chore's anchor seeds to TODAY, not today + N (M17).**
+    `seededCompletionDate` is **deleted**, in every host, with no flag: the
+    "N after completion" arithmetic only ever runs at completion time, so a chore
+    that has never been completed is due now. It must not vary by call site —
+    the add form and the Dates panel mean the same thing by the same rule
+    (`completionModeSeedsItsAnchorToTodayNotTodayPlusN`). `Next due` reading
+    *today* is correct, and it is what lets a chore created from Next arrive
+    **un-greyed** (`notYet` is strict).
   - **`WhenFields` re-reports its value on mount** (a `useEffect` over its
     derived result), so a caller must compare against the value it *seeded*,
     never treat "`onChange` fired" as "the user changed it". `InlineDateEditor`
@@ -1083,6 +1167,32 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     in Next reads as ↻ + a **bare** due day — *this is when it is next due*,
     not *you have an appointment* — with no change to `DateBadges` beyond the
     ordering below.
+  - **A row with a length reads as a range: `On Mon 9 Mar, 2–3pm` (M17).** Three
+    rules, all in `dateLabel.ts::formatOccurrence`, whose second argument is
+    optional so **a row with no length formats byte-identically to pre-M17** —
+    that is what keeps every existing badge assertion in the suite green, and
+    `formatOccurrenceIsUnchangedWithoutMinutes` makes it a guarantee.
+    1. `:00` is dropped on both endpoints, as it already was on one.
+    2. **The start's meridiem is elided only when the window does not cross
+       midnight and both endpoints share it** (`2–3pm`, `9–10:30am`, but
+       `11:30am–1pm`). Two characters saved in the common case, on the one element
+       that is width-critical.
+    3. **A window crossing midnight appends `+1` and never elides**
+       (`11:30pm–12:15am+1`). Without it `11pm–10:59pm` reads as ending before it
+       starts. **No `sr-only` expansion**: `ROW_META` is `overflow-hidden` and an
+       `sr-only` node without a positioned ancestor inside it is the 468 px-page
+       bug M11 fixed. The row is the glance; the editor's duration line says
+       `the next day` in words.
+    The separator is an en dash (`U+2013`) with no spaces — spaces would cost
+    four characters here, and non-ASCII punctuation is already in the badge
+    vocabulary (`Repeating: N open — keep one`).
+  - **Accepted cost, measured by M-41: a range badge truncates earlier than a
+    bare time at 360 px** (and possibly at 390 px for an overnight one). It
+    degrades by **truncation** — the head badge is `min-w-0 shrink truncate`, so it
+    never disappears, never clips `+N`, and never pushes a chip below its 44 px
+    floor. **No class changes and no element moves**, which is why M-25 / M-30 /
+    M-33 / M-36 hold unmodified and M-41 asserts nothing on the row moved by more
+    than 0.5 px versus the same seed without an end.
   - **The occurrence is the primary (head) badge whenever the row has one
     (M14); the defer is primary only without one.** The head is the row's one
     protected element and must explain its placement. A `defer` + `occurrence`
@@ -1161,8 +1271,43 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   calendar model on screen: the grey, the tab landings, the midnight
   no-op, a pull moving a row between tabs, and the chore split — C1–C21;
   plus M14 blocks in `dates/DateBadges.test.tsx` and
-  `engage/EngageDates.test.tsx`), and the M4/M5/M7/M8/M10/M11/M12 blocks in
+  `engage/EngageDates.test.tsx`), the M17 blocks in
+  `dates/WhenFields.test.tsx` (the end control — N1–N15), `dates/DateBadges.test.tsx`
+  (the range badge — N18–N24), `engage/EngageDates.test.tsx` (the Dates panel as
+  the second call site — N25–N28) and `engage/EngageAddTask.test.tsx` (Next's
+  chore and defer fields, Scheduled's end time — N30–N46), and the
+  M4/M5/M7/M8/M10/M11/M12 blocks in
   `../App.test.tsx`.
+- The M17 screen tests that must keep asserting, because each maps to a way an
+  end time or a chore silently breaks:
+  - **the control** — no `add an end` until a start time exists; the +60 seed and
+    its midnight wrap; editing the end setting the duration, and **editing the
+    start shifting the end** (the anti-23-hour rule); an equal end emitting
+    `null` with the exact sentence and **no** `role="alert"`; `remove end` and
+    `remove time` both clearing the length; the live duration line at three
+    windows; **no end control in `completion` mode**; the end surviving an
+    `once` ↔ `calendar` switch and **dropped** on a switch into `completion`; a
+    seeded end shown on mount with the mount-time re-emit byte-identical to the
+    seed; and `completionModeSeedsItsAnchorToTodayNotTodayPlusN`, which asserts
+    the anchor stays at today when `After` **and** `Unit` change;
+  - **the badge** — a minutes-free row byte-identical in text **and class
+    string**; the range on a one-off and bare on a repeat with the ↻ marker still
+    first; the `+1` with **no `sr-only` node**; a past range's class equal to a
+    future one's (still no overdue styling); an orphan length rendering nothing and
+    not throwing; a midnight start rendering date-only;
+  - **the Dates panel** — setting an end on an existing row and seeing the range
+    badge; **an untouched Save not clearing an existing end**; an **end-only**
+    change being written; `remove end` leaving `occurrence_date` untouched;
+  - **the add form** — the collapsed DOM byte-unchanged on all four tabs; Next's
+    two chore modes **and** defer field; Waiting/Someday offering neither;
+    Scheduled unchanged and defer-free; a chore added on Next landing in Next
+    **un-greyed** with the ↻ marker, and its completion minting the next one
+    **greyed**; a deferred add landing greyed with the muted line shown *before*
+    submitting; a today-or-past defer rejected inline with zero writes and the
+    title kept; `min` = tomorrow with both chips; both new fields resetting after
+    an add and on a tab switch; an end time and a repeat-with-an-end created from
+    the form; the collapsed date edit preserving the length; and **zero fetches**
+    throughout.
 - Tests that must keep asserting, because each maps to a way a screen silently
   breaks the contracts above: every clarify branch writing exactly the entity and
   status in the table above; a skip writing **nothing**; the skip set not
@@ -1598,13 +1743,17 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `engage/Engage.tsx`. Files: `engage/FilterBar.tsx`, `engage/ActionList.tsx`,
   `engage/useEngageFilters.ts`, `../db/queries.ts` (`pendingItemIds`,
   `engageTab`, `notYet`, `untaggedCount`), `../routes.ts` (`untagged`).
-- **Add a task from Engage (M15, M16)** — a permanent form above every list
+- **Add a task from Engage (M15, M16, M17)** — a permanent form above every list
   that creates that tab's status, seeds Scheduled's date to today, inherits the
   active context chips, and offers only the "when" modes that keep the row on
   the tab it was added from. Its collapsed layout is declared per tab (M16):
-  one line on Next, Waiting and Someday, two on Scheduled. `a` focuses it; an
+  one line on Next, Waiting and Someday, two on Scheduled. **M17 gives Next's
+  `More…` the chore modes (`No date` / `After I complete it`) and a `Defer until`
+  field** — the two reversals of M15's cuts — with nothing added to any collapsed
+  row. `a` focuses it; an
   add raises no undo bar. Start: `engage/AddTask.tsx`. Files: `engage/Engage.tsx`,
   `item/ContextPicker.tsx`, `dates/WhenFields.tsx` (the `modes` prop),
+  `dates/DateFields.tsx`, `dates/deferChoice.ts`,
   `keys.ts`, `../db/mutate.ts` (`addTask`).
 - **One-line rows and context chips (M11)** — the one fixed 60 px row that
   Engage and the project view share.
@@ -1689,7 +1838,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   chips, its `min` and its Save-time guard (M12), the four-mode When control (no date / a one-off / calendar repeat / completion
   repeat; since M15 restrictable to a subset through `modes`)
   that reports a `WhenValue` and serialises any rule through the port,
-  the `From <date>` / `On <date>` / repeats / duplicate-series badges (one
+  **M17's optional end time** (two time-of-day boxes behind `add an end`, a live
+  duration line, a length stored in minutes under 24 hours, offered on the dated
+  modes only — and the today seed for a fresh chore's anchor),
+  the `From <date>` / `On <date>` / `2–3pm` range / repeats / duplicate-series
+  badges (one
   formatter, `dateLabel.ts`, shared with the Inbox; since M14 the occurrence is
   the head badge whenever the row has one) and the ↻
   repeat marker (split by `part` into a row's head and tail), the human rule

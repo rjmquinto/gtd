@@ -35,14 +35,16 @@ and the merge-apply). This is the only package that issues SQL.
   each with `NewXStore(db)` and `Create` / `Get` / `List` / `Update` /
   `SoftDelete` (or `Link` / `Unlink` / `ListForItem` for the join table), plus
   the `ItemFilter` / `ProjectFilter` and `ItemPatch` / `ProjectPatch` /
-  `ContextPatch` argument structs. `ItemPatch` carries the four scheduling
-  columns plus **three** clear flags — `ClearDeferDate`, `ClearRRule`,
-  `ClearOccurrenceDate`. `ClearOccurrenceDate` exists because a one-off (an
-  anchor with no rule) is settable, and a state the UI can enter must be one it
+  `ContextPatch` argument structs. `ItemPatch` carries the five scheduling
+  columns plus **four** clear flags — `ClearDeferDate`, `ClearRRule`,
+  `ClearOccurrenceDate`, `ClearOccurrenceMinutes`. Each clear flag exists for the
+  same reason: the state is settable, and a state the UI can enter must be one it
   can leave. There is deliberately **no `ClearSeriesID`**: clearing a rule or an
   anchor leaves series membership as provenance, and `ValidateItemDates`
   constrains only the forward direction (rule ⇒ anchor). **`ItemFilter` has no
-  date field** — the server never filters by date, series or mode.
+  date field** — the server never filters by date, series, mode or length
+  (`TestItemFilterStillHasNoDateFields` scans for a length or duration field
+  too).
 - The `account` and `tokens` schema lives in `migrations/` here, but the code
   that reads and writes those tables belongs to `../auth`.
 - Not owned: domain rules and status transitions (`../domain`), HTTP concerns
@@ -148,6 +150,26 @@ and the merge-apply). This is the only package that issues SQL.
   runbook in `../../docs/operations.md` requires a `gtdd backup` and a pre-flight
   count taken **against the old build** (after the deploy the wire has no
   `due_date` key and the count reads zero vacuously).
+- **`00006_occurrence_minutes.sql` is one `ALTER TABLE items ADD COLUMN
+  occurrence_minutes INTEGER` and one `DROP COLUMN` back** — nullable, no
+  default, **no index, no CHECK, no data change**. It is the anti-`00005`: purely
+  additive, trivially reversible, and self-neutralising, so the deploy runbook
+  needs no pre-flight count and no ordering rule. The implicit NULL default
+  leaves `server_seq`, `updated_at`, `created_at` and `deleted_at` untouched on
+  every existing row, so no device re-pulls its mirror.
+  - **The absence of a CHECK is structural, not stylistic, and this is the one
+    thing to know about the file.** SQLite **refuses `ALTER TABLE … DROP
+    COLUMN` on a CHECK-constrained column**, so a CHECK here would make the Down
+    impossible — and a rebuild-style Down is the forbidden cascade. It would also
+    turn a slipped value into a constraint failure inside `Apply`'s single
+    transaction: a 500 and a whole-batch rollback, the exact thing
+    `validateChange` exists to prevent. `TestOccurrenceMinutesHasNoCheckConstraint`
+    and `TestDateColumnsHaveNoCheckConstraints` both guard it. Do not "tighten"
+    the column with a `BETWEEN 1 AND 1439`.
+  - **It is INTEGER, and `items` is `STRICT`**, so the column accepts only
+    INTEGER or NULL. That is why `domain.Item.OccurrenceMinutes` is `*int` and
+    never a float: a fractional value can never reach storage, because the JSON
+    decode fails first — see the blast-radius note under "Sync engine".
 - **Every migration shifts every single-`goose.Down` test by one step.**
   `goose.Down` reverts exactly one migration, so a test that Downs once to reach
   schema *N* silently starts testing *N+1* the moment a new migration lands —
@@ -237,15 +259,27 @@ carries `source_item_id TEXT` (migration `00003_clarify.sql`). There is **no
 `energy` and no `time_minutes` column** — those were considered for M4 and
 **cut, not deferred**; do not add them back speculatively.
 
-`items` also carries **four** scheduling columns, all nullable `TEXT`
-(migration `00004_dates.sql`; `00005` dropped the fifth, `due_date`):
+`items` also carries **five** scheduling columns, all nullable — four `TEXT`
+(migration `00004_dates.sql`; `00005` dropped a fifth TEXT column, `due_date`)
+and one `INTEGER` (`00006_occurrence_minutes.sql`):
 `defer_date` (`YYYY-MM-DD` local day), `occurrence_date` (`YYYY-MM-DDTHH:MM`
 local wall time, no zone, no seconds, **never a bare date**), `rrule`
-(canonical `FREQ=…` or `AFTER=…`) and `series_id`. An `occurrence_date` with
-no `rrule` is a **one-off**; with one it is a series anchor. **`projects`
-carries none of them** — dates are items only. Nullable and never
+(canonical `FREQ=…` or `AFTER=…`), `series_id`, and `occurrence_minutes` (the
+occurrence's **length** in whole minutes, `0 < n < 1440`). An `occurrence_date`
+with no `rrule` is a **one-off**; with one it is a series anchor.
+An `occurrence_minutes` with no `occurrence_date` is legal and **inert** — the
+`series_id` precedent, not the `rrule` one; the reasoning and the
+undeletable-row hazard it avoids are in `../domain/DOX.md`. **`projects`
+carries none of them** — dates are items only. The four TEXT columns are
+nullable and never
 empty-string: `''` sorts below every real date, so an undated row would sort as
 the earliest-dated one.
+
+- **`occurrence_minutes` stores a LENGTH, never an end datetime**, and the store
+  must not grow a derived end column, an index on it, or any arithmetic over it.
+  It exists as a duration precisely so that no partial write of
+  `occurrence_date` can leave a row this layer would reject — the full argument
+  is in `../domain/DOX.md`.
 
 - **`series_id` has no `REFERENCES` clause and is excluded from `checkParents`**,
   on exactly the same terms as `source_item_id`: it is a soft grouping key that
@@ -386,12 +420,30 @@ real constraint failure does).
   **that row only**; a CHECK constraint must never be what catches these. For
   `KindItem` it also calls
   `domain.ValidateItemDetail(DelegatedTo, SortKey)` and
-  `domain.ValidateItemDates(DeferDate, Rrule, SeriesID, OccurrenceDate)`, so an
+  `domain.ValidateItemDates(DeferDate, Rrule, SeriesID, OccurrenceDate, OccurrenceMinutes)`,
+  so an
   over-long `delegated_to`, a non-finite `sort_key`, a malformed date, a
-  bare-date `occurrence_date`, a non-canonical or **mixed** rule, or a rule with
-  no anchor is a per-row `invalid` here. A malformed date or rule is a **normal
+  bare-date `occurrence_date`, a non-canonical or **mixed** rule, a rule with
+  no anchor, or an **out-of-range `occurrence_minutes`** is a per-row `invalid`
+  here (`TestApplyRejectsAnOutOfRangeOccurrenceMinutes`). A malformed date or
+  rule is a **normal
   per-row `invalid`, never a batch 400** — both are JSON strings and always
-  decode, unlike the non-finite `sort_key` case. A **retired** key a stale
+  decode, unlike the non-finite `sort_key` case.
+  - **`occurrence_minutes` is the second field with `sort_key`'s blast radius,
+    and the only other numeric one.** An *out-of-range* integer decodes and is a
+    per-row `invalid`; a **non-integer** (`90.5`, `"90"`, `1e400`) fails
+    `json.Unmarshal` into `*int` before any per-row path runs, which is a
+    **400 for the whole batch** — stall mechanism 2, the entire outbox, not one
+    row. It is unreachable from the real client by construction (the value is
+    computed with integer arithmetic over two-digit substrings, then bounded by
+    `checkOccurrenceMinutes`, then re-asserted by `assertStorable` in
+    `writeOp`), exactly as `finiteKey()` closes `sort_key`. **That client-side
+    guard is load-bearing; do not simplify it away**, and do not "fix" this by
+    decoding into a float here — that trades a guarded impossibility for an
+    unguarded rounding question. `../api/occurrence_minutes_test.go`'s
+    `TestCreateItemRejectsANonIntegerOccurrenceMinutes` states the boundary
+    executably.
+  - A **retired** key a stale
   client still sends (`due_date`, and `energy`/`time_minutes` before it) never
   reaches this function: `json.Unmarshal` drops it, there being no
   `DisallowUnknownFields`, and the row applies normally
@@ -429,10 +481,14 @@ real constraint failure does).
     mechanism 3, reachable by *any* push, not a crafted row). This is what M10's
     `due_date` removal risked.
   So any column change edits `itemCols`, the `Create` and `Apply` `INSERT`
-  placeholders and args, both `UPDATE` lists and `scanItem` in one change.
-  `applyItem`'s `UPDATE` carries all four scheduling columns;
+  placeholders and args, both `UPDATE` lists and `scanItem` in one change —
+  **six places**, and M17's `occurrence_minutes` is the worked example of all
+  six moving together.
+  `applyItem`'s `UPDATE` carries all **five** scheduling columns;
   `TestApplyItemUpdatesEveryDateColumn` is the guard and its **nil-error**
-  assertion is the point — a returned error *is* the 500.
+  assertion is the point — a returned error *is* the 500. It also asserts the
+  change feed emits the field, which is what catches a missed `scanItem`
+  binding (the silent-drop direction).
   `../api/retire_due_date_scan_test.go` (`TestNoDueDateAnywhereInGo`) keeps the
   retired name out of every non-test `.go`/`.sql` file except `00004` and
   `00005`.
@@ -523,18 +579,39 @@ real constraint failure does).
   tests because it asserts a different claim); Up leaves every pre-existing row's
   `created_at`, `updated_at`, `deleted_at` and `server_seq` byte-identical and
   `counters.server_seq` unmoved; no CHECK references any of the five. It also
-  covers the four surviving columns round-tripping through `Create`/`Get`/
-  `Update` in **both rule grammars** (`TestItemUpdateWritesAllFourColumns`),
+  covers the surviving columns round-tripping through `Create`/`Get`/
+  `Update` in **both rule grammars** (`TestItemUpdateWritesAllFiveColumns` —
+  renamed from `…AllFourColumns` when M17 added the fifth),
   `ClearRRule` leaving `series_id` and `occurrence_date` intact,
   `TestItemPatchClearsOccurrenceDate` (NULLs the anchor, leaves `rrule` and
   `series_id` untouched, one fresh `server_seq`), `TestItemPatchHasNoDueDateFields`
   (reflection: no `DueDate`/`ClearDueDate`, `ClearOccurrenceDate` present),
   `ItemFilter` still having no date field, `series_id` accepting a dangling id,
-  and `Apply` updating all four with a **nil error**, rejecting a malformed
+  and `Apply` updating all **five** with a **nil error**, rejecting a malformed
   date / bare-date occurrence / malformed rule in either grammar / mixed grammar
   / rule-without-anchor as a per-row `invalid`, **not** treating `series_id` as
   a parent, and writing **exactly one row** for a completed recurring instance
   in either mode (the store never mints).
+- `occurrence_minutes_test.go` covers migration `00006` and the fifth column. It
+  must keep asserting: Up adds exactly that column as nullable **INTEGER** with
+  no default, `projects` gains nothing, and **no column named
+  `occurrence_end` / `occurrence_end_time` / `duration` ever appears** (the
+  design's rejected alternatives, pinned so a later milestone does not quietly
+  switch storage shapes); the index set is unchanged across the Down; **no CHECK
+  references the column** (the guard that keeps the Down possible at all); Up
+  leaving every pre-existing row's `created_at`, `updated_at`, `deleted_at`,
+  `status` and `server_seq` byte-identical with `counters.server_seq` unmoved and
+  the new column NULL everywhere; the anti-cascade `items` **and**
+  `item_contexts` row counts across **both** Up and Down; Down-then-Up stable
+  with the column NULL again; a `Create`→`Get`→`Update`→`Get` round trip (the
+  `scanItem`-binding guard); `ClearOccurrenceMinutes` NULLing it while leaving
+  `rrule` / `series_id` / `occurrence_date` untouched with one fresh
+  `server_seq`; an out-of-range value a per-row `invalid` with the rest of the
+  batch **applied** and nothing stored; a value with **no** `occurrence_date`
+  **applied** and stored (the orphan rule); and a row whose field is simply unset
+  applying with the column NULL and every other column intact (the pre-M17-client
+  case). Its down tests use **`downTo(t, db, 5)`**; its `atV5` helper opens at
+  head and reverts, so a row can be seeded exactly as a pre-M17 server stored it.
 - `retire_due_date_test.go` covers migration 00005 against real due-dated rows —
   **do not delete these because production has none**; they are what keeps a
   dormant branch trustworthy. It must keep asserting: a row with a due date and
@@ -579,6 +656,15 @@ real constraint failure does).
   exactly one winner) and `snapshotBeforeMigrate` (the version window and size
   guard, fresh/at-head/non-goose all skipped, and a snapshot failure aborting
   `Open` **and** the migration).
+  - **Five of its assertions hard-code the head schema version** as
+    `gooseVersionRaw(…) != N`, so **every new migration must bump them**. This is
+    the one file a migration touches that has nothing to do with the columns
+    being added, and M17's change list missed it for exactly that reason: a sweep
+    for the *field* shape (`occurrence_date`, `itemCols`, `table_info`) cannot
+    match a bare integer literal. **A migration's data shape includes the head
+    version number.** Sweep `grep -rn "gooseVersionRaw\|GetDBVersion" . --include=*_test.go`
+    alongside the column greps. `downTo(t, db, N)` call sites are *not* affected —
+    `downTo` loops to an absolute target, which is precisely why it exists.
 - `sync_apply_test.go` owns the storage-shape invariant:
   `TestSqliteTextLenMatchesSqliteLength` (differential — `sqliteTextLen` vs a
   real `SELECT length(?)` over ASCII, astral, NUL-only, NUL-in-the-middle and
@@ -617,11 +703,13 @@ real constraint failure does).
   `migrations/00002_domain.sql`. The client half is
   `../../web/src/domain/validate.ts`.
 - **Item persistence** — item CRUD, status/project filters, the M4 detail
-  columns (`delegated_to`, `sort_key`, `source_item_id`), the four scheduling
-  columns (`defer_date`, `rrule`, `series_id`, `occurrence_date`) with their
-  three clear flags, and the soft-delete cascade onto context links. Start:
+  columns (`delegated_to`, `sort_key`, `source_item_id`), the five scheduling
+  columns (`defer_date`, `rrule`, `series_id`, `occurrence_date` and
+  `occurrence_minutes` — the occurrence's length, not an end datetime) with their
+  four clear flags, and the soft-delete cascade onto context links. Start:
   `items.go`. Files: `migrations/00004_dates.sql`,
-  `migrations/00005_retire_due_date.sql`.
+  `migrations/00005_retire_due_date.sql`,
+  `migrations/00006_occurrence_minutes.sql`.
 - **`due_date` retirement** — the one data-changing migration: carries every
   due date into `occurrence_date` at `T00:00`, gives each migrated row a fresh
   `server_seq` from a block above the counter while leaving its `updated_at`

@@ -25,7 +25,10 @@ hard — everything here is pure and deterministic.
   (`YYYY-MM-DDTHH:MM`) types, `Weekday`, and all of their hand-rolled
   arithmetic: `ParseDate`, `ParseDateTime`, `AddDays`, `AddMonths`, `Weekday`,
   `DiffDays`, `DaysInMonth`, `DayOfMonth`, `NthWeekdayOfMonth`, `MakeDate`,
-  `MakeDateTime`, `WithDate`, `TimeOfDay`.
+  `MakeDateTime`, `WithDate`, `TimeOfDay`. Plus the occurrence-length bound,
+  `MaxOccurrenceMinutes` (1439) and `ValidOccurrenceMinutes(n int) bool` — the
+  **only** end-time surface Go has. All end-time *arithmetic* (the wrap, the
+  range wording) is client-only; see the port rule below.
 - `recurrence.go` — the two recurrence grammars and the mode-branching
   `NextOccurrence`: `Mode`, `Freq`, `Unit`, `Rule`, `ParseRule`,
   `(Rule).String`.
@@ -53,11 +56,13 @@ hard — everything here is pure and deterministic.
   records which inbox item a clarify decomposition spawned this row from, may
   point at a row that does not exist, and nothing may reject a write because of
   it.
-- `Item` carries **four** scheduling fields, all `*string`, all nullable:
-  `DeferDate`, `Rrule`, `SeriesID`, `OccurrenceDate`. **`Project` carries none
+- `Item` carries **five** scheduling fields, all nullable: `DeferDate`, `Rrule`,
+  `SeriesID`, `OccurrenceDate` (all `*string`) and `OccurrenceMinutes` (`*int`).
+  **`Project` carries none
   of them** — dates are items only. There is **no `DueDate`** and no deadline
   concept anywhere: M10 removed it, and nothing in this product can make a row
-  "overdue" (`TestItemHasNoDueDateField` pins the struct).
+  "overdue" (`TestItemHasNoDueDateField` pins the struct, and
+  `TestItemHasTheOccurrenceMinutesField` pins the fifth field's type).
   - `DeferDate` is a civil `YYYY-MM-DD` local day, **no time**. It is compared
     against the device's local today, and a time on it would demand a
     minute-resolution ticker to keep the defer filter honest.
@@ -71,11 +76,35 @@ hard — everything here is pure and deterministic.
     and no rule of its own: the rule ⇒ anchor implication below is
     one-directional, so a lone anchor was always legal. With an `Rrule` it is
     the anchor of a series.
+  - **`OccurrenceMinutes` is the occurrence's LENGTH in whole minutes
+    (`0 < n < 1440`), not an end datetime, and the distinction is the whole
+    design.** An end datetime would have to be *after* `OccurrenceDate` and less
+    than a day later — a **cross-field** invariant, in an engine whose merge is
+    whole-row last-writer-wins with no cross-field awareness. Four separate
+    client writers touch `OccurrenceDate`; any one that moved the start without
+    recomputing the end would store `end < start`, which `ValidateItemDates`
+    rejects `invalid` — and because `../store`'s `validateChange` runs *before*
+    `deleted_at` is read, that row would also become **undeletable**. A length
+    cannot be broken that way: moving a start leaves a still-valid row meaning
+    "the same length, moved". It also makes the client's recurrence mint carry
+    the field **verbatim**, with no offset arithmetic and **no month-end case at
+    all** — contrast the defer date, which must be carried as an offset. Do not
+    "improve" this into an `OccurrenceEnd` column; the analysis is in
+    `../../docs/m17-end-times-chores-and-defers-design.md` §3.1.
+  - **`OccurrenceMinutes` with no `OccurrenceDate` is legal and inert**, on the
+    `SeriesID` precedent rather than the `Rrule` one. A rule *needs* an anchor to
+    mint, so a rule without one is rejected; a length is an **attribute of** an
+    occurrence, like its time of day, so an orphan is merely meaningless and
+    every read guards on `OccurrenceDate != nil` first. Rejecting it would buy
+    nothing and create the undeletable-row class above
+    (`TestValidateItemDatesAcceptsMinutesWithNoOccurrence`). The client clears
+    both together anyway — client stricter than server, the direction M9's
+    one-way invariant permits.
   - `SeriesID` is a **soft grouping key**, not a foreign key, on the same terms
     as `SourceItemID`: it may dangle, nothing cascades on it, and `../store`
     excludes it from `checkParents`.
-  - Nullable, never empty-string: `''` sorts below every real date, so an
-    undated row would sort as the earliest-dated one.
+  - The four string fields are nullable, never empty-string: `''` sorts below
+    every real date, so an undated row would sort as the earliest-dated one.
 - **The recurrence mode is the rule string's first token, never a stored
   column.** `FREQ=…` is calendar-anchored, `AFTER=…` is completion-anchored, and
   `ParseRule` dispatches on that prefix before reading anything else. A
@@ -151,18 +180,28 @@ hard — everything here is pure and deterministic.
   `±Inf`): a NaN makes `ActionLess` non-total and the derived next action
   nondeterministic across devices. Every failure wraps `ErrValidation` so
   callers use `errors.Is`.
-- `ValidateItemDates(deferDate, rrule, seriesID, occurrenceDate *string)`
-  checks the four fields: `defer_date` parses under `ParseDate`,
+- `ValidateItemDates(deferDate, rrule, seriesID, occurrenceDate *string, occurrenceMinutes *int)`
+  checks the five fields: `defer_date` parses under `ParseDate`,
   `occurrence_date` under `ParseDateTime` (**a bare `YYYY-MM-DD` is rejected
-  here** — the one place a stale client trips), `series_id` is UUID text, and a
+  here** — the one place a stale client trips), `series_id` is UUID text,
+  `occurrence_minutes` satisfies `ValidOccurrenceMinutes` **and nothing else**
+  (no cross-field clause — see the orphan rule above), and a
   non-nil `rrule` parses under `ParseRule` **and requires both `series_id` and
   `occurrence_date`** (neither mode can mint without a series and an anchor).
   **The implication is one-directional**: an anchor never requires a rule, which
-  is what makes the one-off legal. The arity went from five to four in M10 by
-  deleting a parameter, which was safe only because the compiler breaks every
-  call site on an arity change — do not restore the slot as an ignored `_`.
-  `validate.go` imports `github.com/google/uuid` (within this package's allowed
-  set) for the `series_id` check.
+  is what makes the one-off legal.
+  - **Arity history, because it is the safety mechanism and not trivia.** It went
+    from five to four in M10 by *deleting* the `dueDate` slot, and back to five
+    in M17 by *adding* `occurrenceMinutes`. **M17 did not restore M10's slot** —
+    different name, different type, different meaning — and the still-standing
+    rule is: never restore a removed slot as an ignored `_`. Both changes were
+    safe for one reason only: the compiler breaks **every** call site on an arity
+    change (`../store/sync_apply.go`, and `../api/items.go` twice). M17's commit
+    plan learned this the hard way — a plan that promised per-commit greenness
+    across the three packages could not hold, and the recorded rule is in that
+    milestone's design §8.
+  - `validate.go` imports `github.com/google/uuid` (within this package's allowed
+    set) for the `series_id` check.
 - **Recurrence has two modes and they are different functions, not one function
   with a flag** (`recurrence.go`). Both grammars are parsed **canonical-only**:
   lowercase, reordered keys, whitespace, leading zeros (`INTERVAL=01`), `+1`, a
@@ -201,6 +240,16 @@ hard — everything here is pure and deterministic.
     `next > from` is asserted for calendar mode only.
   - *Both*: the time of day is carried verbatim from `from`, never sampled from
     a clock and never derived from the rule.
+  - **A completion-anchored rule says nothing about its FIRST occurrence, and
+    that is a domain fact with a client consequence (M17).** This branch is the
+    only thing in the system that computes "N after completion", and it runs only
+    when something is *completed*. A chore that has never been completed
+    therefore has no derived due date, so a freshly created one is legitimately
+    anchored to **today** — "every 14 days after I do it" means *due now, and the
+    countdown starts at the first completion*. The client's When control used to
+    seed a new chore at `today + N`; that was a UI convention with no counterpart
+    here, and M17 deleted it. Stated in this package because it is a property of
+    the rule, not of a surface, so no caller may vary it.
   - **Mode 2 ratchets and mode 1 does not** (`AFTER=1;UNIT=MONTH` runs 31 Jan ->
     28 Feb -> 28 Mar). That is not an inconsistency: mode 2 re-anchors on the
     completion every cycle by definition, so there is no anchor to preserve.
@@ -273,7 +322,11 @@ hard — everything here is pure and deterministic.
   weekday golden vectors, `DiffDays` antisymmetry, the 48-value `DaysInMonth`
   leap table, `DayOfMonth` positive/clamp/`-1`, `NthWeekdayOfMonth` in
   4-weekday and 5-weekday months, and an 8-value shuffle proving byte order is
-  chronological.
+  chronological. Plus the **shared** 11-row `occurrenceMinutesFixture` through
+  `ValidOccurrenceMinutes` (`TestOccurrenceMinutesFixtureServerAgrees`), whose
+  rows include both edges in both directions — 0 rejected / 1 accepted, 1439
+  accepted / 1440 rejected. It is **mechanically identical** to the table in
+  `web/src/domain/dates.test.ts`: edit it on both sides or on neither.
 - `recurrence.go` coverage: the accept/reject tables for **both** grammars
   (including the mixed-grammar rejections and the canonical-integer rejections
   `INTERVAL=01` / `BYMONTHDAY=+1` / `AFTER=014`), canonical round-tripping over
@@ -295,12 +348,18 @@ hard — everything here is pure and deterministic.
   boundary" note by measuring it; `TestTextFixtureServerAgrees` drives the
   40-row shared `textFixture`, feeding `raw` and asserting `stored`.
 - `ValidateItemDates` coverage (`recurrence_test.go`): the accept/reject table
-  at four columns (`TestValidateItemDatesTableAfterDueDateRemoval` — the
-  surviving rows' verdicts unchanged), plus three named pins:
-  `TestValidateItemDatesAcceptsAnOccurrenceWithNoRule` (the one-off is legal),
-  `TestValidateItemDatesStillRequiresAnAnchorForARule` (with and without a
-  `series_id`) and `TestValidateItemDatesRejectsABareDateOccurrence`.
-  `item_test.go`'s `TestItemHasNoDueDateField` reflects over `Item`.
+  (`TestValidateItemDatesTableAfterEndTimes` — the four string columns, with the
+  fifth argument held at `nil` throughout so **every pre-M17 row's verdict is
+  byte-identical**; a `nil` fifth argument must change nothing), plus five named
+  pins: `TestValidateItemDatesAcceptsAnOccurrenceWithNoRule` (the one-off is
+  legal), `TestValidateItemDatesStillRequiresAnAnchorForARule` (with and without
+  a `series_id`), `TestValidateItemDatesRejectsABareDateOccurrence`,
+  `TestValidateItemDatesBoundsOccurrenceMinutes` (the shared fixture, each
+  rejection naming the field) and
+  `TestValidateItemDatesAcceptsMinutesWithNoOccurrence` — the orphan rule, and
+  the one whose inversion would make a row undeletable.
+  `item_test.go`'s `TestItemHasNoDueDateField` and
+  `TestItemHasTheOccurrenceMinutesField` reflect over `Item`.
 - **Six files here are ported to TypeScript and must not drift**: `hlc.go` ->
   `web/src/sync/hlc.ts`, `transitions.go` -> `web/src/domain/transitions.ts`,
   `actions.go` -> `web/src/domain/actions.ts`, `dates.go` ->
@@ -309,11 +368,22 @@ hard — everything here is pure and deterministic.
   `web/src/domain/validate.ts`. Each port asserts the **same fixture table**
   as the Go test (the HLC golden vectors, the 7x7 matrix, the action-order
   fixture, the date parse/arithmetic tables, `mode1Fixture` +
-  `mode2Fixture` + both grammar tables, and the 40-row `textFixture`). Change a
+  `mode2Fixture` + both grammar tables, the 40-row `textFixture`, and M17's
+  11-row `occurrenceMinutesFixture`). Change a
   fixture on both sides or on neither. **Removing `due_date` touched no pair:**
   no shared fixture ever contained a due date (the only Go table that did, the
   `ValidateItemDates` table, is Go-only), so there are six pairs before M10 and
   six after, with no fixture edited on either side.
+  - **Adding the occurrence length touched no pair either — it added one shared
+    fixture to the `dates` pair.** The *entire* shared semantic is the integer
+    bound: `MaxOccurrenceMinutes` / `ValidOccurrenceMinutes` here,
+    `MAX_OCCURRENCE_MINUTES` / `validOccurrenceMinutes` there. Every piece of
+    end-time **arithmetic** — the midnight wrap, the shared-meridiem elision, the
+    `+1` suffix, the duration wording — is TypeScript-only, in
+    `web/src/ui/dates/dateLabel.ts`, on `describeRule.ts`'s standing precedent
+    that Go never renders. So the port surface is one predicate, and **six pairs
+    before M17, six after**. Do not add an `EndTimeOfDay` or `DurationLabel` here
+    to "complete the pair"; there is nothing on this side to complete.
   - The validate pair is the one **one-directional** port: the client must never
     accept what the server would reject; the reverse (client stricter) is a
     spurious UI error, never a stuck row. The TypeScript side therefore also
@@ -344,14 +414,15 @@ hard — everything here is pure and deterministic.
   `../../web/src/domain/actions.ts`.
 - **Entity model** — the item / project / context / item_context structs and
   their sync columns, plus the M4 detail fields (`DelegatedTo`, `SortKey`,
-  `SourceItemID`) and the four scheduling fields (`DeferDate`, `Rrule`,
-  `SeriesID`, `OccurrenceDate` — items only; an anchor with no rule is a
-  one-off). Start: `item.go`. Files: `project.go`, `context.go`,
-  `item_context.go`.
+  `SourceItemID`) and the five scheduling fields (`DeferDate`, `Rrule`,
+  `SeriesID`, `OccurrenceDate`, `OccurrenceMinutes` — items only; an anchor with
+  no rule is a one-off, and a length with no anchor is inert). Start: `item.go`.
+  Files: `project.go`, `context.go`, `item_context.go`.
 - **Civil dates** — the timezone-free `Date` / `DateTime` types and every piece
   of calendar arithmetic the scheduling rules need, hand-rolled so the client
-  can be behaviour-identical. Start: `dates.go`. Ported to
-  `../../web/src/domain/dates.ts`.
+  can be behaviour-identical, plus the occurrence-length bound
+  (`ValidOccurrenceMinutes`, `0 < n < 1440`) — the only end-time surface on this
+  side. Start: `dates.go`. Ported to `../../web/src/domain/dates.ts`.
 - **Recurrence** — the two rule grammars (calendar `FREQ=…` and completion
   `AFTER=…`, disambiguated by the first token), their canonical-only parser and
   serializer, and the mode-branching next-occurrence rule: roll-forward with
@@ -360,8 +431,9 @@ hard — everything here is pure and deterministic.
   `../../web/src/domain/recurrence.ts`.
 - **Validation** — trim-and-bound checks shared by every write path, including
   the `delegated_to` bound, the finite-`SortKey` guard, and the date /
-  datetime / rule shape checks with their one-directional rule-requires-an-anchor
-  rule. Start:
+  datetime / rule / occurrence-length shape checks with their one-directional
+  rule-requires-an-anchor rule and the deliberately cross-field-free length
+  bound. Start:
   `validate.go`. Files: `errors.go`, `dates.go`, `recurrence.go`. Ported to
   `../../web/src/domain/validate.ts`; the storage-shape half lives in
   `../store/sync_apply.go`.
