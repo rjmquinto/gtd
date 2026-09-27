@@ -247,9 +247,9 @@ func TestMigration00004DoesNotBumpCounter(t *testing.T) {
 func TestDateColumnsHaveNoCheckConstraints(t *testing.T) {
 	ddl := strings.ToUpper(itemsDDL(t, testDB(t)))
 	// The table keeps its 00002 CHECKs (title length, status enum); the point is
-	// that none of the four M5/M10 columns is CHECK-guarded — ValidateItemDates
+	// that none of the five M5/M10/M17 columns is CHECK-guarded — ValidateItemDates
 	// is. due_date no longer exists at head.
-	for _, col := range []string{"DEFER_DATE", "RRULE", "SERIES_ID", "OCCURRENCE_DATE"} {
+	for _, col := range []string{"DEFER_DATE", "RRULE", "SERIES_ID", "OCCURRENCE_DATE", "OCCURRENCE_MINUTES"} {
 		for _, i := range allIndexes(ddl, "CHECK") {
 			clause := ddl[i:min(len(ddl), i+120)]
 			if strings.Contains(clause, col) {
@@ -279,6 +279,7 @@ func TestItemCreateRoundTripsDateColumns(t *testing.T) {
 	items := NewItemStore(db)
 
 	sp := func(s string) *string { return &s }
+	ip := func(n int) *int { return &n }
 	series := newUUID()
 	rows := []struct {
 		name string
@@ -286,7 +287,8 @@ func TestItemCreateRoundTripsDateColumns(t *testing.T) {
 	}{
 		{"all set", domain.Item{Title: "recurring", Status: domain.StatusNextAction,
 			DeferDate: sp("2026-03-06"),
-			Rrule:     sp("FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU"), SeriesID: &series, OccurrenceDate: sp(m5Occ)}},
+			Rrule:     sp("FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU"), SeriesID: &series, OccurrenceDate: sp(m5Occ),
+			OccurrenceMinutes: ip(90)}},
 		{"missing fields decode to null", domain.Item{Title: "plain", Status: domain.StatusInbox}},
 	}
 	for _, rc := range rows {
@@ -300,7 +302,8 @@ func TestItemCreateRoundTripsDateColumns(t *testing.T) {
 		}
 		if !eqPtr(got.DeferDate, rc.in.DeferDate) ||
 			!eqPtr(got.Rrule, rc.in.Rrule) || !eqPtr(got.SeriesID, rc.in.SeriesID) ||
-			!eqPtr(got.OccurrenceDate, rc.in.OccurrenceDate) {
+			!eqPtr(got.OccurrenceDate, rc.in.OccurrenceDate) ||
+			!eqIntPtr(got.OccurrenceMinutes, rc.in.OccurrenceMinutes) {
 			t.Fatalf("%s: round trip lost data: %+v", rc.name, got)
 		}
 	}
@@ -340,8 +343,8 @@ func TestItemCreateAcceptsAllNullDates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.DeferDate != nil || got.Rrule != nil || got.SeriesID != nil || got.OccurrenceDate != nil {
-		t.Fatalf("expected four nils, got %+v", got)
+	if got.DeferDate != nil || got.Rrule != nil || got.SeriesID != nil || got.OccurrenceDate != nil || got.OccurrenceMinutes != nil {
+		t.Fatalf("expected five nils, got %+v", got)
 	}
 }
 
@@ -361,6 +364,9 @@ func TestItemUpdatePatchesEachDateColumn(t *testing.T) {
 		{ItemPatch{OccurrenceDate: sp(m5Occ)}, func(i domain.Item) bool { return eqStr(i.OccurrenceDate, m5Occ) && eqStr(i.DeferDate, "2026-03-06") }},
 		{ItemPatch{SeriesID: &series}, func(i domain.Item) bool { return eqStr(i.SeriesID, series) }},
 		{ItemPatch{RRule: sp("AFTER=14;UNIT=DAY")}, func(i domain.Item) bool { return eqStr(i.Rrule, "AFTER=14;UNIT=DAY") }},
+		{ItemPatch{OccurrenceMinutes: intp(90)}, func(i domain.Item) bool {
+			return i.OccurrenceMinutes != nil && *i.OccurrenceMinutes == 90 && eqStr(i.Rrule, "AFTER=14;UNIT=DAY")
+		}},
 	}
 	prevSeq, prevUA := it.ServerSeq, it.UpdatedAt
 	for i, s := range steps {
@@ -378,7 +384,9 @@ func TestItemUpdatePatchesEachDateColumn(t *testing.T) {
 	}
 }
 
-func TestItemUpdateWritesAllFourColumns(t *testing.T) {
+// TestItemUpdateWritesAllFiveColumns renames and extends the pre-M17
+// TestItemUpdateWritesAllFourColumns to name all five scheduling columns.
+func TestItemUpdateWritesAllFiveColumns(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
 	items := NewItemStore(db)
@@ -389,17 +397,19 @@ func TestItemUpdateWritesAllFourColumns(t *testing.T) {
 	if _, err := items.Update(ctx, it.Id, ItemPatch{
 		DeferDate: sp("2026-03-06"),
 		RRule:     sp("AFTER=14;UNIT=DAY"), SeriesID: &series, OccurrenceDate: sp(m5Occ),
+		OccurrenceMinutes: intp(90),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	var dd, rr, si, od string
+	var om sql.NullInt64
 	if err := db.QueryRowContext(ctx,
-		`SELECT defer_date, rrule, series_id, occurrence_date FROM items WHERE id = ?`, it.Id).
-		Scan(&dd, &rr, &si, &od); err != nil {
+		`SELECT defer_date, rrule, series_id, occurrence_date, occurrence_minutes FROM items WHERE id = ?`, it.Id).
+		Scan(&dd, &rr, &si, &od, &om); err != nil {
 		t.Fatal(err)
 	}
-	if dd != "2026-03-06" || rr != "AFTER=14;UNIT=DAY" || si != series || od != m5Occ {
-		t.Fatalf("hand-written UPDATE dropped a column: %q %q %q %q", dd, rr, si, od)
+	if dd != "2026-03-06" || rr != "AFTER=14;UNIT=DAY" || si != series || od != m5Occ || !om.Valid || om.Int64 != 90 {
+		t.Fatalf("hand-written UPDATE dropped a column: %q %q %q %q %v", dd, rr, si, od, om)
 	}
 }
 
@@ -434,15 +444,16 @@ func TestItemUpdateClearFlags(t *testing.T) {
 	series := newUUID()
 	it, err := items.Create(ctx, domain.Item{Title: "r", Status: domain.StatusNextAction,
 		DeferDate: sp("2026-03-06"),
-		Rrule:     sp("AFTER=14;UNIT=DAY"), SeriesID: &series, OccurrenceDate: sp(m5Occ)})
+		Rrule:     sp("AFTER=14;UNIT=DAY"), SeriesID: &series, OccurrenceDate: sp(m5Occ),
+		OccurrenceMinutes: intp(90)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := items.Update(ctx, it.Id, ItemPatch{ClearDeferDate: true, ClearRRule: true})
+	out, err := items.Update(ctx, it.Id, ItemPatch{ClearDeferDate: true, ClearRRule: true, ClearOccurrenceMinutes: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.DeferDate != nil || out.Rrule != nil {
+	if out.DeferDate != nil || out.Rrule != nil || out.OccurrenceMinutes != nil {
 		t.Fatalf("clear flags left a value: %+v", out)
 	}
 	if !eqStr(out.SeriesID, series) || !eqStr(out.OccurrenceDate, m5Occ) {
@@ -492,6 +503,9 @@ func TestItemPatchHasNoDueDateFields(t *testing.T) {
 	}
 	if !names["ClearOccurrenceDate"] {
 		t.Fatal("ItemPatch is missing ClearOccurrenceDate")
+	}
+	if !names["OccurrenceMinutes"] || !names["ClearOccurrenceMinutes"] {
+		t.Fatal("ItemPatch is missing OccurrenceMinutes / ClearOccurrenceMinutes")
 	}
 }
 
@@ -556,15 +570,17 @@ func TestApplyItemUpdatesEveryDateColumn(t *testing.T) {
 		it.Rrule = sp("FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU")
 		it.SeriesID = &series
 		it.OccurrenceDate = sp(m5Occ)
+		it.OccurrenceMinutes = intp(90)
 	}))
 	var dd, rr, si, od string
+	var om sql.NullInt64
 	if err := db.QueryRowContext(ctx,
-		`SELECT defer_date, rrule, series_id, occurrence_date FROM items WHERE id = 'X'`).
-		Scan(&dd, &rr, &si, &od); err != nil {
+		`SELECT defer_date, rrule, series_id, occurrence_date, occurrence_minutes FROM items WHERE id = 'X'`).
+		Scan(&dd, &rr, &si, &od, &om); err != nil {
 		t.Fatal(err)
 	}
-	if dd != "2026-03-06" || rr != "FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU" || si != series || od != m5Occ {
-		t.Fatalf("Apply UPDATE dropped a date column: %q %q %q %q", dd, rr, si, od)
+	if dd != "2026-03-06" || rr != "FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU" || si != series || od != m5Occ || !om.Valid || om.Int64 != 90 {
+		t.Fatalf("Apply UPDATE dropped a date column: %q %q %q %q %v", dd, rr, si, od, om)
 	}
 	// The change feed emits a fully-populated domain.Item (sync.go needs no change).
 	cs, err := db.Changes(ctx, 0, 100)
@@ -575,7 +591,8 @@ func TestApplyItemUpdatesEveryDateColumn(t *testing.T) {
 	for _, c := range cs.Changes {
 		if c.Kind == KindItem && c.Item.Id == "X" {
 			found = true
-			if !eqStr(c.Item.Rrule, rr) || !eqStr(c.Item.OccurrenceDate, od) || !eqStr(c.Item.SeriesID, si) {
+			if !eqStr(c.Item.Rrule, rr) || !eqStr(c.Item.OccurrenceDate, od) || !eqStr(c.Item.SeriesID, si) ||
+				c.Item.OccurrenceMinutes == nil || *c.Item.OccurrenceMinutes != 90 {
 				t.Fatalf("feed row missing date fields: %+v", c.Item)
 			}
 		}
@@ -688,6 +705,7 @@ func TestApplyMintsNothingAndIsModeAgnostic(t *testing.T) {
 				it.Rrule = sp(rule)
 				it.SeriesID = &series
 				it.OccurrenceDate = sp(m5Occ)
+				it.OccurrenceMinutes = intp(90)
 			}),
 		)
 		assertApplied(t, res, "done-instance")
@@ -710,3 +728,12 @@ func eqPtr(a, b *string) bool {
 }
 
 func eqStr(p *string, want string) bool { return p != nil && *p == want }
+
+func intp(n int) *int { return &n }
+
+func eqIntPtr(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}

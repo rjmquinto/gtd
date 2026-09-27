@@ -28,11 +28,14 @@ type syncItemRow struct {
 	RRule          *string `json:"rrule"`           // FREQ=… (mode 1) or AFTER=… (mode 2)
 	SeriesID       *string `json:"series_id"`       // soft grouping key, not a FK
 	OccurrenceDate *string `json:"occurrence_date"` // YYYY-MM-DDTHH:MM, local wall time
-	CompletedAt    *string `json:"completed_at"`
-	CreatedAt      string  `json:"created_at"`
-	UpdatedAt      string  `json:"updated_at"`
-	DeletedAt      *string `json:"deleted_at"`
-	ServerSeq      int64   `json:"server_seq"`
+	// OccurrenceMinutes (M17) is the occurrence's length in whole minutes,
+	// 1..1439; NULL means no end. Explicit key, null when unset.
+	OccurrenceMinutes *int    `json:"occurrence_minutes"`
+	CompletedAt       *string `json:"completed_at"`
+	CreatedAt         string  `json:"created_at"`
+	UpdatedAt         string  `json:"updated_at"`
+	DeletedAt         *string `json:"deleted_at"`
+	ServerSeq         int64   `json:"server_seq"`
 }
 
 type syncProjectRow struct {
@@ -278,13 +281,14 @@ func fromDomainItem(it domain.Item) syncItemRow {
 	return syncItemRow{
 		ID: it.Id, Title: it.Title, Note: it.Note, Status: string(it.Status),
 		ProjectID: it.ProjectID, DelegatedTo: it.DelegatedTo, SortKey: it.SortKey,
-		SourceItemID:   it.SourceItemID,
-		DeferDate:      it.DeferDate,
-		RRule:          it.Rrule,
-		SeriesID:       it.SeriesID,
-		OccurrenceDate: it.OccurrenceDate,
-		CompletedAt:    it.CompletedAt,
-		CreatedAt:      it.CreatedAt, UpdatedAt: it.UpdatedAt, DeletedAt: it.DeletedAt,
+		SourceItemID:      it.SourceItemID,
+		DeferDate:         it.DeferDate,
+		RRule:             it.Rrule,
+		SeriesID:          it.SeriesID,
+		OccurrenceDate:    it.OccurrenceDate,
+		OccurrenceMinutes: it.OccurrenceMinutes,
+		CompletedAt:       it.CompletedAt,
+		CreatedAt:         it.CreatedAt, UpdatedAt: it.UpdatedAt, DeletedAt: it.DeletedAt,
 		ServerSeq: it.ServerSeq,
 	}
 }
@@ -293,13 +297,14 @@ func (r syncItemRow) toDomain() domain.Item {
 	return domain.Item{
 		Id: r.ID, Title: r.Title, Note: r.Note, Status: domain.Status(r.Status),
 		ProjectID: r.ProjectID, DelegatedTo: r.DelegatedTo, SortKey: r.SortKey,
-		SourceItemID:   r.SourceItemID,
-		DeferDate:      r.DeferDate,
-		Rrule:          r.RRule,
-		SeriesID:       r.SeriesID,
-		OccurrenceDate: r.OccurrenceDate,
-		CompletedAt:    r.CompletedAt,
-		CreatedAt:      r.CreatedAt, UpdatedAt: r.UpdatedAt, DeletedAt: r.DeletedAt,
+		SourceItemID:      r.SourceItemID,
+		DeferDate:         r.DeferDate,
+		Rrule:             r.RRule,
+		SeriesID:          r.SeriesID,
+		OccurrenceDate:    r.OccurrenceDate,
+		OccurrenceMinutes: r.OccurrenceMinutes,
+		CompletedAt:       r.CompletedAt,
+		CreatedAt:         r.CreatedAt, UpdatedAt: r.UpdatedAt, DeletedAt: r.DeletedAt,
 		ServerSeq: r.ServerSeq,
 	}
 }

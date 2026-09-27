@@ -49,12 +49,14 @@ func ValidateItemDetail(delegatedTo string, sortKey float64) error {
 	return nil
 }
 
-// ValidateItemDates checks the M5/M10 scheduling fields. Every failure wraps
-// ErrValidation. A nil pointer is "absent" and always passes. An
+// ValidateItemDates checks the M5/M10/M17 scheduling fields. Every failure
+// wraps ErrValidation. A nil pointer is "absent" and always passes. An
 // occurrence_date with no rrule is legal — a one-off dated item — and a rrule
 // with no occurrence_date is not: the implication (rrule ⇒ series_id and
-// occurrence_date) is one-directional.
-func ValidateItemDates(deferDate, rrule, seriesID, occurrenceDate *string) error {
+// occurrence_date) is one-directional. occurrenceMinutes (M17) is checked only
+// against its own bound: a length with no occurrence_date is legal and inert
+// (U8) — rejecting it would make that row's tombstone rejected too.
+func ValidateItemDates(deferDate, rrule, seriesID, occurrenceDate *string, occurrenceMinutes *int) error {
 	if deferDate != nil {
 		if _, err := ParseDate(*deferDate); err != nil {
 			return fmt.Errorf("%w: invalid defer_date %q", ErrValidation, *deferDate)
@@ -80,6 +82,9 @@ func ValidateItemDates(deferDate, rrule, seriesID, occurrenceDate *string) error
 		if occurrenceDate == nil {
 			return fmt.Errorf("%w: rrule requires occurrence_date", ErrValidation)
 		}
+	}
+	if occurrenceMinutes != nil && !ValidOccurrenceMinutes(*occurrenceMinutes) {
+		return fmt.Errorf("%w: occurrence_minutes must be between 1 and 1439", ErrValidation)
 	}
 	return nil
 }

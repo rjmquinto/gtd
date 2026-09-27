@@ -157,17 +157,17 @@ func (ap *applier) applyItem(ctx context.Context, in domain.Item, update bool) e
 	in.ServerSeq = seq
 	if update {
 		_, err = ap.tx.ExecContext(ctx,
-			`UPDATE items SET title=?, note=?, status=?, project_id=?, delegated_to=?, sort_key=?, source_item_id=?, defer_date=?, rrule=?, series_id=?, occurrence_date=?, completed_at=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
+			`UPDATE items SET title=?, note=?, status=?, project_id=?, delegated_to=?, sort_key=?, source_item_id=?, defer_date=?, rrule=?, series_id=?, occurrence_date=?, occurrence_minutes=?, completed_at=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
 			in.Title, in.Note, string(in.Status), in.ProjectID,
 			in.DelegatedTo, in.SortKey, in.SourceItemID,
-			in.DeferDate, in.Rrule, in.SeriesID, in.OccurrenceDate,
+			in.DeferDate, in.Rrule, in.SeriesID, in.OccurrenceDate, in.OccurrenceMinutes,
 			in.CompletedAt, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq, in.Id)
 	} else {
 		_, err = ap.tx.ExecContext(ctx,
-			`INSERT INTO items (`+itemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			`INSERT INTO items (`+itemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			in.Id, in.Title, in.Note, string(in.Status), in.ProjectID,
 			in.DelegatedTo, in.SortKey, in.SourceItemID,
-			in.DeferDate, in.Rrule, in.SeriesID, in.OccurrenceDate,
+			in.DeferDate, in.Rrule, in.SeriesID, in.OccurrenceDate, in.OccurrenceMinutes,
 			in.CompletedAt, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
 	}
 	if err != nil {
@@ -617,7 +617,7 @@ func validateChange(c Change) string {
 		// carries was already dropped by json.Unmarshal (no
 		// DisallowUnknownFields) and never reaches this call.
 		if err := domain.ValidateItemDates(c.Item.DeferDate,
-			c.Item.Rrule, c.Item.SeriesID, c.Item.OccurrenceDate); err != nil {
+			c.Item.Rrule, c.Item.SeriesID, c.Item.OccurrenceDate, c.Item.OccurrenceMinutes); err != nil {
 			return err.Error()
 		}
 		if !c.Item.Status.Valid() {

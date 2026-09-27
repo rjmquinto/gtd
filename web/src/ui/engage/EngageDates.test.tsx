@@ -109,6 +109,80 @@ describe('Engage — M5 dates', () => {
     await screen.findByText('dentist') // now in next
   })
 
+  // N25
+  it('theDatesPanelSetsAnEndTimeOnAnExistingRow', async () => {
+    await seedItem({ id: 'x', title: 'dentist', status: 'next_action' })
+    const view = render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    await screen.findByText('dentist')
+
+    await openDates('dentist')
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    fireEvent.change(screen.getByLabelText('On date'), { target: { value: '2026-03-09' } })
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    fireEvent.change(screen.getByLabelText('On time'), { target: { value: '14:00' } })
+    await userEvent.click(screen.getByRole('button', { name: 'add an end' }))
+    fireEvent.change(screen.getByLabelText('On end time'), { target: { value: '15:30' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(async () => expect((await db.items.get('x'))!.occurrence_minutes).toBe(90))
+    expect(await db.outbox.where('[kind+id]').equals(['item', 'x']).count()).toBe(1)
+
+    await waitFor(() => expect(screen.queryByText('dentist')).toBeNull())
+    view.rerender(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+    await screen.findByText('On Mon 9 Mar, 2–3:30pm')
+  })
+
+  // N26 — gap 5's defect class for the new field: seededWhen must read it.
+  it('anUntouchedDatesPanelSaveDoesNotClearAnExistingEnd', async () => {
+    await seedItem({
+      id: 'x', title: 'dentist', status: 'next_action',
+      occurrence_date: '2026-03-09T14:00', occurrence_minutes: 60,
+    })
+    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+    await screen.findByText('dentist')
+
+    await openDates('dentist')
+    fireEvent.change(screen.getByLabelText('Defer until'), { target: { value: '2099-03-08' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(async () => expect((await db.items.get('x'))!.defer_date).toBe('2099-03-08'))
+    expect((await db.items.get('x'))!.occurrence_minutes).toBe(60)
+  })
+
+  // N27 — sameWhen must compare it, or this writes nothing.
+  it('anEndOnlyChangeIsWritten', async () => {
+    await seedItem({
+      id: 'x', title: 'dentist', status: 'next_action',
+      occurrence_date: '2026-03-09T14:00', occurrence_minutes: 60,
+    })
+    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+    await screen.findByText('dentist')
+
+    await openDates('dentist')
+    expect(screen.getByLabelText('On end time')).toHaveValue('15:00')
+    fireEvent.change(screen.getByLabelText('On end time'), { target: { value: '15:30' } })
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(async () => expect((await db.items.get('x'))!.occurrence_minutes).toBe(90))
+  })
+
+  // N28
+  it('theDatesPanelRemovesAnEndTime', async () => {
+    await seedItem({
+      id: 'x', title: 'dentist', status: 'next_action',
+      occurrence_date: '2026-03-09T14:00', occurrence_minutes: 60,
+    })
+    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+    await screen.findByText('dentist')
+
+    await openDates('dentist')
+    await userEvent.click(screen.getByRole('button', { name: 'remove end' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(async () => expect((await db.items.get('x'))!.occurrence_minutes).toBeNull())
+    expect((await db.items.get('x'))!.occurrence_date).toBe('2026-03-09T14:00')
+  })
+
   it('anUntouchedPanelDoesNotClearAnExistingSchedule', async () => {
     await seedItem({
       id: 'x',

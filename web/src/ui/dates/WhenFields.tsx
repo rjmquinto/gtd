@@ -21,7 +21,7 @@
 // a fresh one-off's date.
 
 import { useEffect, useMemo, useState } from 'react'
-import { addDays, addMonths, makeDateTime } from '../../domain/dates'
+import { makeDateTime } from '../../domain/dates'
 import {
   parseRule,
   ruleToString,
@@ -30,6 +30,7 @@ import {
   type Unit,
 } from '../../domain/recurrence'
 import type { WhenValue } from '../../db/mutate'
+import { durationLabel, endTimeOfDay, formatClockTime } from './dateLabel'
 
 export type Mode = 'none' | 'once' | 'calendar' | 'completion'
 
@@ -92,6 +93,10 @@ interface EditorState {
   unit: Unit
   anchorDate: string
   anchorTime: string | null
+  // anchorEndTime (M17) is the end's time of day, "HH:MM" — null means no end.
+  // Rule 1 (§3.3): an end requires a start time, so this is meaningless (and
+  // always cleared) whenever anchorTime is null.
+  anchorEndTime: string | null
   anchorTouched: boolean
 }
 
@@ -113,14 +118,28 @@ function initialState(value: WhenValue, today: string): EditorState {
     unit: 'DAY',
     anchorDate: today,
     anchorTime: null,
+    anchorEndTime: null,
     anchorTouched: false,
   }
   if (value.kind === 'none') return base
+  // seededEndTime derives the end control's HH:MM from occurrenceMinutes,
+  // but only when a real anchor time exists (rule 1: a T00:00 start has no
+  // end — the control never offers one, so a stray minutes value on a
+  // midnight anchor is simply not shown).
+  const seededEndTime = (occurrenceDate: string, minutes: number | null, anchorTime: string | null): string | null =>
+    anchorTime !== null && minutes !== null ? endTimeOfDay(occurrenceDate, minutes).time : null
   if (value.kind === 'once') {
     const anchorDate = value.occurrenceDate.slice(0, 10)
     const t = value.occurrenceDate.slice(11, 16)
     const anchorTime = t === '00:00' ? null : t
-    return { ...base, mode: 'once', anchorDate, anchorTime, anchorTouched: true }
+    return {
+      ...base,
+      mode: 'once',
+      anchorDate,
+      anchorTime,
+      anchorEndTime: seededEndTime(value.occurrenceDate, value.occurrenceMinutes, anchorTime),
+      anchorTouched: true,
+    }
   }
   let r: Rule
   try {
@@ -131,6 +150,7 @@ function initialState(value: WhenValue, today: string): EditorState {
   const anchorDate = value.occurrenceDate.slice(0, 10)
   const t = value.occurrenceDate.slice(11, 16)
   const anchorTime = t === '00:00' ? null : t
+  const anchorEndTime = seededEndTime(value.occurrenceDate, value.occurrenceMinutes, anchorTime)
   if (r.mode === 'completion') {
     return {
       ...base,
@@ -139,6 +159,8 @@ function initialState(value: WhenValue, today: string): EditorState {
       unit: r.unit as Unit,
       anchorDate,
       anchorTime,
+      // U7: a chore's anchor never has an end, whatever the stored value.
+      anchorEndTime: null,
       anchorTouched: true,
     }
   }
@@ -149,6 +171,7 @@ function initialState(value: WhenValue, today: string): EditorState {
     interval: r.interval,
     anchorDate,
     anchorTime,
+    anchorEndTime,
     anchorTouched: true,
   }
   if (r.freq === 'WEEKLY') s.weekDays = [...r.byDay]
@@ -216,15 +239,22 @@ function buildRule(s: EditorState): Rule | null {
   }
 }
 
-function seededCompletionDate(today: string, after: number, unit: Unit): string {
-  switch (unit) {
-    case 'DAY':
-      return addDays(today, after)
-    case 'WEEK':
-      return addDays(today, after * 7)
-    case 'MONTH':
-      return addMonths(today, after)
-  }
+// computeMinutes is the wrapped duration between two "HH:MM" times, ((end -
+// start) + 1440) % 1440 — the shape that makes "more than 24 hours" simply
+// unrepresentable from this control (§3.2). Returns null when they are
+// exactly equal (E16): that is a typo, not a day-long task, and it is
+// reported in words by the caller rather than emitting a bogus 1440.
+function computeMinutes(start: string, end: string): number | null {
+  if (start === end) return null
+  const [sh, sm] = start.split(':').map(Number)
+  const [eh, em] = end.split(':').map(Number)
+  return (((eh * 60 + em) - (sh * 60 + sm)) + 1440) % 1440
+}
+
+// shiftedEnd(start, duration) is the end-of-day the seed / the start-time
+// shift both use: start + duration minutes, wrapped.
+function shiftedEnd(start: string, duration: number): string {
+  return endTimeOfDay(`2000-01-01T${start}`, duration).time
 }
 
 export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
@@ -234,11 +264,34 @@ export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
     setS((cur) => ({ ...cur, ...patch }))
 
   // The effective anchor date: in completion mode, until the user edits it, it
-  // tracks today + N units (§5.5 "seeded to today + N units").
+  // is TODAY — the domain fact that a chore never-yet-completed has no
+  // derived due date, so the only honest first occurrence is now (U4). No
+  // flag: the same seed applies whichever host mounts this control.
   const effAnchorDate =
-    s.mode === 'completion' && !s.anchorTouched
-      ? seededCompletionDate(today, s.after, s.unit)
-      : s.anchorDate
+    s.mode === 'completion' && !s.anchorTouched ? today : s.anchorDate
+
+  // handleAnchorTime is shared by every AnchorRow's time input: editing the
+  // start PRESERVES an existing end's duration by shifting it (rule 3, N6);
+  // clearing the start (remove time) clears the end too (rule 1, N9).
+  const handleAnchorTime = (t: string | null): void => {
+    if (t === null) {
+      set({ anchorTime: null, anchorEndTime: null })
+      return
+    }
+    if (s.anchorTime !== null && s.anchorEndTime !== null) {
+      const duration = computeMinutes(s.anchorTime, s.anchorEndTime)
+      if (duration !== null) {
+        set({ anchorTime: t, anchorEndTime: shiftedEnd(t, duration) })
+        return
+      }
+    }
+    set({ anchorTime: t })
+  }
+
+  const occurrenceMinutes =
+    s.mode !== 'completion' && s.anchorTime !== null && s.anchorEndTime !== null
+      ? computeMinutes(s.anchorTime, s.anchorEndTime)
+      : null
 
   const result = useMemo<WhenValue>(() => {
     if (s.mode === 'none') return { kind: 'none' }
@@ -246,6 +299,7 @@ export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
       return {
         kind: 'once',
         occurrenceDate: makeDateTime(effAnchorDate, s.anchorTime ?? '00:00'),
+        occurrenceMinutes,
       }
     }
     const rule = buildRule(s)
@@ -261,15 +315,17 @@ export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
       kind: 'repeat',
       rrule,
       occurrenceDate: makeDateTime(effAnchorDate, s.anchorTime ?? '00:00'),
+      occurrenceMinutes,
     }
-  }, [s, effAnchorDate])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s, effAnchorDate, occurrenceMinutes])
 
   const sig =
     result.kind === 'none'
       ? 'none'
       : result.kind === 'once'
-        ? `once|${result.occurrenceDate}`
-        : `${result.rrule}|${result.occurrenceDate}`
+        ? `once|${result.occurrenceDate}|${result.occurrenceMinutes}`
+        : `${result.rrule}|${result.occurrenceDate}|${result.occurrenceMinutes}`
   useEffect(() => {
     onChange(result)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -291,7 +347,12 @@ export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
             type="button"
             role="tab"
             aria-selected={s.mode === m}
-            onClick={() => set({ mode: m })}
+            onClick={() =>
+              // U7: switching INTO completion mode drops the end (a chore's
+              // anchor is a due day, not an appointment). once<->calendar
+              // keeps it (E19).
+              set({ mode: m, ...(m === 'completion' ? { anchorEndTime: null } : {}) })
+            }
             className={
               'min-h-[2.75rem] flex-1 rounded border px-2 py-1 text-sm ' +
               (s.mode === m ? 'bg-black text-white' : '')
@@ -309,7 +370,10 @@ export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
           date={effAnchorDate}
           time={s.anchorTime}
           onDate={(d) => set({ anchorDate: d, anchorTouched: true })}
-          onTime={(t) => set({ anchorTime: t })}
+          onTime={handleAnchorTime}
+          allowEnd
+          endTime={s.anchorEndTime}
+          onEndTime={(t) => set({ anchorEndTime: t })}
         />
       )}
 
@@ -518,7 +582,10 @@ export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
             date={effAnchorDate}
             time={s.anchorTime}
             onDate={(d) => set({ anchorDate: d, anchorTouched: true })}
-            onTime={(t) => set({ anchorTime: t })}
+            onTime={handleAnchorTime}
+            allowEnd
+            endTime={s.anchorEndTime}
+            onEndTime={(t) => set({ anchorEndTime: t })}
           />
         </div>
       )}
@@ -558,7 +625,10 @@ export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
             date={effAnchorDate}
             time={s.anchorTime}
             onDate={(d) => set({ anchorDate: d, anchorTouched: true })}
-            onTime={(t) => set({ anchorTime: t })}
+            onTime={handleAnchorTime}
+            allowEnd={false}
+            endTime={null}
+            onEndTime={() => {}}
           />
         </div>
       )}
@@ -573,9 +643,27 @@ interface AnchorRowProps {
   time: string | null
   onDate: (d: string) => void
   onTime: (t: string | null) => void
+  // allowEnd (M17, U7): the end-time control is offered on "On a date" and
+  // "On a schedule" only — never on a chore's anchor (a due day, not an
+  // appointment).
+  allowEnd: boolean
+  endTime: string | null
+  onEndTime: (t: string | null) => void
 }
 
-function AnchorRow({ label, helper, date, time, onDate, onTime }: AnchorRowProps) {
+function AnchorRow({
+  label,
+  helper,
+  date,
+  time,
+  onDate,
+  onTime,
+  allowEnd,
+  endTime,
+  onEndTime,
+}: AnchorRowProps) {
+  const minutes = time !== null && endTime !== null ? computeMinutes(time, endTime) : null
+  const equalTimes = time !== null && endTime !== null && time === endTime
   return (
     <div className="space-y-1">
       <label className="text-xs text-gray-500">{label}</label>
@@ -611,9 +699,50 @@ function AnchorRow({ label, helper, date, time, onDate, onTime }: AnchorRowProps
             >
               remove time
             </button>
+            {allowEnd && (
+              endTime === null ? (
+                <button
+                  type="button"
+                  className="text-xs underline"
+                  onClick={() => onEndTime(shiftedEnd(time, 60))}
+                >
+                  add an end
+                </button>
+              ) : (
+                <>
+                  <span className="text-sm text-gray-500">to</span>
+                  <input
+                    type="time"
+                    aria-label={`${label} end time`}
+                    className="rounded border px-2 py-2 text-base"
+                    value={endTime}
+                    onChange={(e) => onEndTime(e.target.value || '00:00')}
+                  />
+                  <button
+                    type="button"
+                    className="text-xs underline"
+                    onClick={() => onEndTime(null)}
+                  >
+                    remove end
+                  </button>
+                </>
+              )
+            )}
           </>
         )}
       </div>
+      {allowEnd && time !== null && endTime !== null && (
+        <p className={equalTimes ? 'text-xs text-red-700' : 'text-xs text-gray-500'}>
+          {equalTimes || minutes === null
+            ? 'An end must be after the start — no end will be saved.'
+            : (() => {
+                const end = endTimeOfDay(`2000-01-01T${time}`, minutes)
+                return end.nextDay
+                  ? `${durationLabel(minutes)} — ends ${formatClockTime(end.time)} the next day`
+                  : durationLabel(minutes)
+              })()}
+        </p>
+      )}
       <p className="text-xs text-gray-500">{helper}</p>
     </div>
   )

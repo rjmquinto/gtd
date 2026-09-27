@@ -26,6 +26,7 @@ function row(over: Partial<ItemRow>): ItemRow {
     rrule: null,
     series_id: null,
     occurrence_date: null,
+    occurrence_minutes: null,
     created_at: '0',
     updated_at: '0',
     deleted_at: null,
@@ -439,5 +440,73 @@ describe('DateBadges — M12 defer label', () => {
       .replace(/\/\*[\s\S]*?\*\//g, '')
       .replace(/^\s*\/\/.*$/gm, '')
     expect(code).not.toContain('Deferred until')
+  })
+})
+
+// M17 — the end-time range badge (§3.4)
+describe('DateBadges — M17 an end time', () => {
+  // N18 — the M10/M11/M14 badge pins hold: byte-identical without minutes.
+  it('aRowWithNoEndRendersTheSameBadgeAsBefore', () => {
+    const r = row({ occurrence_date: '2026-03-09T14:00', rrule: null })
+    const { container } = render(<DateBadges row={r} today={TODAY} part="head" />)
+    expect(container.children[0].textContent).toBe('On Mon 9 Mar, 2pm')
+    expect(container.children[0].className).toBe(
+      'rounded px-1 text-xs bg-gray-100 text-gray-700 min-w-0 shrink truncate',
+    )
+  })
+
+  // N19
+  it('aOneOffWithAnEndReadsOnDateAndTheRange', () => {
+    const r = row({ occurrence_date: '2026-03-09T14:00', occurrence_minutes: 60, rrule: null })
+    const { container } = render(<DateBadges row={r} today={TODAY} part="head" />)
+    expect(container.children[0].textContent).toBe('On Mon 9 Mar, 2–3pm')
+    expect(container.children[0].className).toBe(
+      'rounded px-1 text-xs bg-gray-100 text-gray-700 min-w-0 shrink truncate',
+    )
+  })
+
+  // N20
+  it('aRepeatWithAnEndReadsTheBareRange', () => {
+    const r = row({
+      occurrence_date: '2026-03-09T14:00',
+      occurrence_minutes: 60,
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+    })
+    const { container } = render(<DateBadges row={r} today={TODAY} part="head" />)
+    expect(container.children).toHaveLength(2)
+    expect(container.children[0]).toHaveAttribute('role', 'img')
+    expect(container.children[1].textContent).toBe('Mon 9 Mar, 2–3pm')
+  })
+
+  // N21
+  it('anOvernightWindowCarriesThePlusOne', () => {
+    const r = row({ occurrence_date: '2026-03-09T23:30', occurrence_minutes: 45, rrule: null })
+    const { container } = render(<DateBadges row={r} today={TODAY} part="head" />)
+    expect(container.children[0].textContent).toBe('On Mon 9 Mar, 11:30pm–12:15am+1')
+    expect(container.querySelector('.sr-only')).toBeNull()
+  })
+
+  // N22 — still no overdue styling.
+  it('aPastRangeBadgeHasTheSameClassAsAFutureOne', () => {
+    const past = row({ id: 'past', occurrence_date: '2026-01-01T14:00', occurrence_minutes: 60, rrule: null })
+    const future = row({ id: 'future', occurrence_date: '2026-08-01T14:00', occurrence_minutes: 60, rrule: null })
+    const { container: pastC } = render(<DateBadges row={past} today={TODAY} part="head" />)
+    const { container: futureC } = render(<DateBadges row={future} today={TODAY} part="head" />)
+    expect(pastC.children[0].className).toBe(futureC.children[0].className)
+  })
+
+  // N23
+  it('anOrphanMinutesValueRendersNoBadge', () => {
+    const r = row({ occurrence_date: null, occurrence_minutes: 60 })
+    expect(() => render(<DateBadges row={r} today={TODAY} part="head" />)).not.toThrow()
+    const { container } = render(<DateBadges row={r} today={TODAY} part="head" />)
+    expect(container.textContent).toBe('')
+  })
+
+  // N24
+  it('aMidnightStartWithMinutesRendersDateOnly', () => {
+    const r = row({ occurrence_date: '2026-03-09T00:00', occurrence_minutes: 60, rrule: null })
+    const { container } = render(<DateBadges row={r} today={TODAY} part="head" />)
+    expect(container.children[0].textContent).toBe('On Mon 9 Mar')
   })
 })

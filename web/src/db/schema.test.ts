@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import Dexie from 'dexie'
 import { GtdDB, db, emptyRow, type ItemContextRow, type ItemRow } from './schema'
+import schemaSource from './schema.ts?raw'
 
 // --- v1 fixture -----------------------------------------------------------
 
@@ -54,6 +55,47 @@ async function makeV3(name: string): Promise<Dexie> {
   d.version(3).stores(V3_STORES)
   await d.open()
   return d
+}
+
+// The exact v4 schema, frozen — byte-identical to v3 (M10 removed a column,
+// not an index). A real v4 install is what the v5 upgrade must open cleanly.
+const V4_STORES = V3_STORES
+
+async function makeV4(name: string): Promise<Dexie> {
+  const d = new Dexie(name)
+  d.version(1).stores(V1_STORES)
+  d.version(2).stores(V2_STORES)
+  d.version(3).stores(V3_STORES)
+  d.version(4).stores(V4_STORES)
+  await d.open()
+  return d
+}
+
+// A v4 item row — the M5/M10 four scheduling keys, no due_date (M10 already
+// removed it), no occurrence_minutes (M17 hasn't landed yet). That is the
+// fixture the v5 upgrade must clean up.
+function v4Item(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'i-' + dbCounter + '-' + Math.random().toString(36).slice(2),
+    title: 't',
+    note: 'n',
+    status: 'inbox',
+    project_id: null,
+    delegated_to: '',
+    sort_key: 0,
+    source_item_id: null,
+    completed_at: null,
+    defer_date: null,
+    rrule: null,
+    series_id: null,
+    occurrence_date: null,
+    created_at: '000000000001-0000-00000000000000AA',
+    updated_at: '000000000002-0000-00000000000000AA',
+    deleted_at: null,
+    server_seq: 5,
+    live: 1,
+    ...over,
+  }
 }
 
 // A v3 item row — has the M4 keys AND all five M5 date keys, due_date
@@ -457,6 +499,15 @@ describe('db/schema — v3 upgrade', () => {
       expect(k in p).toBe(false)
     }
   })
+
+  // W27
+  it('emptyRowItemHasTheOccurrenceMinutesKey', () => {
+    const row = emptyRow('item', 'x') as unknown as Record<string, unknown>
+    expect('occurrence_minutes' in row).toBe(true)
+    expect(row.occurrence_minutes).toBeNull()
+    const p = emptyRow('project', 'p') as unknown as Record<string, unknown>
+    expect('occurrence_minutes' in p).toBe(false)
+  })
 })
 
 describe('db/schema — v4 upgrade', () => {
@@ -594,6 +645,142 @@ describe('db/schema — v4 upgrade', () => {
   })
 })
 
+describe('db/schema — v5 upgrade (M17: occurrence_minutes)', () => {
+  // W21
+  it('v5UpgradeBackfillsOccurrenceMinutesToNull', async () => {
+    const name = freshName()
+    const v4 = await makeV4(name)
+    await v4.table('items').bulkAdd([v4Item({ id: 'a' }), v4Item({ id: 'b' }), v4Item({ id: 'c' })])
+    v4.close()
+
+    const v5 = new GtdDB(name)
+    await v5.open()
+    try {
+      const rows = (await v5.items.toArray()) as unknown as Record<string, unknown>[]
+      expect(rows.length).toBe(3)
+      for (const it of rows) {
+        expect('occurrence_minutes' in it).toBe(true)
+        expect(it.occurrence_minutes).toBeNull()
+      }
+    } finally {
+      v5.close()
+    }
+  })
+
+  // W22
+  it('v5UpgradeLeavesTheSyncColumnsUntouched', async () => {
+    const name = freshName()
+    const v4 = await makeV4(name)
+    const items = [
+      v4Item({ deleted_at: '000000000009-0000-00000000000000AA', live: 0, server_seq: 3 }),
+      v4Item({ server_seq: 7 }),
+    ]
+    const projects = [v1Project({ server_seq: 11 })]
+    await v4.table('items').bulkAdd(items)
+    await v4.table('projects').bulkAdd(projects)
+    v4.close()
+
+    const v5 = new GtdDB(name)
+    await v5.open()
+    try {
+      for (const before of items) {
+        const after = await v5.items.get(before.id as string)
+        for (const k of ['updated_at', 'created_at', 'deleted_at', 'live', 'server_seq'] as const) {
+          expect(after![k]).toEqual(before[k])
+        }
+      }
+      const p = await v5.projects.get(projects[0].id as string)
+      for (const k of ['updated_at', 'created_at', 'deleted_at', 'live', 'server_seq'] as const) {
+        expect(p![k]).toEqual(projects[0][k])
+      }
+    } finally {
+      v5.close()
+    }
+  })
+
+  // W23
+  it('v5UpgradeLeavesTheOutboxByteIdentical', async () => {
+    const name = freshName()
+    const v4 = await makeV4(name)
+    await v4.table('items').bulkAdd([v4Item(), v4Item()])
+    const e1 = {
+      kind: 'item', id: 'x1',
+      updated_at: '000000000002-0000-00000000000000AA', attempts: 2, last_error: 'boom',
+    }
+    const e2 = {
+      kind: 'project', id: 'x2',
+      updated_at: '000000000003-0000-00000000000000AA', attempts: 0, last_error: null,
+    }
+    await v4.table('outbox').add(e1)
+    await v4.table('outbox').add(e2)
+    const before = await v4.table('outbox').orderBy('seq').toArray()
+    v4.close()
+
+    const v5 = new GtdDB(name)
+    await v5.open()
+    try {
+      const after = await v5.outbox.orderBy('seq').toArray()
+      expect(after).toEqual(before)
+    } finally {
+      v5.close()
+    }
+  })
+
+  // W24
+  it('v5UpgradeStampsNoHlc', async () => {
+    const name = freshName()
+    const v4 = await makeV4(name)
+    await v4.table('items').bulkAdd([v4Item(), v4Item()])
+    await v4.table('meta').add({ key: 'hlc', value: '000000000005-0000-00000000000000AA' })
+    v4.close()
+
+    const v5 = new GtdDB(name)
+    await v5.open()
+    try {
+      expect((await v5.meta.get('hlc'))!.value).toBe('000000000005-0000-00000000000000AA')
+    } finally {
+      v5.close()
+    }
+  })
+
+  // W25
+  it('v5UpgradeTouchesProjectsNotAtAll', async () => {
+    const name = freshName()
+    const v4 = await makeV4(name)
+    const projects = [v1Project({ server_seq: 21 }), v1Project({ server_seq: 22 })]
+    await v4.table('projects').bulkAdd(projects)
+    v4.close()
+
+    const v5 = new GtdDB(name)
+    await v5.open()
+    try {
+      for (const before of projects) {
+        const after = await v5.projects.get(before.id as string)
+        expect(after).toEqual(before)
+      }
+    } finally {
+      v5.close()
+    }
+  })
+
+  // W26 — V4_STORES/V5_STORES above are frozen TEST fixtures, not read from
+  // schema.ts, so comparing them to each other proves nothing about the real
+  // file: it would stay green even if v5's actual `.stores({...})` literal
+  // drifted. Extract the real object literal that follows each
+  // `this.version(N)` call in the source and compare THOSE, so a stray index
+  // added to the real v5 schema fails this test.
+  function storesBlockFor(version: number): string {
+    const re = new RegExp(`this\\.version\\(${version}\\)\\s*\\.stores\\(\\{([\\s\\S]*?)\\}\\)`)
+    const m = schemaSource.match(re)
+    if (!m) throw new Error(`no .stores({...}) found for this.version(${version}) in schema.ts`)
+    return m[1].replace(/\s+/g, ' ').trim()
+  }
+
+  it('v5StoresIsByteIdenticalToV4', () => {
+    expect(storesBlockFor(5)).toBe(storesBlockFor(4))
+  })
+})
+
 // full v2 item / link rows for the index-query tests
 function makeItem(over: Record<string, unknown> = {}): ItemRow {
   return {
@@ -610,6 +797,7 @@ function makeItem(over: Record<string, unknown> = {}): ItemRow {
     rrule: null,
     series_id: null,
     occurrence_date: null,
+    occurrence_minutes: null,
     created_at: '000000000001-0000-00000000000000AA',
     updated_at: '000000000001-0000-00000000000000AA',
     deleted_at: null,

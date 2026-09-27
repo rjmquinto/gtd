@@ -159,6 +159,35 @@ export class GtdDB extends Dexie {
             delete r.due_date
           })
       })
+    // Version 5 (M17): a new nullable column, occurrence_minutes — the
+    // occurrence's length in whole minutes, 1..1439; null means no end.
+    // `.stores({...})` is BYTE-IDENTICAL to v4: no new index, because the
+    // read layer never filters or sorts by it (queries.ts changes by zero
+    // lines). The upgrade backfills the one new key to null on every items
+    // row and touches nothing else: same prohibitions as v2/v3/v4 — it MUST
+    // NOT touch updated_at / created_at / deleted_at / live / server_seq,
+    // MUST NOT add/remove/modify any outbox entry, MUST NOT call
+    // ensureClock / writeOp / anything in mutate.ts, and MUST NOT touch
+    // projects.
+    this.version(5)
+      .stores({
+        items:
+          'id, live, status, [live+status], project_id, [live+project_id], [live+status+project_id], series_id',
+        projects: 'id, live, status, [live+status]',
+        contexts: 'id, live, name',
+        item_contexts:
+          'id, live, item_id, context_id, [item_id+context_id], [live+item_id], [live+context_id]',
+        outbox: '++seq, kind, id, [kind+id]',
+        meta: 'key',
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table('items')
+          .toCollection()
+          .modify((r: Record<string, unknown>) => {
+            if (r.occurrence_minutes === undefined) r.occurrence_minutes = null
+          })
+      })
   }
 }
 
@@ -221,6 +250,7 @@ export function emptyRow(kind: Kind, id: string): MirrorRow {
         rrule: null,
         series_id: null,
         occurrence_date: null,
+        occurrence_minutes: null,
       }
     case 'project':
       return { ...common, title: '', outcome: '', status: 'active', source_item_id: null, completed_at: null }

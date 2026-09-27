@@ -12,7 +12,15 @@ import type { Clock } from '../sync/hlc'
 import type { SharedItemFields } from '../routes'
 import { canTransitionTo } from '../domain/transitions'
 import { actionLess } from '../domain/actions'
-import { addDays, dateOf, diffDays, parseDate, parseDateTime } from '../domain/dates'
+import {
+  addDays,
+  checkOccurrenceMinutes,
+  dateOf,
+  diffDays,
+  parseDate,
+  parseDateTime,
+  validOccurrenceMinutes,
+} from '../domain/dates'
 import { nextOccurrence, parseRule } from '../domain/recurrence'
 import {
   MAX_TEXT_LEN,
@@ -109,6 +117,16 @@ function assertStorable(kind: Kind, set: Record<string, unknown> | undefined): v
   // note / outcome are never trimmed (E9) — a pure length bound only.
   if (typeof set.note === 'string') boundOptionalText('note', set.note)
   if (typeof set.outcome === 'string') boundOptionalText('outcome', set.outcome)
+  // occurrence_minutes (M17): null, or a whole number in 1..1439 — the same
+  // last-line-of-defence sort_key's finiteKey() is.
+  if ('occurrence_minutes' in set) {
+    const v = set.occurrence_minutes
+    if (v !== null && (typeof v !== 'number' || !Number.isInteger(v) || !validOccurrenceMinutes(v))) {
+      throw new Error(
+        `assertStorable: ${kind}.occurrence_minutes is not storable — must be null or a whole number 1..1439`,
+      )
+    }
+  }
 }
 
 // writeOp applies one op — mirror row + one outbox entry — and returns the HLC
@@ -430,6 +448,15 @@ async function mintOps(
         series_id: cur.series_id,
         status: 'next_action', // always, both modes
         occurrence_date: next,
+        // M17: carried VERBATIM, no offset — a duration needs no re-anchoring
+        // (contrast the defer_date offset above). The validOccurrenceMinutes
+        // guard is the same self-heal ellipsize(cur.title, …) already is:
+        // identity for a valid row, null for a legacy/foreign row holding an
+        // out-of-range value.
+        occurrence_minutes:
+          cur.occurrence_minutes !== null && validOccurrenceMinutes(cur.occurrence_minutes)
+            ? cur.occurrence_minutes
+            : null,
         defer_date: deferOffset === null ? null : addDays(nextDate, -deferOffset),
         source_item_id: cur.id,
         completed_at: null,
@@ -474,36 +501,47 @@ export async function setItemDates(
 // WhenValue is the whole "when does this happen" fact — the single control
 // that owns it (ui/dates/WhenFields.tsx) reports one of these three shapes.
 // A one-off (`once`) is like a repeat in that it uses occurrence_date, but it
-// does not repeat: no rrule, no series_id write.
+// does not repeat: no rrule, no series_id write. occurrenceMinutes (M17) is
+// REQUIRED on the two dated shapes — deliberately, not optional — so that
+// tsc -b enumerates every construction site the moment it was added; a
+// completion-mode anchor never has one (U7), which is why `none` and the
+// undated case carry no such field at all.
 export type WhenValue =
   | { kind: 'none' }
-  | { kind: 'once'; occurrenceDate: string }
-  | { kind: 'repeat'; rrule: string; occurrenceDate: string }
+  | { kind: 'once'; occurrenceDate: string; occurrenceMinutes: number | null }
+  | { kind: 'repeat'; rrule: string; occurrenceDate: string; occurrenceMinutes: number | null }
 
 // setWhen is the ONLY entry point that writes occurrence_date or rrule — the
 // replacement for setRecurrence, now covering the one-off case too. It
 // validates and THROWS before opening the transaction, exactly as
-// setRecurrence did. `none` clears both rrule and occurrence_date (series_id
-// stays as provenance, matching the existing ClearRRule rule); `once` sets
-// the anchor with no rule; `repeat` sets rule + anchor and defaults
-// series_id to the item's OWN id on first set — the first instance is the
-// series root.
+// setRecurrence did. `none` clears rrule, occurrence_date AND
+// occurrence_minutes (series_id stays as provenance, matching the existing
+// ClearRRule rule) — without clearing the minutes too the client would create
+// U8's orphan on every "remove the date" edit; `once` sets the anchor with no
+// rule; `repeat` sets rule + anchor and defaults series_id to the item's OWN
+// id on first set — the first instance is the series root.
 export async function setWhen(id: string, w: WhenValue): Promise<void> {
   if (w.kind === 'none') {
     await applyLocal([
-      { kind: 'item', id, set: { rrule: null, occurrence_date: null } },
+      { kind: 'item', id, set: { rrule: null, occurrence_date: null, occurrence_minutes: null } },
     ])
     return
   }
   if (w.kind === 'once') {
     parseDateTime(w.occurrenceDate) // throws on a bare date
+    const minutes = checkOccurrenceMinutes(w.occurrenceMinutes)
     await applyLocal([
-      { kind: 'item', id, set: { rrule: null, occurrence_date: w.occurrenceDate } },
+      {
+        kind: 'item',
+        id,
+        set: { rrule: null, occurrence_date: w.occurrenceDate, occurrence_minutes: minutes },
+      },
     ])
     return
   }
   parseRule(w.rrule) // throws on malformed / mixed grammar; canonical-only
   parseDateTime(w.occurrenceDate) // throws on a bare date
+  const minutes = checkOccurrenceMinutes(w.occurrenceMinutes)
   const cur = await db.items.get(id)
   if (!cur) throw new Error(`setWhen: item ${id} not found`)
   await applyLocal([
@@ -514,6 +552,7 @@ export async function setWhen(id: string, w: WhenValue): Promise<void> {
         rrule: w.rrule,
         series_id: cur.series_id ?? id,
         occurrence_date: w.occurrenceDate,
+        occurrence_minutes: minutes,
       },
     },
   ])
@@ -525,6 +564,11 @@ export interface NewTask {
   contextIds?: string[]
   delegatedTo?: string
   when?: WhenValue
+  // deferDate (M17, U5) is Next's add-form-only defer field. It REVERSES the
+  // pre-M17 "addTask never writes a defer_date" rule: under M14 a defer
+  // changes no tab, so setting one at create time is exactly as safe as
+  // setting it later.
+  deferDate?: string | null
 }
 
 // addTask is the Engage add form's one write: it creates a standalone task
@@ -541,11 +585,16 @@ export interface NewTask {
 //      RETURN value is what gets stored, never the raw input.
 //   4. `when`, when present, is validated exactly as setWhen validates it:
 //      parseDateTime on the anchor (throws on a bare date), parseRule for a
-//      repeat (throws on malformed / mixed grammar). `series_id` is the NEW
-//      item's own id — the first instance is the series root. NewTask has no
-//      deferDate: the add form never sets one (§3.3) — this is the fourth
-//      and last occurrence-date writer, beside mintOps, clarifyToNextAction
-//      and setWhen (see mutateExportsNoSetRecurrence).
+//      repeat (throws on malformed / mixed grammar), checkOccurrenceMinutes on
+//      the end (M17). `series_id` is the NEW item's own id — the first
+//      instance is the series root. This is the fourth and last
+//      occurrence-date writer, beside mintOps, clarifyToNextAction and
+//      setWhen (see mutateExportsNoSetRecurrence).
+//   4b. `deferDate` (M17, U5 — Next's add form only) is validated with
+//      parseDate before the transaction opens, exactly like every other date
+//      here. This REVERSES the pre-M17 rule that addTask never writes one:
+//      under M14 a defer changes no tab, so it is exactly as safe to set at
+//      create time as it is from an edit.
 //   5. Requested contexts are deduped; an id whose context is missing or
 //      tombstoned is DROPPED, never thrown — editItem's add-step rule.
 // project_id and sort_key are never written: the row is standalone
@@ -571,12 +620,18 @@ export async function addTask(t: NewTask): Promise<string> {
   if (when && when.kind === 'once') {
     parseDateTime(when.occurrenceDate) // throws on a bare date
     set.occurrence_date = when.occurrenceDate
+    set.occurrence_minutes = checkOccurrenceMinutes(when.occurrenceMinutes)
   } else if (when && when.kind === 'repeat') {
     parseRule(when.rrule) // throws on malformed / mixed grammar; canonical-only
     parseDateTime(when.occurrenceDate) // throws on a bare date
     set.rrule = when.rrule
     set.series_id = id // first instance is the series root
     set.occurrence_date = when.occurrenceDate
+    set.occurrence_minutes = checkOccurrenceMinutes(when.occurrenceMinutes)
+  }
+  if (t.deferDate !== undefined) {
+    if (t.deferDate !== null) parseDate(t.deferDate) // throws on a malformed date
+    set.defer_date = t.deferDate
   }
 
   const ops: LocalOp[] = [{ kind: 'item', id, set }]
@@ -728,6 +783,7 @@ export async function clarifyToNextAction(
   if (organize?.when && organize.when.kind !== 'none') {
     parseDateTime(organize.when.occurrenceDate) // throws on a bare date, both kinds
     if (organize.when.kind === 'repeat') parseRule(organize.when.rrule)
+    checkOccurrenceMinutes(organize.when.occurrenceMinutes)
   }
   const set: Record<string, unknown> = { status: 'next_action', completed_at: null }
   if (organize?.deferDate !== undefined) set.defer_date = organize.deferDate
@@ -736,13 +792,16 @@ export async function clarifyToNextAction(
     if (w.kind === 'none') {
       set.rrule = null
       set.occurrence_date = null
+      set.occurrence_minutes = null
     } else if (w.kind === 'once') {
       set.rrule = null
       set.occurrence_date = w.occurrenceDate
+      set.occurrence_minutes = w.occurrenceMinutes
     } else {
       set.rrule = w.rrule
       set.series_id = cur.series_id ?? id // first instance is the series root
       set.occurrence_date = w.occurrenceDate
+      set.occurrence_minutes = w.occurrenceMinutes
     }
   }
   if (organize?.projectId) {

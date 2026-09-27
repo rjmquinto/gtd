@@ -505,8 +505,8 @@ func TestSnapshotBeforeMigrationRunsWhenPending(t *testing.T) {
 		t.Errorf("snapshot items table has defer_date — it was taken after 00004")
 	}
 
-	if v := gooseVersionRaw(t, db2.DB); v != 5 {
-		t.Errorf("live DB at version %d, want head (5)", v)
+	if v := gooseVersionRaw(t, db2.DB); v != 6 {
+		t.Errorf("live DB at version %d, want head (6)", v)
 	}
 }
 
@@ -535,7 +535,7 @@ func TestSnapshotSkippedOnAFreshDatabase(t *testing.T) {
 	if db.MigrationSnapshotPath() != "" {
 		t.Errorf("fresh DB took a snapshot: %q", db.MigrationSnapshotPath())
 	}
-	if v := gooseVersionRaw(t, db.DB); v != 5 {
+	if v := gooseVersionRaw(t, db.DB); v != 6 {
 		t.Errorf("fresh DB not migrated to head: version %d", v)
 	}
 	if _, err := os.Stat(snapDir); !os.IsNotExist(err) {
@@ -578,7 +578,7 @@ func TestSnapshotFailureAbortsOpenAndTheMigration(t *testing.T) {
 
 	// And a subsequent Open with snapshots off still migrates cleanly to head.
 	db2 := openAt(t, src)
-	if v := gooseVersionRaw(t, db2.DB); v != 5 {
+	if v := gooseVersionRaw(t, db2.DB); v != 6 {
 		t.Errorf("recovery Open did not reach head: version %d", v)
 	}
 }
@@ -595,7 +595,7 @@ func TestSnapshotDisabledSkipsEvenWhenPending(t *testing.T) {
 	if db2.MigrationSnapshotPath() != "" {
 		t.Errorf("snapshot taken with the feature disabled: %q", db2.MigrationSnapshotPath())
 	}
-	if v := gooseVersionRaw(t, db2.DB); v != 5 {
+	if v := gooseVersionRaw(t, db2.DB); v != 6 {
 		t.Errorf("Open did not migrate to head: version %d", v)
 	}
 }
@@ -613,7 +613,7 @@ func TestSnapshotSizeGuardSkipsALargeDatabase(t *testing.T) {
 	if db2.MigrationSnapshotPath() != "" {
 		t.Errorf("snapshot taken above the size guard: %q", db2.MigrationSnapshotPath())
 	}
-	if v := gooseVersionRaw(t, db2.DB); v != 5 {
+	if v := gooseVersionRaw(t, db2.DB); v != 6 {
 		t.Errorf("Open did not migrate to head: version %d", v)
 	}
 	if matches, _ := filepath.Glob(filepath.Join(snapDir, "*")); len(matches) != 0 {

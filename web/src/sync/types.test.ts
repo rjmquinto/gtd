@@ -8,3 +8,11 @@ describe('sync/types — M10', () => {
     expect(typesSource).not.toContain('due_date')
   })
 })
+
+// W28
+describe('sync/types — M17', () => {
+  it('wireItemTypeHasOccurrenceMinutes', () => {
+    expect(typesSource).toContain('occurrence_minutes: number | null')
+    expect(typesSource).not.toContain('due_date')
+  })
+})

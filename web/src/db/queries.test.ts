@@ -59,6 +59,7 @@ async function addItem(over: Partial<ItemRow> & { id: string }): Promise<void> {
     rrule: null,
     series_id: null,
     occurrence_date: null,
+    occurrence_minutes: null,
     created_at: ts(seq),
     updated_at: ts(seq),
     deleted_at: null,
@@ -1932,5 +1933,29 @@ describe('db/queries — M13 untagged filter', () => {
     expect(body).toContain('engageTab(')
     expect(body).not.toContain('isDeferred(')
     expect(body).not.toContain('occurrence_date !== null')
+  })
+})
+
+describe('db/queries — M17 occurrence_minutes is invisible to the read layer', () => {
+  // W29 — the "zero lines" claim, made executable.
+  it('queriesNeverReadsTheOccurrenceMinutes', () => {
+    expect(queriesSource).not.toContain('occurrence_minutes')
+  })
+
+  // W31 — the length is invisible to membership and both sorts.
+  it('aMinutesBearingRowIsInTheSameTabAsOneWithout', async () => {
+    await addItem({
+      id: 'plain', status: 'next_action',
+      occurrence_date: `${TODAY}T14:00`, created_at: ts(1),
+    })
+    await addItem({
+      id: 'withEnd', status: 'next_action',
+      occurrence_date: `${TODAY}T14:00`, occurrence_minutes: 60, created_at: ts(2),
+    })
+    const rows = await engageList({ list: 'scheduled', contextIds: [], untagged: false }, TODAY)
+    const ids = rows.map((r) => r.id)
+    expect(ids).toContain('plain')
+    expect(ids).toContain('withEnd')
+    expect(ids.indexOf('plain')).toBeLessThan(ids.indexOf('withEnd'))
   })
 })

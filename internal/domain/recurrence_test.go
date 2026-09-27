@@ -510,7 +510,11 @@ func TestNextOccurrenceIsPureGivenItsArguments(t *testing.T) {
 	}
 }
 
-func TestValidateItemDatesTableAfterDueDateRemoval(t *testing.T) {
+// TestValidateItemDatesTableAfterEndTimes is the pre-M17 four-column
+// accept/reject table (D5), extended with a fifth argument (occurrenceMinutes)
+// held at nil throughout: every pre-existing row's verdict must stay
+// byte-identical, because a nil fifth argument must change nothing.
+func TestValidateItemDatesTableAfterEndTimes(t *testing.T) {
 	sp := func(s string) *string { return &s }
 	goodSeries := sp("0192f8a0-1111-7abc-8def-000000000001")
 	goodOcc := sp("2026-03-09T00:00")
@@ -532,7 +536,7 @@ func TestValidateItemDatesTableAfterDueDateRemoval(t *testing.T) {
 		{"valid recurring row", nil, sp("AFTER=14;UNIT=DAY"), goodSeries, goodOcc, false},
 	}
 	for _, c := range cases {
-		err := ValidateItemDates(c.defer_, c.rrule, c.series, c.occ)
+		err := ValidateItemDates(c.defer_, c.rrule, c.series, c.occ, nil)
 		if c.wantErr && !errors.Is(err, ErrValidation) {
 			t.Errorf("%s: err = %v, want ErrValidation", c.name, err)
 		}
@@ -547,20 +551,20 @@ func TestValidateItemDatesTableAfterDueDateRemoval(t *testing.T) {
 // one-directional rule below.
 func TestValidateItemDatesAcceptsAnOccurrenceWithNoRule(t *testing.T) {
 	sp := func(s string) *string { return &s }
-	if err := ValidateItemDates(nil, nil, nil, sp("2026-03-09T14:00")); err != nil {
+	if err := ValidateItemDates(nil, nil, nil, sp("2026-03-09T14:00"), nil); err != nil {
 		t.Fatalf("err = %v, want nil (a one-off occurrence with no rule is legal)", err)
 	}
 }
 
 // TestValidateItemDatesStillRequiresAnAnchorForARule pins that the
-// rule -> anchor implication survived the due_date removal unchanged.
+// rule -> anchor implication survived the due_date removal unchanged (D4).
 func TestValidateItemDatesStillRequiresAnAnchorForARule(t *testing.T) {
 	sp := func(s string) *string { return &s }
 	rule := sp("FREQ=WEEKLY;INTERVAL=1;BYDAY=MO")
-	if err := ValidateItemDates(nil, rule, nil, nil); !errors.Is(err, ErrValidation) {
+	if err := ValidateItemDates(nil, rule, nil, nil, nil); !errors.Is(err, ErrValidation) {
 		t.Fatalf("no series_id, no occurrence_date: err = %v, want ErrValidation", err)
 	}
-	if err := ValidateItemDates(nil, rule, sp("0192f8a0-1111-7abc-8def-000000000001"), nil); !errors.Is(err, ErrValidation) {
+	if err := ValidateItemDates(nil, rule, sp("0192f8a0-1111-7abc-8def-000000000001"), nil, nil); !errors.Is(err, ErrValidation) {
 		t.Fatalf("series_id but no occurrence_date: err = %v, want ErrValidation", err)
 	}
 }
@@ -569,8 +573,44 @@ func TestValidateItemDatesStillRequiresAnAnchorForARule(t *testing.T) {
 // stores T00:00, never a bare date — one canonical form.
 func TestValidateItemDatesRejectsABareDateOccurrence(t *testing.T) {
 	sp := func(s string) *string { return &s }
-	if err := ValidateItemDates(nil, nil, nil, sp("2026-03-09")); !errors.Is(err, ErrValidation) {
+	if err := ValidateItemDates(nil, nil, nil, sp("2026-03-09"), nil); !errors.Is(err, ErrValidation) {
 		t.Fatalf("err = %v, want ErrValidation", err)
+	}
+}
+
+// TestValidateItemDatesBoundsOccurrenceMinutes drives occurrenceMinutesFixture
+// through ValidateItemDates with a valid occurrence held constant (D2): every
+// accept row is nil, every reject row wraps ErrValidation and names
+// occurrence_minutes.
+func TestValidateItemDatesBoundsOccurrenceMinutes(t *testing.T) {
+	sp := func(s string) *string { return &s }
+	occ := sp("2026-03-09T14:00")
+	for _, c := range occurrenceMinutesFixture {
+		n := c.minutes
+		err := ValidateItemDates(nil, nil, nil, occ, &n)
+		if c.accept {
+			if err != nil {
+				t.Errorf("minutes=%d: err = %v, want nil", n, err)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrValidation) {
+			t.Errorf("minutes=%d: err = %v, want ErrValidation", n, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), "occurrence_minutes") {
+			t.Errorf("minutes=%d: err = %v, want it to name occurrence_minutes", n, err)
+		}
+	}
+}
+
+// TestValidateItemDatesAcceptsMinutesWithNoOccurrence pins U8: a length with
+// no anchor is inert, not invalid — this is the case whose rejection would
+// make the row undeletable (D3).
+func TestValidateItemDatesAcceptsMinutesWithNoOccurrence(t *testing.T) {
+	n := 60
+	if err := ValidateItemDates(nil, nil, nil, nil, &n); err != nil {
+		t.Fatalf("err = %v, want nil (an orphan occurrence_minutes is legal)", err)
 	}
 }
 

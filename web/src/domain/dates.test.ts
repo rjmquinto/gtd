@@ -9,6 +9,7 @@ import {
   Tue,
   addDays,
   addMonths,
+  checkOccurrenceMinutes,
   dateOf,
   dayOfMonth,
   daysInMonth,
@@ -19,9 +20,27 @@ import {
   parseDate,
   parseDateTime,
   timeOfDay,
+  validOccurrenceMinutes,
   weekday,
   withDate,
 } from './dates'
+
+// occurrenceMinutesFixture is the shared M17 port fixture (design §6.1). It
+// must be MECHANICALLY IDENTICAL to internal/domain/dates_test.go's
+// occurrenceMinutesFixture — edited on both sides or on neither.
+const occurrenceMinutesFixture: { minutes: number; accept: boolean }[] = [
+  { minutes: -1440, accept: false },
+  { minutes: -1, accept: false },
+  { minutes: 0, accept: false }, // the lower edge
+  { minutes: 1, accept: true }, // the lower edge
+  { minutes: 45, accept: true },
+  { minutes: 60, accept: true },
+  { minutes: 720, accept: true },
+  { minutes: 1439, accept: true }, // the upper edge
+  { minutes: 1440, accept: false }, // the upper edge — exactly 24h
+  { minutes: 1441, accept: false },
+  { minutes: 100000, accept: false },
+]
 
 // These tables are the SAME rows as internal/domain/dates_test.go. Change a row
 // here and on the Go side or on neither — a silent divergence means two devices
@@ -226,6 +245,40 @@ describe('domain/dates port', () => {
 
   it('datesModuleDoesNotUseJsDate', () => {
     for (const bad of ['new Date', 'Date.now', 'toISOString', 'getTimezoneOffset']) {
+      expect(datesSource).not.toContain(bad)
+    }
+  })
+
+  // W1
+  it('occurrenceMinutesFixtureClientAgrees', () => {
+    for (const c of occurrenceMinutesFixture) {
+      expect(validOccurrenceMinutes(c.minutes)).toBe(c.accept)
+    }
+  })
+
+  // W2
+  it('checkOccurrenceMinutesReturnsTheValueToStore', () => {
+    expect(checkOccurrenceMinutes(60)).toBe(60)
+    expect(checkOccurrenceMinutes(null)).toBe(null)
+  })
+
+  // W3 — the guard that keeps the whole-batch 400 unreachable.
+  it('checkOccurrenceMinutesThrowsOnANonWholeNumber', () => {
+    for (const bad of [90.5, NaN, Infinity, '60' as unknown as number]) {
+      expect(() => checkOccurrenceMinutes(bad)).toThrow()
+    }
+  })
+
+  // W4
+  it('datesPortStillHasNoDateOrHash', () => {
+    for (const bad of [
+      'new Date',
+      'Date.now',
+      'toISOString',
+      'getTimezoneOffset',
+      'uuidv5',
+      'sha1',
+    ]) {
       expect(datesSource).not.toContain(bad)
     }
   })

@@ -256,7 +256,7 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M16 complete — **v1 was reached at M6; M7–M16 are increments on top of
+M0–M17 complete — **v1 was reached at M6; M7–M17 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
@@ -265,7 +265,8 @@ capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 tomorrow, the who on the title line), M13 (a "None" context filter and a
 row menu on Engage), M14 (Scheduled is a calendar: a task's date decides
 its tab, and a chore stays in Next), M15 (an add field on every Engage
-list) and M16 (that add form's layout, declared rather than emergent) are
+list), M16 (that add form's layout, declared rather than emergent) and M17 (an
+end time on a dated task, plus a chore and a defer from Next's add form) are
 all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
@@ -613,6 +614,66 @@ file, no test deleted or loosened (all 49 M15 cases pass unmodified).
   contract: `min-w-0` belongs on text that may truncate, never on a field that
   must be typed into.
 
+M17 answered three requests the user bundled into one milestone — an end time on
+dated tasks, chore creation from Next's add form, and a defer date there — and is
+**the first milestone since M10 to touch the Go domain, the schema and the wire
+format**, and only the second ever to add a column. `VERSION` 1.10.0, Dexie v5,
+migration `00006`. **Zero lines of `db/queries.ts`, `routes.ts`,
+`ui/engage/ActionList.tsx`, `ui/dates/describeRule.ts` and `ui/item/rowLayout.ts`**;
+no new endpoint, route, index, status code, error shape, `KEYMAP` entry, undo
+variant or transaction site; **six port pairs before and six after**.
+- **A dated task's end is stored as a LENGTH, `occurrence_minutes INTEGER`
+  (`0 < n < 1440`), never an end datetime — and that single choice is what makes
+  the milestone small.** An end datetime would be a *cross-field* invariant in an
+  engine whose merge is whole-row LWW with no cross-field awareness: any one of
+  the four writers of `occurrence_date` that moved a start without recomputing
+  the end would store a row the server rejects `invalid` — and since
+  `validateChange` runs before `deleted_at` is read, **that row could then never
+  be deleted**. A length cannot break that way, and the recurrence mint carries it
+  **verbatim** beside `rrule` and `sort_key`: no offset arithmetic, and **no
+  month-end case at all**, in deliberate contrast to `defer_date`, which must be
+  carried as an offset. So "every Monday 2–3pm" is 2–3pm on every minted instance
+  forever.
+- **The `< 24 h` cap is enforced by the shape of the input, not by a check the
+  user can trip.** The control is two times-of-day behind an `add an end`
+  micro-link — the same affordance `add a time` already was — and
+  `((end − start) + 1440) mod 1440` cannot express a day or more. The only
+  rejectable case is an end equal to the start, reported by the control's own live
+  duration line rather than by an alert. A window may cross local midnight
+  (11:30pm–12:15am); the row badge appends `+1`, the editor says *the next day* in
+  words, and membership still reads `occurrence_date` alone, so the row is on its
+  **start** day and nothing moves at midnight.
+- **It is designed once for two surfaces.** `WhenFields` is one component with
+  four mounts, so the end time appears in the add form **and** in every row's
+  Dates panel with no second implementation. `seededWhen` and `sameWhen` both had
+  to learn the new field: without the first an untouched Save **clears** an end,
+  without the second an end-only change writes **nothing** — opposite, silent, and
+  pinned separately.
+- **Two of M15's decisions are reversed, at the user's request, and one of them is
+  reversed rather than worked around.** Next's add form now offers the chore modes
+  (M15's **U6**) and a defer field. U6's stated objection was that a new chore
+  would arrive greyed at the bottom of Next; that rested on `WhenFields` seeding a
+  completion-mode anchor at `today + N`, which turned out to be a **UI convention
+  in one component with no domain counterpart** — the "N after completion"
+  arithmetic only ever runs at a completion. So a fresh chore seeds to **today**,
+  arrives live and un-greyed, and the objection is gone. The seed is deleted in
+  every host with no flag: the rule means the same thing wherever it is set.
+- **The one accepted deploy cost:** a device still on a pre-M17 build silently
+  drops the end time from any row it pushes (whole-row LWW, and the key is not on
+  its wire at all). Its *reads* are unaffected — the old formatter never looked at
+  the key, so there is no `Due undefined`-style artefact this time. The runbook's
+  "relaunch every installed client" step is therefore not optional; it is **M-44**.
+- **The durable rules this leaves behind:** a migration's data shape includes the
+  **head schema version number**, so sweep `gooseVersionRaw`/`GetDBVersion`
+  alongside the column names (five assertions in `internal/store/backup_test.go`
+  went stale in exactly that blind spot); a `vNStoresIsByteIdenticalTo…` test must
+  read the real source, never two frozen fixtures (M17's shipped vacuous and was
+  caught at review); and a commit plan may not promise per-commit greenness across
+  a change to an exported signature used by more than one package.
+
+Design, the test-case list, the review findings and the recorded corrections:
+`docs/m17-end-times-chores-and-defers-design.md`.
+
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
 
@@ -822,7 +883,15 @@ and branch protection requiring the four PR checks).
   ≥ 44 px, the Scheduled date ≥ 137 px, and no M-25/M-30/M-33/M-36 row line
   broken. It is the check that would have caught the bug M16 fixed: M15's
   version of M-40 had no title-**width** floor and was never run, which is
-  exactly how a 30.72 px field shipped). Start: `scripts/verify.sh`.
+  exactly how a 30.72 px field shipped); and **M-41 to M-44 are M17's** —
+  **M-41** the range badge and the expanded form measured in headless Chromium
+  (its decisive FAIL line is that **no element may move by more than 0.5 px versus
+  the same seed without an end**, since the badge may truncate but nothing else
+  may shift), **M-42** an end time end to end on the phone offline including the
+  overnight wrap and the untouched-Save-keeps-the-end case, **M-43** the two-device
+  recurring check, and **M-44** the `00006` migration on the live deployment —
+  whose relaunch-every-client step is **not optional**, because a pre-M17 build
+  silently drops the end time from any row it pushes. Start: `scripts/verify.sh`.
   Files: `docs/operations.md`, `Makefile`.
 - **CI / release** — Gitea Actions: four required PR checks (version bump, Go
   build/vet/test, web type-check/lint/test, and a committed-`web/dist` drift
@@ -843,8 +912,13 @@ and branch protection requiring the four PR checks).
   `web/src/pwa/`, `web/src/ui/ShareTarget.tsx`, `internal/api/static.go`. Detail
   in ./web, ./internal/api.
 
-- **Dates, one-offs & recurrence** — defer dates, one-off dated items (an
-  `occurrence_date` with no rule), and one Engage membership function
+- **Dates, one-offs, end times & recurrence** — defer dates, one-off dated items
+  (an
+  `occurrence_date` with no rule), an optional **end time** on any dated task
+  (M17 — stored as `occurrence_minutes`, a length in whole minutes under 24 h,
+  never an end datetime, carried verbatim across every recurrence mint and
+  rendered as `On Mon 9 Mar, 2–3pm` with a `+1` when the window crosses
+  midnight), and one Engage membership function
   (`engageTab`, M12, rewritten by M14) that puts each task in at most one tab:
   **a next action's occurrence sends it to Scheduled — the calendar — unless
   its rule is completion-anchored, because a chore is work and belongs in
@@ -858,9 +932,12 @@ and branch protection requiring the four PR checks).
   control and one `setWhen` own the whole "when" fact. **No due date, no
   overdue state, no scheduler, no cron, no server job, no reminders** — a
   missed occurrence is simply first in Scheduled; the
-  server stores and shape-validates four strings. Start:
+  server stores and shape-validates four strings and one bounded integer, and
+  **all end-time arithmetic is client-only** (Go never renders, so the port
+  surface is one predicate). Start:
   `internal/domain/recurrence.go`. Files: `internal/domain/dates.go`,
   `internal/domain/validate.go`, `internal/store/migrations/00004_dates.sql`,
+  `internal/store/migrations/00006_occurrence_minutes.sql`,
   `web/src/domain/`, `web/src/db/mutate.ts`, `web/src/db/queries.ts`,
   `web/src/ui/dates/`. Detail in ./internal/domain, ./internal/store, ./web.
 - **`due_date` retirement** — the removal of a shipped field end to end: migration
@@ -873,7 +950,7 @@ and branch protection requiring the four PR checks).
   `internal/api/retire_due_date_convergence_test.go`, `web/src/db/schema.ts`,
   `docs/operations.md`. Detail in ./internal/store, ./internal/api, ./web.
 
-_v1 is complete (M0–M6); M7–M16 are increments on top of it. Next: the weekly
+_v1 is complete (M0–M6); M7–M17 are increments on top of it. Next: the weekly
 review workflow — v2, which is where a "recently completed" list belongs. M13
 brought the status verbs into Engage's row controls, because the user asked for
 exactly them; `⋯` now means *this row's action menu* on both working lists, and
@@ -884,7 +961,13 @@ which M14 makes buildable, because that list is now exactly "the rows with a
 date, in date order". M15 closed the loop by letting a task be created directly
 into any of those lists, so a thought no longer has to pass through the inbox
 to reach the list it belongs in — and M16 made that form usable on the tab the
-user actually adds from._
+user actually adds from. M17 then gave a dated task a real duration, which is the
+last piece the eventual calendar view needs: Scheduled is now "the rows with a
+date and, where it matters, a length, in date order". It also reopened two of
+M15's own cuts, which is the pattern worth noticing — M15 declined chore creation
+from Next on a premise (`today + N` seeding) that turned out to be a UI convention
+rather than a domain rule, so the right move was to delete the premise, not to
+work around the objection._
 _Deliberately cut, not deferred: time-available and energy fields and filters;
 `reference` and `inbox` as settable statuses from a project row; a status
 picker on the add-action field; bulk operations; a "recently completed" / `done`
@@ -937,9 +1020,10 @@ horizon or day-grouping on Scheduled; a third tab or a "Chores" list; any new
 field to mark a task a chore (the rule's mode already says it); blocking or
 warning on `defer` + `occurrence`, or sweeping either away; and teaching
 `mintOps`, `setWhen` or the When control anything about tabs — the mode split
-is read-side only. From M15: a defer field on the add form, and any "this will
-land greyed at the bottom" warning (the form cannot set a defer, so the case
-cannot arise); a status picker or "where does this go?" dropdown on the add
+is read-side only. From M15 (**two of its cuts were reversed by M17 at the
+user's request and are deleted from this list: a defer field on the add form,
+and chore creation from Next — see M17 below**): a status picker or
+"where does this go?" dropdown on the add
 field; adding to a project from Engage (`project_id`, `sort_key`); `inbox` and
 `reference` as creatable statuses; a note field on the add form; offering a
 When mode that would move the row off the tab it was added from, or rejecting
@@ -956,7 +1040,22 @@ part of this fix); a 44 px `More…` target, and any app-wide micro-link sweep
 any JS measurement in the component; moving the date behind `More…`, replacing
 `input[type=date]`, or labelling it visibly; and extracting the form's class
 strings into a shared module — `rowLayout.ts` exists because two screens share
-a row, and one call site does not need one._
+a row, and one call site does not need one. From M17: multi-day and all-day
+spanning events (the `< 24 h` bound is structural, by the user's decision); an
+`occurrence_end` / `occurrence_end_time` column, or any second stored datetime on
+an item (the analysis against it is in `internal/domain/DOX.md`, and a test pins
+that no such column exists); an end on a chore's anchor, or on a date-only
+`T00:00` occurrence; a duration-chip picker (30 m / 1 h / 2 h / custom) and any
+visible `Starts` / `Ends` relabelling of the existing time input; a CHECK
+constraint on `occurrence_minutes` (it would make the migration's Down
+impossible); rejecting a length that has no date (it would make that row
+undeletable); calendar-anchored repeat creation from Next (it would land the row
+in Scheduled); any change to Waiting's or Someday's add form; an end-time control
+in any collapsed add row; sorting, filtering, grouping or a calendar view by the
+end — Scheduled still sorts by `occurrence_date` alone; a conflict or
+overlap warning between two dated tasks; a time zone, an offset or seconds
+anywhere; and a wire shim keeping old clients' end times alive across the deploy —
+the answer is the runbook's relaunch step (M-44), not a deprecated key._
 
 ## Child DOX Index
 
@@ -965,9 +1064,13 @@ a row, and one call site does not need one._
 - internal/domain/ — GTD entities, the status state machine, the derived
   single-next-action rule, IDs, the hybrid logical clock, civil dates, the two
   recurrence grammars, and validation (including the one-directional
-  rule ⇒ anchor rule that makes a one-off legal). No DB or HTTP imports.
+  rule ⇒ anchor rule that makes a one-off legal, and the deliberately
+  cross-field-free occurrence-length bound that makes an end time safe under
+  whole-row LWW). No DB or HTTP imports.
 - internal/store/ — SQLite: pragmas, goose migrations (including the one
-  data-changing, irreversible migration, `00005`), the per-entity query layer,
+  data-changing, irreversible migration, `00005`, and the purely additive
+  `00006` whose lack of a CHECK is what keeps its Down possible), the
+  per-entity query layer,
   the `server_seq` counter, the tombstone/cascade rules, and the sync engine
   (change feed, merge-apply, and the storage-shape gate that keeps a CHECK
   constraint from ever being what catches a bad row).
@@ -980,9 +1083,11 @@ a row, and one call site does not need one._
   layer with its one clock-free Engage membership function (a date means
   Scheduled, a chore means Next) and its untagged filter, the
   clarify/engage/project/dates
-  screens, the recurrence mint, the row contract, the shared one-line row (with
+  screens, the recurrence mint (which carries an occurrence's length verbatim and
+  its defer date as an offset), the row contract, the shared one-line row (with
   the who on its title line), the row Edit panel, the per-row action menu both
-  working lists share, the undo path, and
+  working lists share, the one When control that owns the whole "when" fact
+  including M17's optional end time, the undo path, and
   the instant-capture/install path (manifest,
   service worker, share target, boot shell) — plus its Go embed bridge and
   committed `dist/` build output.

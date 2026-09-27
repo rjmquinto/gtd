@@ -255,3 +255,30 @@ export function timeOfDay(t: CivilDateTime): string {
 export function withDate(t: CivilDateTime, d: CivilDate): CivilDateTime {
   return d + t.slice(10)
 }
+
+// --- occurrence length (M17) -----------------------------------------------
+
+// MAX_OCCURRENCE_MINUTES is the largest legal occurrence length: 1439
+// minutes, i.e. strictly less than 24 hours. Multi-day spans are out of the
+// model.
+export const MAX_OCCURRENCE_MINUTES = 1439
+
+// validOccurrenceMinutes reports whether n is a legal occurrence length:
+// 0 < n < 1440. NULL/absent is handled by the caller.
+export function validOccurrenceMinutes(n: number): boolean {
+  return n > 0 && n <= MAX_OCCURRENCE_MINUTES
+}
+
+// checkOccurrenceMinutes is the one-directional extra the TS side always has
+// over the Go original (§ the validate pair): it THROWS on anything that is
+// not a whole number in range, and returns the canonical value to store —
+// null passes through unchanged. This is what keeps the whole-batch-400
+// surface (a non-integer occurrence_minutes) unreachable from the client: the
+// only producer is this function.
+export function checkOccurrenceMinutes(n: number | null): number | null {
+  if (n === null) return null
+  if (!Number.isInteger(n) || !validOccurrenceMinutes(n)) {
+    throw new Error(`invalid: occurrence_minutes must be a whole number between 1 and 1439, got ${n}`)
+  }
+  return n
+}

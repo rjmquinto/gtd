@@ -323,3 +323,34 @@ func TestDateTimeAccessorsAndOrder(t *testing.T) {
 		}
 	}
 }
+
+// occurrenceMinutesFixture is the shared M17 port fixture (design §6.1). It
+// must be mechanically identical to the one in
+// web/src/domain/dates.test.ts — edited on both sides or on neither.
+var occurrenceMinutesFixture = []struct {
+	minutes int
+	accept  bool
+}{
+	{-1440, false},
+	{-1, false},
+	{0, false}, // the lower edge
+	{1, true},  // the lower edge
+	{45, true},
+	{60, true},
+	{720, true},
+	{1439, true},  // the upper edge
+	{1440, false}, // the upper edge — exactly 24h
+	{1441, false},
+	{100000, false},
+}
+
+// TestOccurrenceMinutesFixtureServerAgrees is the byte-for-byte half of the
+// occurrence-length port pair (D1).
+func TestOccurrenceMinutesFixtureServerAgrees(t *testing.T) {
+	for _, c := range occurrenceMinutesFixture {
+		got := ValidOccurrenceMinutes(c.minutes)
+		if got != c.accept {
+			t.Errorf("ValidOccurrenceMinutes(%d) = %v, want %v", c.minutes, got, c.accept)
+		}
+	}
+}
