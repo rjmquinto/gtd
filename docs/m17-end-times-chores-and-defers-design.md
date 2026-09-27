@@ -1199,8 +1199,10 @@ used by more than one package — say so up front, or squash those commits.
   completion, so a fresh chore is due now** (§3.6), which is what let U6 be
   reopened.
 - **`internal/store/DOX.md`:** `00006` in the migration list (one `ADD COLUMN`,
-  no index, **no CHECK — and why a CHECK would make the Down impossible**, not
-  merely undesirable); the five scheduling columns; `ItemPatch`'s **four** clear
+  no index, **no CHECK — matching the four existing scheduling columns'
+  precedent, and why a CHECK would let a bad value surface as a raw SQL error
+  inside `Apply`'s transaction instead of `validateChange`'s clean rejection**);
+  the five scheduling columns; `ItemPatch`'s **four** clear
   flags; the hand-written-column-list hazard restated with the new column; and
   that the store still reads no length, mints nothing and filters by nothing.
 - **`internal/api/DOX.md`:** both DTO sets carry five scheduling fields as

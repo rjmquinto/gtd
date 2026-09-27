@@ -69,7 +69,13 @@ and the merge-apply). This is the only package that issues SQL.
   not the forbidden rebuild**: it never drops the table and never fires an FK
   action. SQLite refuses it on a PK, UNIQUE, indexed, CHECK-, partial-index-,
   generated- or FK-referenced column, so a column can only be dropped this way
-  if none of those applies — check before relying on it. Every migration that
+  if none of those applies — check before relying on it. *(Flagged during M17:
+  the CHECK-constrained case in this list is empirically **false** against
+  this project's actual driver, `modernc.org/sqlite` — tested directly, a
+  CHECK-constrained column drops cleanly. The other cases (PK, UNIQUE, indexed,
+  partial-index, generated, FK-referenced) are unverified against this driver
+  and this note does not vouch for them either way; this predates M17 and
+  fixing it fully is out of that milestone's scope.)* Every migration that
   adds or drops a column carries the anti-cascade test: `items` **and**
   `item_contexts` row counts unchanged across Up **and** Down.
 - **`00003` Down order is load-bearing**: `DROP INDEX idx_items_project_next`
@@ -157,15 +163,20 @@ and the merge-apply). This is the only package that issues SQL.
   needs no pre-flight count and no ordering rule. The implicit NULL default
   leaves `server_seq`, `updated_at`, `created_at` and `deleted_at` untouched on
   every existing row, so no device re-pulls its mirror.
-  - **The absence of a CHECK is structural, not stylistic, and this is the one
-    thing to know about the file.** SQLite **refuses `ALTER TABLE … DROP
-    COLUMN` on a CHECK-constrained column**, so a CHECK here would make the Down
-    impossible — and a rebuild-style Down is the forbidden cascade. It would also
-    turn a slipped value into a constraint failure inside `Apply`'s single
-    transaction: a 500 and a whole-batch rollback, the exact thing
-    `validateChange` exists to prevent. `TestOccurrenceMinutesHasNoCheckConstraint`
-    and `TestDateColumnsHaveNoCheckConstraints` both guard it. Do not "tighten"
-    the column with a `BETWEEN 1 AND 1439`.
+  - **The absence of a CHECK matches the four existing scheduling columns'
+    precedent, and this is the one thing to know about the file.** A CHECK here
+    would turn a slipped value into a raw SQLite constraint error inside
+    `Apply`'s single transaction — a 500 and a whole-batch rollback — which is
+    the exact failure mode `validateChange` exists to replace with a clean,
+    per-row rejection. `TestOccurrenceMinutesHasNoCheckConstraint` and
+    `TestDateColumnsHaveNoCheckConstraints` both guard it. Do not "tighten" the
+    column with a `BETWEEN 1 AND 1439`. *(An earlier draft of this section
+    additionally claimed SQLite refuses `DROP COLUMN` on a CHECK-constrained
+    column. Tested directly against this project's actual driver,
+    `modernc.org/sqlite` — it does not; the column and its constraint drop
+    cleanly. That claim is removed; the decision stands on the reason above
+    alone. A related, broader claim about `DROP COLUMN` restrictions already
+    existed above in this file before M17 — see the note added there.)*
   - **It is INTEGER, and `items` is `STRICT`**, so the column accepts only
     INTEGER or NULL. That is why `domain.Item.OccurrenceMinutes` is `*int` and
     never a float: a fractional value can never reach storage, because the JSON
