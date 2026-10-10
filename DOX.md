@@ -218,11 +218,11 @@ When the owning doc lies inside a nested root, make the update there — but say
 When the user requests a durable behavior change, record it here or in the relevant child DOX.md.
 
 ### Milestone review gate
-Every milestone starts with the `gtd-architect` producing the design and the named
-test-case list. **Stop there and get the user's review and approval of that plan +
-test list before any implementation.** Once approved, the rest of the milestone
-(build, write tests, architect test review, fixes, DOX closeout) runs without
-further check-ins. Report the result when the milestone is done.
+Every milestone is designed in plan mode: the design and its named test-case list
+are presented to the user for review. **No implementation starts before the user
+approves that plan.** Once approved, the rest of the milestone (build, write tests,
+test review, fixes, DOX closeout) proceeds without further check-ins. Report the
+result when the milestone is done. No project subagents are used.
 
 ### Commits
 - **Every commit must be GPG-signed.** Use the passphrase-less key `git-signing`,
@@ -323,9 +323,7 @@ suite now fails on a single "not wrapped in act" warning. **The one behavioural
 change is restore recovery**: after a `gtdd backup` restore rewinds
 `server_seq`, a client's `reset` re-pull re-enqueues any strictly-newer local
 row (or tombstone) **at its existing HLC**, so post-snapshot work is pushed back
-rather than silently lost or resurrected. The per-milestone build loop runs
-through the `gtd-architect` / `gtd-implementer` subagents (see
-`.claude/agents/DOX.md`).
+rather than silently lost or resurrected.
 
 M7 answered "can I create waiting and scheduled tasks under a project?" and is
 **client-only** — that is the useful finding, recorded so nobody re-derives it.
@@ -1091,5 +1089,4 @@ the answer is the runbook's relaunch step (M-44), not a deprecated key._
   the instant-capture/install path (manifest,
   service worker, share target, boot shell) — plus its Go embed bridge and
   committed `dist/` build output.
-- .claude/agents/ — project subagent definitions (architect / implementer).
 - .gitea/ — Gitea Actions CI/CD: the PR gate and the release/publish workflow.
