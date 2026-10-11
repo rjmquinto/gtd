@@ -27,6 +27,7 @@ import {
   mutate,
   promoteNextAction,
   renameContext,
+  saveItem,
   setDelegatedTo,
   setItemDates,
   setItemStatus,
@@ -2407,7 +2408,8 @@ describe('M9 mutate.test.ts / validation parity - the write path', () => {
     expect(mutateSource).toMatch(/export async function addTask/)
 
     // Every "occurrence_date:" write site is inside exactly ONE of FOUR
-    // bounded functions — mintOps, clarifyToNextAction, setWhen and (M15)
+    // bounded functions — mintOps, clarifyToNextAction, whenSet (setWhen's
+    // rules, which M18's saveItem shares rather than copies) and (M15)
     // addTask, the fourth writer. Tightened, not loosened, now that a fourth
     // writer exists (web/DOX.md records this as the agreed response): assert
     // there are exactly these four, and that a fifth writer anywhere in the
@@ -2421,7 +2423,7 @@ describe('M9 mutate.test.ts / validation parity - the write path', () => {
     const ranges: [number, number][] = [
       bounds('async function mintOps'),
       bounds('export async function clarifyToNextAction'),
-      bounds('export async function setWhen'),
+      bounds('function whenSet('),
       bounds('export async function addTask'),
     ]
 
@@ -2434,7 +2436,7 @@ describe('M9 mutate.test.ts / validation parity - the write path', () => {
       const inOne = ranges.some(([s, e]) => idx > s && idx < e)
       expect(
         inOne,
-        `occurrence_date: write at offset ${idx} is outside mintOps / clarifyToNextAction / setWhen / addTask`,
+        `occurrence_date: write at offset ${idx} is outside mintOps / clarifyToNextAction / whenSet / addTask`,
       ).toBe(true)
     }
     // Sanity: the scan actually found writers, so a vacuously-true loop (all
@@ -2451,7 +2453,7 @@ describe('M9 mutate.test.ts / validation parity - the write path', () => {
       const inOne = ranges.some(([s, e]) => idx > s && idx < e)
       expect(
         inOne,
-        `occurrence_minutes: write at offset ${idx} is outside mintOps / clarifyToNextAction / setWhen / addTask`,
+        `occurrence_minutes: write at offset ${idx} is outside mintOps / clarifyToNextAction / whenSet / addTask`,
       ).toBe(true)
     }
     expect(totalMin).toBeGreaterThan(0)
@@ -2885,5 +2887,154 @@ describe('M11 mutate.test.ts / editItem — the write path', () => {
       ]),
     )
     expect(spawned).toHaveLength(2)
+  })
+})
+
+// ===========================================================================
+// M18 — saveItem, the task editor's one write
+// ===========================================================================
+
+describe('M18 mutate.test.ts / saveItem', () => {
+  function ctx(id: string, name: string): ContextRow {
+    return { id, name, created_at: T0, updated_at: T0, deleted_at: null, server_seq: 0, live: 1 }
+  }
+  function link(id: string, itemId: string, contextId: string): ItemContextRow {
+    return {
+      id, item_id: itemId, context_id: contextId,
+      created_at: T0, updated_at: T0, deleted_at: null, server_seq: 0, live: 1,
+    }
+  }
+
+  async function seed(over: Partial<ItemRow> = {}): Promise<void> {
+    await db.items.add(
+      itemRow({ id: 'I', title: 'Buy milk', note: 'n0', status: 'next_action', ...over }),
+    )
+    await db.projects.bulkAdd([
+      projRow({ id: 'P', title: 'Kitchen' }),
+      projRow({ id: 'Q', title: 'Garden' }),
+    ])
+    await db.items.add(
+      itemRow({ id: 'J', title: 'Paint', status: 'next_action', project_id: 'Q', sort_key: 4 }),
+    )
+    await db.contexts.bulkAdd([ctx('A', '@a'), ctx('B', '@b')])
+    await db.item_contexts.add(link('LA', 'I', 'A'))
+  }
+
+  afterEach(() => vi.restoreAllMocks())
+
+  it('saveItemIsOneTransaction', async () => {
+    await seed()
+    const txSpy = vi.spyOn(db, 'transaction')
+
+    await saveItem('I', {
+      title: 'Buy oat milk',
+      note: 'n1',
+      status: 'waiting_for',
+      delegatedTo: 'Sam',
+      projectId: 'P',
+      deferDate: '2099-03-01',
+      when: { kind: 'once', occurrenceDate: '2099-03-09T14:00', occurrenceMinutes: 90 },
+      contexts: { add: ['B'], remove: ['A'] },
+    })
+
+    expect(txSpy).toHaveBeenCalledTimes(1)
+    const row = (await db.items.get('I'))!
+    expect(row).toMatchObject({
+      title: 'Buy oat milk',
+      note: 'n1',
+      status: 'waiting_for',
+      completed_at: null,
+      delegated_to: 'Sam',
+      project_id: 'P',
+      defer_date: '2099-03-01',
+      rrule: null,
+      occurrence_date: '2099-03-09T14:00',
+      occurrence_minutes: 90,
+    })
+    expect((await db.item_contexts.get('LA'))!.live).toBe(0)
+    const live = (await db.item_contexts.toArray()).filter((l) => l.live === 1)
+    expect(live.map((l) => l.context_id)).toEqual(['B'])
+    // One item op, one tombstone, one new link.
+    expect(await db.outbox.where('kind').equals('item').count()).toBe(1)
+    expect(await db.outbox.where('kind').equals('item_context').count()).toBe(2)
+  })
+
+  it('saveItemNoChangeWritesNothing', async () => {
+    await seed({ defer_date: '2099-01-01', project_id: 'P', delegated_to: 'Alex' })
+    const cases: import('./mutate').ItemSave[] = [
+      {},
+      { title: 'Buy milk', note: 'n0' },
+      { status: 'next_action' },
+      { delegatedTo: 'Alex' },
+      { projectId: 'P' },
+      { deferDate: '2099-01-01' },
+      { contexts: { add: ['A'], remove: ['B'] } }, // A already linked, B never was
+    ]
+    for (const s of cases) {
+      const txSpy = vi.spyOn(db, 'transaction')
+      const before = await db.items.get('I')
+      const hlcBefore = await getMeta('hlc')
+      await saveItem('I', s)
+      expect(txSpy, JSON.stringify(s)).not.toHaveBeenCalled()
+      expect(await db.items.get('I')).toEqual(before)
+      expect(await getMeta('hlc')).toBe(hlcBefore)
+      expect(await db.outbox.count()).toBe(0)
+      txSpy.mockRestore()
+    }
+  })
+
+  it('saveItemValidatesBeforeWriting', async () => {
+    await seed()
+    await db.items.add(itemRow({ id: 'D', title: 'Done one', status: 'done' }))
+    const bad: [string, import('./mutate').ItemSave][] = [
+      ['I', { title: '   ' }],
+      ['I', { title: 'ok', when: { kind: 'repeat', rrule: 'FREQ=NOPE', occurrenceDate: '2099-03-09T14:00', occurrenceMinutes: null } }],
+      ['I', { note: 'ok', when: { kind: 'once', occurrenceDate: '2099-03-09T14:00', occurrenceMinutes: 1440 } }],
+      ['I', { title: 'ok', when: { kind: 'once', occurrenceDate: '2099-03-09', occurrenceMinutes: null } }],
+      ['I', { title: 'ok', deferDate: 'not a date' }],
+      ['I', { title: 'ok', contexts: { add: ['A'], remove: ['A'] } }],
+      ['I', { title: 'ok', delegatedTo: 'x'.repeat(201) }],
+      ['D', { title: 'ok', status: 'someday' }], // done -> someday is illegal
+      ['missing', { title: 'ok' }],
+    ]
+    for (const [id, s] of bad) {
+      const txSpy = vi.spyOn(db, 'transaction')
+      const itemsBefore = await db.items.toArray()
+      const linksBefore = await db.item_contexts.toArray()
+      await expect(saveItem(id, s), JSON.stringify(s)).rejects.toThrow()
+      expect(txSpy, JSON.stringify(s)).not.toHaveBeenCalled()
+      expect(await db.items.toArray()).toEqual(itemsBefore)
+      expect(await db.item_contexts.toArray()).toEqual(linksBefore)
+      expect(await db.outbox.count()).toBe(0)
+      txSpy.mockRestore()
+    }
+  })
+
+  it('saveItemProjectChangeAppendsSortKey', async () => {
+    await seed()
+    await saveItem('I', { projectId: 'Q' })
+    const row = (await db.items.get('I'))!
+    expect(row.project_id).toBe('Q')
+    expect(row.sort_key).toBe(5) // after J's 4
+
+    await saveItem('I', { projectId: null })
+    const detached = (await db.items.get('I'))!
+    expect(detached.project_id).toBeNull()
+    expect(detached.sort_key).toBe(5) // detaching leaves the key, as attachToProject does
+  })
+
+  it('saveItemRepeatDefaultsSeriesId', async () => {
+    await seed()
+    await saveItem('I', {
+      when: { kind: 'repeat', rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO', occurrenceDate: '2099-03-09T09:00', occurrenceMinutes: null },
+    })
+    const row = (await db.items.get('I'))!
+    expect(row.rrule).toBe('FREQ=WEEKLY;INTERVAL=1;BYDAY=MO')
+    expect(row.series_id).toBe('I')
+
+    await saveItem('I', { when: { kind: 'none' } })
+    const cleared = (await db.items.get('I'))!
+    expect(cleared).toMatchObject({ rrule: null, occurrence_date: null, occurrence_minutes: null })
+    expect(cleared.series_id).toBe('I') // provenance, as setWhen
   })
 })
