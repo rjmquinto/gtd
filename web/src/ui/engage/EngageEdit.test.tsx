@@ -1,6 +1,10 @@
 // M11 — the row Edit panel (title, note, contexts) on Engage, plus the
 // Enter/Space-yields-to-a-focused-control fix (§2.7) that ships in the same
-// milestone. See docs/m11-edit-contexts-design.md.
+// milestone. See docs/m11-edit-contexts-design.md. M18 moved editing to the
+// full-screen editor (docs/m18-item-edit-screen-design.md): the edit cases
+// below open it from the row title, and the row's main column is now that
+// <button>, so its lines are spans (the layout cases find the meta line by
+// its class, not by tag).
 //
 // Scope every chip query: <Engage> also renders FilterBar, whose chips are
 // buttons with the SAME names and their own aria-pressed. Every panel query
@@ -24,7 +28,8 @@ import {
 } from '../item/rowLayout'
 import { seedContext, seedItem, seedLink, seedProject, settle } from '../../test/seed'
 import { signIn } from '../../test/helpers'
-import type { EngageFilters } from '../../routes'
+import { readRoute, type EngageFilters } from '../../routes'
+import { openEditor, renderEngage, saveEditor } from '../../test/engageHarness'
 import { ProjectDetail } from '../project/ProjectDetail'
 
 async function waitForContext(name: string): Promise<ContextRow> {
@@ -105,7 +110,7 @@ describe('M11 §2.9 — the Engage row is a fixed one-line row', () => {
     expect(titleLine.className).toBe(ROW_TITLE_LINE)
 
     await within(row).findByText('@a')
-    const metaLine = within(row).getByText('@a').closest('div')!
+    const metaLine = within(row).getByText('@a').closest<HTMLElement>(`[class="${ROW_META}"]`)!
     expect(metaLine.className).toBe(ROW_META)
 
     // ROW_HEAD is ROW_META's protected first child — it never wraps.
@@ -192,7 +197,7 @@ describe('R3 — Engage rows drop "synced"', () => {
 
     const line = row.firstElementChild as HTMLElement
     const children = Array.from(line.children) as HTMLElement[]
-    expect(children.map((c) => c.tagName)).toEqual(['SPAN', 'DIV', 'BUTTON'])
+    expect(children.map((c) => c.tagName)).toEqual(['SPAN', 'BUTTON', 'BUTTON'])
     expect(children[2]).toHaveAccessibleName('Actions for X')
 
     for (const el of Array.from(row.querySelectorAll<HTMLElement>('*'))) {
@@ -309,7 +314,7 @@ describe('R3 — Engage rows drop "synced"', () => {
     render(<Engage filters={{ list: 'waiting', contextIds: [], untagged: false }} />)
     const row = (await screen.findByText('X')).closest('li')!
     await within(row).findByText('@a')
-    const metaLine = within(row).getByText('@a').closest('div')!
+    const metaLine = within(row).getByText('@a').closest<HTMLElement>(`[class="${ROW_META}"]`)!
     const metaChildren = Array.from(metaLine.children) as HTMLElement[]
 
     const head = metaChildren[0]
@@ -390,7 +395,7 @@ describe('R3 — Engage rows drop "synced"', () => {
     render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
     const wRow = (await screen.findByText('W')).closest('li')!
     await within(wRow).findByText('@a')
-    const wHead = (within(wRow).getByText('@a').closest('div')!
+    const wHead = (within(wRow).getByText('@a').closest<HTMLElement>(`[class="${ROW_META}"]`)!
       .firstElementChild) as HTMLElement
     const wHeadChildren = Array.from(wHead.children) as HTMLElement[]
     expect(wHeadChildren[0]).toHaveAttribute('role', 'img')
@@ -400,7 +405,7 @@ describe('R3 — Engage rows drop "synced"', () => {
     expect(wHeadChildren[3].textContent?.startsWith('+2')).toBe(true)
 
     const oRow = (await screen.findByText('O')).closest('li')!
-    const oMeta = within(oRow).getByText(/^On /).closest('div')!
+    const oMeta = within(oRow).getByText(/^On /).closest<HTMLElement>(`[class="${ROW_META}"]`)!
     expect(oMeta.querySelector('[role="img"]')).toBeNull()
   })
 })
@@ -426,7 +431,7 @@ describe('M13 — row layout after the menu swap', () => {
 
     const line = row.firstElementChild as HTMLElement
     const children = Array.from(line.children) as HTMLElement[]
-    expect(children.map((c) => c.tagName)).toEqual(['SPAN', 'DIV', 'BUTTON'])
+    expect(children.map((c) => c.tagName)).toEqual(['SPAN', 'BUTTON', 'BUTTON'])
     expect(children[2]).toHaveAccessibleName('Actions for X')
     expect(within(row).queryByText('synced')).toBeNull()
     expect(within(row).queryByText('pending')).toBeNull()
@@ -469,7 +474,7 @@ describe('M13 — row layout after the menu swap', () => {
       const row = screen.getByText(title).closest('li')!
       const line = row.firstElementChild as HTMLElement
       const children = Array.from(line.children) as HTMLElement[]
-      expect(children.map((c) => c.tagName)).toEqual(['SPAN', 'DIV', 'SPAN', 'BUTTON'])
+      expect(children.map((c) => c.tagName)).toEqual(['SPAN', 'BUTTON', 'SPAN', 'BUTTON'])
       expect(children[2].textContent).toBe('pending')
       expect(children[3]).toHaveAccessibleName(`Actions for ${title}`)
     }
@@ -477,7 +482,7 @@ describe('M13 — row layout after the menu swap', () => {
     // L2's second half: a synced sibling carries no status word at all, so its
     // row line is the three-child form.
     const zLine = screen.getByText('Z').closest('li')!.firstElementChild as HTMLElement
-    expect(Array.from(zLine.children).map((c) => c.tagName)).toEqual(['SPAN', 'DIV', 'BUTTON'])
+    expect(Array.from(zLine.children).map((c) => c.tagName)).toEqual(['SPAN', 'BUTTON', 'BUTTON'])
     expect(within(zLine).queryByText('pending')).toBeNull()
   })
 
@@ -548,7 +553,7 @@ describe('M13 — row layout after the menu swap', () => {
     render(<Engage filters={{ list: 'waiting', contextIds: [], untagged: false }} />)
     const row = (await screen.findByText('X')).closest('li')!
     await within(row).findByText('@a')
-    const metaLine = within(row).getByText('@a').closest('div')!
+    const metaLine = within(row).getByText('@a').closest<HTMLElement>(`[class="${ROW_META}"]`)!
     const metaChildren = Array.from(metaLine.children) as HTMLElement[]
 
     expect(metaLine.className).toBe(ROW_META)
@@ -572,7 +577,13 @@ describe('M13 — row layout after the menu swap', () => {
 // M11 §7.8 — the row Edit panel on Engage
 // ===========================================================================
 
-describe('M11 — Engage row Edit panel', () => {
+describe('M11 → M18 — editing title, note and contexts from Engage', () => {
+  // M18 moved these from the row's inline Edit panel to the full-screen
+  // editor. Each case keeps its M11 assertion where the behaviour still
+  // exists; the editor opens from the row title and Save (the header check)
+  // returns to the list. Cases about the inline panel's own mechanics (one
+  // panel open at a time, the disabled checkbox, Enter-to-save) were retired
+  // with it — see docs/m18-item-edit-screen-design.md §Tests.
   async function seedFixture() {
     await seedContext('home', '@home')
     await seedContext('errands', '@errands')
@@ -581,119 +592,88 @@ describe('M11 — Engage row Edit panel', () => {
     await seedLink('lx-home', 'x', 'home')
   }
 
-  // The M13 idiom: open the row's `⋯` menu, then click an entry. Located by
-  // the row's checkbox, not by its title text — a Dates panel showing the
-  // task-name heading duplicates the title text elsewhere on the page.
-  async function openMenu(title: string) {
-    // Save and Cancel close a panel back to the MENU, not to a closed row
-    // (ActionList's onClose sets panel: 'menu'). The `⋯` button toggles, so
-    // clicking it in that state SHUTS the menu. Click only when it is not
-    // already showing — with a dates or edit panel open the menu is absent,
-    // so engageOnePanelOpenAtATime still clicks, as it must.
-    if (!screen.queryByRole('group', { name: `Action menu for ${title}` })) {
-      const row = screen.getByRole('checkbox', { name: `Complete ${title}` }).closest('li')!
-      await userEvent.click(within(row).getByRole('button', { name: `Actions for ${title}` }))
-    }
-    return within(screen.getByRole('group', { name: `Action menu for ${title}` }))
-  }
-
   async function openEdit(title = 'Email Alex') {
-    const menu = await openMenu(title)
-    await userEvent.click(menu.getByRole('button', { name: 'Edit: title, note, contexts…' }))
-    const group = within(screen.getByRole('group', { name: `Editing ${title}` }))
-    // The panel's liveLinked contexts query resolves asynchronously; flush it
+    const group = await openEditor(title)
+    // The editor's liveLinked contexts query resolves asynchronously; flush it
     // before the caller asserts on chip pressed-state (settle.ts hygiene rule
-    // 1 — this is the awaited form of "open the panel", not a substitute for
-    // an assertion).
+    // 1 — the awaited form of "open the editor", not an assertion).
     await settle()
     return group
   }
 
-  it('engageRowHasAnEditControl', async () => {
+  async function editorClosed(title = 'Email Alex') {
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: `Editing ${title}` })).toBeNull(),
+    )
+    await screen.findByRole('heading', { name: 'Engage' })
+  }
+
+  it('engageRowOpensTheEditorAndTheMenuHasNoEditEntry', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
+    renderEngage(nextFilters)
     await screen.findByText('Email Alex')
 
-    const menu = await openMenu('Email Alex')
-    expect(
-      menu.getByRole('button', { name: 'Edit: title, note, contexts…' }),
-    ).toBeInTheDocument()
-
-    expect(screen.queryByRole('button', { name: 'contexts' })).toBeNull()
+    const row = screen.getByRole('checkbox', { name: 'Complete Email Alex' }).closest('li')!
+    await userEvent.click(within(row).getByRole('button', { name: 'Actions for Email Alex' }))
+    const menu = within(screen.getByRole('group', { name: 'Action menu for Email Alex' }))
+    expect(menu.queryByRole('button', { name: /^Edit/ })).toBeNull()
+    expect(menu.queryByRole('button', { name: /^Dates/ })).toBeNull()
     expect(screen.queryByText('contexts')).toBeNull()
+
+    expect(within(row).getByRole('button', { name: 'Edit Email Alex' })).toBeInTheDocument()
+    await openEdit()
   })
 
-  it('engageEditPanelShowsTitleNoteAndContexts', async () => {
+  it('engageEditorShowsTitleNoteAndContexts', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
     expect(group.getByLabelText('Title')).toHaveValue('Email Alex')
     expect(group.getByLabelText('Note')).toHaveValue('n0')
     expect(group.getByRole('button', { name: '@home' })).toHaveAttribute('aria-pressed', 'true')
-    expect(group.getByRole('button', { name: '@errands' })).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    )
-    expect(group.getByRole('button', { name: '@phone' })).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    )
+    expect(group.getByRole('button', { name: '@errands' })).toHaveAttribute('aria-pressed', 'false')
+    expect(group.getByRole('button', { name: '@phone' })).toHaveAttribute('aria-pressed', 'false')
   })
 
-  // C20 — editPanelKeepsItsTitleFieldFirstAndHasNoHeading (M12 §3.1)
-  it('editPanelKeepsItsTitleFieldFirstAndHasNoHeading', async () => {
+  it('editorKeepsItsTitleFieldFirst', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
-    const panel = screen.getByRole('group', { name: 'Editing Email Alex' })
+    expect(group.getAllByRole('textbox')[0]).toBe(group.getByLabelText('Title'))
     expect(group.queryByRole('heading', { level: 2 })).toBeNull()
-    expect(panel.querySelector('h2')).toBeNull()
-    const firstLabelled = group.getByLabelText('Title')
-    expect(firstLabelled).toHaveValue('Email Alex')
   })
 
-  it('engageEditPanelDoesNotTakeFocus', async () => {
+  it('engageEditorDoesNotTakeFocus', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
-    const menu = await openMenu('Email Alex')
-    await userEvent.click(menu.getByRole('button', { name: 'Edit: title, note, contexts…' }))
+    renderEngage(nextFilters)
+    const group = await openEditor('Email Alex')
 
-    const group = screen.getByRole('group', { name: 'Editing Email Alex' })
-    expect(document.activeElement).not.toBe(within(group).getByLabelText('Title'))
+    expect(document.activeElement).not.toBe(group.getByLabelText('Title'))
+    await settle()
   })
 
   it('engageContextOnlySaveWritesOnlyLinksInOneTransaction', async () => {
     await seedFixture()
     const before = await db.items.get('x')
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
     await userEvent.click(group.getByRole('button', { name: '@home' }))
     await userEvent.click(group.getByRole('button', { name: '@errands' }))
 
     const txSpy = vi.spyOn(db, 'transaction')
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
-    // Save's onClick is fire-and-forget; wait for it to actually finish
-    // (the panel closes only after editItem resolves) before counting
-    // transactions — otherwise a mutation that splits the item op and the
-    // link ops into two separate applyLocal calls can read as "1" simply
-    // because the second call hasn't happened yet.
-    await waitFor(() =>
-      expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull(),
-    )
+    await saveEditor()
+    // The editor closes only after saveItem resolves — wait for that before
+    // counting transactions, or a split write could read as "1".
+    await editorClosed()
 
     expect(txSpy).toHaveBeenCalledTimes(1)
     expect(await db.outbox.where('kind').equals('item_context').count()).toBe(2)
     expect(await db.outbox.where('kind').equals('item').count()).toBe(0)
     expect(await db.items.get('x')).toEqual(before)
-    expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull()
-    const row = screen.getByText('Email Alex').closest('li')!
+    const row = (await screen.findByText('Email Alex')).closest('li')!
     await within(row).findByText('@errands')
     expect(within(row).queryByText('@home')).toBeNull()
   })
@@ -701,17 +681,14 @@ describe('M11 — Engage row Edit panel', () => {
   it('engageTitleSaveWritesOnlyTheItemRow', async () => {
     await seedFixture()
     const linksBefore = await db.item_contexts.toArray()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
     await userEvent.clear(group.getByLabelText('Title'))
     await userEvent.type(group.getByLabelText('Title'), 'Email Alex re: tiles')
     const txSpy = vi.spyOn(db, 'transaction')
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
-    await waitFor(() =>
-      expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull(),
-    )
+    await saveEditor()
+    await editorClosed()
 
     expect(txSpy).toHaveBeenCalledTimes(1)
     const entries = await db.outbox.toArray()
@@ -723,8 +700,7 @@ describe('M11 — Engage row Edit panel', () => {
 
   it('engageTitleNoteAndContextsSaveIsOneTransaction', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
     await userEvent.clear(group.getByLabelText('Title'))
@@ -733,10 +709,8 @@ describe('M11 — Engage row Edit panel', () => {
     await userEvent.click(group.getByRole('button', { name: '@errands' }))
 
     const txSpy = vi.spyOn(db, 'transaction')
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
-    await waitFor(() =>
-      expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull(),
-    )
+    await saveEditor()
+    await editorClosed()
 
     expect(txSpy).toHaveBeenCalledTimes(1)
     expect(await db.outbox.where('kind').equals('item').count()).toBe(1)
@@ -748,38 +722,35 @@ describe('M11 — Engage row Edit panel', () => {
     expect(links.map((l) => l.context_id).sort()).toEqual(['errands', 'home'])
   })
 
-  it('engageToggleOnThenOffWritesNothing', async () => {
+  it('engageToggleOnThenOffLeavesSaveDisabled', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
     await userEvent.click(group.getByRole('button', { name: '@errands' }))
     await userEvent.click(group.getByRole('button', { name: '@errands' }))
 
     const txSpy = vi.spyOn(db, 'transaction')
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    await saveEditor()
     expect(txSpy).not.toHaveBeenCalled()
     expect(await db.outbox.count()).toBe(0)
-    expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull()
   })
 
-  it('engageUntouchedSaveWritesNothing', async () => {
+  it('engageUntouchedEditorCannotSave', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
-    const group = await openEdit()
+    renderEngage(nextFilters)
+    await openEdit()
 
     const txSpy = vi.spyOn(db, 'transaction')
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await saveEditor()
     expect(txSpy).not.toHaveBeenCalled()
     expect(await db.outbox.count()).toBe(0)
   })
 
-  it('engageCancelWritesNothing', async () => {
+  it('engageDiscardWritesNothing', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
     await userEvent.clear(group.getByLabelText('Title'))
@@ -788,57 +759,44 @@ describe('M11 — Engage row Edit panel', () => {
     await userEvent.click(group.getByRole('button', { name: '@errands' }))
     await userEvent.click(group.getByRole('button', { name: '@home' }))
 
-    await userEvent.click(group.getByRole('button', { name: 'Cancel' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Back to list' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Discard' }))
+    await editorClosed()
 
     expect(await db.outbox.count()).toBe(0)
-    expect(screen.getByText('Email Alex')).toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull()
+    expect(await screen.findByText('Email Alex')).toBeInTheDocument()
   })
 
   it('engageCreateInlineThenSave', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
-    await userEvent.type(
-      group.getByPlaceholderText('Filter or create a context…'),
-      '@gym',
-    )
+    await userEvent.type(group.getByPlaceholderText('Filter or create a context…'), '@gym')
     await userEvent.click(group.getByRole('button', { name: 'Create “@gym”' }))
 
     const gym = await waitForContext('@gym')
     expect(gym.live).toBe(1)
-    expect(
-      await db.item_contexts.where('context_id').equals(gym.id).count(),
-    ).toBe(0)
-    // The mirror write and the panel's re-render (onCreated -> touched map)
-    // are two independent async sources with no ordering guarantee between
-    // them — wait for the DOM, not just the DB.
+    expect(await db.item_contexts.where('context_id').equals(gym.id).count()).toBe(0)
+    // The mirror write and the editor's re-render (onCreated -> touched map)
+    // are two independent async sources — wait for the DOM, not just the DB.
     await waitFor(() =>
-      expect(group.getByRole('button', { name: '@gym' })).toHaveAttribute(
-        'aria-pressed',
-        'true',
-      ),
+      expect(group.getByRole('button', { name: '@gym' })).toHaveAttribute('aria-pressed', 'true'),
     )
 
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
-    // Save's write and this read are two independent async paths: the click
-    // returns before editItem's transaction commits. Wait for the link, don't
-    // assume it has landed (the same lesson as the pre-Save wait above; this
-    // side was missed, and failed ~2 runs in 12 under load).
+    await saveEditor()
     await waitFor(async () => {
       const link = (await db.item_contexts.toArray()).find(
         (l) => l.context_id === gym.id && l.live === 1,
       )
       expect(link).toBeDefined()
     })
+    await editorClosed()
   })
 
   it('engageCreateOverlongShowsAnError', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
     const longName = 'x'.repeat(101)
@@ -850,7 +808,6 @@ describe('M11 — Engage row Edit panel', () => {
     expect(await group.findByRole('alert')).toHaveTextContent(/at most 100 characters/)
     expect(await db.contexts.count()).toBe(contextsBefore)
     expect(await db.outbox.count()).toBe(outboxBefore)
-    // Text kept, panel open.
     expect(
       group.getByPlaceholderText<HTMLInputElement>('Filter or create a context…').value,
     ).toBe(longName)
@@ -860,28 +817,24 @@ describe('M11 — Engage row Edit panel', () => {
   it('engageBlankTitleShowsAnErrorAndWritesNothing', async () => {
     // Two passes: a lone U+0085 (blank by the canonical rule, not by a plain
     // .trim()) and a literal empty string.
-    for (const blankTitle of ['', '']) {
+    for (const blankTitle of ['\u0085', '']) {
       await db.items.clear()
       await db.item_contexts.clear()
       await db.contexts.clear()
       await db.outbox.clear()
       await seedFixture()
-      const { unmount } = render(<Engage filters={nextFilters} />)
-      await screen.findByText('Email Alex')
+      const { unmount } = renderEngage(nextFilters)
       const group = await openEdit()
 
       const title = group.getByLabelText<HTMLInputElement>('Title')
       await userEvent.clear(title)
       if (blankTitle) fireEvent.change(title, { target: { value: blankTitle } })
       await userEvent.click(group.getByRole('button', { name: '@errands' }))
-      await userEvent.click(group.getByRole('button', { name: 'Save' }))
+      await saveEditor()
 
       expect(await group.findByRole('alert')).toHaveTextContent(/title is required/)
       expect(title.value).toBe(blankTitle)
-      expect(group.getByRole('button', { name: '@errands' })).toHaveAttribute(
-        'aria-pressed',
-        'true',
-      )
+      expect(group.getByRole('button', { name: '@errands' })).toHaveAttribute('aria-pressed', 'true')
       expect(await db.outbox.count()).toBe(0)
       expect(
         (await db.item_contexts.toArray()).filter((l) => l.context_id === 'errands'),
@@ -892,24 +845,22 @@ describe('M11 — Engage row Edit panel', () => {
 
   it('engageOverlongTitleShowsAnErrorAndKeepsTheText', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
     const longTitle = 'y'.repeat(501)
     await userEvent.clear(group.getByLabelText('Title'))
     await userEvent.type(group.getByLabelText('Title'), longTitle)
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await saveEditor()
 
     expect(await group.findByRole('alert')).toHaveTextContent(/at most 500/)
     expect(group.getByLabelText<HTMLInputElement>('Title').value).toBe(longTitle)
     expect(await db.outbox.count()).toBe(0)
   })
 
-  it('engageSaveFailureIsSurfacedAndThePanelStaysOpen', async () => {
+  it('engageSaveFailureIsSurfacedAndTheEditorStaysOpen', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
     await userEvent.clear(group.getByLabelText('Title'))
@@ -918,7 +869,7 @@ describe('M11 — Engage row Edit panel', () => {
     vi.spyOn(db, 'transaction').mockImplementationOnce(
       (() => Promise.reject(new Error('QuotaExceededError'))) as unknown as typeof db.transaction,
     )
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await saveEditor()
 
     expect(await group.findByRole('alert')).toHaveTextContent('QuotaExceededError')
     expect(screen.getByRole('group', { name: 'Editing Email Alex' })).toBeInTheDocument()
@@ -926,39 +877,27 @@ describe('M11 — Engage row Edit panel', () => {
     expect((await db.items.get('x'))!.title).toBe('Email Alex')
   })
 
-  it('engageEnterInTheTitleFieldSaves', async () => {
+  it('engageEnterInTheTitleFieldDoesNotSave', async () => {
+    // M18: saving takes the check button. Enter in the title (composing or
+    // not) writes nothing and leaves the editor open.
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
     const title = group.getByLabelText('Title')
     await userEvent.clear(title)
-    await userEvent.type(title, 'Saved via enter{Enter}')
-
-    await waitFor(async () => expect((await db.items.get('x'))!.title).toBe('Saved via enter'))
-    expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull()
-    expect((await db.items.get('x'))!.status).toBe('next_action')
-  })
-
-  it('engageEnterWhileComposingDoesNotSave', async () => {
-    await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
-    const group = await openEdit()
-
-    const title = group.getByLabelText('Title')
+    await userEvent.type(title, 'Not saved via enter{Enter}')
     fireEvent.keyDown(title, { key: 'Enter', isComposing: true })
     await settle()
 
     expect(await db.outbox.count()).toBe(0)
     expect(screen.getByRole('group', { name: 'Editing Email Alex' })).toBeInTheDocument()
+    expect(title).toHaveValue('Not saved via enter')
   })
 
   it('engageEnterInTheNoteFieldInsertsANewline', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
     const note = group.getByLabelText<HTMLTextAreaElement>('Note')
@@ -972,59 +911,56 @@ describe('M11 — Engage row Edit panel', () => {
 
   it('engageEnterInTheContextFilterIsInert', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
-    const filter = group.getByPlaceholderText('Filter or create a context…')
-    await userEvent.type(filter, 'ho{Enter}')
+    await userEvent.type(group.getByPlaceholderText('Filter or create a context…'), 'ho{Enter}')
 
     expect(await db.outbox.count()).toBe(0)
     expect(screen.getByRole('group', { name: 'Editing Email Alex' })).toBeInTheDocument()
     expect(await db.contexts.count()).toBe(3)
   })
 
-  it('engageVerbsAndGlobalKeysAreQuietWhileTypingInTheEditFields', async () => {
+  it('globalKeysAreQuietWhileTypingInTheEditor', async () => {
     await seedFixture()
-    await seedItem({ id: 'y', title: 'Second row', status: 'next_action' })
+    renderEngage(nextFilters)
+    const group = await openEdit()
+    // GlobalKeys as App mounts it, for the route now showing.
     render(
       <PrimaryInputProvider>
-        <GlobalKeys route={{ kind: 'engage', filters: nextFilters }} />
-        <Engage filters={nextFilters} />
+        <GlobalKeys route={readRoute(window.location)} />
       </PrimaryInputProvider>,
     )
-    await screen.findByText('Email Alex')
-    const group = await openEdit()
     const title = group.getByLabelText('Title')
     await userEvent.clear(title)
 
     await userEvent.type(title, 'jg p?/')
 
     expect(title).toHaveValue('jg p?/')
-    const row = screen.getByText('Email Alex') // title unchanged in the row (unsaved)
-    expect(row.closest('li')).toHaveAttribute('aria-current', 'true')
-    expect(window.location.pathname).toBe('/')
+    expect(window.location.pathname).toBe('/engage/item/x')
     expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(document.activeElement).toBe(title)
     expect(await db.outbox.count()).toBe(0)
   })
 
   it('engageEscapeInTheTitleFieldBlursAndKeepsTheText', async () => {
     await seedFixture()
+    renderEngage(nextFilters)
+    const group = await openEdit()
     render(
       <PrimaryInputProvider>
-        <GlobalKeys route={{ kind: 'engage', filters: nextFilters }} />
-        <Engage filters={nextFilters} />
+        <GlobalKeys route={readRoute(window.location)} />
       </PrimaryInputProvider>,
     )
-    await screen.findByText('Email Alex')
-    const group = await openEdit()
     const title = group.getByLabelText('Title')
     await userEvent.type(title, ' typed')
 
     fireEvent.keyDown(title, { key: 'Escape' })
 
+    // The first Escape only blurs — it does not leave (or ask).
     expect(document.activeElement).not.toBe(title)
+    expect(screen.queryByRole('alertdialog')).toBeNull()
     expect(screen.getByRole('group', { name: 'Editing Email Alex' })).toBeInTheDocument()
     expect(title).toHaveValue('Email Alex typed')
     expect(await db.outbox.count()).toBe(0)
@@ -1032,8 +968,7 @@ describe('M11 — Engage row Edit panel', () => {
 
   it('engagePullWhileOpenNeverOverwritesAnUntouchedField', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
     await userEvent.click(group.getByRole('button', { name: '@errands' }))
 
@@ -1043,20 +978,15 @@ describe('M11 — Engage row Edit panel', () => {
     await db.item_contexts.update('lx-home', { live: 0, deleted_at: '1' })
 
     await waitFor(() =>
-      expect(group.getByRole('button', { name: '@phone' })).toHaveAttribute(
-        'aria-pressed',
-        'true',
-      ),
+      expect(group.getByRole('button', { name: '@phone' })).toHaveAttribute('aria-pressed', 'true'),
     )
-    expect(group.getByRole('button', { name: '@home' })).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    )
+    expect(group.getByRole('button', { name: '@home' })).toHaveAttribute('aria-pressed', 'false')
     expect(group.getByLabelText('Title')).toHaveValue('Email Alex')
 
     const phoneLinkBefore = await db.item_contexts.get('lx-phone')
     const homeLinkBefore = await db.item_contexts.get('lx-home')
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await saveEditor()
+    await editorClosed()
 
     expect((await db.items.get('x'))!.title).toBe('Pulled title')
     const entries = await db.outbox.toArray()
@@ -1066,79 +996,49 @@ describe('M11 — Engage row Edit panel', () => {
     expect(await db.item_contexts.get('lx-home')).toEqual(homeLinkBefore)
   })
 
-  it('engageFilteredRowStaysWhileEditing', async () => {
-    await seedFixture()
-    await seedItem({ id: 'y', title: 'Second row', status: 'next_action' })
-    await seedLink('ly-home', 'y', 'home')
-    render(<Engage filters={{ list: 'next', contextIds: ['home'], untagged: false }} />)
-    await screen.findByText('Email Alex')
-    const group = await openEdit()
-
-    await userEvent.click(group.getByRole('button', { name: '@home' }))
-    await userEvent.click(group.getByRole('button', { name: '@errands' }))
-    await userEvent.clear(group.getByLabelText('Title'))
-    await userEvent.type(group.getByLabelText('Title'), 'still here')
-
-    expect(screen.getByText('Email Alex')).toBeInTheDocument()
-    expect(screen.getAllByRole('listitem')).toHaveLength(2)
-    expect(screen.getByRole('group', { name: 'Editing Email Alex' })).toBeInTheDocument()
-    expect(await db.outbox.count()).toBe(0)
-  })
-
   it('engageFilteredRowLeavesOnSave', async () => {
     await seedFixture()
     await seedItem({ id: 'y', title: 'Second row', status: 'next_action' })
     await seedLink('ly-home', 'y', 'home')
-    render(<Engage filters={{ list: 'next', contextIds: ['home'], untagged: false }} />)
-    await screen.findByText('Email Alex')
+    renderEngage({ list: 'next', contextIds: ['home'], untagged: false })
     const group = await openEdit()
 
     await userEvent.click(group.getByRole('button', { name: '@home' }))
     await userEvent.click(group.getByRole('button', { name: '@errands' }))
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await saveEditor()
+    await editorClosed()
 
+    expect(await screen.findByText('Second row')).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByText('Email Alex')).toBeNull())
-    expect(screen.getByText('Second row')).toBeInTheDocument()
-    expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull()
     expect(screen.queryByRole('status')).toBeNull()
-    expect(screen.getByText('Second row').closest('li')).toHaveAttribute(
-      'aria-current',
-      'true',
-    )
+    expect(screen.getByText('Second row').closest('li')).toHaveAttribute('aria-current', 'true')
   })
 
   it('engageFilteredRowKeepingAnotherFilteredContextStays', async () => {
     await seedFixture()
     await seedLink('lx-errands', 'x', 'errands')
-    render(<Engage filters={{ list: 'next', contextIds: ['home', 'errands'], untagged: false }} />)
-    await screen.findByText('Email Alex')
+    renderEngage({ list: 'next', contextIds: ['home', 'errands'], untagged: false })
     const group = await openEdit()
 
     await userEvent.click(group.getByRole('button', { name: '@home' }))
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await saveEditor()
+    await editorClosed()
 
-    // Save returns to the menu (M13), not the bare row.
-    await waitFor(() =>
-      expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull(),
-    )
-    expect(screen.getByRole('group', { name: 'Action menu for Email Alex' })).toBeInTheDocument()
-    const row = screen.getByText('Email Alex').closest('li')!
+    const row = (await screen.findByText('Email Alex')).closest('li')!
     await within(row).findByText('@errands')
   })
 
   it('engageUnfilteredEditNeverRemovesTheRow', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
     await userEvent.click(group.getByRole('button', { name: '@home' }))
     await userEvent.clear(group.getByLabelText('Title'))
     await userEvent.type(group.getByLabelText('Title'), 'no contexts now')
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await saveEditor()
 
-    await screen.findByText('no contexts now')
-    const row = screen.getByText('no contexts now').closest('li')!
+    const row = (await screen.findByText('no contexts now')).closest('li')!
     await waitFor(() => expect(within(row).queryByText('@home')).toBeNull())
   })
 
@@ -1146,147 +1046,60 @@ describe('M11 — Engage row Edit panel', () => {
     await seedItem({ id: 'p', title: 'P row', status: 'next_action' })
     await seedFixture()
     await seedItem({ id: 'q', title: 'Q row', status: 'next_action' })
-    render(<Engage filters={nextFilters} />)
+    renderEngage(nextFilters)
     await screen.findByText('Email Alex')
     const rowTitle = (li: Element): string | null =>
       li.querySelector('[title]')?.getAttribute('title') ?? null
-    const before = screen.getAllByRole('listitem').map(rowTitle)
-    expect(before).toEqual(['P row', 'Email Alex', 'Q row'])
+    expect(screen.getAllByRole('listitem').map(rowTitle)).toEqual(['P row', 'Email Alex', 'Q row'])
 
     const group = await openEdit()
     await userEvent.clear(group.getByLabelText('Title'))
     await userEvent.type(group.getByLabelText('Title'), 'AAA')
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await saveEditor()
 
     await screen.findByText('AAA')
-    expect(screen.getAllByRole('listitem').map(rowTitle)).toEqual([
-      'P row',
-      'AAA',
-      'Q row',
-    ])
-  })
-
-  it('engageOnePanelOpenAtATime', async () => {
-    await seedFixture()
-    await seedItem({ id: 'y', title: 'Second row', status: 'next_action' })
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
-
-    const xMenu1 = await openMenu('Email Alex')
-    await userEvent.click(xMenu1.getByRole('button', { name: 'Dates: defer, when…' }))
-    await screen.findByLabelText('Defer until')
-
-    const xMenu2 = await openMenu('Email Alex')
-    await userEvent.click(xMenu2.getByRole('button', { name: 'Edit: title, note, contexts…' }))
-    expect(screen.queryByLabelText('Defer until')).toBeNull()
-    expect(screen.getByRole('group', { name: 'Editing Email Alex' })).toBeInTheDocument()
-
-    const yMenu = await openMenu('Second row')
-    await userEvent.click(yMenu.getByRole('button', { name: 'Edit: title, note, contexts…' }))
-    expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull()
-    expect(screen.getByRole('group', { name: 'Editing Second row' })).toBeInTheDocument()
-    expect(await db.outbox.count()).toBe(0)
-  })
-
-  it('engageAPanelWhoseRowLeftDoesNotReopenWhenItReturns', async () => {
-    await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
-    await openEdit()
-
-    await db.items.update('x', { status: 'done' })
-    await waitFor(() => expect(screen.queryByText('Email Alex')).toBeNull())
-
-    await db.items.update('x', { status: 'next_action' })
-    await screen.findByText('Email Alex')
-
-    expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull()
-    expect(screen.queryByLabelText('Defer until')).toBeNull()
-  })
-
-  it('engageCompletionIsDisabledWhileTheRowsEditPanelIsOpen', async () => {
-    await seedFixture()
-    await seedItem({ id: 'y', title: 'Second row', status: 'next_action' })
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
-    const group = await openEdit()
-    await userEvent.clear(group.getByLabelText('Title'))
-    await userEvent.type(group.getByLabelText('Title'), 'typed but unsaved')
-
-    const xCheckbox = screen.getByRole('checkbox', { name: 'Complete Email Alex' })
-    expect(xCheckbox).toBeDisabled()
-    await userEvent.click(xCheckbox)
-    expect((await db.items.get('x'))!.status).toBe('next_action')
-
-    // Blur the title field so isTyping() is false and Enter actually reaches
-    // ActionList's key handler — document.body.focus() is a no-op while an
-    // <input> holds focus, which let this test pass even with the Edit-panel
-    // skip guard removed.
-    ;(document.activeElement as HTMLElement).blur()
-    expect(document.activeElement).toBe(document.body)
-    fireEvent.keyDown(document.body, { key: 'Enter' })
-    await settle()
-    expect((await db.items.get('x'))!.status).toBe('next_action')
-    expect(group.getByLabelText('Title')).toHaveValue('typed but unsaved')
-    expect(screen.queryByRole('status')).toBeNull() // no UndoBar
-
-    const yCheckbox = screen.getByRole('checkbox', { name: 'Complete Second row' })
-    await userEvent.click(yCheckbox)
-    await waitFor(async () => expect((await db.items.get('y'))!.status).toBe('done'))
-
-    await userEvent.click(group.getByRole('button', { name: 'Cancel' }))
-    expect(screen.getByRole('checkbox', { name: 'Complete Email Alex' })).not.toBeDisabled()
+    expect(screen.getAllByRole('listitem').map(rowTitle)).toEqual(['P row', 'AAA', 'Q row'])
   })
 
   it('engageEnterOnAFocusedChipTogglesItAndCompletesNothing', async () => {
     await seedFixture()
-    await seedItem({ id: 'y', title: 'Second row', status: 'next_action' })
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
     const errandsChip = group.getByRole('button', { name: '@errands' })
     errandsChip.focus()
     // userEvent (not fireEvent) so Enter's native "activate the focused
-    // button" behaviour actually fires — this is what the real bug depended
-    // on: jsdom's plain keydown dispatch does not click a button by itself.
+    // button" behaviour actually fires.
     await userEvent.keyboard('{Enter}')
 
     expect(errandsChip).toHaveAttribute('aria-pressed', 'true')
     expect((await db.items.get('x'))!.status).toBe('next_action')
-    expect((await db.items.get('y'))!.status).toBe('next_action')
-    expect(screen.queryByRole('status')).toBeNull()
-    expect(await db.outbox.where('kind').equals('item').count()).toBe(0)
+    expect(await db.outbox.count()).toBe(0)
   })
 
   it('engageEnterOnSaveSavesAndCompletesNothing', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
     const group = await openEdit()
 
     await userEvent.click(group.getByRole('button', { name: '@errands' }))
-    const saveBtn = group.getByRole('button', { name: 'Save' })
-    saveBtn.focus()
+    screen.getByRole('button', { name: 'Save' }).focus()
     await userEvent.keyboard('{Enter}')
 
     await waitFor(async () =>
       expect(
-        (await db.item_contexts.toArray()).some(
-          (l) => l.context_id === 'errands' && l.live === 1,
-        ),
+        (await db.item_contexts.toArray()).some((l) => l.context_id === 'errands' && l.live === 1),
       ).toBe(true),
     )
-    expect(screen.queryByRole('group', { name: 'Editing Email Alex' })).toBeNull()
+    await editorClosed()
     expect((await db.items.get('x'))!.status).toBe('next_action')
     expect(screen.queryByRole('status')).toBeNull()
   })
 
   it('engagePendingBadgeShowsForAnOfflineContextEdit', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
-    const row = screen.getByText('Email Alex').closest('li')!
+    renderEngage(nextFilters)
+    const row = (await screen.findByText('Email Alex')).closest('li')!
     await settle()
     // R3: synced is the default, unmarked state — neither word shows.
     expect(within(row).queryByText('synced')).toBeNull()
@@ -1294,9 +1107,11 @@ describe('M11 — Engage row Edit panel', () => {
 
     const group = await openEdit()
     await userEvent.click(group.getByRole('button', { name: '@errands' }))
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await saveEditor()
+    await editorClosed()
 
-    await within(row).findByText('pending')
+    const after = (await screen.findByText('Email Alex')).closest('li')!
+    await within(after).findByText('pending')
   })
 
   it('engageRowContextChipsAreStillInert', async () => {
@@ -1309,6 +1124,8 @@ describe('M11 — Engage row Edit panel', () => {
     expect(chip).not.toHaveAttribute('role')
     expect(within(row).queryByRole('button', { name: '@home' })).toBeNull()
 
+    // A tap on the chip lands on the row's Edit button (M18): it may open the
+    // editor, but it never writes.
     const before = await db.items.get('x')
     await userEvent.click(chip)
     await settle()
@@ -1318,33 +1135,25 @@ describe('M11 — Engage row Edit panel', () => {
 
   it('engageEditIssuesZeroFetches', async () => {
     await seedFixture()
-    render(<Engage filters={nextFilters} />)
-    await screen.findByText('Email Alex')
+    renderEngage(nextFilters)
 
     let group = await openEdit()
     await userEvent.clear(group.getByLabelText('Title'))
     await userEvent.type(group.getByLabelText('Title'), 'edited once')
-    await userEvent.type(
-      group.getByPlaceholderText('Filter or create a context…'),
-      '@gym',
-    )
+    await userEvent.type(group.getByPlaceholderText('Filter or create a context…'), '@gym')
     await userEvent.click(group.getByRole('button', { name: 'Create “@gym”' }))
-    // Creating a context CLEARS the filter box inside the picker, and only
-    // then does the full chip list come back. Reaching for @errands before
-    // that re-render finds a list still filtered to "@gym" — the same wait
-    // engageCreateInlineThenSave already does.
+    // Creating a context CLEARS the filter box, and only then does the full
+    // chip list come back.
     await waitFor(() =>
-      expect(group.getByRole('button', { name: '@gym' })).toHaveAttribute(
-        'aria-pressed',
-        'true',
-      ),
+      expect(group.getByRole('button', { name: '@gym' })).toHaveAttribute('aria-pressed', 'true'),
     )
     await userEvent.click(group.getByRole('button', { name: '@errands' }))
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await saveEditor()
     await screen.findByText('edited once')
 
     group = await openEdit('edited once')
-    await userEvent.click(group.getByRole('button', { name: 'Cancel' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Back to list' }))
+    await editorClosed('edited once')
 
     expect(fetch).not.toHaveBeenCalled()
   })
@@ -1394,7 +1203,7 @@ describe('M12 — the who on the title line', () => {
     expect(within(whoChip).getByText('Alex').tagName).toBe('SPAN')
 
     await within(row).findByText('@a')
-    const metaLine = within(row).getByText('@a').closest('div')!
+    const metaLine = within(row).getByText('@a').closest<HTMLElement>(`[class="${ROW_META}"]`)!
     const status = metaLine.children[1] as HTMLElement
     expect(status.className).toBe(ROW_STATUS)
     expect(status.childNodes).toHaveLength(0)

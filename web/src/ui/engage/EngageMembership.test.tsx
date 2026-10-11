@@ -9,6 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Engage } from './Engage'
+import {
+  editorClosed,
+  openEditor,
+  renderEngage,
+  showList,
+  tabOf as tabOfRoute,
+} from '../../test/engageHarness'
 import { db } from '../../db/schema'
 import { applyPage } from '../../db/applyRemote'
 import { signIn, wireItem } from '../../test/helpers'
@@ -44,9 +51,11 @@ async function openMenu(title: string) {
   return within(screen.getByRole('group', { name: `Action menu for ${title}` }))
 }
 
+// M18: dates are edited in the full-screen editor, opened from the row title
+// (no longer the `⋯` menu's Dates entry). Cases that use it render through the
+// harness and read the landing tab with the harness's tabOf.
 async function openDates(title: string) {
-  const menu = await openMenu(title)
-  await userEvent.click(menu.getByRole('button', { name: 'Dates: defer, when…' }))
+  await openEditor(title)
 }
 
 // tabOf — idiom 2: assert the tab a row landed in by switching the SAME
@@ -310,12 +319,13 @@ describe('EngageMembership — C8-C9 waiting always wins', () => {
 
   it('deferringAWaitingRowFromTheRowMenuKeepsItInWaiting', async () => {
     await seedItem({ id: 'w', title: 'w', status: 'waiting_for', delegated_to: 'Alex' })
-    const view = render(<Engage filters={filters('waiting')} />)
+    renderEngage(filters('waiting'))
     await screen.findByText('w')
 
     await openDates('w')
     await userEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await editorClosed()
 
     await waitFor(() => {
       const row = screen.getByTitle('w').closest('li')!
@@ -324,8 +334,7 @@ describe('EngageMembership — C8-C9 waiting always wins', () => {
     const titleSpan = screen.getByTitle('w')
     const titleLine = titleSpan.parentElement!.parentElement as HTMLElement
     expect(titleLine.lastElementChild!.textContent).toBe('Waiting for Alex')
-    expect(screen.queryByLabelText('Edit dates')).toBeNull()
-    expect(await tabOf(view, 'w')).toBe('waiting')
+    expect(await tabOfRoute('w')).toBe('waiting')
     expect((await db.items.get('w'))!.defer_date).toBe(T)
   })
 })
@@ -337,7 +346,7 @@ describe('EngageMembership — C8-C9 waiting always wins', () => {
 describe('EngageMembership — C10-C13 dating, clearing and pulling', () => {
   it('datingATaskFromTheRowMenuMovesItFromNextToScheduled', async () => {
     await seedItem({ id: 'x', title: 'x', status: 'next_action' })
-    const view = render(<Engage filters={filters('next')} />)
+    renderEngage(filters('next'))
     await screen.findByText('x')
 
     await openDates('x')
@@ -348,9 +357,10 @@ describe('EngageMembership — C10-C13 dating, clearing and pulling', () => {
     const timeInput = screen.getByLabelText('On time')
     fireEvent.change(timeInput, { target: { value: '14:00' } })
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await editorClosed()
 
     await waitFor(() => expect(screen.queryByTitle('x')).toBeNull())
-    expect(await tabOf(view, 'x')).toBe('scheduled')
+    expect(await tabOfRoute('x')).toBe('scheduled')
     const row = screen.getByTitle('x').closest('li')!
     expect(within(row).getByText('On Tue 16 Jun, 2pm')).toBeInTheDocument()
     expect(await db.outbox.where('[kind+id]').equals(['item', 'x']).count()).toBe(1)
@@ -359,15 +369,16 @@ describe('EngageMembership — C10-C13 dating, clearing and pulling', () => {
 
   it('clearingTheDateReturnsARowToNext', async () => {
     await seedItem({ id: 'x', title: 'x', status: 'next_action', occurrence_date: `${T}T14:00` })
-    const view = render(<Engage filters={filters('scheduled')} />)
+    renderEngage(filters('scheduled'))
     await screen.findByText('x')
 
     await openDates('x')
     await userEvent.click(screen.getByRole('tab', { name: 'No date' }))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await editorClosed()
 
     await waitFor(() => expect(screen.queryByTitle('x')).toBeNull())
-    expect(await tabOf(view, 'x')).toBe('next')
+    expect(await tabOfRoute('x')).toBe('next')
     const titleSpan = screen.getByTitle('x')
     expect(titleSpan.className).not.toContain('text-gray-500')
     expect(titleSpan.closest('li')!.textContent).not.toMatch(/On |From /)
@@ -381,7 +392,7 @@ describe('EngageMembership — C10-C13 dating, clearing and pulling', () => {
       occurrence_date: `${T}T14:00`,
       defer_date: F,
     })
-    const view = render(<Engage filters={filters('scheduled')} />)
+    renderEngage(filters('scheduled'))
     await screen.findByText('x')
     const rowBefore = screen.getByTitle('x').closest('li')!
     expect(within(rowBefore).getByText('On Tue 16 Jun, 2pm')).toBeInTheDocument()
@@ -389,9 +400,10 @@ describe('EngageMembership — C10-C13 dating, clearing and pulling', () => {
     await openDates('x')
     await userEvent.click(screen.getByRole('tab', { name: 'No date' }))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await editorClosed()
 
     await waitFor(() => expect(screen.queryByTitle('x')).toBeNull())
-    expect(await tabOf(view, 'x')).toBe('next')
+    expect(await tabOfRoute('x')).toBe('next')
     const titleSpan = screen.getByTitle('x')
     expect(titleSpan.className).toContain('text-gray-500')
     const row = titleSpan.closest('li')!
@@ -756,25 +768,27 @@ describe('EngageMembership — C18-C21 chores split by rule mode', () => {
       series_id: 'plants',
     })
 
-    const view = render(<Engage filters={filters('next')} />)
+    renderEngage(filters('next'))
     await screen.findByText('plants')
 
     await openDates('plants')
     await userEvent.click(screen.getByRole('tab', { name: 'On a schedule' }))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await editorClosed()
 
     await waitFor(() => expect(screen.queryByTitle('plants')).toBeNull())
-    expect(await tabOf(view, 'plants')).toBe('scheduled')
+    expect(await tabOfRoute('plants')).toBe('scheduled')
     expect(await db.outbox.where('[kind+id]').equals(['item', 'plants']).count()).toBe(1)
 
-    view.rerender(<Engage filters={filters('scheduled')} />)
+    await showList(filters('scheduled'))
     await screen.findByText('plants')
     await openDates('plants')
     await userEvent.click(screen.getByRole('tab', { name: 'After I complete it' }))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await editorClosed()
 
     await waitFor(() => expect(screen.queryByTitle('plants')).toBeNull())
-    expect(await tabOf(view, 'plants')).toBe('next')
+    expect(await tabOfRoute('plants')).toBe('next')
     expect(await db.outbox.where('[kind+id]').equals(['item', 'plants']).count()).toBe(1)
 
     const final = await db.items.get('plants')

@@ -39,11 +39,13 @@ describe('EngageRowMenu — M1 the row line', () => {
 
     const line = row.firstElementChild as HTMLElement
     const children = Array.from(line.children) as HTMLElement[]
-    expect(children.map((c) => c.tagName)).toEqual(['SPAN', 'DIV', 'BUTTON'])
+    expect(children.map((c) => c.tagName)).toEqual(['SPAN', 'BUTTON', 'BUTTON'])
     expect(children[2]).toHaveAccessibleName('Actions for X')
     expect(children[2].textContent).toBe('⋯')
+    // M18: the main column is the button that opens the editor. It shows the
+    // title, not an "edit" word — its name lives in aria-label only.
+    expect(children[1]).toHaveAccessibleName('Edit X')
 
-    expect(screen.queryByRole('button', { name: 'Edit X' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Edit dates for X' })).toBeNull()
     expect(row.textContent).not.toMatch(/edit/i)
     expect(row.textContent).not.toMatch(/dates/i)
@@ -61,8 +63,6 @@ describe('EngageRowMenu — M2-M4 the entries by status', () => {
     expect(buttons.map((b) => b.textContent)).toEqual([
       'Waiting for…',
       'Someday',
-      'Dates: defer, when…',
-      'Edit: title, note, contexts…',
     ])
     expect(menu.queryByRole('button', { name: 'Make it a next action' })).toBeNull()
     expect(menu.queryByRole('button', { name: 'Move up' })).toBeNull()
@@ -82,8 +82,6 @@ describe('EngageRowMenu — M2-M4 the entries by status', () => {
       'Make it a next action',
       'Waiting for…',
       'Someday',
-      'Dates: defer, when…',
-      'Edit: title, note, contexts…',
     ])
   })
 
@@ -97,8 +95,6 @@ describe('EngageRowMenu — M2-M4 the entries by status', () => {
     expect(buttons.map((b) => b.textContent)).toEqual([
       'Make it a next action',
       'Waiting for…',
-      'Dates: defer, when…',
-      'Edit: title, note, contexts…',
     ])
     expect(menu.queryByRole('button', { name: 'Someday' })).toBeNull()
   })
@@ -119,12 +115,14 @@ describe('EngageRowMenu — M5 one panel open list-wide', () => {
     expect(screen.queryByRole('group', { name: 'Action menu for A' })).toBeNull()
     expect(screen.getByRole('group', { name: 'Action menu for B' })).toBeInTheDocument()
 
+    // M18: Waiting for… is the one panel left on the row (dates and edit
+    // moved to the editor screen).
     const aMenu = await openMenu('A')
-    await userEvent.click(aMenu.getByRole('button', { name: 'Dates: defer, when…' }))
-    await screen.findByLabelText('Edit dates')
+    await userEvent.click(aMenu.getByRole('button', { name: 'Waiting for…' }))
+    await screen.findByRole('form', { name: 'Waiting for' })
 
     await openMenu('B')
-    expect(screen.queryByLabelText('Edit dates')).toBeNull()
+    expect(screen.queryByRole('form', { name: 'Waiting for' })).toBeNull()
   })
 })
 
@@ -142,35 +140,23 @@ describe('EngageRowMenu — M6 touch target', () => {
   })
 })
 
-describe('EngageRowMenu — M7 dates and edit return to the menu', () => {
-  it('datesAndEditOpenFromTheMenuAndReturnToIt', async () => {
+describe('EngageRowMenu — M7 → M18 editing is the row title, not the menu', () => {
+  // M7 covered the menu's Dates and Edit entries returning to the menu on
+  // Cancel and Save. M18 removed both entries: the row title opens the
+  // full-screen editor instead (ItemEditScreen.test covers that screen).
+  it('theRowTitleOpensTheEditorAndTheMenuHasNoEditor', async () => {
     await seedItem({ id: 'x', title: 'X', status: 'next_action' })
     render(<Engage filters={nextFilters} />)
     await screen.findByText('X')
 
-    let menu = await openMenu('X')
-    await userEvent.click(menu.getByRole('button', { name: 'Dates: defer, when…' }))
-    await screen.findByLabelText('Edit dates')
-    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(screen.queryByLabelText('Edit dates')).toBeNull()
-    expect(screen.getByRole('group', { name: 'Action menu for X' })).toBeInTheDocument()
+    const menu = await openMenu('X')
+    expect(menu.queryByRole('button', { name: /Dates|Edit/ })).toBeNull()
 
-    menu = within(screen.getByRole('group', { name: 'Action menu for X' }))
-    await userEvent.click(menu.getByRole('button', { name: 'Edit: title, note, contexts…' }))
-    await screen.findByRole('group', { name: 'Editing X' })
-    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(screen.queryByRole('group', { name: 'Editing X' })).toBeNull()
-    expect(screen.getByRole('group', { name: 'Action menu for X' })).toBeInTheDocument()
-
-    // ...and on Save.
-    menu = within(screen.getByRole('group', { name: 'Action menu for X' }))
-    await userEvent.click(menu.getByRole('button', { name: 'Edit: title, note, contexts…' }))
-    const group = within(await screen.findByRole('group', { name: 'Editing X' }))
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
-    await waitFor(() =>
-      expect(screen.queryByRole('group', { name: 'Editing X' })).toBeNull(),
-    )
-    expect(screen.getByRole('group', { name: 'Action menu for X' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Edit X' }))
+    expect(window.location.pathname).toBe('/engage/item/x')
+    expect(window.history.state).toEqual({ fromList: true })
+    expect(await db.outbox.count()).toBe(0)
+    await settle()
   })
 })
 

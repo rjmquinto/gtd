@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Engage } from './Engage'
+import { editorClosed, openEditor, renderEngage, saveEditor } from '../../test/engageHarness'
 import { db, type ItemRow } from '../../db/schema'
 import { signIn } from '../../test/helpers'
 import { seedItem, seedProject, settle, ts } from '../../test/seed'
@@ -781,23 +782,24 @@ describe('EngageStatusMoves — N1-N8 undo', () => {
     expect((await db.items.get('a'))!.status).toBe('someday')
   })
 
+  // M18: edits and dates are saved from the full-screen editor now (the row
+  // menu's Edit and Dates entries are gone); a save there still raises no
+  // UndoBar.
   it('editAndDatesStillRaiseNoUndoBar', async () => {
     await seedItem({ id: 'x', title: 'X', status: 'next_action' })
-    render(<Engage filters={filters('next')} />)
-    await screen.findByText('X')
+    renderEngage(filters('next'))
 
-    let menu = await openMenu('X')
-    await userEvent.click(menu.getByRole('button', { name: 'Edit: title, note, contexts…' }))
-    const group = within(await screen.findByRole('group', { name: 'Editing X' }))
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(screen.queryByRole('group', { name: 'Editing X' })).toBeNull())
+    let editor = await openEditor('X')
+    await userEvent.type(editor.getByLabelText('Title'), 'Y')
+    await saveEditor()
+    await editorClosed()
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
 
-    menu = within(screen.getByRole('group', { name: 'Action menu for X' }))
-    await userEvent.click(menu.getByRole('button', { name: 'Dates: defer, when…' }))
-    await userEvent.click(await screen.findByRole('button', { name: 'Tomorrow' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(async () => expect((await db.items.get('x'))!.defer_date).not.toBeNull())
+    editor = await openEditor('XY')
+    await userEvent.click(editor.getByRole('button', { name: 'Tomorrow' }))
+    await saveEditor()
+    await editorClosed()
+    expect((await db.items.get('x'))!.defer_date).not.toBeNull()
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
   })
 })

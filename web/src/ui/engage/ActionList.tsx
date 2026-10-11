@@ -10,15 +10,14 @@ import {
 } from '../../db/queries'
 import { setItemStatus } from '../../db/mutate'
 import type { ItemRow } from '../../db/schema'
-import type { EngageFilters } from '../../routes'
+import { engageItemPath, type EngageFilters } from '../../routes'
+import { navigate } from '../../nav'
 import { DateBadges } from '../dates/DateBadges'
-import { InlineDateEditor } from '../dates/InlineDateEditor'
 import { StatusBadge } from '../StatusBadge'
 import { UndoBar } from '../UndoBar'
 import { useUndo } from '../useUndo'
 import { isControl, isTyping } from '../keys'
 import { ContextChips } from '../item/ContextChips'
-import { InlineItemEditor } from '../item/InlineItemEditor'
 import { WhoChip } from '../item/WhoChip'
 import { WhoPanel } from '../item/WhoPanel'
 import {
@@ -46,19 +45,20 @@ interface ActionListProps {
 // button.
 const ROW_MUTED = 'text-gray-500'
 
-type ExpandedPanel = { id: string; panel: 'menu' | 'dates' | 'edit' | 'waiting' } | null
+type ExpandedPanel = { id: string; panel: 'menu' | 'waiting' } | null
 
 // ActionList renders queries.engageList(filters, today). Each row: a leading
-// completion checkbox, an INERT title, a fixed one-line meta row (a
+// completion checkbox, a title area that OPENS THE TASK EDITOR (M18 — it
+// navigates and never writes), a fixed one-line meta row (a
 // protected head — the primary date badge, context chips — then a droppable
 // tail — the status chip, the project chip, secondary date badges), an
 // optional `pending` word (R3: synced is the default, unmarked state — no
 // "synced" text anywhere on the row), and one `⋯` action menu (M13, replacing
 // the M11 `edit` + `dates` expanders — see ../../DOX.md §3.2 for the width
-// arithmetic). The title is not a control — completion is the checkbox (and
-// `Enter` on the focused row), both through one `completeRow` helper, and
-// both are disabled/skipped while that row's Edit panel is open (M11 §2.12)
-// so an accidental completion can never take unsaved text with it. Completing
+// arithmetic). Completion is the checkbox (and `Enter` on the focused row),
+// both through one `completeRow` helper — never the title. Editing moved off
+// the row to the full-screen editor (M18), so no row panel holds unsaved text
+// any more and the checkbox is never disabled. Completing
 // raises the screen-local UndoBar, and so (M13) does every status verb in the
 // row menu — Someday, Make it a next action and Waiting for… — because on
 // Engage the row leaves the list (U3). There is no overdue count anywhere —
@@ -165,11 +165,7 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
         if (isControl(document.activeElement)) return
         e.preventDefault()
         const row = rows[focus]
-        // A row whose Edit panel is open is skipped — its checkbox is
-        // disabled for the same reason (M11 §2.12).
-        if (row && !(expanded?.id === row.id && expanded.panel === 'edit')) {
-          void completeRow(row)
-        }
+        if (row) void completeRow(row)
       }
     }
     document.addEventListener('keydown', onKey)
@@ -223,20 +219,26 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
                   className="h-6 w-6"
                   aria-label={`Complete ${r.title}`}
                   checked={false}
-                  disabled={expanded?.id === r.id && expanded.panel === 'edit'}
                   onChange={() => void completeRow(r)}
                 />
               </span>
-              <div className={ROW_MAIN}>
-                <div className={ROW_TITLE_LINE}>
-                  <div className={ROW_TITLE_BOX}>
+              <button
+                type="button"
+                aria-label={`Edit ${r.title}`}
+                className={ROW_MAIN + ' text-left'}
+                onClick={() =>
+                  navigate(engageItemPath(r.id, filters), { state: { fromList: true } })
+                }
+              >
+                <span className={ROW_TITLE_LINE}>
+                  <span className={ROW_TITLE_BOX}>
                     <span className={ROW_TITLE + (muted ? ' ' + ROW_MUTED : '')} title={r.title}>
                       {r.title}
                     </span>
-                  </div>
+                  </span>
                   <WhoChip item={r} />
-                </div>
-                <div className={ROW_META}>
+                </span>
+                <span className={ROW_META}>
                   <span className={ROW_HEAD}>
                     <DateBadges
                       row={r}
@@ -264,8 +266,8 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
                     }
                     part="tail"
                   />
-                </div>
-              </div>
+                </span>
+              </button>
               {pending.has(r.id) && (
                 <span className="shrink-0 text-xs text-amber-600">pending</span>
               )}
@@ -316,12 +318,6 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
                     Someday
                   </RowMenuButton>
                 )}
-                <RowMenuButton onClick={() => setExpanded({ id: r.id, panel: 'dates' })}>
-                  Dates: defer, when…
-                </RowMenuButton>
-                <RowMenuButton onClick={() => setExpanded({ id: r.id, panel: 'edit' })}>
-                  Edit: title, note, contexts…
-                </RowMenuButton>
               </div>
             )}
 
@@ -341,19 +337,6 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
               />
             )}
 
-            {expanded?.id === r.id && expanded.panel === 'edit' && (
-              <InlineItemEditor
-                item={r}
-                onClose={() => setExpanded({ id: r.id, panel: 'menu' })}
-              />
-            )}
-            {expanded?.id === r.id && expanded.panel === 'dates' && (
-              <InlineDateEditor
-                item={r}
-                today={today}
-                onClose={() => setExpanded({ id: r.id, panel: 'menu' })}
-              />
-            )}
           </li>
           )
         })}
