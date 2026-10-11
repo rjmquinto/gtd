@@ -33,9 +33,11 @@ no doc of its own** — they add no contract this doc does not already state:
   `InlineItemEditor.tsx` (the row Edit panel), M12's `TaskHeading.tsx` (the
   sticky task-name heading) and `WhoChip.tsx` (the who of a waiting-for row),
   and M13's `WhoPanel.tsx` (the "waiting for who" form, extracted from the
-  project row so both working lists open the same one).
+  project row so both working lists open the same one), and M18's
+  `ItemEditScreen.tsx` (the full-screen task editor, its own lazy screen in
+  `../App.tsx`) with `DiscardDialog.tsx` (its "Discard your changes?" confirm).
   Imported only from the lazy `clarify/`, `engage/`, `project/` and `dates/`
-  modules — never from the capture path
+  modules and App's lazy screen table — never from the capture path
   (`itemEditorIsNotOnTheCapturePath`).
 
 Loose files at this level: the pre-M4 components `Capture.tsx`, `ItemList.tsx`,
@@ -116,6 +118,13 @@ Concretely, for every row component in this folder:
 - The title is an inert `<span>`. No `onClick`, no `role`, no tab stop. The
   largest region of a row is allowed to do nothing; that is the price of it
   being safe.
+  - **One exception, Engage (M18, the user's request):** the row's main column
+    — title line and meta line — is one `<button aria-label="Edit <title>">`
+    that opens the full-screen task editor. It **navigates and never writes**,
+    so the contract's danger (a body tap that completes or removes the row)
+    cannot return through it: the worst a mis-tap does is open a screen whose
+    Back is free. The title `<span>` inside it is still a plain span. The
+    project view's title stays inert.
 - Completion is a **leading checkbox** in a `min-h-[2.75rem] min-w-[2.75rem]`
   wrapper, with an accessible name — `Complete <title>` on an open row,
   `Reopen <title>` on a `done` row (unchecking runs `promoteNextAction`). This
@@ -148,9 +157,14 @@ Concretely, for every row component in this folder:
 - A destructive action that cannot be undone gets an explicit two-step confirm
   instead (`deleteProject`, "Complete all", `deleteContext`). Undo where undo is
   feasible; confirm where it is not; never neither.
-- Rejected, so it is not re-proposed: giving the big inert region a *safe* use
-  (tap the title, open the date editor). The same title does nothing in the
-  project view, and "tap the words, get a picker" is its own surprise.
+- Rejected in M11–M17, then **adopted on Engage in M18 at the user's
+  request**: giving the big inert region a *safe* use. The old objections were
+  that the same title does nothing in the project view, and that "tap the
+  words, get a picker" is its own surprise. M18 answers the second by opening
+  one predictable place — the whole task, every field — rather than a picker,
+  and accepts the first: the project view keeps its inert title until a later
+  milestone moves it to the same editor. Do not extend the button to any other
+  list without the same decision.
 
 ### The one-line row — Engage and the project view (M11)
 Both working lists render one fixed row, built from the class strings in
@@ -592,9 +606,10 @@ mounted once in the `full` gate) sits above every screen handler:
   - Letter verbs still fire with a button focused, exactly as they always did.
   - Text fields are `isTyping`'s job, not `isControl`'s.
   - `KEYMAP` is unchanged (`keymapIsUnchangedByM11`).
-- **A completion key skips a row whose Edit panel is open** (Engage `Enter`,
-  project `Space`), for the same reason that row's checkbox is disabled — see
-  "The row Edit panel" below.
+- **A completion key skips a row whose Edit panel is open** (project `Space`),
+  for the same reason that row's checkbox is disabled — see "The row Edit
+  panel" below. Engage's `Enter` no longer needs the skip: since M18 no Engage
+  row holds an editor (editing is a separate screen).
 - Deliberate: on `/` (Capture) the capture field holds focus from the first
   frame, so `g`-chords and `?` are unreachable there until `Esc` or a click
   away. The capture field must never lose a keystroke to a shortcut.
@@ -621,7 +636,8 @@ disabled while `isTyping()`:
 | | `Enter` | make the focused row the next action — **also un-waits, un-parks and reopens** |
 | | `w` / `s` | waiting for someone (opens the row's inline who panel) / park as someday |
 | | `space` `#` | complete (skipped while that row's Edit panel is open) / delete the focused row |
-| Engage | `a` `j` `k` `Enter` `1`–`9` (+ global `/`) | **add a task to this list (M15: focuses the add field)** / down / up / complete (skipped while that row's Edit panel is open) / toggle context 1–9; `/` focuses the filter bar's selected tab |
+| Engage | `a` `j` `k` `Enter` `1`–`9` (+ global `/`) | **add a task to this list (M15: focuses the add field)** / down / up / complete / toggle context 1–9; `/` focuses the filter bar's selected tab |
+| Task editor (M18) | `Esc` | back to the list — asking first when there are unsaved changes. While a field has focus the global layer's `Esc` blurs it instead, so leaving takes a second `Esc` |
 
 - **Clarify's `?` is deleted** — its `level === 'help'` state and inline "Key
   help" panel are gone; `?` is the global overlay everywhere.
@@ -957,20 +973,21 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     - **An add raises no undo bar** — see "The undo contract".
 
   The row follows the
-  row contract above: an
-  **inert title**, a leading completion checkbox, and one `completeRow` helper
+  row contract above — with M18's one exception, the main column is the
+  **Edit button that opens the task editor** — a leading completion checkbox, and one `completeRow` helper
   shared by the checkbox and the `Enter` key so the two can never diverge. A
   waiting-for Engage row shows its who in `WhoChip`, on the title line (M12),
   in Waiting and in Scheduled alike.
   - **One `⋯` action menu (M13), replacing M11's `edit` and `dates` words.**
     The width arithmetic that forced it is under "Trailing controls" above.
-    - `expanded` is `{ id, panel: 'menu' | 'dates' | 'edit' | 'waiting' } |
-      null`, so one panel is open list-wide. It is cleared when its row leaves
-      the list, so a returning row never reopens with a panel showing.
+    - `expanded` is `{ id, panel: 'menu' | 'waiting' } | null` (M18 removed
+      `'dates'` and `'edit'`), so one panel is open list-wide. It is cleared
+      when its row leaves the list, so a returning row never reopens with a
+      panel showing.
     - **The union is declared locally, not imported from
-      `project/ActionRow.tsx`.** Its `RowPanel` has the same four members, but
+      `project/ActionRow.tsx`.** Its `RowPanel` still has four members, but
       a screen may not import another screen's module to reach a helper. Two
-      identical local types is the intended cost.
+      local types is the intended cost.
     - **Entries by status**, in this order, and only these — Engage lists no
       other status, because `engageTab` admits none:
 
@@ -979,8 +996,10 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
       | `Make it a next action` | — | yes | yes |
       | `Waiting for…` | yes | yes | yes |
       | `Someday` | yes | yes | — |
-      | `Dates: defer, when…` | yes | yes | yes |
-      | `Edit: title, note, contexts…` | yes | yes | yes |
+
+      M18 removed `Dates: defer, when…` and `Edit: title, note, contexts…`:
+      both moved to the task editor, opened from the row title. The menu keeps
+      the one-tap status moves because they carry undo.
 
     - **`Make it a next action`, never `promoteNextAction`.** It is a plain
       `setItemStatus(id, 'next_action')`. Promoting writes a `sort_key` below
@@ -995,15 +1014,10 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
       query re-runs — no flash of an open menu on a row that is leaving, and
       the menu closes too when the row *stays* (a delegate that keeps a
       future-deferred row in Scheduled).
-    - **Dates and Edit open from the menu and return to it** on Save and on
-      Cancel, exactly as the project row does. A successful **delegate** closes
-      the whole panel instead, because it is a status verb; Cancel returns to
-      the menu.
-  - **The Dates panel still contains only the defer/When editor**, and the Edit
-    panel only title/note/contexts. What changed in M13 is the *route* to them
-    (through `⋯`), not their contents. The status verbs now live beside them in
-    the menu — the v2 unification the root DOX used to defer, brought forward
-    because the user asked for exactly it.
+    - A successful **delegate** from `Waiting for…` closes the whole panel,
+      because it is a status verb; Cancel returns to the menu.
+  - **Editing is the task editor's job (M18)**, not the row's: see "The task
+    editor" below. The project row keeps M13's Dates and Edit panels.
   - **The `pending` word reads `queries.pendingItemIds()`**, which counts a
     pending link change as its item. A context-only edit writes no `item` outbox
     entry, so the inline `item`-only query it replaced would have shown nothing
@@ -1021,9 +1035,55 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     to the v2 weekly review. Its shape when it lands: `EngageList` gains
     `'done'`, `statusForList` maps it, and the sort is `(completed_at desc, id)`
     — the `[live+status]` key already serves it, so no new index.
-- **The row Edit panel (`item/InlineItemEditor.tsx`, M11) — Engage and the
-  project view.** Title, note and contexts, one Save, one Cancel. Each rule
-  below is pinned:
+- **The task editor (`item/ItemEditScreen.tsx`, M18) — Engage.** Tapping a
+  row's title opens every field of the task on one scrollable screen at
+  `/engage/item/<id>?list=…&ctx=…` (the list's filters ride along, so leaving
+  lands on the same tab). A sticky header holds Back (top left) and Save, a
+  check (top right). Each rule below is pinned (`ItemEditScreen.test.tsx`):
+  - **Fields, in order:** Title, Note, List (Next / Waiting / Someday — a radio
+    group over `status`; Scheduled is not a choice because it follows from the
+    When date, and a hint says so), Waiting for (shown only on Waiting,
+    prefilled from `delegated_to`, which stays provenance), Project (active
+    projects, plus the task's current one if it is no longer active, so opening
+    never silently moves it), Contexts (the shared picker), Defer until, When.
+  - **Seeded once, at mount; dirty is a comparison.** Every field is compared
+    with its seed, so an edit undone by hand makes the screen clean again —
+    never a "touched" flag. Contexts use `InlineItemEditor`'s touched map, and
+    count as changed only where the intent differs from the live link.
+    `WhenFields` re-emits on mount, so When is compared with `sameWhen`.
+  - **Save is disabled while nothing has changed.** It writes only the fields
+    that differ from their seed, in **one** `mutate.saveItem` (one item op,
+    then the link ops, one transaction), then returns to the list. So a pull
+    that lands mid-edit survives in every field the user did not touch.
+    `saveItem` reuses `whenSet` (setWhen's rules), `checkContextChange` +
+    `contextOps` (editItem's) and attachToProject's append rather than
+    restating them. **No undo** — the same reasoning as the Edit panel below.
+  - **Leaving with changes asks first.** Back, `Esc`, Android's back gesture,
+    a tab-bar tap and a `g`-chord all raise `DiscardDialog` ("Keep editing" is
+    focused and is what `Esc` picks). This is `../nav.ts`'s `useLeaveGuard`:
+    `navigate()` hands the guard a `proceed` instead of navigating, and a
+    `popstate` is undone (the guarded URL pushed back) before any route
+    listener re-parses. A dirty reload gets the browser's own
+    `beforeunload` prompt. **Any future editor screen uses the same guard**;
+    never a second interception path.
+  - **Leaving pops, or replaces.** The list pushes the editor's entry with
+    `state: { fromList: true }`, and leaving pops it, so Back never stacks a
+    second list entry. A cold deep link has nothing to pop and replaces itself
+    with the list instead.
+  - **Errors stay on screen.** A blank or over-long title, a defer of today or
+    earlier (`deferError`), or a failed write shows a `role="alert"` under the
+    header and keeps every field.
+  - **A task that is gone** — tombstoned, completed elsewhere, or an unknown id
+    in the URL — shows "This task was changed elsewhere and can't be edited
+    here." with Back only, and Back does not ask.
+  - **No autofocus, no `<form>`, and Enter never saves.** Saving takes the
+    check button; Enter in the note is a newline.
+  - **Engage's list keys are not mounted** while it shows — it replaces the
+    Engage screen — so `j`/`k`/`Enter`/`a`/`1`–`9` cannot act on a list the
+    user cannot see.
+- **The row Edit panel (`item/InlineItemEditor.tsx`, M11) — the project
+  view** (Engage until M18, which replaced it there with the task editor).
+  Title, note and contexts, one Save, one Cancel. Each rule below is pinned:
   - **Staged, and changed-only.**
     - Title and note are seeded **once, at mount**, and never re-seeded from the
       `item` prop, which a pull can change.
@@ -1054,8 +1114,9 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     path that turns unsaved text into a vanished row.
     - Deliberate navigation discards the staged edit, as Cancel does: another
       panel, `j`/`k`, `w`, `#`, or a pull taking the row away.
-    - Dirty-aware navigation is cut: it would repeal "no handler needs to know
-      the panel exists".
+    - Dirty-aware navigation is cut for the panel: it would repeal "no handler
+      needs to know the panel exists". (The M18 editor is a screen, not a
+      panel, so it can hold the leave guard without touching any handler.)
   - **No undo.** An edit takes an explicit open, change and Save, loses no item,
     and its inverse is the same panel.
   - **Nothing moves while editing**, because nothing is written. On a filtered
@@ -1073,12 +1134,12 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   - **Never on a `done` row** (Reopen first). `inbox`, `reference` and `trash`
     rows are not listed on these screens.
 - **Date and When controls.** A defer `DateField` and `WhenFields` mount in
-  exactly three places — the clarify organize panel, a project action row and
-  (since M13) an Engage row, the last two through the identical menu entry
-  `⋯` → `Dates: defer, when…` — via
-  `dates/InlineDateEditor.tsx` outside clarify. They write through `mutate.ts`
-  (`setItemDates`, `setWhen`) like every other screen and open no transaction
-  of their own. **M15 added a fourth `WhenFields` mount, the Engage add form**,
+  exactly three edit places — the clarify organize panel, a project action row
+  (`⋯` → `Dates: defer, when…`, via `dates/InlineDateEditor.tsx`) and (since
+  M18) the task editor, which replaced the Engage row's identical Dates panel.
+  They write through `mutate.ts` (`setItemDates` and `setWhen`, or the
+  editor's `saveItem`) like every other screen and open no transaction of
+  their own. **M15 added a fourth `WhenFields` mount, the Engage add form**,
   which writes through `addTask` instead — the only mount that is not an edit
   of an existing row.
   - **`modes?: Mode[]` (M15) restricts which tabs the control renders**, and
@@ -1224,13 +1285,13 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
 - **The task-name heading (`item/TaskHeading.tsx`, M12).** The first child of
   every panel that sets dates or contexts without already showing the name:
   the organize panel (both Clarify branches), the Who? step, and
-  `InlineDateEditor` (Engage and the project row's Dates panel). An `h2`,
+  `InlineDateEditor` (the project row's Dates panel; Engage's until M18). An `h2`,
   16 px semibold, clamped to two lines, `sticky top-0` on a white background,
   so the name stays at the top of the screen while a long panel scrolls; its
   class string is pinned by literal. It reads the live row's title and has no
-  `title` attribute, handler or tab stop. **The Edit panel is exempt:** its
-  Title field is already its first control
-  (`editPanelKeepsItsTitleFieldFirstAndHasNoHeading`).
+  `title` attribute, handler or tab stop. **The Edit panel and the M18 task
+  editor are exempt:** each one's Title field is already its first control
+  (`editorKeepsItsTitleFieldFirst`, `editorShowsTheTaskNameFirst`).
 - **Date-dependent screens take `today` from `useToday()` and pass it into
   `queries.ts`.** No screen calls `localToday()` itself, and no screen re-reads
   the clock inside a `useLiveQuery`.
@@ -1436,27 +1497,43 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   silently loses data or a row silently breaks its layout. Each was proven by
   mutation at review; the seven mutations that first survived were closed in
   `6ea3585`.
-  - **`engage/EngageEdit.test.tsx`:**
+  - **`engage/EngageEdit.test.tsx`** (M18 ported these from the row panel to
+    the task editor; the assertions are M11's):
     - `engageContextOnlySaveWritesOnlyLinksInOneTransaction` — two
       `item_context` entries, **zero** `item`, the item row byte-identical;
     - `engageTitleNoteAndContextsSaveIsOneTransaction`;
-    - `engageToggleOnThenOffWritesNothing` and
-      `engageUntouchedSaveWritesNothing` — transaction spy 0;
+    - `engageToggleOnThenOffLeavesSaveDisabled` and
+      `engageUntouchedEditorCannotSave` — transaction spy 0;
     - `engagePullWhileOpenNeverOverwritesAnUntouchedField` — the pulled title
       survives, one outbox entry, the pulled rows byte-identical;
     - `engageBlankTitleShowsAnErrorAndWritesNothing` — a lone `U+0085`
       included, and **no link** written either;
-    - `engageEnterWhileComposingDoesNotSave`;
-    - `engageEditPanelDoesNotTakeFocus`;
-    - `engageCompletionIsDisabledWhileTheRowsEditPanelIsOpen`;
+    - `engageEnterInTheTitleFieldDoesNotSave` (composing or not);
+    - `engageEditorDoesNotTakeFocus`;
     - the §2.7 trio: `enterOnAFocusedFilterTabCompletesNothing` (**the
       pre-existing bug, pinned**),
       `engageEnterOnAFocusedChipTogglesItAndCompletesNothing` and
       `engageEnterOnSaveSavesAndCompletesNothing`;
     - `engagePendingBadgeShowsForAnOfflineContextEdit`;
-    - `engageAPanelWhoseRowLeftDoesNotReopenWhenItReturns`;
     - `engageRowTitleTruncatesAndMetaLineNeverWraps`;
     - `engageEditIssuesZeroFetches`.
+    Retired with the Engage panel, not ported: one panel open at a time, the
+    disabled checkbox while editing, and a panel not reopening on a returning
+    row — the editor is a screen, so none of them can arise.
+  - **`item/ItemEditScreen.test.tsx` (M18)** — the task editor, E1–E17:
+    opening at its URL, every field, Save disabled until a real change and
+    again after reverting one (`revertingAnEditDisablesSaveAgain` — text, a
+    chip, When and the list), one write that returns to the list, changed
+    fields only under a pull, Back/`Esc`/Android back/the tab bar asking
+    first (`hardwareBackWithChangesAsksFirst` fails if `interceptPop` stops
+    undoing the pop; `revertingAnEditDisablesSaveAgain` fails if contexts
+    drop out of the dirty check — both checked by mutation), errors keeping
+    the screen open, a gone task, and the cold deep link. Plus
+    `../nav.test.ts` (the guard, G1–G4), `../routes.test.ts` (R1–R2) and
+    `../db/mutate.test.ts` (`saveItem`, S1–S5). Engage tests that open the
+    editor render through `../test/engageHarness.tsx`; wait on
+    `editorClosed()` after a save — "the row left the list" is no signal
+    while the editor hides the list entirely.
   - **`project/ProjectEdit.test.tsx`:**
     - `projectContextOnlyEditWritesNoItemRow`;
     - `projectEditSaveIsOneTransactionAndReturnsToTheMenu`;
@@ -1776,16 +1853,26 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   Start: `item/rowLayout.ts`. Files: `item/ContextChips.tsx`, `item/WhoChip.tsx`,
   `dates/DateBadges.tsx`, `engage/ActionList.tsx`, `project/ActionRow.tsx`,
   `project/ProjectDetail.tsx` (the chips query).
+- **Task editor (M18)** — tap an Engage task to edit every field on one
+  scrollable screen: title, note, list, waiting-for, project, contexts, defer
+  and When. Save (the header check) is enabled only by a real change and writes
+  once through `saveItem`; leaving with unsaved changes — Back, `Esc`, Android
+  back, the tab bar — asks first, through `nav.useLeaveGuard`. Start:
+  `item/ItemEditScreen.tsx`. Files: `item/DiscardDialog.tsx`,
+  `engage/ActionList.tsx` (the row's Edit button), `../App.tsx`,
+  `../routes.ts` (`engageItem`, `engageItemPath`), `../nav.ts`
+  (`useLeaveGuard`), `../db/mutate.ts` (`saveItem`), `../db/queries.ts`
+  (`liveItem`, `activeProjects`, `liveProject`), `keys.ts`.
 - **Row Edit panel (M11)** — edit an action's title, note and contexts from
-  either working list, through the same menu entry
-  `⋯` → `Edit: title, note, contexts…` (M13 replaced Engage's `edit` word with
-  it).
+  the project view, through the menu entry `⋯` → `Edit: title, note,
+  contexts…` (Engage used the same entry from M13 until M18's task editor
+  replaced it).
   It is staged, and Save sends only the changed fields in one `editItem`
   transaction, so a context-only Save writes link rows only. There is no
   autofocus, it is not a form, Enter in the title saves, and completion is
   disabled for that row while it is open. It creates contexts inline through
   the shared picker, and has no undo. Start: `item/InlineItemEditor.tsx`.
-  Files: `item/ContextPicker.tsx`, `engage/ActionList.tsx`,
+  Files: `item/ContextPicker.tsx`,
   `project/ActionRow.tsx`, `project/ProjectDetail.tsx`, `keys.ts`
   (`isControl`), `../db/mutate.ts` (`editItem`). Detail in ../../DOX.md.
 - **Projects and the single next action** — the project list with its per-row
@@ -1854,7 +1941,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   (`setWhen`).
 - **Task-name heading (M12)** — the sticky, two-line task name that opens the
   organize panel, the Who? step and the dates panel, so the name stays on
-  screen while a long panel scrolls; the Edit panel is exempt. Start:
+  screen while a long panel scrolls; the Edit panel and the M18 task editor
+  are exempt. Start:
   `item/TaskHeading.tsx`. Files: `clarify/OrganizePanel.tsx`,
   `clarify/Clarify.tsx`, `dates/InlineDateEditor.tsx`.
 - **Local-today render trigger** — one `setTimeout` to the next local midnight
