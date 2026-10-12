@@ -464,7 +464,7 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
     `{ value, overflow }`.
   - **Field edits throw** — `updateItemText`, `updateProject`, `createContext`,
     `renameContext`, `setDelegatedTo`, `updateItemDetail`, `delegateItem`,
-    and M11's `editItem`. The
+    M11's `editItem` and M18's `saveItem`. The
     user is looking at the field with the text still in it, so an error they can
     act on beats silently rewriting what they can see. See `src/ui/DOX.md` for
     the surfacing obligation.
@@ -497,9 +497,21 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   HLC/outbox/`meta.hlc` logic to add a third. `setItemDates`, `setWhen`,
   `undoComplete` and the recurrence mint all build a `LocalOp[]` and go through
   `applyLocal` like everything else, and so do M7's `delegateItem(id, to)`,
-  M8's `undoDelete(refs)` and M11's `editItem`.
+  M8's `undoDelete(refs)`, M11's `editItem` and M18's `saveItem`.
+- **`saveItem(id, s: ItemSave)` (M18) is the task editor's one write**: every
+  field the editor can change (text, status, `delegated_to`, project, defer,
+  When, context links), in ONE `applyLocal` — one item op, then the link ops.
+  It restates no rule: it calls the private helpers its single-purpose
+  siblings call — `whenSet` (setWhen's validation and set-building),
+  `checkContextChange` + `contextOps` (editItem's link logic) — plus
+  `checkItemText`, `checkDelegatedTo`, `canTransitionTo`, `parseDate` and
+  attachToProject's `maxProjectSortKey + 1` append. Every validation and read
+  runs before the transaction (any throw = zero writes); a field equal to the
+  stored value is dropped; nothing left to write opens no transaction.
 - **`setWhen(id, w: WhenValue)` is the one entry point that edits the "when"
-  fact** — it replaced `setRecurrence` in M10. `WhenValue` is `{kind:'none'}`
+  fact on its own** — it replaced `setRecurrence` in M10. Its rules live in the
+  private `whenSet`, which `saveItem` shares (M18), so there is still exactly
+  one copy of them. `WhenValue` is `{kind:'none'}`
   (clears `rrule`, `occurrence_date` **and** `occurrence_minutes`; `series_id`
   kept as provenance),
   `{kind:'once', occurrenceDate, occurrenceMinutes}` (a one-off: the anchor,
@@ -1298,12 +1310,26 @@ There is still **no router library** — the whole thing is `src/routes.ts` plus
 
 - `src/routes.ts` stays **pure**: no DOM writes, no Dexie, no `history`. It owns
   the route table (`/`, `/capture`, `/share`, `/inbox`, `/clarify`, `/engage`,
-  `/projects`, `/projects/<id>`, `/more`; anything else -> `app`, never a 404),
-  the share-payload mapping, and `parseEngageFilters` / `engageSearch`.
-- `src/nav.ts` owns everything that touches the DOM: `navigate(path, {replace})`
-  over `history.pushState`/`replaceState`, and `useRoute(initial)` subscribing to
-  `popstate` plus an internal event. `useRoute` takes the already-parsed initial
-  route so **nothing reads `window.location` during the first render**.
+  `/engage/item/<id>` (M18, the task editor — it carries the list's
+  `?list=&ctx=&untagged=` so leaving lands on the same tab), `/projects`,
+  `/projects/<id>`, `/more`; anything else -> `app`, never a 404), the
+  share-payload mapping, and `parseEngageFilters` / `engageSearch` /
+  `engageItemPath`.
+- `src/nav.ts` owns everything that touches the DOM: `navigate(path,
+  {replace, state})` over `history.pushState`/`replaceState`, and
+  `useRoute(initial)` subscribing to `popstate` plus an internal event.
+  `useRoute` takes the already-parsed initial route so **nothing reads
+  `window.location` during the first render**.
+- **The leave guard (M18) is the one way to stop a navigation.**
+  `useLeaveGuard(active, onBlocked)` holds a module-level guard while
+  `active`: `navigate()` then calls `onBlocked(proceed)` instead of
+  navigating, and `useRoute`'s `popstate` handler **undoes** a back/forward
+  (pushes the guarded URL straight back, before re-parsing — a `popstate`
+  cannot be cancelled) and asks the same way; `proceed` releases the guard and
+  completes the original navigation. It also holds a `beforeunload` prompt.
+  The returned `release()` drops the guard for a screen leaving on its own
+  terms (a save, a confirmed discard). One holder at a time — today only the
+  task editor, and only while it has unsaved changes.
 - **Engage filter state lives in the URL** (`?list=&ctx=&untagged=`), not in
   Dexie and not in `meta`. It survives a reload for free and needs no schema. Unknown or
   garbage parameters fall back to defaults and never throw, so an old bookmark
@@ -1878,9 +1904,10 @@ file/image sharing, the Badging API.
   Watch item, recorded so it is not mistaken for coverage:
   `mutateExportsNoSetRecurrence` scans for the object-literal form
   `occurrence_date:` only, so a `set.occurrence_date = …` assignment outside
-  `setWhen` / `clarifyToNextAction` / `mintOps` would pass it
-  (`clarifyToNextAction` itself uses that form). Tighten it if a fourth writer
-  is ever proposed.
+  `whenSet` / `clarifyToNextAction` / `mintOps` / `addTask` would pass it
+  (`clarifyToNextAction` itself uses that form). M18 moved setWhen's literal
+  into `whenSet` and pointed the scan's bound there; `saveItem` writes the
+  When fields only by merging `whenSet`'s result, so it adds no writer.
 - The M11 write and read suite must keep asserting, because each maps to a way
   an edit silently writes the wrong rows.
   - **`mutate.test.ts`:**
@@ -2214,7 +2241,9 @@ file/image sharing, the Badging API.
   M11's `editItem` (changed-only, one transaction; `linkContext` /
   `unlinkContext` are wrappers over it) and M15's `addTask` (the one way a task
   is created outside the inbox: three statuses, one transaction, no
-  `project_id`, and — since M17 — an optional `deferDate`).
+  `project_id`, and — since M17 — an optional `deferDate`) and M18's
+  `saveItem` (the task editor's every-field save, one transaction, built from
+  the same private helpers `setWhen` and `editItem` use).
   Start: `src/db/mutate.ts`. Files: `src/db/schema.ts`, `src/db/meta.ts`.
 - **Recurrence mint** — completing a repeating item spawns its next instance in
   the **same transaction** as the completion: roll forward (calendar) or
@@ -2254,7 +2283,9 @@ file/image sharing, the Badging API.
   `../internal/store/sync_apply.go` (`storableText`). Detail in
   ../internal/domain, ../internal/store, ./src/ui.
 - **Client-side routing** — the pure route/filter table and the `pushState`
-  navigation half, with engage filter state carried in the URL. Start:
+  navigation half, with engage filter state carried in the URL, the M18
+  task-editor route (`/engage/item/<id>`) and the leave guard
+  (`useLeaveGuard`) that makes leaving unsaved edits ask first. Start:
   `src/routes.ts`. Files: `src/nav.ts`, `src/ui/nav/TabBar.tsx`.
 - **Background sync loop** — push/pull cycle, compare-and-clear, rejection
   handling, backoff, single-flight, the four triggers, and restore recovery
@@ -2332,7 +2363,8 @@ file/image sharing, the Badging API.
   badges (one
   formatter, `dateLabel.ts`, shared with the Inbox) and the ↻ repeat
   marker (split by `part` into a row's head and tail), the inline editor
-  mounted from an Engage row and a project action row, and `useToday` — the
+  mounted from a project action row (and, since M18, the same two controls in
+  the Engage task editor), and `useToday` — the
   midnight + visibility render trigger that makes a defer date arrive without a
   job. Start: `src/ui/dates/WhenFields.tsx`. Files: `src/ui/dates/`,
   `src/domain/recurrence.ts`, `src/domain/dates.ts`, `src/db/queries.ts`,

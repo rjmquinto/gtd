@@ -15,6 +15,7 @@ export type RouteKind =
   | 'inbox'
   | 'clarify'
   | 'engage'
+  | 'engageItem'
   | 'projects'
   | 'project'
   | 'more'
@@ -106,6 +107,9 @@ export const KEYMAP: {
       // screen's `a` (Add an action).
       { keys: 'a', label: 'Add a task to this list', action: 'add' },
     ],
+    // M18: the task editor. Escape leaves (asking first when there are unsaved
+    // changes); while a field has focus the global layer blurs it instead.
+    engageItem: [{ keys: 'Esc', label: 'Back to the list', action: 'back' }],
     projects: [],
     project: [
       { keys: 'a', label: 'Add an action', action: 'add' },

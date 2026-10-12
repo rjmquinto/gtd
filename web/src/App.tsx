@@ -31,6 +31,9 @@ const Clarify = lazy(() =>
 const Engage = lazy(() =>
   import('./ui/engage/Engage').then((m) => ({ default: m.Engage })),
 )
+const ItemEditScreen = lazy(() =>
+  import('./ui/item/ItemEditScreen').then((m) => ({ default: m.ItemEditScreen })),
+)
 const ProjectList = lazy(() =>
   import('./ui/project/ProjectList').then((m) => ({ default: m.ProjectList })),
 )
@@ -49,6 +52,8 @@ function Screen({ route }: { route: Route }) {
       return <Clarify />
     case 'engage':
       return <Engage filters={route.filters} />
+    case 'engageItem':
+      return <ItemEditScreen key={route.id} id={route.id} filters={route.filters} />
     case 'projects':
       return <ProjectList />
     case 'project':

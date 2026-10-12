@@ -13,7 +13,7 @@
 // A query module that read the clock itself would be untestable. Screens thread
 // it from useToday() (ui/dates/useToday.ts).
 
-import { db, type ContextRow, type ItemRow } from './schema'
+import { db, type ContextRow, type ItemRow, type ProjectRow } from './schema'
 import type { EngageFilters, EngageList } from '../routes'
 import { dateOf } from '../domain/dates'
 import { ruleMode } from '../domain/recurrence'
@@ -445,4 +445,25 @@ export async function pendingItemIds(): Promise<Set<string>> {
 export async function liveContexts(): Promise<ContextRow[]> {
   const rows = await db.contexts.where('live').equals(1).toArray()
   return rows.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+// liveItem — one item for the task editor (M18): the row while it is live, null
+// once it is missing or tombstoned. useLiveQuery's own `undefined` is "still
+// loading", so the three cases stay distinct.
+export async function liveItem(id: string): Promise<ItemRow | null> {
+  const row = await db.items.get(id)
+  return row && row.live === 1 ? row : null
+}
+
+// activeProjects — the projects an item may be filed under, alphabetical. The
+// same set Clarify's organize panel offers.
+export async function activeProjects(): Promise<ProjectRow[]> {
+  const rows = await db.projects.where('[live+status]').equals([1, 'active']).toArray()
+  return rows.sort((a, b) => a.title.localeCompare(b.title))
+}
+
+// liveProject — one project, or null when it is missing or tombstoned.
+export async function liveProject(id: string): Promise<ProjectRow | null> {
+  const row = await db.projects.get(id)
+  return row && row.live === 1 ? row : null
 }

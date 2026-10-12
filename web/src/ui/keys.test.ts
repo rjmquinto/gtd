@@ -14,6 +14,7 @@ const ALL_KINDS = [
   'inbox',
   'clarify',
   'engage',
+  'engageItem',
   'projects',
   'project',
   'more',
@@ -228,6 +229,7 @@ describe('keys — the keymap', () => {
     )
     for (const kind of ALL_KINDS) {
       if (kind === 'engage') continue
+      if (kind === 'engageItem') continue // M18's scope — see engageItemBindsOnlyEscape
       const before: Record<string, string[]> = {
         app: [],
         capture: [],
@@ -244,5 +246,12 @@ describe('keys — the keymap', () => {
         before[kind].sort(),
       )
     }
+  })
+
+  it('engageItemBindsOnlyEscape', () => {
+    // M18: the task editor screen's one verb is Esc (back, asking first when
+    // there are unsaved changes). Engage's own bindings are untouched.
+    expect(KEYMAP.screen.engageItem.map((e) => e.keys)).toEqual(['Esc'])
+    expect(KEYMAP.screen.engageItem[0].action).toBe('back')
   })
 })

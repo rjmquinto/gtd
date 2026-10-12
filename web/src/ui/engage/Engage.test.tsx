@@ -261,12 +261,11 @@ describe('Engage — M12 Scheduled', () => {
 
 // M13 — the "None" chip: filter, count, and the URL round trip.
 describe('Engage — M13 the None chip', () => {
+  // M18: the row title opens the full-screen editor (App routes to it).
   async function openEdit(title: string) {
     const row = screen.getByText(title).closest('li')!
-    await userEvent.click(within(row).getByRole('button', { name: `Actions for ${title}` }))
-    const menu = within(screen.getByRole('group', { name: `Action menu for ${title}` }))
-    await userEvent.click(menu.getByRole('button', { name: 'Edit: title, note, contexts…' }))
-    const group = within(screen.getByRole('group', { name: `Editing ${title}` }))
+    await userEvent.click(within(row).getByRole('button', { name: `Edit ${title}` }))
+    const group = within(await screen.findByRole('group', { name: `Editing ${title}` }))
     await settle()
     return group
   }
@@ -508,9 +507,14 @@ describe('Engage — M13 the None chip', () => {
 
     const group = await openEdit('tagged action')
     await userEvent.click(group.getByRole('button', { name: '@home' }))
-    await userEvent.click(group.getByRole('button', { name: 'Save' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
 
-    // The row leaves the @home-filtered list (M11's existing rule).
+    // The editor returns to the @home-filtered list, which the row has left
+    // (M11's existing rule).
+    await waitFor(() =>
+      expect(screen.queryByRole('group', { name: 'Editing tagged action' })).toBeNull(),
+    )
+    await screen.findByRole('heading', { name: 'Engage' })
     await waitFor(() => expect(screen.queryByText('tagged action')).toBeNull())
 
     renderAppAt('/engage?list=next')

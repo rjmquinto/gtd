@@ -256,7 +256,7 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M17 complete — **v1 was reached at M6; M7–M17 are increments on top of
+M0–M18 complete — **v1 was reached at M6; M7–M18 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
@@ -265,9 +265,9 @@ capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 tomorrow, the who on the title line), M13 (a "None" context filter and a
 row menu on Engage), M14 (Scheduled is a calendar: a task's date decides
 its tab, and a chore stays in Next), M15 (an add field on every Engage
-list), M16 (that add form's layout, declared rather than emergent) and M17 (an
-end time on a dated task, plus a chore and a defer from Next's add form) are
-all in. The server has
+list), M16 (that add form's layout, declared rather than emergent), M17 (an
+end time on a dated task, plus a chore and a defer from Next's add form) and
+M18 (a full-screen task editor on Engage) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -672,6 +672,34 @@ variant or transaction site; **six port pairs before and six after**.
 Design, the test-case list, the review findings and the recorded corrections:
 `docs/m17-end-times-chores-and-defers-design.md`.
 
+M18 replaced Engage's two inline row panels (Edit and Dates, behind `⋯`) with
+**one full-screen task editor**, at the user's request: tap a task, see every
+field — title, note, list, waiting-for, project, contexts, defer, When — on one
+scrollable screen; save with the check at the top right, leave with the arrow at
+the top left. **Client-only**: no Go file, migration, wire field, index or
+`KEYMAP` verb beyond the editor's own `Esc`. `VERSION` 1.11.0.
+- **It reverses a recorded rejection, deliberately.** The row contract kept
+  Engage's title inert after a full-width title button once silently completed
+  tasks, and it listed "tap the title, open an editor" as rejected. Opening a
+  screen writes nothing, so the contract's actual danger cannot come back
+  through it; the project view keeps its inert title until a later milestone
+  moves it to the same editor (`web/src/ui/DOX.md`).
+- **Save is enabled only by a real change and writes once.** Dirty is a field
+  comparison against seeds taken once at mount (an edit undone by hand is
+  clean again), and Save sends only changed fields through one new entry
+  point, `saveItem` — one transaction, built from the same private helpers
+  `setWhen` and `editItem` use, so no rule gained a second copy.
+- **Leaving with unsaved changes asks first, however you leave.** The arrow,
+  `Esc`, the tab bar, a `g`-chord and **Android's back gesture** all hit one
+  leave guard in `web/src/nav.ts`; a `popstate` cannot be cancelled, so the
+  guard undoes it and asks. This is the app's first navigation that can be
+  refused, and there is one way to do it.
+- **The row `⋯` menu keeps only the one-tap moves** (Make it a next action,
+  Waiting for…, Someday), because those carry undo. The project view's
+  inline Edit and Dates panels are unchanged.
+
+Design and the test-case list: `docs/m18-item-edit-screen-design.md`.
+
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
 
@@ -948,7 +976,7 @@ and branch protection requiring the four PR checks).
   `internal/api/retire_due_date_convergence_test.go`, `web/src/db/schema.ts`,
   `docs/operations.md`. Detail in ./internal/store, ./internal/api, ./web.
 
-_v1 is complete (M0–M6); M7–M17 are increments on top of it. Next: the weekly
+_v1 is complete (M0–M6); M7–M18 are increments on top of it. Next: the weekly
 review workflow — v2, which is where a "recently completed" list belongs. M13
 brought the status verbs into Engage's row controls, because the user asked for
 exactly them; `⋯` now means *this row's action menu* on both working lists, and
@@ -1045,15 +1073,25 @@ an item (the analysis against it is in `internal/domain/DOX.md`, and a test pins
 that no such column exists); an end on a chore's anchor, or on a date-only
 `T00:00` occurrence; a duration-chip picker (30 m / 1 h / 2 h / custom) and any
 visible `Starts` / `Ends` relabelling of the existing time input; a CHECK
-constraint on `occurrence_minutes` (it would make the migration's Down
-impossible); rejecting a length that has no date (it would make that row
+constraint on `occurrence_minutes` (it would turn a slipped value into a raw
+constraint error and a whole-batch rollback inside `Apply` instead of
+`validateChange`'s clean per-row rejection — see `internal/store/DOX.md`; an
+earlier version of this line said it would make the migration's Down
+impossible, which is false against `modernc.org/sqlite`); rejecting a length that has no date (it would make that row
 undeletable); calendar-anchored repeat creation from Next (it would land the row
 in Scheduled); any change to Waiting's or Someday's add form; an end-time control
 in any collapsed add row; sorting, filtering, grouping or a calendar view by the
 end — Scheduled still sorts by `occurrence_date` alone; a conflict or
 overlap warning between two dated tasks; a time zone, an offset or seconds
 anywhere; and a wire shim keeping old clients' end times alive across the deploy —
-the answer is the runbook's relaunch step (M-44), not a deprecated key._
+the answer is the runbook's relaunch step (M-44), not a deprecated key. From
+M18: moving the project view's rows to the task editor (a later milestone, by
+the user's choice — they keep their inline panels); an undo for an editor save;
+autosave, or Enter saving from a field; a `Done`/complete control or a delete
+inside the editor (completion stays the row's checkbox); `window.confirm` for
+the discard prompt; offering Scheduled as a List choice (it follows from the
+When date); and a second way to refuse a navigation besides
+`useLeaveGuard`._
 
 ## Child DOX Index
 
@@ -1083,8 +1121,8 @@ the answer is the runbook's relaunch step (M-44), not a deprecated key._
   clarify/engage/project/dates
   screens, the recurrence mint (which carries an occurrence's length verbatim and
   its defer date as an offset), the row contract, the shared one-line row (with
-  the who on its title line), the row Edit panel, the per-row action menu both
-  working lists share, the one When control that owns the whole "when" fact
+  the who on its title line), the row Edit panel, M18's full-screen task
+  editor on Engage, the per-row action menu both working lists share, the one When control that owns the whole "when" fact
   including M17's optional end time, the undo path, and
   the instant-capture/install path (manifest,
   service worker, share target, boot shell) — plus its Go embed bridge and

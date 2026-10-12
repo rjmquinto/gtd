@@ -4,9 +4,9 @@
 // local day rolls over.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { Engage } from './Engage'
+import { openEditor, renderEngage, showList } from '../../test/engageHarness'
 import { db } from '../../db/schema'
 import { signIn } from '../../test/helpers'
 import { seedItem } from '../../test/seed'
@@ -21,14 +21,11 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-// The M13 idiom: open the row's `⋯` menu, then click `Dates: defer, when…`.
-// Located by the row's checkbox, not by its title text, in case a panel
-// elsewhere on the page duplicates the title (the task-name heading).
+// M18: the dates live in the full-screen editor, opened from the row title.
+// (Before M18: the row's `⋯` menu, then `Dates: defer, when…`.) Save is the
+// editor's header check; a successful save returns to the list.
 async function openDates(title: string) {
-  const row = screen.getByRole('checkbox', { name: `Complete ${title}` }).closest('li')!
-  await userEvent.click(within(row).getByRole('button', { name: `Actions for ${title}` }))
-  const menu = within(screen.getByRole('group', { name: `Action menu for ${title}` }))
-  await userEvent.click(menu.getByRole('button', { name: 'Dates: defer, when…' }))
+  await openEditor(title)
 }
 
 describe('Engage — M5 dates', () => {
@@ -40,7 +37,7 @@ describe('Engage — M5 dates', () => {
     await seedItem({ id: 'o2', title: 'late two', status: 'next_action', occurrence_date: '2026-06-14T00:00' })
 
     // M14: a dated row (missed or not) is in Scheduled, not Next.
-    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'scheduled', contextIds: [], untagged: false })
     await screen.findByText('late one')
 
     expect(screen.queryByText(/overdue/i)).toBeNull()
@@ -48,7 +45,7 @@ describe('Engage — M5 dates', () => {
 
   it('engageInlineEditorHasNoDueField', async () => {
     await seedItem({ id: 'x', title: 'plain', status: 'next_action' })
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'next', contextIds: [], untagged: false })
     await screen.findByText('plain')
 
     await openDates('plain')
@@ -59,7 +56,7 @@ describe('Engage — M5 dates', () => {
 
   it('engageInlineEditorSetsAOneOff', async () => {
     await seedItem({ id: 'x', title: 'dentist', status: 'next_action' })
-    const view = render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'next', contextIds: [], untagged: false })
     await screen.findByText('dentist')
 
     await openDates('dentist')
@@ -81,7 +78,7 @@ describe('Engage — M5 dates', () => {
 
     // M14: an occurrence moves the row into Scheduled — follow it (C10's idiom).
     await waitFor(() => expect(screen.queryByText('dentist')).toBeNull())
-    view.rerender(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+    await showList({ list: 'scheduled', contextIds: [], untagged: false })
     await screen.findByText('On Mon 9 Mar, 2pm')
   })
 
@@ -93,7 +90,7 @@ describe('Engage — M5 dates', () => {
       occurrence_date: '2026-03-09T14:00',
     })
     // M14: a row with an occurrence is a Scheduled row, not a Next one.
-    const view = render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'scheduled', contextIds: [], untagged: false })
     await screen.findByText('dentist')
 
     await openDates('dentist')
@@ -105,14 +102,14 @@ describe('Engage — M5 dates', () => {
     )
     expect((await db.items.get('x'))!.rrule).toBeNull()
     await waitFor(() => expect(screen.queryByText('dentist')).toBeNull())
-    view.rerender(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    await showList({ list: 'next', contextIds: [], untagged: false })
     await screen.findByText('dentist') // now in next
   })
 
   // N25
   it('theDatesPanelSetsAnEndTimeOnAnExistingRow', async () => {
     await seedItem({ id: 'x', title: 'dentist', status: 'next_action' })
-    const view = render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'next', contextIds: [], untagged: false })
     await screen.findByText('dentist')
 
     await openDates('dentist')
@@ -128,7 +125,7 @@ describe('Engage — M5 dates', () => {
     expect(await db.outbox.where('[kind+id]').equals(['item', 'x']).count()).toBe(1)
 
     await waitFor(() => expect(screen.queryByText('dentist')).toBeNull())
-    view.rerender(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+    await showList({ list: 'scheduled', contextIds: [], untagged: false })
     await screen.findByText('On Mon 9 Mar, 2–3:30pm')
   })
 
@@ -138,7 +135,7 @@ describe('Engage — M5 dates', () => {
       id: 'x', title: 'dentist', status: 'next_action',
       occurrence_date: '2026-03-09T14:00', occurrence_minutes: 60,
     })
-    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'scheduled', contextIds: [], untagged: false })
     await screen.findByText('dentist')
 
     await openDates('dentist')
@@ -155,7 +152,7 @@ describe('Engage — M5 dates', () => {
       id: 'x', title: 'dentist', status: 'next_action',
       occurrence_date: '2026-03-09T14:00', occurrence_minutes: 60,
     })
-    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'scheduled', contextIds: [], untagged: false })
     await screen.findByText('dentist')
 
     await openDates('dentist')
@@ -172,7 +169,7 @@ describe('Engage — M5 dates', () => {
       id: 'x', title: 'dentist', status: 'next_action',
       occurrence_date: '2026-03-09T14:00', occurrence_minutes: 60,
     })
-    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'scheduled', contextIds: [], untagged: false })
     await screen.findByText('dentist')
 
     await openDates('dentist')
@@ -193,7 +190,7 @@ describe('Engage — M5 dates', () => {
       occurrence_date: '2026-03-09T14:00',
     })
     // M14: a schedule repeat (FREQ=…) is always in Scheduled.
-    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'scheduled', contextIds: [], untagged: false })
     await screen.findByText('weekly report')
 
     await openDates('weekly report')
@@ -226,7 +223,7 @@ describe('Engage — M5 dates', () => {
       occurrence_date: '2026-03-09T14:00',
     })
     // M14: a one-off (an occurrence with no rule) is always in Scheduled.
-    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'scheduled', contextIds: [], untagged: false })
     await screen.findByText('dentist')
 
     await openDates('dentist')
@@ -245,62 +242,27 @@ describe('Engage — M5 dates', () => {
 
 })
 
-const HEADING_CLASS =
-  'sticky top-0 z-10 -mx-3 -mt-3 line-clamp-2 break-words rounded-t border-b bg-white px-3 py-2 text-base font-semibold'
-
 // ===========================================================================
-// M12 §3.1 — the task's name on top of the Engage dates panel
+// M12 §3.1 → M18 — the task's name on top
 // ===========================================================================
 
-describe('Engage — M12 the task name is on top', () => {
-  // C16 — engageDatesPanelShowsTheTaskNameOnTop
-  it('engageDatesPanelShowsTheTaskNameOnTop', async () => {
-    await seedItem({ id: 'x', title: 'Email Alex', status: 'next_action' })
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
-    await screen.findByText('Email Alex')
-
-    await openDates('Email Alex')
-    const panel = await screen.findByLabelText('Edit dates')
-    const heading = panel.firstElementChild as HTMLElement
-    expect(heading.tagName).toBe('H2')
-    expect(heading.textContent).toBe('Email Alex')
-    expect(heading.className).toBe(HEADING_CLASS)
-  })
-
-  // C18 — taskHeadingClampsALongTitle (the row-present integration case)
-  it('taskHeadingClampsALongTitle', async () => {
+// M12 put a sticky, clamped task-name heading on the row's dates panel (C16,
+// C18) and made it follow a pulled title (C19). M18's editor has no such
+// heading: its first field IS the title, seeded once like every other field
+// (a pull must not rewrite what the user may be typing). The heading itself
+// stays on the project view's dates panel (ProjectDates.test,
+// TaskHeading.test).
+describe('Engage — M18 the task name is the editor\'s first field', () => {
+  it('editorShowsTheTaskNameFirst', async () => {
     const long = 'x'.repeat(500)
     await seedItem({ id: 'x', title: long, status: 'next_action' })
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'next', contextIds: [], untagged: false })
     await screen.findByTitle(long)
 
     await openDates(long)
-    const heading = screen.getByRole('heading', { level: 2 })
-    expect(heading.textContent).toBe(long)
-    expect(heading.className).toContain('line-clamp-2')
-    expect(heading.className).toContain('break-words')
-    expect(heading.className).not.toMatch(/\btruncate\b/)
-    expect(heading).not.toHaveAttribute('title')
-    // Exactly one element carries the title attribute — the row's own span.
-    expect(screen.getAllByTitle(long)).toHaveLength(1)
-  })
-
-  // C19 — taskHeadingFollowsAPulledTitle
-  it('taskHeadingFollowsAPulledTitle', async () => {
-    await seedItem({ id: 'x', title: 'Email Alex', status: 'next_action' })
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
-    await screen.findByText('Email Alex')
-
-    await openDates('Email Alex')
-    const deferInput = screen.getByLabelText<HTMLInputElement>('Defer until')
-    fireEvent.change(deferInput, { target: { value: '2099-01-01' } })
-
-    await db.items.update('x', { title: 'pulled' })
-
-    await waitFor(() =>
-      expect(screen.getByRole('heading', { level: 2 }).textContent).toBe('pulled'),
-    )
-    expect(deferInput.value).toBe('2099-01-01')
+    const editor = within(screen.getByRole('group', { name: `Editing ${long}` }))
+    expect(editor.getAllByRole('textbox')[0]).toHaveValue(long)
+    expect(editor.getAllByRole('textbox')[0]).toBe(editor.getByLabelText('Title'))
   })
 })
 
@@ -315,7 +277,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     vi.setSystemTime(new Date(2026, 5, 17, 10, 0)) // Wed 2026-06-17
     await seedItem({ id: 'x', title: 'plan trip', status: 'next_action' })
 
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'next', contextIds: [], untagged: false })
     await screen.findByText('plan trip')
     await openDates('plan trip')
     await userEvent.click(screen.getByRole('button', { name: 'Next Monday' }))
@@ -336,7 +298,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     await seedItem({ id: 'x', title: 'plain', status: 'next_action' })
     const before = await db.items.get('x')
 
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'next', contextIds: [], untagged: false })
     await screen.findByText('plain')
     await openDates('plain')
 
@@ -369,7 +331,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
     await seedItem({ id: 'x', title: 'plain', status: 'next_action' })
 
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'next', contextIds: [], untagged: false })
     await screen.findByText('plain')
     await openDates('plain')
 
@@ -385,7 +347,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     await waitFor(async () =>
       expect((await db.items.get('x'))!.defer_date).toBe('2026-06-16'),
     )
-    expect(screen.queryByLabelText('Defer until')).toBeNull()
+    await waitFor(() => expect(screen.queryByLabelText('Defer until')).toBeNull())
   })
 
   // C9 — aLegacyPastDeferSurvivesAnUntouchedDatesPanel
@@ -396,7 +358,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     // a plain member of Next.
     await seedItem({ id: 'x', title: 'plain', status: 'next_action', defer_date: '2026-06-01' })
 
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'next', contextIds: [], untagged: false })
     await screen.findByText('plain')
     await openDates('plain')
 
@@ -421,7 +383,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     vi.setSystemTime(new Date(2026, 5, 15, 10, 0)) // Mon 2026-06-15
     await seedItem({ id: 'x', title: 'plain', status: 'next_action', defer_date: '2026-06-01' })
 
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'next', contextIds: [], untagged: false })
     await screen.findByText('plain')
     await openDates('plain')
     await userEvent.click(screen.getByRole('button', { name: 'Clear' }))
@@ -445,19 +407,20 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     const before = await db.items.get('x')
 
     // M14: this row carries an occurrence, so it is a Scheduled row.
-    render(<Engage filters={{ list: 'scheduled', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'scheduled', contextIds: [], untagged: false })
     await screen.findByText('plain')
     await openDates('plain')
 
     const txSpy = vi.spyOn(db, 'transaction')
+    // M18: an untouched editor's Save is disabled — the click does nothing
+    // and the editor stays open.
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     expect(txSpy).not.toHaveBeenCalled()
     expect(await db.outbox.count()).toBe(0)
     expect(await db.items.get('x')).toEqual(before)
-    expect(screen.queryByLabelText('Defer until')).toBeNull()
-    // The panel closes AND the menu is showing (M13) — not the bare row.
-    expect(screen.getByRole('group', { name: 'Action menu for plain' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Defer until')).toBeInTheDocument()
   })
 
   // C12 — aDeferPickedBeforeMidnightIsRejectedAfterIt
@@ -466,7 +429,7 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     vi.setSystemTime(new Date(2026, 5, 21, 23, 59, 0)) // Sun 2026-06-21 23:59
     await seedItem({ id: 'x', title: 'plain', status: 'next_action' })
 
-    render(<Engage filters={{ list: 'next', contextIds: [], untagged: false }} />)
+    renderEngage({ list: 'next', contextIds: [], untagged: false })
     await screen.findByText('plain')
     await openDates('plain')
     await userEvent.click(screen.getByRole('button', { name: 'Tomorrow' }))

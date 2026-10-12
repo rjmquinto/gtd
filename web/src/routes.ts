@@ -31,6 +31,9 @@ export type Route =
   | { kind: 'inbox' }
   | { kind: 'clarify' }
   | { kind: 'engage'; filters: EngageFilters }
+  // M18: the full-screen task editor. It carries the list filters it was opened
+  // from so that leaving lands on the same tab.
+  | { kind: 'engageItem'; id: string; filters: EngageFilters }
   | { kind: 'projects' }
   | { kind: 'project'; id: string }
   | { kind: 'more' }
@@ -69,6 +72,11 @@ export function engageSearch(f: EngageFilters): string {
   return '?' + q.toString()
 }
 
+// engageItemPath is the editor's URL for one item, keeping the list filters.
+export function engageItemPath(id: string, f: EngageFilters): string {
+  return '/engage/item/' + encodeURIComponent(id) + engageSearch(f)
+}
+
 export function readRoute(
   loc: Pick<Location, 'pathname' | 'search'> = window.location,
 ): Route {
@@ -77,6 +85,11 @@ export function readRoute(
   if (loc.pathname === '/clarify') return { kind: 'clarify' }
   if (loc.pathname === '/engage') {
     return { kind: 'engage', filters: parseEngageFilters(loc.search) }
+  }
+  if (loc.pathname.startsWith('/engage/item/')) {
+    const id = decodeURIComponent(loc.pathname.slice('/engage/item/'.length))
+    const filters = parseEngageFilters(loc.search)
+    return id ? { kind: 'engageItem', id, filters } : { kind: 'engage', filters }
   }
   if (loc.pathname === '/projects') return { kind: 'projects' }
   if (loc.pathname.startsWith('/projects/')) {

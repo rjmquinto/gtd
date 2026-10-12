@@ -521,41 +521,39 @@ export type WhenValue =
 // rule; `repeat` sets rule + anchor and defaults series_id to the item's OWN
 // id on first set — the first instance is the series root.
 export async function setWhen(id: string, w: WhenValue): Promise<void> {
+  const cur = w.kind === 'repeat' ? await db.items.get(id) : undefined
+  const set = whenSet(id, w, cur)
+  await applyLocal([{ kind: 'item', id, set }])
+}
+
+// whenSet validates a WhenValue and returns the item fields it writes — the one
+// copy of setWhen's rules, shared with saveItem (M18). It THROWS before
+// anything is written. `cur` is read only for a repeat (its series_id);
+// validation always runs first, so a malformed rule reports itself ahead of a
+// missing item.
+function whenSet(
+  id: string,
+  w: WhenValue,
+  cur: ItemRow | undefined,
+): Record<string, unknown> {
   if (w.kind === 'none') {
-    await applyLocal([
-      { kind: 'item', id, set: { rrule: null, occurrence_date: null, occurrence_minutes: null } },
-    ])
-    return
+    return { rrule: null, occurrence_date: null, occurrence_minutes: null }
   }
   if (w.kind === 'once') {
     parseDateTime(w.occurrenceDate) // throws on a bare date
     const minutes = checkOccurrenceMinutes(w.occurrenceMinutes)
-    await applyLocal([
-      {
-        kind: 'item',
-        id,
-        set: { rrule: null, occurrence_date: w.occurrenceDate, occurrence_minutes: minutes },
-      },
-    ])
-    return
+    return { rrule: null, occurrence_date: w.occurrenceDate, occurrence_minutes: minutes }
   }
   parseRule(w.rrule) // throws on malformed / mixed grammar; canonical-only
   parseDateTime(w.occurrenceDate) // throws on a bare date
   const minutes = checkOccurrenceMinutes(w.occurrenceMinutes)
-  const cur = await db.items.get(id)
   if (!cur) throw new Error(`setWhen: item ${id} not found`)
-  await applyLocal([
-    {
-      kind: 'item',
-      id,
-      set: {
-        rrule: w.rrule,
-        series_id: cur.series_id ?? id,
-        occurrence_date: w.occurrenceDate,
-        occurrence_minutes: minutes,
-      },
-    },
-  ])
+  return {
+    rrule: w.rrule,
+    series_id: cur.series_id ?? id,
+    occurrence_date: w.occurrenceDate,
+    occurrence_minutes: minutes,
+  }
 }
 
 export interface NewTask {
@@ -1198,13 +1196,7 @@ export interface ItemEdit {
 //      A context-only edit emits NO item op.
 export async function editItem(itemId: string, edit: ItemEdit): Promise<void> {
   const checked = checkItemText({ title: edit.title, note: edit.note })
-  const addIds = new Set(edit.contexts?.add ?? [])
-  const removeIds = new Set(edit.contexts?.remove ?? [])
-  for (const id of addIds) {
-    if (removeIds.has(id)) {
-      throw new Error(`editItem: context ${id} is in both add and remove`)
-    }
-  }
+  const change = checkContextChange('editItem', edit.contexts)
 
   const cur = await db.items.get(itemId)
   if (!cur || cur.live !== 1) {
@@ -1219,17 +1211,58 @@ export async function editItem(itemId: string, edit: ItemEdit): Promise<void> {
     itemSet.note = checked.note
   }
 
+  const linkOps = await contextOps(itemId, change)
+
+  const ops: LocalOp[] = []
+  if (Object.keys(itemSet).length > 0) {
+    ops.push({ kind: 'item', id: itemId, set: itemSet })
+  }
+  ops.push(...linkOps)
+
+  if (ops.length === 0) return
+  await applyLocal(ops)
+}
+
+interface CheckedContextChange {
+  add: Set<string>
+  remove: Set<string>
+}
+
+// checkContextChange dedupes a ContextChange and rejects an id in both add and
+// remove. Pure — it runs before any read. Shared by editItem and saveItem.
+function checkContextChange(
+  caller: string,
+  change: ContextChange | undefined,
+): CheckedContextChange {
+  const add = new Set(change?.add ?? [])
+  const remove = new Set(change?.remove ?? [])
+  for (const id of add) {
+    if (remove.has(id)) {
+      throw new Error(`${caller}: context ${id} is in both add and remove`)
+    }
+  }
+  return { add, remove }
+}
+
+// contextOps builds editItem's steps 4: tombstone EVERY live link whose
+// context is in `remove`; for `add`, skip an id already live and drop one whose
+// context is missing or tombstoned, then link the rest with a fresh uuidv7().
+// Removes first, then adds. Reads only — it never writes.
+async function contextOps(
+  itemId: string,
+  change: CheckedContextChange,
+): Promise<LocalOp[]> {
   const liveLinks = await db.item_contexts
     .where('[live+item_id]')
     .equals([1, itemId])
     .toArray()
 
   const removeOps: LocalOp[] = liveLinks
-    .filter((l) => removeIds.has(l.context_id))
+    .filter((l) => change.remove.has(l.context_id))
     .map((l) => ({ kind: 'item_context' as const, id: l.id, tombstone: true }))
 
   const alreadyLinked = new Set(liveLinks.map((l) => l.context_id))
-  const idsToAdd = [...addIds].filter((id) => !alreadyLinked.has(id))
+  const idsToAdd = [...change.add].filter((id) => !alreadyLinked.has(id))
   const addOps: LocalOp[] = []
   if (idsToAdd.length > 0) {
     const contexts = await db.contexts.bulkGet(idsToAdd)
@@ -1244,13 +1277,73 @@ export async function editItem(itemId: string, edit: ItemEdit): Promise<void> {
       }
     })
   }
+  return [...removeOps, ...addOps]
+}
+
+// --- the task editor's one save (M18) ---------------------------------------
+
+// ItemSave is everything the full-screen editor can change. Every field is
+// optional; the editor passes only what differs from what it loaded.
+export interface ItemSave {
+  title?: string
+  note?: string
+  status?: 'next_action' | 'waiting_for' | 'someday'
+  delegatedTo?: string
+  projectId?: string | null
+  deferDate?: string | null
+  when?: WhenValue
+  contexts?: ContextChange
+}
+
+// saveItem writes an editor's changes in ONE applyLocal — one item op, then the
+// context link ops — so a save is never half-applied. It reuses each existing
+// entry point's rules rather than restating them:
+//   - text: checkItemText (editItem); delegated_to: checkDelegatedTo;
+//   - status: canTransitionTo, with statusOp's completed_at: null;
+//   - project: attachToProject's append (sort_key = max + 1, finiteKey);
+//   - defer: parseDate (setItemDates); when: whenSet (setWhen);
+//   - contexts: checkContextChange + contextOps (editItem).
+// Every validation and read happens before the transaction; any throw leaves
+// zero writes. A field equal to the value stored NOW is dropped (as editItem
+// does), and nothing at all to write returns without a transaction.
+export async function saveItem(id: string, s: ItemSave): Promise<void> {
+  const checked = checkItemText({ title: s.title, note: s.note })
+  const delegatedTo =
+    s.delegatedTo === undefined ? undefined : checkDelegatedTo(s.delegatedTo)
+  if (s.deferDate !== undefined && s.deferDate !== null) parseDate(s.deferDate)
+  const change = checkContextChange('saveItem', s.contexts)
+
+  const cur = await db.items.get(id)
+  if (!cur || cur.live !== 1) throw new Error(`saveItem: item ${id} not found`)
+  if (s.status !== undefined && !canTransitionTo(cur.status, s.status)) {
+    throw new Error(`illegal status transition: ${cur.status} -> ${s.status}`)
+  }
+  const when = s.when === undefined ? {} : whenSet(id, s.when, cur)
+
+  const set: Record<string, unknown> = {}
+  if (checked.title !== undefined && checked.title !== cur.title) set.title = checked.title
+  if (checked.note !== undefined && checked.note !== cur.note) set.note = checked.note
+  if (s.status !== undefined && s.status !== cur.status) {
+    set.status = s.status
+    set.completed_at = null
+  }
+  if (delegatedTo !== undefined && delegatedTo !== cur.delegated_to) {
+    set.delegated_to = delegatedTo
+  }
+  if (s.projectId !== undefined && s.projectId !== cur.project_id) {
+    set.project_id = s.projectId
+    if (s.projectId !== null) {
+      set.sort_key = finiteKey((await maxProjectSortKey(s.projectId)) + 1.0)
+    }
+  }
+  if (s.deferDate !== undefined && s.deferDate !== cur.defer_date) {
+    set.defer_date = s.deferDate
+  }
+  Object.assign(set, when)
 
   const ops: LocalOp[] = []
-  if (Object.keys(itemSet).length > 0) {
-    ops.push({ kind: 'item', id: itemId, set: itemSet })
-  }
-  ops.push(...removeOps, ...addOps)
-
+  if (Object.keys(set).length > 0) ops.push({ kind: 'item', id, set })
+  ops.push(...(await contextOps(id, change)))
   if (ops.length === 0) return
   await applyLocal(ops)
 }

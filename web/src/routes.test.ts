@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  engageItemPath,
   engageSearch,
   parseEngageFilters,
   readRoute,
@@ -270,5 +271,32 @@ describe('sharedItemFields', () => {
       const expected = fx.url.trim() || fx.text.match(/https?:\/\/\S+/)![0]
       expect(f.note).toContain(expected)
     }
+  })
+})
+
+describe('M18 — the task editor route', () => {
+  it('parsesEngageItemRoute', () => {
+    const loc = (pathname: string, search = '') => ({ pathname, search })
+    expect(readRoute(loc('/engage/item/abc', '?list=waiting&ctx=a'))).toEqual({
+      kind: 'engageItem',
+      id: 'abc',
+      filters: { list: 'waiting', contextIds: ['a'], untagged: false },
+    })
+    // No id: the list itself, not an editor for "".
+    expect(readRoute(loc('/engage/item/', '?list=next'))).toEqual({
+      kind: 'engage',
+      filters: { list: 'next', contextIds: [], untagged: false },
+    })
+  })
+
+  it('engageItemPathRoundTrips', () => {
+    const filters = { list: 'someday' as const, contextIds: ['x', 'y'], untagged: true }
+    const path = engageItemPath('0190-ab', filters)
+    const [pathname, search] = path.split('?')
+    expect(readRoute({ pathname, search: '?' + search })).toEqual({
+      kind: 'engageItem',
+      id: '0190-ab',
+      filters,
+    })
   })
 })

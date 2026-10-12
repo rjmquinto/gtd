@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Engage } from './Engage'
+import { openEditor, renderEngage } from '../../test/engageHarness'
 import { App } from '../../App'
 import { db } from '../../db/schema'
 import { readRoute } from '../../routes'
@@ -1248,14 +1249,12 @@ describe('EngageAddTask — keyboard', () => {
   })
 
   it('aDoesNothingWhileTypingInAnotherField', async () => {
+    // M18: the other field is the editor's title (the row's inline Edit
+    // panel is gone).
     await seedItem({ id: 'x', title: 'X', status: 'next_action' })
-    render(<Engage filters={filters('next')} />)
-    await screen.findByText('X')
-    const row = screen.getByRole('checkbox', { name: 'Complete X' }).closest('li')!
-    await userEvent.click(within(row).getByRole('button', { name: 'Actions for X' }))
-    const menu = within(screen.getByRole('group', { name: 'Action menu for X' }))
-    await userEvent.click(menu.getByRole('button', { name: 'Edit: title, note, contexts…' }))
-    const titleField = await screen.findByLabelText('Title')
+    renderEngage(filters('next'))
+    const editor = await openEditor('X')
+    const titleField = editor.getByLabelText('Title')
 
     await userEvent.click(titleField)
     await userEvent.clear(titleField)

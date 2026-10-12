@@ -13,7 +13,7 @@ interface Tab {
 const TABS: Tab[] = [
   { label: 'Capture', path: '/', kinds: ['app', 'capture', 'share'] },
   { label: 'Inbox', path: '/inbox', kinds: ['inbox', 'clarify'] },
-  { label: 'Engage', path: '/engage', kinds: ['engage'] },
+  { label: 'Engage', path: '/engage', kinds: ['engage', 'engageItem'] },
   { label: 'Projects', path: '/projects', kinds: ['projects', 'project'] },
   { label: 'More', path: '/more', kinds: ['more'] },
 ]
