@@ -57,12 +57,14 @@ jobs:
       - name: Build and push the gtdd image
         # One image: gtdd is a single binary that serves the API and the
         # embedded PWA. The build context must keep .git (see .dockerignore) so
-        # `go build` can stamp vcs.revision, which /healthz reports.
+        # `go build` can stamp vcs.revision, which /healthz reports. --pull and
+        # --no-cache keep a shared runner's cached base layers and `apk upgrade`
+        # layer out of the release.
         run: |
           set -eu
           IMG="${{ steps.meta.outputs.image }}"
           V="${{ steps.meta.outputs.version }}"
-          docker build -t "$IMG:$V" -t "$IMG:latest" .
+          docker build --pull --no-cache -t "$IMG:$V" -t "$IMG:latest" .
           docker push "$IMG:$V"
           docker push "$IMG:latest"
 
