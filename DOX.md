@@ -761,6 +761,10 @@ and pushes `gitea.internal.joshquinto.com/josh/gtd` tagged with the version and
 prerequisites that are repo settings rather than code (the `PAT` Actions secret
 and branch protection requiring the four PR checks).
 
+The runtime image is a supported Alpine release with `apk upgrade` applied and
+no added packages: the `HEALTHCHECK` uses BusyBox `wget`, so GNU `wget` stays
+out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
+
 ## Feature Map
 
 - **Server bootstrap** — single binary serves the JSON API and the embedded PWA
