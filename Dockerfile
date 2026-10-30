@@ -11,8 +11,9 @@ COPY . .
 # which /healthz reports.
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /gtdd ./cmd/gtdd
 
-FROM alpine:3.21
-RUN apk add --no-cache wget \
+FROM alpine:3.24
+# The HEALTHCHECK uses BusyBox wget; GNU wget would only add pcre2 to scan.
+RUN apk upgrade --no-cache \
  && adduser -D -u 10001 gtd \
  && mkdir /data && chown gtd:gtd /data
 USER gtd
