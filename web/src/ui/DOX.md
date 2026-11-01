@@ -13,8 +13,8 @@ no doc of its own** — they add no contract this doc does not already state:
 
 - `nav/` — the five-tab bar.
 - `inbox/` — the inbox list and its "Process inbox" entry into clarify.
-- `clarify/` — the one-item-at-a-time decision flow, the organize panel, the
-  decompose sub-flow and its draft persistence.
+- `clarify/` — the one-item-at-a-time decision flow, the live title and note,
+  the organize panel, the decompose sub-flow and its draft persistence.
 - `engage/` — the four filtered lists: Scheduled, Next, Waiting, Someday.
 - `project/` — the project list and the project detail with its derived next
   action.
@@ -631,7 +631,7 @@ disabled while `isTyping()`:
 | | `Backspace` | back to level 1 |
 | Organize | `c` / `j` | contexts / attach to project |
 | | `d` / `r` | defer until / when (focuses the When control's first tab) |
-| | `Enter` / `Esc` | commit / skip organize |
+| | `Enter` / `Esc` / `Backspace` | commit / skip organize (`Esc` still files the item) / back |
 | Project detail | `a` `[` `]` `j` `k` | add / move up / move down / focus down / focus up |
 | | `Enter` | make the focused row the next action — **also un-waits, un-parks and reopens** |
 | | `w` / `s` | waiting for someone (opens the row's inline who panel) / park as someday |
@@ -641,21 +641,36 @@ disabled while `isTyping()`:
 
 - **Clarify's `?` is deleted** — its `level === 'help'` state and inline "Key
   help" panel are gone; `?` is the global overlay everywhere.
-- **Clarify L1's title and note are LIVE fields, not a static display — there is
-  no `e`/"Edit" key or mode.** `Clarify.tsx` owns `editTitle`/`editNote`, seeded
-  from the queue head on `curId` change (identity only — re-seeding on every
-  `current` object change, which a background sync can produce, would clobber
-  text the user is mid-typing), and `flushEdit()` commits them via
-  `updateItemText` before any L1 verb acts on the item — mouse or keyboard, both
-  routed through the one `handleVerb`. A verb whose flush fails (blank/over-long
-  title) does **not** proceed: the error surfaces inline (`role="alert"`) and
-  the item stays put with the typed text still visible, same rule as every
-  other field-edit in this app (§3.4). `u`/`Esc` (undo) deliberately does
-  **not** flush — it reverses a *prior* decision, unrelated to unsaved text on
-  the current item, and by the time it reaches `handleVerb` the fields are
-  already unfocused (`isTyping` suppresses it otherwise). L2's title/note are
-  static: editing is an L1-only affordance, and any edit has already been
-  flushed by the time `a` gets you there.
+- **Clarify's title and note are LIVE fields on every step that keeps the item
+  (M19) — there is no `e`/"Edit" key or mode.** `clarify/ClarifyText.tsx` is
+  mounted once by `Clarify.tsx`, at L1, L2, Who? and Organize, as a direct child
+  of the section and outside every form (so Enter in the title submits nothing,
+  and the sticky title travels the whole section). `Clarify.tsx` owns
+  `editTitle`/`editNote`, seeded from the queue head on `curId` change (identity
+  only — re-seeding on every `current` object change, which a background sync can
+  produce, would clobber text the user is mid-typing).
+  - **`flushEdit()` runs before every verb that moves forward** — L1's verbs,
+    L2's verbs, Who?'s Continue, Organize's Commit, Skip and `Esc` — mouse or
+    keyboard. A verb whose flush fails (blank/over-long title) does **not**
+    proceed: the error surfaces inline (`role="alert"`) and the item stays put
+    with the typed text still visible, same rule as every other field-edit in
+    this app (§3.4).
+  - **It compares against `textSeed`, never the live row,** and writes only the
+    changed field. The row stores a trimmed title and a sync can change it; read
+    as user edits, those would re-write at every step and overwrite the other
+    device's change.
+  - **Going Back never flushes and never writes.** The text stays in the fields
+    and the next forward verb commits it. `u`/`Esc` (undo) does not flush either
+    — it reverses a *prior* decision, and by the time it reaches `handleVerb` the
+    fields are already unfocused (`isTyping` suppresses it otherwise).
+  - **Project and Decompose are exempt:** both trash the source, so an edit would
+    land on a discarded row. Project's fields seed from the typed title (the
+    closure's `current` predates the flush); Decompose shows a `TaskHeading`.
+- **Every Clarify step past L2 has a Back (M19).** Who?, Project and Decompose
+  return to L2. Organize returns to L2 on the `n` branch and to Who?, name intact,
+  on the `w` branch. Organize's Back drops the panel's unsaved picks without
+  asking: nothing was written and it means the decision is changing. `Enter` on
+  the focused Back button is Back, not Organize's document-level commit.
 - **L1's `Actionable` and `Trash` buttons are colour-highlighted** (light green
   / light red — `bg-green-100 border-green-400 text-green-900` and
   `bg-red-100 border-red-400 text-red-900`) so the two ends of the decision read
@@ -1283,9 +1298,10 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     either Clarify branch; an untouched legacy value is kept, and the alert
     clears when the field changes. Why it is device-side only: `../../DOX.md`.
 - **The task-name heading (`item/TaskHeading.tsx`, M12).** The first child of
-  every panel that sets dates or contexts without already showing the name:
-  the organize panel (both Clarify branches), the Who? step, and
-  `InlineDateEditor` (the project row's Dates panel; Engage's until M18). An `h2`,
+  every panel that does not already show the name: Decompose and
+  `InlineDateEditor` (the project row's Dates panel; Engage's until M18).
+  Clarify's Who? and Organize used it until M19, when `ClarifyText`'s sticky
+  Title field took over the job. An `h2`,
   16 px semibold, clamped to two lines, `sticky top-0` on a white background,
   so the name stays at the top of the screen while a long panel scrolls; its
   class string is pinned by literal. It reads the live row's title and has no
@@ -1801,11 +1817,13 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   formatter (M12). Start: `inbox/Inbox.tsx`. Files: `dates/dateLabel.ts`.
 - **Clarify flow** — the GTD decision tree one item at a time, the organize
   panel, the decomposition sub-flow and its resumable draft, and single-level
-  undo. Start: `clarify/Clarify.tsx`. Files: `clarify/ClarifyItem.tsx`,
+  undo; the title and note stay editable through Organize, and every step past
+  L2 has a Back (M19). Start: `clarify/Clarify.tsx`. Files:
+  `clarify/ClarifyItem.tsx`, `clarify/ClarifyText.tsx`,
   `clarify/Decompose.tsx`, `clarify/OrganizePanel.tsx`,
   `clarify/useClarifyQueue.ts`, `clarify/draft.ts`, `item/ContextPicker.tsx`
-  (the organize panel's contexts block), `item/TaskHeading.tsx` (M12: the
-  task's name on top of the organize panel and the Who? step).
+  (the organize panel's contexts block), `item/TaskHeading.tsx` (the task's name
+  on Decompose).
 - **Engage lists** — Scheduled · Next · Waiting · Someday, filtered by context
   and, since M13, by a **`None (N)` chip** that selects the tab's untagged
   tasks and carries their count in its own label. Since M12 each task is in at
@@ -1939,12 +1957,12 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `dates/InlineDateEditor.tsx`, `dates/describeRule.ts`, `dates/deferChoice.ts`,
   `dates/dateLabel.ts`, `clarify/OrganizePanel.tsx`, `../db/mutate.ts`
   (`setWhen`).
-- **Task-name heading (M12)** — the sticky, two-line task name that opens the
-  organize panel, the Who? step and the dates panel, so the name stays on
-  screen while a long panel scrolls; the Edit panel and the M18 task editor
-  are exempt. Start:
-  `item/TaskHeading.tsx`. Files: `clarify/OrganizePanel.tsx`,
-  `clarify/Clarify.tsx`, `dates/InlineDateEditor.tsx`.
+- **Task-name heading (M12)** — the sticky, two-line task name that opens
+  Decompose and the dates panel, so the name stays on screen while a long panel
+  scrolls; the Edit panel, the M18 task editor and Clarify's Who? and Organize
+  (their Title field does the job) are exempt. Start:
+  `item/TaskHeading.tsx`. Files: `clarify/Decompose.tsx`,
+  `dates/InlineDateEditor.tsx`.
 - **Local-today render trigger** — one `setTimeout` to the next local midnight
   plus a `visibilitychange` listener, so a defer date arrives with no job, no
   write and no fetch. Start: `dates/useToday.ts`.
