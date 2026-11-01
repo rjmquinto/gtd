@@ -8,7 +8,6 @@ import { sameWhen, seededWhen } from '../dates/whenSeed'
 import { deferError } from '../dates/deferChoice'
 import { isTyping } from '../keys'
 import { ContextPicker } from '../item/ContextPicker'
-import { TaskHeading } from '../item/TaskHeading'
 
 export interface OrganizeSelection {
   contextIds: string[]
@@ -31,6 +30,7 @@ interface OrganizePanelProps {
   today: string
   onCommit: (sel: OrganizeSelection) => void
   onSkip: () => void
+  onBack: () => void
 }
 
 // The optional organize panel — FOUR controls, all optional: contexts (the
@@ -39,8 +39,10 @@ interface OrganizePanelProps {
 // control). NO
 // minutes control, NO energy control — those were cut. Panel-local keys: c / j
 // focus contexts / project, d / r focus defer / when, Enter commits, Esc skips
-// (nothing written). The L2 key handler is not mounted here, so d/r are free.
-export function OrganizePanel({ item, today, onCommit, onSkip }: OrganizePanelProps) {
+// (files the item with nothing organized), Backspace goes back (writes nothing,
+// and drops what was picked here). The L2 key handler is not mounted here, so
+// d/r are free.
+export function OrganizePanel({ item, today, onCommit, onSkip, onBack }: OrganizePanelProps) {
   const projects = useLiveQuery(
     () => db.projects.where('[live+status]').equals([1, 'active']).toArray(),
     [],
@@ -65,6 +67,7 @@ export function OrganizePanel({ item, today, onCommit, onSkip }: OrganizePanelPr
   const projRef = useRef<HTMLSelectElement>(null)
   const deferRef = useRef<HTMLInputElement>(null)
   const whenRef = useRef<HTMLDivElement>(null)
+  const backRef = useRef<HTMLButtonElement>(null)
 
   const selRef = useRef({ selCtx, projectId, deferDate, when })
   selRef.current = { selCtx, projectId, deferDate, when }
@@ -96,11 +99,16 @@ export function OrganizePanel({ item, today, onCommit, onSkip }: OrganizePanelPr
     function onKey(e: KeyboardEvent) {
       if (isTyping(document.activeElement)) return
       if (e.key === 'Enter') {
+        // Enter on a focused Back means Back: it must not file the item.
+        if (document.activeElement === backRef.current) return
         e.preventDefault()
         commit()
       } else if (e.key === 'Escape') {
         e.preventDefault()
         onSkip()
+      } else if (e.key === 'Backspace') {
+        e.preventDefault()
+        onBack()
       } else if (e.key === 'c') {
         e.preventDefault()
         ctxRef.current?.focus()
@@ -118,7 +126,7 @@ export function OrganizePanel({ item, today, onCommit, onSkip }: OrganizePanelPr
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onCommit, onSkip])
+  }, [onCommit, onSkip, onBack])
 
   function toggle(id: string) {
     setSelCtx((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))
@@ -126,7 +134,6 @@ export function OrganizePanel({ item, today, onCommit, onSkip }: OrganizePanelPr
 
   return (
     <div className="space-y-3 rounded border p-3" aria-label="Organize">
-      <TaskHeading title={item.title} />
       <p className="text-sm font-medium">Organize</p>
 
       <ContextPicker
@@ -185,6 +192,14 @@ export function OrganizePanel({ item, today, onCommit, onSkip }: OrganizePanelPr
           onClick={commit}
         >
           Commit
+        </button>
+        <button
+          ref={backRef}
+          type="button"
+          className="min-h-[44px] rounded border px-3 py-2 text-sm"
+          onClick={onBack}
+        >
+          Back
         </button>
         <button
           type="button"
