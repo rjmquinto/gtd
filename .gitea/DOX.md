@@ -40,7 +40,9 @@ are the root `Makefile`'s targets.
 - **`release`** builds **one** image — gtdd is a single binary serving the API
   and the embedded PWA — and pushes `<host>/josh/gtd` tagged with the version
   **and** `latest`, then creates a Gitea release `v<VERSION>`. HTTP 409 on the
-  release POST is tolerated (already exists), anything else fails the job.
+  release POST is tolerated (already exists), anything else fails the job. The
+  build always uses `--pull --no-cache`: the runner is shared, so cached base
+  layers or a cached `apk upgrade` would ship old packages.
 - Nothing here deploys. `compose.yml` is pull-based; bump the tag and
   `docker compose up -d` on the host.
 
