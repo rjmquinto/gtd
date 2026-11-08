@@ -15,6 +15,13 @@ beforeEach(async () => {
   await db.open()
 })
 
+// A successful login starts a sync through the same stubbed fetch, and on a
+// slow runner its request can land before an assertion. Count the login posts,
+// never every fetch.
+function loginCalls(fetchMock: ReturnType<typeof vi.fn>) {
+  return fetchMock.mock.calls.filter(([url]) => url === '/api/auth/login')
+}
+
 describe('Login', () => {
   it('TestLoginPostsTheTypedCredentials', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
@@ -27,9 +34,8 @@ describe('Login', () => {
     await userEvent.type(screen.getByLabelText('Password'), 'correct horse')
     await userEvent.click(screen.getByRole('button', { name: /sign in/i }))
 
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
-    expect(url).toBe('/api/auth/login')
+    expect(loginCalls(fetchMock)).toHaveLength(1)
+    const [, init] = loginCalls(fetchMock)[0] as [string, RequestInit]
     expect(init.method).toBe('POST')
     // The exact bytes the server parses. A field that arrives empty or under a
     // different name is a 400/401 that looks like a wrong password.
@@ -63,7 +69,7 @@ describe('Login', () => {
     await userEvent.type(screen.getByLabelText('Username'), 'me')
     await userEvent.type(screen.getByLabelText('Password'), 'pw{Enter}')
 
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(loginCalls(fetchMock)).toHaveLength(1)
   })
 
   it('TestLoginReportsARejectionAndStoresNothing', async () => {
