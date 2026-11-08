@@ -36,6 +36,7 @@ type projectDTO struct {
 	ID           string  `json:"id"`
 	Title        string  `json:"title"`
 	Outcome      string  `json:"outcome"`
+	Note         string  `json:"note"`
 	Status       string  `json:"status"`
 	SourceItemID *string `json:"source_item_id"`
 	CompletedAt  *string `json:"completed_at"`
@@ -57,6 +58,7 @@ func toProjectDTO(p domain.Project) projectDTO {
 		ID:           p.Id,
 		Title:        p.Title,
 		Outcome:      p.Outcome,
+		Note:         p.Note,
 		Status:       string(p.Status),
 		SourceItemID: p.SourceItemID,
 		CompletedAt:  p.CompletedAt,
