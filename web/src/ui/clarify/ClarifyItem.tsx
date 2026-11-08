@@ -1,5 +1,3 @@
-import type { ItemRow } from '../../db/schema'
-
 interface Verb {
   key: string
   label: string
@@ -37,76 +35,22 @@ function verbClassName(key: string): string {
 }
 
 interface ClarifyItemProps {
-  item: ItemRow
   level: 'l1' | 'l2'
   canUndo: boolean
   onVerb: (key: string) => void
-  editTitle: string
-  editNote: string
-  editError: string
-  onEditTitle: (title: string) => void
-  onEditNote: (note: string) => void
 }
 
-// ClarifyItem pins the item title + note at the top and stacks every verb as a
-// full-width >=48px row in the bottom half (thumb zone). The verbs mirror the
-// desktop keyboard table exactly.
-//
-// L1's title and note are LIVE text fields, not a static display — there is no
-// separate "Edit" mode or button. Clarify.tsx owns the value (`editTitle`/
-// `editNote`) and flushes it to the row before any L1 verb acts on the item, so
-// typing a correction and immediately pressing a verb (mouse or keyboard) just
-// works. L2 shows the title/note read-only: editing is a first-step-only
-// affordance, and by the time L2 is reached any edit has already been flushed.
-export function ClarifyItem({
-  item,
-  level,
-  canUndo,
-  onVerb,
-  editTitle,
-  editNote,
-  editError,
-  onEditTitle,
-  onEditNote,
-}: ClarifyItemProps) {
+// ClarifyItem stacks every verb as a full-width >=48px row in the bottom half
+// (thumb zone), under the question. The verbs mirror the desktop keyboard table
+// exactly. The title and note above it are ClarifyText, mounted by Clarify.tsx.
+export function ClarifyItem({ level, canUndo, onVerb }: ClarifyItemProps) {
   const verbs = (level === 'l1' ? L1 : L2).filter(
     (v) => v.key !== 'u' || canUndo,
   )
 
   return (
-    <div className="flex min-h-[70vh] flex-col">
-      <div className="flex-1 space-y-2">
-        {level === 'l1' ? (
-          <>
-            <input
-              aria-label="Title"
-              className="w-full rounded border px-2 py-1 text-xl font-semibold"
-              value={editTitle}
-              onChange={(e) => onEditTitle(e.target.value)}
-            />
-            <textarea
-              aria-label="Note"
-              placeholder="Note (optional)"
-              className="w-full rounded border px-2 py-1 text-sm text-gray-600"
-              value={editNote}
-              onChange={(e) => onEditNote(e.target.value)}
-            />
-            {editError && (
-              <p role="alert" className="text-xs text-red-700">
-                {editError}
-              </p>
-            )}
-          </>
-        ) : (
-          <>
-            <h2 className="text-xl font-semibold">{item.title}</h2>
-            {item.note && (
-              <p className="whitespace-pre-wrap text-sm text-gray-600">
-                {item.note}
-              </p>
-            )}
-          </>
-        )}
+    <div className="flex flex-1 flex-col">
+      <div className="flex-1">
         <p className="text-xs uppercase tracking-wide text-gray-500">
           {level === 'l1' ? 'Is it actionable?' : 'One step, or more than one?'}
         </p>

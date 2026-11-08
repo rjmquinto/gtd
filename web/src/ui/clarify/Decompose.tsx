@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { clarifyDecompose, type DecomposeChild } from '../../db/mutate'
+import { TaskHeading } from '../item/TaskHeading'
 import { clearDraft, writeDraft } from './draft'
 
 interface DecomposeProps {
   sourceId: string
+  title: string
   initialChildren: DecomposeChild[]
   onCommitted: (spawnedIds: string[]) => void
   onCancel: () => void
@@ -42,6 +44,7 @@ function describe(c: DecomposeChild): string {
 // -> clarifyDecompose in one commit tx, then the draft is cleared.
 export function Decompose({
   sourceId,
+  title: sourceTitle,
   initialChildren,
   onCommitted,
   onCancel,
@@ -97,6 +100,7 @@ export function Decompose({
 
   return (
     <div className="space-y-3 rounded border p-3" aria-label="Decompose">
+      <TaskHeading title={sourceTitle} />
       <p className="text-sm font-medium">Split into pieces</p>
 
       <ul className="divide-y text-sm">

@@ -22,13 +22,13 @@ import {
   type UndoEntry,
 } from '../../db/mutate'
 import { ClarifyItem } from './ClarifyItem'
+import { ClarifyText } from './ClarifyText'
 import { Decompose } from './Decompose'
 import { OrganizePanel, type OrganizeSelection } from './OrganizePanel'
 import { useClarifyQueue } from './useClarifyQueue'
 import { useToday } from '../dates/useToday'
 import { isTyping } from '../keys'
 import { clearDraft, readDraft } from './draft'
-import { TaskHeading } from '../item/TaskHeading'
 
 type Level = 'l1' | 'l2' | 'delegate' | 'organize' | 'project' | 'decompose'
 
@@ -60,9 +60,14 @@ export function Clarify() {
   const skipRef = useRef(skip)
   skipRef.current = skip
 
+  // What the title/note fields were last seeded with or flushed as. flushEdit
+  // compares against this and not the live row: the row stores a trimmed title,
+  // and a sync can change it, and neither of those is an edit by the user.
+  const textSeed = useRef({ title: '', note: '' })
+
   // Reset to level 1 whenever the current item changes (a decision advanced the
   // queue, or another device clarified the item out from under us) — including
-  // re-seeding the L1 title/note fields from the new head. Keyed on `curId`
+  // re-seeding the title/note fields from the new head. Keyed on `curId`
   // ONLY: `current` itself gets a new object identity on every Dexie write that
   // touches the row (e.g. a background sync), and re-running this on every such
   // write would clobber text the user is mid-typing. Re-seed on identity
@@ -70,8 +75,9 @@ export function Clarify() {
   useEffect(() => {
     setLevel('l1')
     setDraftChildren([])
-    setEditTitle(current?.title ?? '')
-    setEditNote(current?.note ?? '')
+    textSeed.current = { title: current?.title ?? '', note: current?.note ?? '' }
+    setEditTitle(textSeed.current.title)
+    setEditNote(textSeed.current.note)
     setEditError('')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [curId])
@@ -152,19 +158,24 @@ export function Clarify() {
     })
   }, [])
 
-  // flushEdit commits the L1 title/note fields if they differ from the row —
-  // called before every L1 verb, mouse or keyboard, so "type a correction then
-  // pick an option" just works with no separate Save step. updateItemText
-  // throws on a blank or over-long title (§3.4); on failure the text stays in
-  // the fields, the error surfaces inline, and the caller must NOT proceed
-  // with whatever verb triggered the flush — silently discarding what the user
-  // can see, or silently rewriting the row with a title they never confirmed,
-  // are both worse than making them look at the error.
+  // flushEdit commits the title/note fields if the user changed them — called
+  // before every verb that moves forward, mouse or keyboard, so "type a
+  // correction then pick an option" just works on any step, with no separate
+  // Save. Only the changed field is written. updateItemText throws on a blank or
+  // over-long title (§3.4); on failure the text stays in the fields, the error
+  // surfaces inline, and the caller must NOT proceed with whatever verb triggered
+  // the flush — silently discarding what the user can see, or silently rewriting
+  // the row with a title they never confirmed, are both worse than making them
+  // look at the error. Going Back never flushes: the text stays in the fields,
+  // and the next forward verb commits it.
   const flushEdit = useCallback(async (): Promise<boolean> => {
     if (!current) return true
-    if (editTitle === current.title && editNote === current.note) return true
+    const patch: { title?: string; note?: string } = {}
+    if (editTitle !== textSeed.current.title) patch.title = editTitle
+    if (editNote !== textSeed.current.note) patch.note = editNote
     try {
-      await updateItemText(current.id, { title: editTitle, note: editNote })
+      await updateItemText(current.id, patch)
+      textSeed.current = { title: editTitle, note: editNote }
       setEditError('')
       return true
     } catch (err) {
@@ -174,6 +185,7 @@ export function Clarify() {
   }, [current, editTitle, editNote])
 
   async function commitOrganize(item: ItemRow, sel: OrganizeSelection) {
+    if (!(await flushEdit())) return
     if (orgBranch === 'n') {
       await clarifyToNextAction(item.id, {
         contextIds: sel.contextIds,
@@ -196,12 +208,25 @@ export function Clarify() {
   }
 
   async function skipOrganize(item: ItemRow) {
+    if (!(await flushEdit())) return
     if (orgBranch === 'n') {
       await clarifyToNextAction(item.id)
     } else {
       await clarifyDelegate(item.id, who)
     }
     setUndoEntry(makeEntry(item))
+  }
+
+  // Organize's Back undoes the step that led to it, so the delegate branch
+  // returns to Who? with the name still filled in.
+  function backFromOrganize() {
+    setLevel(orgBranch === 'w' ? 'delegate' : 'l2')
+  }
+
+  async function continueDelegate() {
+    if (!(await flushEdit())) return
+    setOrgBranch('w')
+    setLevel('organize')
   }
 
   async function submitProject(item: ItemRow) {
@@ -232,9 +257,9 @@ export function Clarify() {
   }
 
   // handleVerb is the single decision table, driven identically by the keyboard
-  // (below) and by the full-width verb rows (ClarifyItem, for touch). Every L1
-  // verb that moves off the item flushes the title/note fields FIRST and bails
-  // if the flush failed — see flushEdit. 'u'/Escape (undo) deliberately does
+  // (below) and by the full-width verb rows (ClarifyItem, for touch). Every verb
+  // that moves forward flushes the title/note fields FIRST and bails if the
+  // flush failed — see flushEdit. 'u'/Escape (undo) deliberately does
   // NOT flush: it undoes a PRIOR decision, unrelated to whatever the user may
   // be mid-typing on the current item, and by the time Escape reaches this
   // handler the fields are already unfocused (isTyping suppresses it otherwise)
@@ -272,23 +297,29 @@ export function Clarify() {
     } else if (level === 'l2') {
       switch (key) {
         case 'd':
-          void doNowDecision(current)
+          if (!(await flushEdit())) return
+          await doNowDecision(current)
           break
         case 'w':
+          if (!(await flushEdit())) return
           setWho('')
           setLevel('delegate')
           break
         case 'n':
+          if (!(await flushEdit())) return
           setOrgBranch('n')
           setLevel('organize')
           break
         case 'p':
-          setProjTitle(current.title)
+          if (!(await flushEdit())) return
+          // The fields, not `current`: this closure's row predates the flush.
+          setProjTitle(editTitle.trim())
           setProjOutcome('')
-          setProjFirst(current.title)
+          setProjFirst(editTitle.trim())
           setLevel('project')
           break
         case 'x':
+          if (!(await flushEdit())) return
           setDraftChildren([])
           setLevel('decompose')
           break
@@ -324,20 +355,26 @@ export function Clarify() {
   if (!current) return null
 
   return (
-    <section className="space-y-4">
+    <section className="flex min-h-[70vh] flex-col space-y-4">
       <h1 className="sr-only">Clarify</h1>
+
+      {/* Not on project or decompose: both trash this item, so an edit here
+          would land on a discarded row. */}
+      {level !== 'project' && level !== 'decompose' && (
+        <ClarifyText
+          title={editTitle}
+          note={editNote}
+          error={editError}
+          onTitle={setEditTitle}
+          onNote={setEditNote}
+        />
+      )}
 
       {(level === 'l1' || level === 'l2') && (
         <ClarifyItem
-          item={current}
           level={level}
           canUndo={undoEntry !== null}
           onVerb={(key) => void handleVerb(key)}
-          editTitle={editTitle}
-          editNote={editNote}
-          editError={editError}
-          onEditTitle={setEditTitle}
-          onEditNote={setEditNote}
         />
       )}
 
@@ -347,11 +384,9 @@ export function Clarify() {
           aria-label="Delegate"
           onSubmit={(e) => {
             e.preventDefault()
-            setOrgBranch('w')
-            setLevel('organize')
+            void continueDelegate()
           }}
         >
-          <TaskHeading title={current.title} />
           <label className="text-sm" htmlFor="delegate-who">
             Who?
           </label>
@@ -363,12 +398,21 @@ export function Clarify() {
             onChange={(e) => setWho(e.target.value)}
             autoFocus
           />
-          <button
-            type="submit"
-            className="rounded bg-black px-3 py-2 text-sm text-white"
-          >
-            Continue
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="submit"
+              className="rounded bg-black px-3 py-2 text-sm text-white"
+            >
+              Continue
+            </button>
+            <button
+              type="button"
+              className="min-h-[44px] rounded border px-3 py-2 text-sm"
+              onClick={() => setLevel('l2')}
+            >
+              Back
+            </button>
+          </div>
         </form>
       )}
 
@@ -382,6 +426,7 @@ export function Clarify() {
           onSkip={() => {
             void skipOrganize(current)
           }}
+          onBack={backFromOrganize}
         />
       )}
 
@@ -413,18 +458,28 @@ export function Clarify() {
             value={projFirst}
             onChange={(e) => setProjFirst(e.target.value)}
           />
-          <button
-            type="submit"
-            className="rounded bg-black px-3 py-2 text-sm text-white"
-          >
-            Create project
-          </button>
+          <div className="flex gap-2">
+            <button
+              type="submit"
+              className="rounded bg-black px-3 py-2 text-sm text-white"
+            >
+              Create project
+            </button>
+            <button
+              type="button"
+              className="min-h-[44px] rounded border px-3 py-2 text-sm"
+              onClick={() => setLevel('l2')}
+            >
+              Back
+            </button>
+          </div>
         </form>
       )}
 
       {level === 'decompose' && (
         <Decompose
           sourceId={current.id}
+          title={current.title}
           initialChildren={draftChildren}
           onCommitted={(ids) => {
             void onDecomposeCommitted(current, ids)

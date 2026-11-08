@@ -256,7 +256,7 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M18 complete — **v1 was reached at M6; M7–M18 are increments on top of
+M0–M19 complete — **v1 was reached at M6; M7–M19 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
@@ -267,7 +267,8 @@ row menu on Engage), M14 (Scheduled is a calendar: a task's date decides
 its tab, and a chore stays in Next), M15 (an add field on every Engage
 list), M16 (that add form's layout, declared rather than emergent), M17 (an
 end time on a dated task, plus a chore and a defer from Next's add form) and
-M18 (a full-screen task editor on Engage) are all in. The server has
+M18 (a full-screen task editor on Engage) and M19 (Clarify's title and note
+editable on every step, and a Back from every step) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -699,6 +700,22 @@ the top left. **Client-only**: no Go file, migration, wire field, index or
   inline Edit and Dates panels are unchanged.
 
 Design and the test-case list: `docs/m18-item-edit-screen-design.md`.
+
+M19 answered two frictions in processing the inbox — the title and note locked
+after the first screen, and no way off the Organize screen except filing the
+task — and is **client-only**: no Go file, migration, wire field, `mutate.ts`,
+`queries.ts` or `KEYMAP` change. `VERSION` 1.12.0.
+- **The title and note are live on every step that keeps the item:** L1, L2,
+  Who? and Organize. Project and Decompose are exempt because both trash the
+  source, so an edit there would land on a discarded row.
+- **Every forward verb flushes first and stops on a failed flush; Back never
+  writes.** The flush compares against what the fields were seeded with, not the
+  live row, because a longer stay on Organize makes a sync landing mid-step
+  realistic, and that must not read as a user edit.
+- **Who?, Organize and Project gained a Back.** Organize's returns to whichever
+  step led to it and drops its unsaved picks; `Esc` there still files the task.
+
+Design and the test-case list: `docs/m19-clarify-edit-and-back-design.md`.
 
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.

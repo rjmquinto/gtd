@@ -566,14 +566,22 @@ describe('Clarify - M9 validation parity', () => {
   })
 })
 
-const HEADING_CLASS =
-  'sticky top-0 z-10 -mx-3 -mt-3 line-clamp-2 break-words rounded-t border-b bg-white px-3 py-2 text-base font-semibold'
-
 // ===========================================================================
-// M12 §3.1 — the task's name on top of the organize/delegate panels
+// M12 §3.1, M19 — the task's name on top of the organize/delegate panels
 // ===========================================================================
 
 describe('Clarify — M12 the task name is on top', () => {
+  function expectTitleAbove(panel: HTMLElement, title: string) {
+    const input = screen.getByLabelText('Title') as HTMLInputElement
+    expect(input.value).toBe(title)
+    expect(input.className).toMatch(/\bsticky\b/)
+    expect(input.className).toMatch(/\btop-0\b/)
+    expect(input.closest('form')).toBeNull()
+    expect(
+      input.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  }
+
   // C13 — organizePanelShowsTheTaskNameOnTop
   it('organizePanelShowsTheTaskNameOnTop', async () => {
     await seedItem({ id: 'x', title: 'branch' })
@@ -581,12 +589,7 @@ describe('Clarify — M12 the task name is on top', () => {
     await screen.findByDisplayValue('branch')
     await userEvent.keyboard('a')
     await userEvent.keyboard('n')
-    const panel = await screen.findByLabelText('Organize')
-
-    const heading = panel.firstElementChild as HTMLElement
-    expect(heading.tagName).toBe('H2')
-    expect(heading.textContent).toBe('branch')
-    expect(heading.className).toBe(HEADING_CLASS)
+    expectTitleAbove(await screen.findByLabelText('Organize'), 'branch')
   })
 
   // C14 — delegateAndItsOrganizePanelShowTheTaskName
@@ -596,17 +599,11 @@ describe('Clarify — M12 the task name is on top', () => {
     await screen.findByDisplayValue('branch')
     await userEvent.keyboard('a')
     await userEvent.keyboard('w')
-    const form = await screen.findByLabelText('Delegate')
-    const formHeading = form.firstElementChild as HTMLElement
-    expect(formHeading.tagName).toBe('H2')
-    expect(formHeading.textContent).toBe('branch')
+    expectTitleAbove(await screen.findByLabelText('Delegate'), 'branch')
 
     await userEvent.type(screen.getByLabelText('Who'), 'Alex')
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
-    const panel = await screen.findByLabelText('Organize')
-    const panelHeading = panel.firstElementChild as HTMLElement
-    expect(panelHeading.tagName).toBe('H2')
-    expect(panelHeading.textContent).toBe('branch')
+    expectTitleAbove(await screen.findByLabelText('Organize'), 'branch')
   })
 
   // C15 — organizeHeadingShowsTheFlushedTitle
@@ -619,9 +616,388 @@ describe('Clarify — M12 the task name is on top', () => {
     titleInput.blur()
     await userEvent.keyboard('a')
     await userEvent.keyboard('n')
-    const panel = await screen.findByLabelText('Organize')
+    expectTitleAbove(await screen.findByLabelText('Organize'), 'renamed')
+  })
+})
 
+// ===========================================================================
+// M19 — the title and note are live on every step, and every step has a Back
+// ===========================================================================
+
+describe('Clarify — M19 editing on every step', () => {
+  async function start(title = 'branch', note = '') {
+    await seedItem({ id: 'x', title, note })
+    render(<Clarify />)
+    await screen.findByDisplayValue(title)
+  }
+  const click = (name: string) =>
+    userEvent.click(screen.getByRole('button', { name }))
+  async function toL2() {
+    await click('Actionable')
+    await screen.findByText('Do it now')
+  }
+  async function toOrganize() {
+    await toL2()
+    await click('Next action')
+    return screen.findByLabelText('Organize')
+  }
+  async function toDelegateOrganize(who = 'Alex') {
+    await toL2()
+    await click('Delegate')
+    await userEvent.type(await screen.findByLabelText('Who'), who)
+    await click('Continue')
+    return screen.findByLabelText('Organize')
+  }
+  async function retitle(title: string) {
+    const input = screen.getByLabelText('Title')
+    await userEvent.clear(input)
+    if (title) await userEvent.type(input, title)
+    input.blur()
+  }
+  const row = async () => (await db.items.get('x'))!
+
+  it('l2TitleAndNoteAreLiveFields', async () => {
+    await start('branch', 'a note')
+    await toL2()
+    expect(screen.getByLabelText('Title')).toHaveValue('branch')
+    expect(screen.getByLabelText('Note')).toHaveValue('a note')
+    expect(screen.queryByRole('heading', { name: 'branch' })).toBeNull()
+  })
+
+  it('delegateAndOrganizeShowLiveTitleAndNote', async () => {
+    await start('branch', 'a note')
+    await toL2()
+    await click('Delegate')
+    await screen.findByLabelText('Who')
+    expect(screen.getByLabelText('Title')).toHaveValue('branch')
+    expect(screen.getByLabelText('Note')).toHaveValue('a note')
+    await click('Continue')
+    await screen.findByLabelText('Organize')
+    expect(screen.getByLabelText('Title')).toHaveValue('branch')
+    expect(screen.getByLabelText('Note')).toHaveValue('a note')
+  })
+
+  it('projectAndDecomposeHaveNoTextFields', async () => {
+    await start()
+    await toL2()
+    await click('Project')
+    await screen.findByLabelText('Project title')
+    expect(screen.queryByLabelText('Title')).toBeNull()
+    expect(screen.queryByLabelText('Note')).toBeNull()
+    await click('Back')
+    await click('Decompose')
+    await screen.findByLabelText('Decompose')
+    expect(screen.queryByLabelText('Title')).toBeNull()
+    expect(screen.queryByLabelText('Note')).toBeNull()
+  })
+
+  it('decomposeShowsTheTaskName', async () => {
+    await start()
+    await toL2()
+    await click('Decompose')
+    const panel = await screen.findByLabelText('Decompose')
     const heading = panel.firstElementChild as HTMLElement
-    expect(heading.textContent).toBe('renamed')
+    expect(heading.tagName).toBe('H2')
+    expect(heading.textContent).toBe('branch')
+  })
+
+  it.each(['d', 'n', 'w', 'p', 'x'])(
+    'editOnL2FlushesBeforeEachForwardVerb %s',
+    async (key) => {
+      await start()
+      await toL2()
+      await retitle('renamed')
+      await userEvent.keyboard(key)
+      await waitFor(async () => expect((await row()).title).toBe('renamed'))
+      await settle()
+    },
+  )
+
+  it('editOnL2FlushesOnTheDoItNowTouchPath', async () => {
+    await start()
+    await toL2()
+    await retitle('renamed')
+    await click('Do it now')
+    await waitFor(async () => {
+      expect((await row()).title).toBe('renamed')
+      expect((await row()).status).toBe('done')
+    })
+    await settle()
+  })
+
+  it('editOnOrganizeLandsWithCommit', async () => {
+    await seedContext('c1', '@home')
+    await start()
+    await toOrganize()
+    await retitle('renamed')
+    await userEvent.type(screen.getByLabelText('Note'), 'more detail')
+    await click('@home')
+    await click('Commit')
+    await waitFor(async () => expect((await row()).status).toBe('next_action'))
+    expect((await row()).title).toBe('renamed')
+    expect((await row()).note).toBe('more detail')
+    expect(await db.item_contexts.where('item_id').equals('x').count()).toBe(1)
+    await settle()
+  })
+
+  it('editOnOrganizeLandsWithSkip', async () => {
+    await start()
+    await toOrganize()
+    await retitle('renamed')
+    await click('Skip')
+    await waitFor(async () => expect((await row()).status).toBe('next_action'))
+    expect((await row()).title).toBe('renamed')
+    await settle()
+  })
+
+  it('editOnOrganizeLandsWithEsc', async () => {
+    await start()
+    await toOrganize()
+    await retitle('renamed')
+    await userEvent.keyboard('{Escape}')
+    await waitFor(async () => expect((await row()).status).toBe('next_action'))
+    expect((await row()).title).toBe('renamed')
+    await settle()
+  })
+
+  it('editOnOrganizeLandsOnTheDelegateBranch', async () => {
+    await start()
+    await toDelegateOrganize()
+    await retitle('renamed')
+    await click('Commit')
+    await waitFor(async () => expect((await row()).status).toBe('waiting_for'))
+    expect((await row()).title).toBe('renamed')
+    expect((await row()).delegated_to).toBe('Alex')
+    await settle()
+  })
+
+  it('editOnWhoStepCarriesToOrganize', async () => {
+    await start()
+    await toL2()
+    await click('Delegate')
+    await screen.findByLabelText('Who')
+    await retitle('renamed')
+    await click('Continue')
+    await screen.findByLabelText('Organize')
+    expect(screen.getByLabelText('Title')).toHaveValue('renamed')
+    expect((await row()).title).toBe('renamed')
+  })
+
+  it('blankTitleOnL2ShowsErrorAndBlocksTheVerb', async () => {
+    await start()
+    await toL2()
+    await retitle('')
+    await click('Do it now')
+    expect(await screen.findByRole('alert')).toHaveTextContent(/title is required/)
+    expect((await row()).title).toBe('branch')
+    expect((await row()).status).toBe('inbox')
+
+    await click('Next action')
+    expect(screen.queryByLabelText('Organize')).toBeNull()
+    await settle()
+  })
+
+  it.each(['Commit', 'Skip'])('blankTitleOnOrganizeBlocksCommitAndSkip %s', async (verb) => {
+    await seedContext('c1', '@home')
+    await start()
+    await toDelegateOrganize()
+    await click('@home')
+    await click('Tomorrow')
+    await retitle('')
+    await click(verb)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/title is required/)
+    const r = await row()
+    expect(r.title).toBe('branch')
+    expect(r.status).toBe('inbox')
+    expect(r.delegated_to ?? '').toBe('')
+    expect(r.defer_date ?? null).toBeNull()
+    expect(await db.item_contexts.count()).toBe(0)
+    expect(screen.getByLabelText('Organize')).toBeInTheDocument()
+    await settle()
+  })
+
+  it('blankTitleOnWhoBlocksContinue', async () => {
+    await start()
+    await toL2()
+    await click('Delegate')
+    await screen.findByLabelText('Who')
+    await retitle('')
+    await click('Continue')
+    expect(await screen.findByRole('alert')).toHaveTextContent(/title is required/)
+    expect(screen.getByLabelText('Delegate')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Organize')).toBeNull()
+    await settle()
+  })
+
+  it('organizeBackFromNextGoesToL2AndWritesNothing', async () => {
+    await seedContext('c1', '@home')
+    await start()
+    await toOrganize()
+    await click('@home')
+    await click('Back')
+    await screen.findByText('Do it now')
+    expect(await db.outbox.count()).toBe(0)
+    expect((await row()).status).toBe('inbox')
+    expect(await db.item_contexts.count()).toBe(0)
+    await settle()
+  })
+
+  it('organizeBackFromDelegateKeepsTheName', async () => {
+    await start()
+    await toDelegateOrganize()
+    await click('Back')
+    expect(await screen.findByLabelText('Who')).toHaveValue('Alex')
+    expect(await db.outbox.count()).toBe(0)
+    await settle()
+  })
+
+  it('organizeBackspaceIsBack', async () => {
+    await start()
+    await toOrganize()
+    await userEvent.keyboard('{Backspace}')
+    await screen.findByText('Do it now')
+    expect(await db.outbox.count()).toBe(0)
+    await settle()
+  })
+
+  it('backspaceInOrganizeTitleDeletesText', async () => {
+    await start()
+    await toOrganize()
+    await userEvent.type(screen.getByLabelText('Title'), '{Backspace}')
+    expect(screen.getByLabelText('Title')).toHaveValue('branc')
+    expect(screen.getByLabelText('Organize')).toBeInTheDocument()
+    await settle()
+  })
+
+  it('enterOnAFocusedOrganizeBackGoesBackAndDoesNotCommit', async () => {
+    await start()
+    await toOrganize()
+    screen.getByRole('button', { name: 'Back' }).focus()
+    await userEvent.keyboard('{Enter}')
+    await screen.findByText('Do it now')
+    expect((await row()).status).toBe('inbox')
+    await settle()
+  })
+
+  it('whoBackGoesToL2AndWritesNothing', async () => {
+    await start()
+    await toL2()
+    await click('Delegate')
+    await screen.findByLabelText('Who')
+    await click('Back')
+    await screen.findByText('Do it now')
+    expect(await db.outbox.count()).toBe(0)
+    await settle()
+  })
+
+  it('projectBackGoesToL2AndWritesNothing', async () => {
+    await start()
+    await toL2()
+    await click('Project')
+    await screen.findByLabelText('Project title')
+    await click('Back')
+    await screen.findByText('Do it now')
+    expect(await db.outbox.count()).toBe(0)
+    expect(await db.projects.count()).toBe(0)
+    await settle()
+  })
+
+  it('backKeepsUnflushedTextInTheFields', async () => {
+    await start()
+    await toOrganize()
+    await retitle('renamed')
+    await click('Back')
+    await screen.findByText('Do it now')
+    expect(screen.getByLabelText('Title')).toHaveValue('renamed')
+    expect((await row()).title).toBe('branch')
+    await click('Back')
+    await screen.findByText('Is it actionable?')
+    expect(screen.getByLabelText('Title')).toHaveValue('renamed')
+    expect((await row()).title).toBe('branch')
+    await settle()
+  })
+
+  it('backThenSkipOnL1FlushesTheEdit', async () => {
+    await start()
+    await toL2()
+    await retitle('renamed')
+    await click('Back')
+    await screen.findByText('Is it actionable?')
+    await click('Skip')
+    await waitFor(async () => expect((await row()).title).toBe('renamed'))
+    expect((await row()).status).toBe('inbox')
+    await waitFor(() => expect(window.location.pathname).toBe('/inbox'))
+    await settle()
+  })
+
+  it('enterInOrganizeTitleDoesNotCommit', async () => {
+    await start()
+    await toOrganize()
+    await userEvent.type(screen.getByLabelText('Title'), '{Enter}')
+    await settle()
+    expect((await row()).status).toBe('inbox')
+    expect(screen.getByLabelText('Organize')).toBeInTheDocument()
+  })
+
+  it('enterInWhoStepTitleDoesNotContinue', async () => {
+    await start()
+    await toL2()
+    await click('Delegate')
+    await screen.findByLabelText('Who')
+    await userEvent.type(screen.getByLabelText('Title'), '{Enter}')
+    await settle()
+    expect(screen.getByLabelText('Delegate')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Organize')).toBeNull()
+  })
+
+  it('projectFormSeedsFromAnL2Edit', async () => {
+    await start()
+    await toL2()
+    await retitle('renamed')
+    await click('Project')
+    expect(await screen.findByLabelText('Project title')).toHaveValue('renamed')
+    expect(screen.getByLabelText('First next action')).toHaveValue('renamed')
+    await settle()
+  })
+
+  it('aTitleWithATrailingSpaceWritesOnce', async () => {
+    await start()
+    await retitle('renamed ')
+    const txSpy = vi.spyOn(db, 'transaction')
+    await toOrganize()
+    await click('Commit')
+    await waitFor(async () => expect((await row()).status).toBe('next_action'))
+    expect((await row()).title).toBe('renamed')
+    expect(txSpy).toHaveBeenCalledTimes(2) // the one flush, then the decision
+    await waitFor(() => expect(window.location.pathname).toBe('/inbox'))
+    await settle()
+  })
+
+  it('aSyncDuringOrganizeIsNotOverwritten', async () => {
+    await start('branch', 'a note')
+    await toOrganize()
+    await db.items.update('x', { title: 'from another device' })
+    await userEvent.type(screen.getByLabelText('Note'), ' more')
+    await click('Commit')
+    await waitFor(async () => expect((await row()).status).toBe('next_action'))
+    expect((await row()).title).toBe('from another device')
+    expect((await row()).note).toBe('a note more')
+    await settle()
+  })
+
+  it('undoAfterAnOrganizeEditKeepsTheEdit', async () => {
+    await seedItem({ id: 'y', title: 'other item', created_at: ts(2) })
+    await seedItem({ id: 'x', title: 'branch', created_at: ts(1) })
+    render(<Clarify />)
+    await screen.findByDisplayValue('branch')
+    await toOrganize()
+    await retitle('renamed')
+    await click('Commit')
+    await screen.findByDisplayValue('other item')
+    await userEvent.keyboard('u')
+    await waitFor(async () => expect((await row()).status).toBe('inbox'))
+    expect((await row()).title).toBe('renamed')
+    await settle()
   })
 })
