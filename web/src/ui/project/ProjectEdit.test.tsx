@@ -776,3 +776,22 @@ describe('M11 — project view row Edit panel', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 })
+
+describe('M20 — the project description on the project page', () => {
+  it('projectDetailEditsDescriptionOnBlur', async () => {
+    await seedProject({ id: 'P', title: 'Party', note: 'budget ~20k', status: 'active' })
+
+    render(<ProjectDetail projectId="P" />)
+    const desc = await screen.findByLabelText('Project description')
+    await waitFor(() => expect(desc).toHaveValue('budget ~20k'))
+
+    await userEvent.type(desc, ', near Tagaytay')
+    // Nothing is written until the field loses focus.
+    expect((await db.projects.get('P'))!.note).toBe('budget ~20k')
+    fireEvent.blur(desc)
+    await waitFor(async () =>
+      expect((await db.projects.get('P'))!.note).toBe('budget ~20k, near Tagaytay'),
+    )
+    expect(await db.outbox.where('[kind+id]').equals(['project', 'P']).count()).toBe(1)
+  })
+})

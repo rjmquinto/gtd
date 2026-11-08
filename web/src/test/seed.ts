@@ -50,6 +50,7 @@ export async function seedProject(
   const row = {
     title: 'project ' + seq,
     outcome: '',
+    note: '',
     status: 'active',
     source_item_id: null,
     completed_at: null,
