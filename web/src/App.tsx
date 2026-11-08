@@ -37,6 +37,9 @@ const ItemEditScreen = lazy(() =>
 const ProjectList = lazy(() =>
   import('./ui/project/ProjectList').then((m) => ({ default: m.ProjectList })),
 )
+const NewProjectScreen = lazy(() =>
+  import('./ui/project/NewProjectScreen').then((m) => ({ default: m.NewProjectScreen })),
+)
 const ProjectDetail = lazy(() =>
   import('./ui/project/ProjectDetail').then((m) => ({ default: m.ProjectDetail })),
 )
@@ -56,6 +59,8 @@ function Screen({ route }: { route: Route }) {
       return <ItemEditScreen key={route.id} id={route.id} filters={route.filters} />
     case 'projects':
       return <ProjectList />
+    case 'newProject':
+      return <NewProjectScreen title={route.title} />
     case 'project':
       return <ProjectDetail projectId={route.id} />
     case 'more':

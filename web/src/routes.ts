@@ -35,6 +35,9 @@ export type Route =
   // from so that leaving lands on the same tab.
   | { kind: 'engageItem'; id: string; filters: EngageFilters }
   | { kind: 'projects' }
+  // M20: the full-screen new-project form; `title` is carried from the
+  // Projects tab's input (?title=).
+  | { kind: 'newProject'; title: string }
   | { kind: 'project'; id: string }
   | { kind: 'more' }
 
@@ -92,6 +95,10 @@ export function readRoute(
     return id ? { kind: 'engageItem', id, filters } : { kind: 'engage', filters }
   }
   if (loc.pathname === '/projects') return { kind: 'projects' }
+  // Matched before the id branch: `new` is never a project id (ids are UUIDv7).
+  if (loc.pathname === '/projects/new') {
+    return { kind: 'newProject', title: new URLSearchParams(loc.search).get('title') ?? '' }
+  }
   if (loc.pathname.startsWith('/projects/')) {
     const id = loc.pathname.slice('/projects/'.length)
     return id ? { kind: 'project', id } : { kind: 'projects' }

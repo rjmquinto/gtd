@@ -3,8 +3,6 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../../db/schema'
 import { navigate } from '../../nav'
 import { projectSummaries, type ProjectSummary } from '../../db/queries'
-import { createProject } from '../../db/mutate'
-import { isBlank } from '../../domain/validate'
 import { useRegisterPrimaryInput } from '../PrimaryInputContext'
 
 const GROUPS: { status: string; label: string }[] = [
@@ -37,20 +35,17 @@ export function ProjectList() {
   const items = useLiveQuery(() => db.items.toArray(), [], [])
   const titleOf = new Map(items.map((i) => [i.id, i.title]))
   const [newTitle, setNewTitle] = useState('')
-  const [addError, setAddError] = useState('')
   const newTitleRef = useRef<HTMLInputElement>(null)
   useRegisterPrimaryInput(() => newTitleRef.current)
 
-  async function add() {
-    if (isBlank(newTitle)) return
-    try {
-      const id = (await createProject({ title: newTitle, outcome: '', note: '', actions: [] })).projectId
-      setNewTitle('')
-      setAddError('')
-      navigate('/projects/' + id)
-    } catch (err) {
-      setAddError(err instanceof Error ? err.message : String(err))
-    }
+  // M20: the input no longer creates anything — it opens the full new-project
+  // form with what was typed, which is where the outcome, the description and
+  // the first action are entered.
+  function add() {
+    const t = newTitle.trim()
+    navigate('/projects/new' + (t ? '?title=' + encodeURIComponent(t) : ''), {
+      state: { fromList: true },
+    })
   }
 
   const stalled = summaries.filter((s) => s.stalled).sort(byTitleThenId)
@@ -78,7 +73,7 @@ export function ProjectList() {
         className="flex gap-2"
         onSubmit={(e) => {
           e.preventDefault()
-          void add()
+          add()
         }}
       >
         <input
@@ -93,11 +88,6 @@ export function ProjectList() {
           + New project
         </button>
       </form>
-      {addError && (
-        <p role="alert" className="text-xs text-red-700">
-          {addError}
-        </p>
-      )}
 
       {sections.map(({ key, label, rows }) => (
         <div key={key} className="space-y-1">

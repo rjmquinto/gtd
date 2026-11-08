@@ -303,6 +303,8 @@ describe('Clarify — project branch', () => {
     await userEvent.keyboard('a')
     await userEvent.keyboard('p')
     await screen.findByLabelText('Project')
+    // M20: the next action is never prefilled — the user writes it.
+    await userEvent.type(screen.getByLabelText('Next action'), 'book flights')
     await userEvent.click(screen.getByRole('button', { name: 'Create project' }))
 
     await waitFor(async () =>
@@ -314,6 +316,7 @@ describe('Clarify — project branch', () => {
     expect(projects[0].source_item_id).toBe('x')
 
     const action = (await db.items.toArray()).find((i) => i.id !== 'x')!
+    expect(action.title).toBe('book flights')
     expect(action.status).toBe('next_action')
     expect(action.project_id).toBe(projects[0].id)
     expect(action.sort_key).toBe(1)
@@ -480,6 +483,7 @@ describe('Clarify — undo and typing guard', () => {
     await userEvent.keyboard('a')
     await userEvent.keyboard('p')
     await screen.findByLabelText('Project')
+    await userEvent.type(screen.getByLabelText('Next action'), 'first step')
     await userEvent.click(screen.getByRole('button', { name: 'Create project' }))
 
     await screen.findByDisplayValue('other item')
@@ -957,7 +961,9 @@ describe('Clarify — M19 editing on every step', () => {
     await retitle('renamed')
     await click('Project')
     expect(await screen.findByLabelText('Project title')).toHaveValue('renamed')
-    expect(screen.getByLabelText('First next action')).toHaveValue('renamed')
+    // M20: the edited title seeds the outcome; the next action stays empty.
+    expect(screen.getByLabelText('Outcome')).toHaveValue('renamed')
+    expect(screen.getByLabelText('Next action')).toHaveValue('')
     await settle()
   })
 
