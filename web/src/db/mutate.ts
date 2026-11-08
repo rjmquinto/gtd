@@ -989,15 +989,16 @@ export async function createProject(p: {
 }
 
 // updateProject is a FIELD EDIT: a blank or over-long title THROWS (§3.4). The
-// outcome is bounded but never trimmed (E9).
+// outcome and the note (M20's description) are bounded but never trimmed (E9).
 export async function updateProject(
   id: string,
-  p: { title?: string; outcome?: string; status?: string },
+  p: { title?: string; outcome?: string; note?: string; status?: string },
 ): Promise<void> {
   const checked = checkProjectText(p)
   const set: Record<string, unknown> = {}
   if (p.title !== undefined) set.title = checked.title
   if (p.outcome !== undefined) set.outcome = checked.outcome
+  if (p.note !== undefined) set.note = checked.note
   if (p.status !== undefined) set.status = p.status
   if (Object.keys(set).length === 0) return
   await applyLocal([{ kind: 'project', id, set }])

@@ -34,6 +34,7 @@ export interface WireProject {
   id: string
   title: string
   outcome: string
+  note: string // M20: the project description
   status: string
   source_item_id: string | null
   completed_at: string | null

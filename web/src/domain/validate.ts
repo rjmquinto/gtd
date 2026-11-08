@@ -113,13 +113,15 @@ export function checkItemText(t: { title?: string; note?: string }): {
   return out
 }
 
-export function checkProjectText(p: { title?: string; outcome?: string }): {
+export function checkProjectText(p: { title?: string; outcome?: string; note?: string }): {
   title?: string
   outcome?: string
+  note?: string
 } {
-  const out: { title?: string; outcome?: string } = {}
+  const out: { title?: string; outcome?: string; note?: string } = {}
   if (p.title !== undefined) out.title = requireText('title', p.title, MAX_TITLE_LEN)
   if (p.outcome !== undefined) out.outcome = boundOptionalText('outcome', p.outcome)
+  if (p.note !== undefined) out.note = boundOptionalText('note', p.note)
   return out
 }
 

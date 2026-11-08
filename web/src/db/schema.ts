@@ -188,6 +188,32 @@ export class GtdDB extends Dexie {
             if (r.occurrence_minutes === undefined) r.occurrence_minutes = null
           })
       })
+    // Version 6 (M20): projects gain `note`, the project description ('' when
+    // unset, matching the server's NOT NULL DEFAULT ''). `.stores({...})` is
+    // BYTE-IDENTICAL to v5 — nothing filters or sorts by it. The upgrade
+    // backfills the one key on every projects row and touches nothing else:
+    // it MUST NOT touch updated_at / created_at / deleted_at / live /
+    // server_seq, MUST NOT touch the outbox, MUST NOT call ensureClock /
+    // writeOp / anything in mutate.ts, and MUST NOT touch items.
+    this.version(6)
+      .stores({
+        items:
+          'id, live, status, [live+status], project_id, [live+project_id], [live+status+project_id], series_id',
+        projects: 'id, live, status, [live+status]',
+        contexts: 'id, live, name',
+        item_contexts:
+          'id, live, item_id, context_id, [item_id+context_id], [live+item_id], [live+context_id]',
+        outbox: '++seq, kind, id, [kind+id]',
+        meta: 'key',
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table('projects')
+          .toCollection()
+          .modify((r: Record<string, unknown>) => {
+            if (r.note === undefined) r.note = ''
+          })
+      })
   }
 }
 
@@ -253,7 +279,7 @@ export function emptyRow(kind: Kind, id: string): MirrorRow {
         occurrence_minutes: null,
       }
     case 'project':
-      return { ...common, title: '', outcome: '', status: 'active', source_item_id: null, completed_at: null }
+      return { ...common, title: '', outcome: '', note: '', status: 'active', source_item_id: null, completed_at: null }
     case 'context':
       return { ...common, name: '' }
     case 'item_context':

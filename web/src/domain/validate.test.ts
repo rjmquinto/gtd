@@ -10,6 +10,7 @@ import {
   checkContextName,
   checkDelegatedTo,
   checkItemText,
+  checkProjectText,
   countRunes,
   ellipsize,
   requireText,
@@ -28,7 +29,7 @@ const NUL = '\u0000'
 const GO_SPACE_MEMBERS = [0x9, 0xa, 0xb, 0xc, 0xd, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000]
 const GO_SPACE_ALL = GO_SPACE_MEMBERS.map((c) => String.fromCodePoint(c)).join('')
 
-type Field = 'title' | 'context' | 'delegated' | 'note'
+type Field = 'title' | 'context' | 'delegated' | 'note' | 'projectNote'
 interface TextCase {
   name: string
   field: Field
@@ -79,6 +80,9 @@ const textFixture: TextCase[] = [
   { name: 'nulOnlyTitleIsBlank', field: 'title', raw: NUL, accept: false, stored: '', refusedBy: 'storage' },
   { name: 'titleAt500PlusNulFits', field: 'title', raw: 'a'.repeat(500) + NUL, accept: true, stored: 'a'.repeat(500) },
   { name: 'contextNameWithAnInteriorNulIsStripped', field: 'context', raw: 'ho' + NUL + 'me', accept: true, stored: 'home' },
+  { name: 'projectNoteIsNotTrimmed', field: 'projectNote', raw: '  plan  ', accept: true, stored: '  plan  ' },
+  { name: 'projectNoteAt100000', field: 'projectNote', raw: 'p'.repeat(100000), accept: true, stored: 'p'.repeat(100000) },
+  { name: 'projectNoteAt100001', field: 'projectNote', raw: 'p'.repeat(100001), accept: false, stored: '' },
 ]
 
 // checkField routes a fixture row to the matching check* entry point and returns
@@ -93,6 +97,8 @@ function checkField(f: Field, v: string): string {
       return checkDelegatedTo(v)
     case 'note':
       return checkItemText({ note: v }).note as string
+    case 'projectNote':
+      return checkProjectText({ note: v }).note as string
   }
 }
 
@@ -135,7 +141,7 @@ describe('domain/validate port', () => {
   })
 
   it('textFixtureClientAgrees', () => {
-    expect(textFixture.length).toBe(40)
+    expect(textFixture.length).toBe(43)
     for (const tc of textFixture) {
       if (tc.accept) {
         // Feed `raw`, assert `stored`: the port's claim is raw -> stored, not
