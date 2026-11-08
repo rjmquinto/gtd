@@ -156,6 +156,15 @@ and the merge-apply). This is the only package that issues SQL.
   runbook in `../../docs/operations.md` requires a `gtdd backup` and a pre-flight
   count taken **against the old build** (after the deploy the wire has no
   `due_date` key and the count reads zero vacuously).
+- **`00007_project_note.sql` (M20) is one `ALTER TABLE projects ADD COLUMN
+  note TEXT NOT NULL DEFAULT ''` and one `DROP COLUMN` back.** It is additive
+  and reversible like `00006`, with no index, no CHECK and no data change. The
+  bound is `domain.ValidateProject`'s, applied through `validateChange`.
+  Existing rows get `''` with `server_seq` and `updated_at` untouched. `note`
+  sits after `outcome` in `projectCols`, the Create INSERT, `Update`'s SET,
+  `applyProject`'s INSERT and UPDATE, and `scanProject`. **Bump
+  `headSchemaVersion` in `project_note_test.go` with every new migration**,
+  because the backup tests compare against it.
 - **`00006_occurrence_minutes.sql` is one `ALTER TABLE items ADD COLUMN
   occurrence_minutes INTEGER` and one `DROP COLUMN` back** — nullable, no
   default, **no index, no CHECK, no data change**. It is the anti-`00005`: purely
@@ -603,6 +612,9 @@ real constraint failure does).
   / rule-without-anchor as a per-row `invalid`, **not** treating `series_id` as
   a parent, and writing **exactly one row** for a completed recurring instance
   in either mode (the store never mints).
+- `project_note_test.go` covers migration `00007` (Up backfills `''` with the
+  sync columns and the counter unchanged, and Down keeps every row), the
+  store's round trip, and `Apply` carrying, defaulting and bounding `note`.
 - `occurrence_minutes_test.go` covers migration `00006` and the fifth column. It
   must keep asserting: Up adds exactly that column as nullable **INTEGER** with
   no default, `projects` gains nothing, and **no column named
@@ -728,9 +740,10 @@ real constraint failure does).
   matches. Start: `migrations/00005_retire_due_date.sql`. Files:
   `retire_due_date_test.go`, `../api/retire_due_date_convergence_test.go`,
   `../../docs/operations.md` (the deploy runbook).
-- **Project persistence** — project CRUD plus the child-item listing in
-  next-action order (`sort_key, created_at, id`) and the delete-nulls-children
-  cascade. Start: `projects.go`.
+- **Project persistence** — project CRUD (title, outcome and, since M20, the
+  `note` description) plus the child-item listing in next-action order
+  (`sort_key, created_at, id`) and the delete-nulls-children cascade. Start:
+  `projects.go`. Files: `migrations/00007_project_note.sql`.
 - **Context persistence** — context CRUD with case-insensitive unique live
   names. Start: `contexts.go`.
 - **Item/context links** — idempotent link, tombstoning unlink, and the live
