@@ -567,6 +567,9 @@ export interface NewTask {
   // changes no tab, so setting one at create time is exactly as safe as
   // setting it later.
   deferDate?: string | null
+  // note (M20) — the task's description, merged ahead of any title overflow.
+  // Bounded (throws past 100 000 scalars), never trimmed (E9).
+  note?: string
 }
 
 // addTask is the Engage add form's one write: it creates a standalone task
@@ -600,19 +603,36 @@ export interface NewTask {
 // meta.hlc write or upsertOutboxEntry call — the existing 1 / 2 / 1 counts
 // hold.
 export async function addTask(t: NewTask): Promise<string> {
+  const id = uuidv7()
+  await applyLocal(await taskOps(t, id))
+  return id
+}
+
+// taskOps is addTask's validation and row-building, shared with createProject
+// (M20) so the two can never diverge. It READS (the context rows) and
+// VALIDATES, and it throws before returning — so every call must complete
+// before the caller's applyLocal opens its transaction. `extra` adds the
+// columns a project action carries (project_id, sort_key, source_item_id);
+// addTask passes none, so its row stays standalone (emptyRow's null / 0).
+async function taskOps(
+  t: NewTask,
+  id: string,
+  extra?: Record<string, unknown>,
+): Promise<LocalOp[]> {
   const { value: title, overflow } = captureText('title', t.title, MAX_TITLE_LEN)
   if (t.status !== 'next_action' && t.status !== 'waiting_for' && t.status !== 'someday') {
     throw new Error(`addTask: status ${t.status} has no read side`)
   }
   const delegatedTo = checkDelegatedTo(t.delegatedTo ?? '')
 
-  const id = uuidv7()
   const set: Record<string, unknown> = {
+    ...(extra ?? {}),
     title,
     status: t.status,
     delegated_to: delegatedTo,
   }
-  if (overflow) set.note = mergeOverflow('', overflow)
+  const note = boundOptionalText('note', t.note ?? '')
+  if (note || overflow) set.note = mergeOverflow(note, overflow)
 
   const when = t.when
   if (when && when.kind === 'once') {
@@ -647,9 +667,7 @@ export async function addTask(t: NewTask): Promise<string> {
       }
     })
   }
-
-  await applyLocal(ops)
-  return id
+  return ops
 }
 
 // undoComplete is a NEW forward mutation, never a rollback — matching
@@ -826,45 +844,6 @@ export async function clarifyToNextAction(
 
 // --- clarify: multi-entity branches (spawn, then trash the source) --------
 
-// clarifyToProject: ONE applyLocal of three ops — create project (source_item_id
-// = sourceId), create first next action (project_id, sort_key 1.0, source_item_id
-// = sourceId), source -> trash. All-or-nothing.
-export async function clarifyToProject(
-  sourceId: string,
-  p: { title: string; outcome: string; firstAction: string },
-): Promise<{ projectId: string; actionId: string }> {
-  const projectId = uuidv7()
-  const actionId = uuidv7()
-  const pt = captureText('title', p.title, MAX_TITLE_LEN)
-  const at = captureText('title', p.firstAction, MAX_TITLE_LEN)
-  await applyLocal([
-    {
-      kind: 'project',
-      id: projectId,
-      set: {
-        title: pt.value,
-        outcome: mergeOverflow(p.outcome, pt.overflow),
-        status: 'active',
-        source_item_id: sourceId,
-      },
-    },
-    {
-      kind: 'item',
-      id: actionId,
-      set: {
-        title: at.value,
-        note: mergeOverflow('', at.overflow),
-        status: 'next_action',
-        project_id: projectId,
-        sort_key: 1.0,
-        source_item_id: sourceId,
-      },
-    },
-    statusOp(sourceId, 'trash'),
-  ])
-  return { projectId, actionId }
-}
-
 export interface DecomposeChild {
   kind: 'item' | 'project'
   title: string
@@ -966,26 +945,57 @@ export async function undoClarify(entry: UndoEntry): Promise<void> {
 
 // --- projects -----------------------------------------------------------
 
-// createProject is a capture path: it TRUNCATES an over-long title and routes
-// the overflow into the project's own outcome (§3.6) rather than throwing.
-export async function createProject(p: {
+// ProjectDraft (M20) is everything the new-project form collects: the
+// project's own fields plus an ORDERED list of actions. The form edits
+// actions[0] only; the list exists for project templates, whose ordered tasks
+// will seed it — the write below already handles any number of them.
+export interface ProjectDraft {
   title: string
-  outcome?: string
-}): Promise<string> {
-  const id = uuidv7()
-  const { value, overflow } = captureText('title', p.title, MAX_TITLE_LEN)
-  await applyLocal([
-    {
-      kind: 'project',
-      id,
-      set: {
-        title: value,
-        outcome: mergeOverflow(p.outcome ?? '', overflow),
-        status: 'active',
-      },
-    },
-  ])
-  return id
+  outcome: string
+  note: string
+  actions: NewTask[]
+}
+
+// createProject is the one project-creation write (the Projects tab's form
+// and Clarify's Project step). ONE applyLocal holds, in order: the project;
+// then for every action with a non-blank title, its item (project_id,
+// sort_key i + 1 in draft order, so the first action leads) and its context
+// links; then, with `sourceItemId`, the inbox source -> trash. Blank actions
+// are skipped, which is how a project is created stalled. Every row carries
+// source_item_id when there is a source.
+//
+// It is a capture path for the project title: an over-long one TRUNCATES and
+// its overflow lands in the outcome (§3.6). Each action goes through taskOps
+// (addTask's own validation), and the note is bounded — all of it BEFORE the
+// transaction opens, so a bad date or rule throws with zero writes.
+export async function createProject(
+  d: ProjectDraft,
+  opts?: { sourceItemId?: string },
+): Promise<{ projectId: string; spawned: SpawnedRef[] }> {
+  const src = opts?.sourceItemId
+  const projectId = uuidv7()
+  const pt = captureText('title', d.title, MAX_TITLE_LEN)
+  const pset: Record<string, unknown> = {
+    title: pt.value,
+    outcome: mergeOverflow(boundOptionalText('outcome', d.outcome), pt.overflow),
+    note: boundOptionalText('note', d.note),
+    status: 'active',
+  }
+  if (src) pset.source_item_id = src
+  const ops: LocalOp[] = [{ kind: 'project', id: projectId, set: pset }]
+
+  let key = 0
+  for (const a of d.actions) {
+    if (isBlank(a.title)) continue
+    key++
+    const extra: Record<string, unknown> = { project_id: projectId, sort_key: key }
+    if (src) extra.source_item_id = src
+    ops.push(...(await taskOps(a, uuidv7(), extra)))
+  }
+  const spawned: SpawnedRef[] = ops.map((o) => ({ kind: o.kind, id: o.id }))
+  if (src) ops.push(statusOp(src, 'trash'))
+  await applyLocal(ops)
+  return { projectId, spawned }
 }
 
 // updateProject is a FIELD EDIT: a blank or over-long title THROWS (§3.4). The
