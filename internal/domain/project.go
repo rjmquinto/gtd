@@ -27,6 +27,7 @@ type Project struct {
 	Id           string
 	Title        string
 	Outcome      string
+	Note         string // M20: the planning description; Outcome stays short
 	Status       ProjectStatus
 	SourceItemID *string
 	CompletedAt  *string

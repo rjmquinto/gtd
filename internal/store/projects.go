@@ -27,12 +27,13 @@ type ProjectFilter struct {
 type ProjectPatch struct {
 	Title             *string
 	Outcome           *string
+	Note              *string
 	Status            *domain.ProjectStatus
 	SourceItemID      *string
 	ClearSourceItemID bool
 }
 
-const projectCols = `id, title, outcome, status, source_item_id, completed_at, created_at, updated_at, deleted_at, server_seq`
+const projectCols = `id, title, outcome, note, status, source_item_id, completed_at, created_at, updated_at, deleted_at, server_seq`
 
 // Create inserts a new project.
 func (s *ProjectStore) Create(ctx context.Context, in domain.Project) (domain.Project, error) {
@@ -58,8 +59,8 @@ func (s *ProjectStore) Create(ctx context.Context, in domain.Project) (domain.Pr
 		}
 		in.ServerSeq = seq
 		_, err = tx.ExecContext(ctx,
-			`INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			in.Id, in.Title, in.Outcome, string(in.Status), in.SourceItemID, in.CompletedAt,
+			`INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			in.Id, in.Title, in.Outcome, in.Note, string(in.Status), in.SourceItemID, in.CompletedAt,
 			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
 		return err
 	})
@@ -126,6 +127,9 @@ func (s *ProjectStore) Update(ctx context.Context, id string, patch ProjectPatch
 		if patch.Outcome != nil {
 			cur.Outcome = *patch.Outcome
 		}
+		if patch.Note != nil {
+			cur.Note = *patch.Note
+		}
 		if patch.Status != nil {
 			cur.Status = *patch.Status
 		}
@@ -150,8 +154,8 @@ func (s *ProjectStore) Update(ctx context.Context, id string, patch ProjectPatch
 		cur.ServerSeq = seq
 		cur.UpdatedAt = now
 		_, err = tx.ExecContext(ctx,
-			`UPDATE projects SET title = ?, outcome = ?, status = ?, source_item_id = ?, completed_at = ?, updated_at = ?, server_seq = ? WHERE id = ?`,
-			cur.Title, cur.Outcome, string(cur.Status), cur.SourceItemID, cur.CompletedAt, cur.UpdatedAt, cur.ServerSeq, id)
+			`UPDATE projects SET title = ?, outcome = ?, note = ?, status = ?, source_item_id = ?, completed_at = ?, updated_at = ?, server_seq = ? WHERE id = ?`,
+			cur.Title, cur.Outcome, cur.Note, string(cur.Status), cur.SourceItemID, cur.CompletedAt, cur.UpdatedAt, cur.ServerSeq, id)
 		if err != nil {
 			return err
 		}
@@ -226,7 +230,7 @@ func scanProject(r rowScanner) (domain.Project, error) {
 		completedAt  sql.NullString
 		deletedAt    sql.NullString
 	)
-	err := r.Scan(&p.Id, &p.Title, &p.Outcome, &status, &sourceItemID, &completedAt,
+	err := r.Scan(&p.Id, &p.Title, &p.Outcome, &p.Note, &status, &sourceItemID, &completedAt,
 		&p.CreatedAt, &p.UpdatedAt, &deletedAt, &p.ServerSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Project{}, fmt.Errorf("%w: project", domain.ErrNotFound)

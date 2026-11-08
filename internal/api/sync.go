@@ -42,6 +42,7 @@ type syncProjectRow struct {
 	ID           string  `json:"id"`
 	Title        string  `json:"title"`
 	Outcome      string  `json:"outcome"`
+	Note         string  `json:"note"`
 	Status       string  `json:"status"`
 	SourceItemID *string `json:"source_item_id"`
 	CompletedAt  *string `json:"completed_at"`
@@ -311,7 +312,7 @@ func (r syncItemRow) toDomain() domain.Item {
 
 func fromDomainProject(p domain.Project) syncProjectRow {
 	return syncProjectRow{
-		ID: p.Id, Title: p.Title, Outcome: p.Outcome, Status: string(p.Status),
+		ID: p.Id, Title: p.Title, Outcome: p.Outcome, Note: p.Note, Status: string(p.Status),
 		SourceItemID: p.SourceItemID, CompletedAt: p.CompletedAt,
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, DeletedAt: p.DeletedAt,
 		ServerSeq: p.ServerSeq,
@@ -320,7 +321,7 @@ func fromDomainProject(p domain.Project) syncProjectRow {
 
 func (r syncProjectRow) toDomain() domain.Project {
 	return domain.Project{
-		Id: r.ID, Title: r.Title, Outcome: r.Outcome, Status: domain.ProjectStatus(r.Status),
+		Id: r.ID, Title: r.Title, Outcome: r.Outcome, Note: r.Note, Status: domain.ProjectStatus(r.Status),
 		SourceItemID: r.SourceItemID, CompletedAt: r.CompletedAt,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, DeletedAt: r.DeletedAt,
 		ServerSeq: r.ServerSeq,
