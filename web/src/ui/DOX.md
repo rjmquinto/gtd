@@ -16,8 +16,10 @@ no doc of its own** — they add no contract this doc does not already state:
 - `clarify/` — the one-item-at-a-time decision flow, the live title and note,
   the organize panel, the decompose sub-flow and its draft persistence.
 - `engage/` — the four filtered lists: Scheduled, Next, Waiting, Someday.
-- `project/` — the project list and the project detail with its derived next
-  action.
+- `project/` — the project list, the project detail with its derived next
+  action and (M20) its Description, and M20's `NewProjectForm.tsx` (the one
+  new-project form, also mounted by Clarify) with `NewProjectScreen.tsx` (its
+  lazy full-screen host at `/projects/new`).
 - `more/` — context management plus the settings surface.
 - `dates/` — the defer date field, the four-mode When control
   (`WhenFields.tsx`: no date / a one-off / two repeat modes), the badge set,
@@ -664,8 +666,16 @@ disabled while `isTyping()`:
     — it reverses a *prior* decision, and by the time it reaches `handleVerb` the
     fields are already unfocused (`isTyping` suppresses it otherwise).
   - **Project and Decompose are exempt:** both trash the source, so an edit would
-    land on a discarded row. Project's fields seed from the typed title (the
+    land on a discarded row. Project's fields seed from the typed fields (the
     closure's `current` predates the flush); Decompose shows a `TaskHeading`.
+- **Clarify's Project step is `NewProjectForm` (M20).** `p` seeds a
+  `ProjectDraft`: title **and outcome** from the typed title, the project's
+  **description from the typed note**, and one **empty** action. The next
+  action is never prefilled and never falls back to the item's title. Left
+  blank, the project is created stalled. Focus lands on the Next action field.
+  Create calls `createProject(d, { sourceItemId })`, and the undo entry is the
+  write's `spawned` list (project, action, links). Back returns to L2 and writes
+  nothing.
 - **Every Clarify step past L2 has a Back (M19).** Who?, Project and Decompose
   return to L2. Organize returns to L2 on the `n` branch and to Who?, name intact,
   on the `w` branch. Organize's Back drops the panel's unsaved picks without
@@ -854,6 +864,9 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `stalled` flag `projectSummaries()` already returns. No new query, no schema
   change, no domain change. `isStalled` stays date-blind and active-only (a
   deferred-leader project is not stalled).
+  **Since M20 the list's input creates nothing.** Submit navigates to
+  `/projects/new?title=…` with `state: { fromList: true }`, and `/` still
+  focuses the input.
   **A project whose remaining actions are all `waiting_for` — or all `someday` —
   IS stalled, and is pinned.** That is deliberate and correct GTD: a project
   blocked on someone else still needs a next action *from you*, usually "follow
@@ -1898,6 +1911,21 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   view with the derived next-action slot, reordering and completion. Start:
   `project/ProjectDetail.tsx`. Files: `project/ProjectList.tsx`
   (`byTitleThenId`), `project/ActionRow.tsx`, `project/AddAction.tsx`.
+- **The new-project form (M20)** — one `role="group"` form, not a `<form>`
+  (Enter in ContextPicker's filter must not submit). It holds the title, the
+  outcome (it follows the title until typed in; a draft whose outcome differs
+  starts detached), the project description, and an optional first action:
+  Next or Waiting with who, contexts, and under *Description and dates* a
+  description, a When (all four modes) and a defer checked by `deferError`
+  before the write. Enter in the project title, the outcome or the action title
+  creates. Mounted by Clarify's Project step and by `/projects/new`, which
+  guards leaving with M18's `useLeaveGuard` and `DiscardDialog`. A carried
+  title counts as typed. Create there replaces the entry with
+  `/projects/<id>`. The draft's `actions` is a list for future templates, but
+  the form edits `actions[0]` only. Start: `project/NewProjectForm.tsx`.
+  Files: `project/NewProjectScreen.tsx`, `clarify/Clarify.tsx`,
+  `../db/mutate.ts` (`createProject`), `../routes.ts`, `keys.ts`
+  (`newProject: []`), `ShortcutHelp.tsx`, `nav/TabBar.tsx`.
 - **Action kinds, in a project and (M13) on Engage** — delegating (`w`, with an
   inline row-local "waiting for who" panel) and parking (`s`) an action without
   leaving the project view, `Enter` as the single un-wait / un-park / reopen
