@@ -9,7 +9,7 @@ import {
   clarifyDelegate,
   clarifyDoNow,
   clarifyToNextAction,
-  clarifyToProject,
+  createProject,
   clarifyToReference,
   clarifyToSomeday,
   clarifyToTrash,
@@ -230,17 +230,16 @@ export function Clarify() {
   }
 
   async function submitProject(item: ItemRow) {
-    const { projectId, actionId } = await clarifyToProject(item.id, {
-      title: projTitle.trim() || item.title,
-      outcome: projOutcome.trim(),
-      firstAction: projFirst.trim() || item.title,
-    })
-    setUndoEntry(
-      makeEntry(item, [
-        { kind: 'project', id: projectId },
-        { kind: 'item', id: actionId },
-      ]),
+    const { spawned } = await createProject(
+      {
+        title: projTitle.trim() || item.title,
+        outcome: projOutcome.trim(),
+        note: '',
+        actions: [{ title: projFirst.trim() || item.title, status: 'next_action' }],
+      },
+      { sourceItemId: item.id },
     )
+    setUndoEntry(makeEntry(item, spawned))
   }
 
   async function onDecomposeCommitted(item: ItemRow, spawnedIds: string[]) {

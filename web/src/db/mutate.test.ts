@@ -14,7 +14,6 @@ import {
   clarifyDelegate,
   clarifyDoNow,
   delegateItem,
-  clarifyToProject,
   completeItem,
   createContext,
   createProject,
@@ -42,6 +41,27 @@ import {
   type SpawnedRef,
   type UndoEntry,
 } from './mutate'
+
+// clarifyToProject was M4's three-op Clarify write; M20 folded it into
+// createProject(draft, { sourceItemId }). These cases still pin that shape —
+// one project, one first action, the source trashed — through the new write.
+async function clarifyToProject(
+  sourceId: string,
+  p: { title: string; outcome: string; firstAction: string },
+): Promise<{ projectId: string; actionId: string }> {
+  const { projectId, spawned } = await createProject(
+    {
+      title: p.title,
+      outcome: p.outcome,
+      note: '',
+      actions: [{ title: p.firstAction, status: 'next_action' }],
+    },
+    { sourceItemId: sourceId },
+  )
+  return { projectId, actionId: spawned[1].id }
+}
+
+const emptyDraft = { outcome: '', note: '', actions: [] }
 
 describe('E4 mutate.test.ts / enqueues in the same transaction', () => {
   it('writes the mirror row and exactly one matching outbox entry', async () => {
@@ -2171,14 +2191,14 @@ describe('M9 mutate.test.ts / validation parity - the write path', () => {
   })
 
   it('createProjectTruncatesTitleIntoOutcome', async () => {
-    const id = await createProject({ title: A600 })
+    const { projectId: id } = await createProject({ ...emptyDraft, title: A600 })
     const p = await db.projects.get(id)
     expect(countRunes(p!.title)).toBe(500)
     expect(p!.outcome).toBe(A600)
   })
 
   it('overflowIntoAFieldWithContentIsSeparatedByABlankLine', async () => {
-    const id = await createProject({ title: A600, outcome: 'ship it' })
+    const { projectId: id } = await createProject({ ...emptyDraft, title: A600, outcome: 'ship it' })
     const p = await db.projects.get(id)
     expect(p!.outcome).toBe('ship it\n\n' + A600)
   })
@@ -3036,5 +3056,204 @@ describe('M18 mutate.test.ts / saveItem', () => {
     const cleared = (await db.items.get('I'))!
     expect(cleared).toMatchObject({ rrule: null, occurrence_date: null, occurrence_minutes: null })
     expect(cleared.series_id).toBe('I') // provenance, as setWhen
+  })
+})
+
+describe('M20 mutate.test.ts / createProject(draft)', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  function ctxRow(id: string, name: string, live: 0 | 1 = 1): ContextRow {
+    return {
+      id,
+      name,
+      created_at: T0,
+      updated_at: T0,
+      deleted_at: live ? null : T0,
+      server_seq: 0,
+      live,
+    }
+  }
+
+  it('createProjectWritesProjectAndActionsInOneTransaction', async () => {
+    await db.contexts.add(ctxRow('c1', '@phone'))
+    const txSpy = vi.spyOn(db, 'transaction')
+    const { projectId, spawned } = await createProject({
+      title: 'Plan party',
+      outcome: 'Party happens',
+      note: 'budget ~20k',
+      actions: [{ title: 'Call Lorna', status: 'next_action', contextIds: ['c1'] }],
+    })
+    expect(txSpy).toHaveBeenCalledTimes(1)
+    const p = await db.projects.get(projectId)
+    expect(p!.title).toBe('Plan party')
+    expect(p!.outcome).toBe('Party happens')
+    expect(p!.note).toBe('budget ~20k')
+    expect(p!.status).toBe('active')
+    expect(p!.source_item_id).toBeNull()
+    expect(spawned.map((r) => r.kind)).toEqual(['project', 'item', 'item_context'])
+    const action = await db.items.get(spawned[1].id)
+    expect(action!.project_id).toBe(projectId)
+    expect(action!.sort_key).toBe(1)
+    expect(action!.source_item_id).toBeNull()
+    expect(await db.outbox.count()).toBe(3)
+    expect(await leadingNextActionId(projectId)).toBe(spawned[1].id)
+  })
+
+  it('createProjectOrdersActionsBySortKey', async () => {
+    const { projectId, spawned } = await createProject({
+      ...emptyDraft,
+      title: 'Templated',
+      actions: [
+        { title: 'first', status: 'next_action' },
+        { title: 'second', status: 'next_action' },
+        { title: 'third', status: 'next_action' },
+      ],
+    })
+    const rows = await projectActions(projectId)
+    expect(rows.map((r) => [r.title, r.sort_key])).toEqual([
+      ['first', 1],
+      ['second', 2],
+      ['third', 3],
+    ])
+    expect(await leadingNextActionId(projectId)).toBe(spawned[1].id)
+  })
+
+  it('createProjectSkipsBlankActionsAndLandsStalled', async () => {
+    const { projectId, spawned } = await createProject({
+      ...emptyDraft,
+      title: 'Someday maybe',
+      actions: [{ title: '   ', status: 'next_action' }],
+    })
+    expect(spawned).toEqual([{ kind: 'project', id: projectId }])
+    expect(await projectActions(projectId)).toHaveLength(0)
+    expect(await leadingNextActionId(projectId)).toBeNull()
+    expect(await db.outbox.count()).toBe(1)
+  })
+
+  it('createProjectCarriesContextsNoteWhenDeferAndWho', async () => {
+    await db.contexts.bulkAdd([ctxRow('c1', '@phone'), ctxRow('c2', '@errand')])
+    const { spawned } = await createProject({
+      ...emptyDraft,
+      title: 'Passport',
+      actions: [
+        {
+          title: 'Appointment confirmation',
+          status: 'waiting_for',
+          delegatedTo: ' DFA ',
+          note: 'ref #123',
+          contextIds: ['c1', 'c2', 'c1'],
+          when: { kind: 'once', occurrenceDate: '2026-11-14T10:00', occurrenceMinutes: 30 },
+          deferDate: '2026-11-10',
+        },
+      ],
+    })
+    const a = await db.items.get(spawned[1].id)
+    expect(a!.status).toBe('waiting_for')
+    expect(a!.delegated_to).toBe('DFA')
+    expect(a!.note).toBe('ref #123')
+    expect(a!.occurrence_date).toBe('2026-11-14T10:00')
+    expect(a!.occurrence_minutes).toBe(30)
+    expect(a!.rrule).toBeNull()
+    expect(a!.defer_date).toBe('2026-11-10')
+    const links = await db.item_contexts.where('item_id').equals(a!.id).toArray()
+    expect(links.map((l) => l.context_id).sort()).toEqual(['c1', 'c2'])
+  })
+
+  it('createProjectRepeatingActionIsItsOwnSeriesRoot', async () => {
+    const { spawned } = await createProject({
+      ...emptyDraft,
+      title: 'Garden',
+      actions: [
+        {
+          title: 'Water plants',
+          status: 'next_action',
+          when: { kind: 'repeat', rrule: 'AFTER=3;UNIT=DAY', occurrenceDate: '2026-11-08T00:00', occurrenceMinutes: null },
+        },
+      ],
+    })
+    const a = await db.items.get(spawned[1].id)
+    expect(a!.series_id).toBe(a!.id)
+    expect(a!.rrule).toBe('AFTER=3;UNIT=DAY')
+  })
+
+  it('createProjectDropsTombstonedContext', async () => {
+    await db.contexts.bulkAdd([ctxRow('live1', '@live'), ctxRow('dead', '@dead', 0)])
+    const { spawned } = await createProject({
+      ...emptyDraft,
+      title: 'P',
+      actions: [{ title: 'a', status: 'next_action', contextIds: ['live1', 'dead', 'absent'] }],
+    })
+    const links = await db.item_contexts.where('item_id').equals(spawned[1].id).toArray()
+    expect(links.map((l) => l.context_id)).toEqual(['live1'])
+  })
+
+  it('createProjectThrowsOnBadDateWithZeroWrites', async () => {
+    await db.items.add(itemRow({ id: 'src', status: 'inbox' }))
+    const txSpy = vi.spyOn(db, 'transaction')
+    for (const bad of [
+      { deferDate: '2026-13-40' },
+      { when: { kind: 'once' as const, occurrenceDate: '2026-11-14', occurrenceMinutes: null } },
+      { when: { kind: 'repeat' as const, rrule: 'FREQ=NOPE', occurrenceDate: '2026-11-14T00:00', occurrenceMinutes: null } },
+    ]) {
+      await expect(
+        createProject(
+          { ...emptyDraft, title: 'P', actions: [{ title: 'a', status: 'next_action', ...bad }] },
+          { sourceItemId: 'src' },
+        ),
+      ).rejects.toThrow()
+    }
+    expect(txSpy).not.toHaveBeenCalled()
+    expect(await db.projects.count()).toBe(0)
+    expect(await db.outbox.count()).toBe(0)
+    expect((await db.items.get('src'))!.status).toBe('inbox')
+  })
+
+  it('createProjectWithSourceTrashesSourceAndStampsProvenance', async () => {
+    await db.contexts.add(ctxRow('c1', '@phone'))
+    const src = await captureItem('Plan Mom\'s 70th')
+    const { projectId, spawned } = await createProject(
+      {
+        title: 'Plan Mom\'s 70th',
+        outcome: 'Plan Mom\'s 70th',
+        note: 'near Tagaytay',
+        actions: [{ title: 'Call Lorna', status: 'next_action', contextIds: ['c1'] }],
+      },
+      { sourceItemId: src },
+    )
+    expect((await db.items.get(src))!.status).toBe('trash')
+    expect((await db.projects.get(projectId))!.source_item_id).toBe(src)
+    expect((await db.items.get(spawned[1].id))!.source_item_id).toBe(src)
+    // The source is not a spawned row: undo restores it rather than tombstoning it.
+    expect(spawned.some((r) => r.id === src)).toBe(false)
+  })
+
+  it('undoClarifyTombstonesProjectActionAndLinks', async () => {
+    await db.contexts.add(ctxRow('c1', '@phone'))
+    const src = await captureItem('big thing')
+    const { spawned } = await createProject(
+      { ...emptyDraft, title: 'P', actions: [{ title: 'a', status: 'next_action', contextIds: ['c1'] }] },
+      { sourceItemId: src },
+    )
+    await undoClarify({ sourceId: src, priorStatus: 'inbox', priorCompletedAt: null, spawnedIds: spawned })
+    expect((await db.projects.get(spawned[0].id))!.live).toBe(0)
+    expect((await db.items.get(spawned[1].id))!.live).toBe(0)
+    expect((await db.item_contexts.get(spawned[2].id))!.live).toBe(0)
+    expect((await db.items.get(src))!.status).toBe('inbox')
+  })
+
+  it('createProjectRejectsAnOverlongNoteWithZeroWrites', async () => {
+    await expect(
+      createProject({ ...emptyDraft, title: 'P', note: 'n'.repeat(100_001) }),
+    ).rejects.toThrow()
+    expect(await db.projects.count()).toBe(0)
+  })
+
+  it('addTaskStoresTheNoteAheadOfTheTitleOverflow', async () => {
+    const id = await addTask({ title: 'x'.repeat(600), status: 'next_action', note: 'context' })
+    const row = await db.items.get(id)
+    expect(countRunes(row!.title)).toBe(500)
+    expect(row!.note).toBe('context\n\n' + 'x'.repeat(600))
+    const plain = await db.items.get(await addTask({ title: 'y', status: 'someday', note: 'n' }))
+    expect(plain!.note).toBe('n')
   })
 })

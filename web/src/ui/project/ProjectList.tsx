@@ -44,7 +44,7 @@ export function ProjectList() {
   async function add() {
     if (isBlank(newTitle)) return
     try {
-      const id = await createProject({ title: newTitle })
+      const id = (await createProject({ title: newTitle, outcome: '', note: '', actions: [] })).projectId
       setNewTitle('')
       setAddError('')
       navigate('/projects/' + id)
