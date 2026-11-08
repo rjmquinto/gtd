@@ -780,6 +780,11 @@ describe('db/schema — v5 upgrade (M17: occurrence_minutes)', () => {
   it('v5StoresIsByteIdenticalToV4', () => {
     expect(storesBlockFor(5)).toBe(storesBlockFor(4))
   })
+
+  // M20: v6 adds projects.note — a column, not an index.
+  it('v6StoresIsByteIdenticalToV5', () => {
+    expect(storesBlockFor(6)).toBe(storesBlockFor(5))
+  })
 })
 
 // full v2 item / link rows for the index-query tests
