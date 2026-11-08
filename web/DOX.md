@@ -315,7 +315,7 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
 | `src/domain/actions.ts` | `actions.go` | the action-order fixture + expected sequence |
 | `src/domain/dates.ts` | `dates.go` | the date/datetime parse + arithmetic tables |
 | `src/domain/recurrence.ts` | `recurrence.go` | both grammar tables + `mode1Fixture` (29 rows) + `mode2Fixture` (7 rows) |
-| `src/domain/validate.ts` | `validate.go` | `textFixture` (40 rows: `field`, `raw`, `accept`, `stored`) |
+| `src/domain/validate.ts` | `validate.go` | `textFixture` (43 rows since M20: `field`, `raw`, `accept`, `stored`) |
 
 - **HLC**: the same `<12 hex physical ms>-<4 hex logical>-<16 hex node id>`
   encoding, the same 34-character fixed width, the same `now()` / `update()`
@@ -859,8 +859,9 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   Getting this wrong is not cosmetic: `Apply` copies the client row verbatim, so
   a stale `completed_at` on a reopened item becomes authoritative server-side.
 - **A clarify decision that produces more than one entity is ONE `applyLocal`.**
-  `clarifyToProject` writes project + first action + the source's move to
-  `trash` as three ops in one transaction; `clarifyDecompose` writes every child
+  `createProject(draft, { sourceItemId })` (M20, which replaced
+  `clarifyToProject`) writes the project, each non-blank draft action with its
+  context links, and the source's move to `trash` in one transaction; `clarifyDecompose` writes every child
   plus the source in one. All-or-nothing, one outbox entry each, every spawned
   row carrying `source_item_id`. A single-entity decision (`s`/`r`/`t`/`d`/`w`/
   `n`) re-statuses the source in place instead.
@@ -1197,6 +1198,14 @@ other, which could never fail whatever `schema.ts` contained — a vacuous guard
 caught at the M17 test review. **Any future `vNStoresIsByteIdenticalTo…` must
 read the source, not a fixture.**
 
+**Version 6 (M20) adds `projects.note`, and its `.stores()` is byte-identical
+to v5** (`v6StoresIsByteIdenticalToV5` reads the source). The upgrade backfills
+`note: ''` on every `projects` row and touches nothing else, not even items.
+`emptyRow('project')` and `src/test/seed.ts` carry `note: ''`. Opening `GtdDB`
+runs every upgrade, so the older `…TouchesProjectsNotAtAll` tests expect the
+v6 key and nothing more. A row pulled from a pre-M20 server lacks the key, so
+readers use `project.note ?? ''`.
+
 Mirror rows are the wire row plus `live`. Any schema change needs a new
 `db.version(n)` with an upgrade function — never edit an earlier version in
 place, or existing installs fail to open. Removing a key from a version
@@ -1228,8 +1237,9 @@ project" case must be queried as `[live+status]` plus a JS
 backfills `delegated_to: ''`, `sort_key: 0`, `source_item_id: null` on items and
 `source_item_id: null` on projects; v3 backfills the five M5 date keys to `null`
 on items; v4 deletes `due_date` from items; v5 backfills
-`occurrence_minutes: null` on items. v3, v4 and v5 **touch `projects` not at
-all**. All four MUST NOT touch `updated_at`, `created_at`, `deleted_at`, `live`
+`occurrence_minutes: null` on items; v6 backfills `note: ''` on projects. v3,
+v4 and v5 **touch `projects` not at all**, and v6 touches nothing else. All
+five MUST NOT touch `updated_at`, `created_at`, `deleted_at`, `live`
 or `server_seq`, MUST NOT add or modify any `outbox` entry, and MUST NOT call
 `ensureClock`, `writeOp` or anything in `mutate.ts`. If one stamped an HLC and
 enqueued, every device would push its entire mirror on upgrade and the last
@@ -1312,7 +1322,8 @@ There is still **no router library** — the whole thing is `src/routes.ts` plus
   the route table (`/`, `/capture`, `/share`, `/inbox`, `/clarify`, `/engage`,
   `/engage/item/<id>` (M18, the task editor — it carries the list's
   `?list=&ctx=&untagged=` so leaving lands on the same tab), `/projects`,
-  `/projects/<id>`, `/more`; anything else -> `app`, never a 404), the
+  `/projects/new` (M20, the new-project form, `?title=` carried from the list;
+  matched before the id branch), `/projects/<id>`, `/more`; anything else -> `app`, never a 404), the
   share-payload mapping, and `parseEngageFilters` / `engageSearch` /
   `engageItemPath`.
 - `src/nav.ts` owns everything that touches the DOM: `navigate(path,
@@ -2231,7 +2242,7 @@ file/image sharing, the Badging API.
 ## Feature Map
 - **Frontend embed bridge** — exposes the built `dist/` tree to the Go server.
   Start: `web.go`. Files: `dist/`.
-- **Local mirror and the single write path** — the Dexie schema (v5), the `live`
+- **Local mirror and the single write path** — the Dexie schema (v6), the `live`
   flag, and the one transaction (`writeOp`) that writes a row plus its outbox
   reference, entered from `applyLocal` and `captureShared`; plus the M4 entry
   points (clarify verbs, decomposition, undo, promote/move, project and context
@@ -2243,7 +2254,10 @@ file/image sharing, the Badging API.
   is created outside the inbox: three statuses, one transaction, no
   `project_id`, and — since M17 — an optional `deferDate`) and M18's
   `saveItem` (the task editor's every-field save, one transaction, built from
-  the same private helpers `setWhen` and `editItem` use).
+  the same private helpers `setWhen` and `editItem` use) and M20's
+  `createProject(ProjectDraft, {sourceItemId})` (a project plus an ordered
+  action list in one transaction, each action through `taskOps`, which is
+  `addTask`'s own validation extracted).
   Start: `src/db/mutate.ts`. Files: `src/db/schema.ts`, `src/db/meta.ts`.
 - **Recurrence mint** — completing a repeating item spawns its next instance in
   the **same transaction** as the completion: roll forward (calendar) or

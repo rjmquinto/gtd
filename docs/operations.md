@@ -393,6 +393,27 @@ as it did before — there is no `Due undefined`-style cosmetic defect here.
 
 Checklist items **M-41** through **M-44** below are the acceptance tests.
 
+## Upgrading to 1.13.0 (M20): a description on projects
+
+1.13.0 adds `projects.note`, the project description, which is kept apart from
+the short outcome. Migration `00007` runs automatically on the first start. It
+is **one** `ALTER TABLE projects ADD COLUMN note TEXT NOT NULL DEFAULT ''`,
+with no CHECK, no index and no data change. Every existing project gets `''`.
+There is nothing to count beforehand. The pre-migration snapshot fires
+(schema version 6 → 7):
+
+```sh
+docker compose pull && docker compose up -d
+docker compose logs --tail=50 gtdd     # expect: "pre-migration snapshot written" path=…/pre-migration-6-….db
+```
+
+**Relaunch every installed client** after the deploy. A pre-1.13.0 client's
+`WireProject` has no `note` key, so any project row it pushes **wipes that
+project's description** (whole-row last-writer-wins, the same class as 1.10.0's
+end time). Its reads are unaffected.
+
+Checklist item **M-48** below is the acceptance test.
+
 ## Release verification
 
 `make test` is Go + node only — no Chrome, no network. The checks below need a
@@ -449,6 +470,7 @@ against `make run` locally or the tunnel host.
 | M-45 | **(M18) The task editor and Android back, on the phone.** Installed PWA. Engage → tap a task's title: the editor opens with every field filled, the keyboard does **not** open by itself, and the check (top right) is greyed. Change the title: the check turns green. Type the title back to what it was: it greys again. Change it once more, then use the **Android back gesture**: "Discard your changes?" appears and the editor is still behind it. Tap **Keep editing** — the text is still there. Back gesture again → **Discard**: you are on the same Engage tab you left, and the task is unchanged. Open it again, change the list to Someday and a context, tap the check: you are back on the list, the task has moved, and no `Undo` bar appears. Open a task, change nothing, use the back gesture: it leaves at once, no prompt. With an unsaved change, tap another tab in the tab bar: the same prompt. | phone |
 | M-46 | **(M18) The editor's geometry: headless Chromium, then the phone by eye.** The M-40 harness against the real `gtdd` binary, at **360/390/412px**, on a task with a note, two contexts, a project, a defer date and a weekly repeat with an end. **FAIL** on any of: sideways overflow; the Back arrow or the check under **44px** in either dimension; the header not visible at the top of the viewport after scrolling to the bottom of the When section (it is `sticky`); any text field's computed `font-size` under **16px**; the List radios under 44px tall; the discard dialog's buttons under 44px tall or the dialog wider than the viewport. **Record** the editor's full scroll height at each width. | headless Chromium + phone |
 | M-47 | **(M19) Clarify's fields and Back: headless Chromium, then the phone.** The M-40 harness against the real `gtdd` binary, at **360/390/412px**, on an inbox item with a note, at each of L1, L2, Who? and Organize. **FAIL** on any of: sideways overflow; the Title or Note `font-size` under **16px**; a Back button under **44px** tall; on Organize, the Title not at the top of the viewport after scrolling to the panel's end (it is `sticky`); at L1 or L2 at 360×640, a verb below the bottom of the viewport's scrollable content, or the last verb's bottom edge above 50% of the viewport. **On the phone:** process an item, correct the title on the second screen, tap Next action, correct it again on Organize, pick a context and tap Commit: the row on Engage shows the last title and the context. On another item, reach Organize through Delegate, tap Back: Who? still holds the name; Back again, then Next action. Blank the title on Organize and tap Skip: the error shows and the item stays. | headless Chromium + phone |
+| M-48 | **(M20) Creating a project, on the phone and the desktop.** Installed PWA, after the relaunch. Clarify an inbox item that has a note: `Actionable` → `Project`. Confirm **Title and Outcome** hold the item's title, **Description** holds the note, the **Next action** field is empty and focused, and the keyboard opens there. Type a next action, tap a context, open *Description and dates*, set `On a date` next week, then **Create project**. On Engage → Scheduled, under that date, the action shows with the project chip. On the project page, the Description is there; edit it, leave the field, reload: the edit stayed. On the desktop, within one sync interval, the same description shows. Then on the Projects tab type a title and tap `+ New project`: the full-screen form opens with that title, and the Outcome follows the title as you edit it until you type in the Outcome. Use the Android back gesture: "Discard your changes?" appears; Keep editing. Leave the next action blank and Create: you land on the project page, and Back from there goes to the list, not the form. The project sits under "Needs a next action". At **360/390/412px** (the M-40 harness) the form has no sideways overflow, every field's `font-size` is at least **16px**, and `Create project`, `Back` and the Next/Waiting radios are at least **44px** tall. | phone + desktop + headless Chromium |
 
 ### M-25 arithmetic (R3)
 
