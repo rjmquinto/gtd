@@ -15,7 +15,7 @@ const headSchemaVersion = 7
 
 // --- migration 00007 (M20: projects.note) ----------------------------------
 
-// Up gives existing projects note = '' without touching server_seq,
+// Up gives existing projects note = "" without touching server_seq,
 // updated_at or the counter (so no device re-pulls); Down drops the column
 // and every row survives.
 func TestMigration00007AddsProjectNoteDefaultEmpty(t *testing.T) {
@@ -115,7 +115,7 @@ func TestApplyProjectCarriesNote(t *testing.T) {
 }
 
 // A project row with an empty Note (the store-layer stand-in for a pre-M20
-// client whose JSON omits the key) applies, stored as ''.
+// client whose JSON omits the key) applies, stored as "".
 func TestApplyAcceptsAProjectRowWithNoNoteKey(t *testing.T) {
 	db, _ := newSyncStore(t)
 	res := mustApply(t, db, projRow("p1", cHLC(syncBaseMS()+1, 0), ""))
