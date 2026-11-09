@@ -232,6 +232,28 @@ result when the milestone is done. No project subagents are used.
 - **One commit per logical unit of work** — not one giant commit per milestone,
   and not per-file noise. Each commit is a coherent, self-contained change.
 
+### Pull requests
+- **An implemented plan ends with a PR.** When a plan's implementation is
+  finished, push the branch and open a PR into `main`. Do not stop at local
+  commits.
+- **Before opening it, every PR check must pass locally.** Run each job in
+  `.gitea/workflows/pr.yml` as CI runs it:
+  - **version-check**: `VERSION` is above `origin/main`'s.
+  - **go-test**: `make vet` and an empty `gofmt -l cmd internal web`, then
+    `go build ./cmd/gtdd` and `make test-go`.
+  - **web-test**: `npm --prefix web ci`, then `typecheck`, `lint` and `test`.
+  - **dist-check**: `make build-web` leaves `git status --porcelain web/dist`
+    empty, so commit the rebuilt `web/dist`.
+
+  `make test` alone is not enough. It does not fail on gofmt, and it does not
+  check `web/dist`. A flaky spec counts as a failing check: fix it, don't
+  report it.
+- **Open the PR through the Gitea API.** `gh` is not installed, and
+  `/usr/bin/tea` is an unrelated app. POST to
+  `https://gitea.internal.joshquinto.com/api/v1/repos/josh/gtd/pulls` with the
+  token read from `~/gitea-token`, and never print the token. Use the title
+  `M<n>: <summary> (v<VERSION>)`.
+
 ## Project
 
 `gtd` is a self-hosted, offline-first Getting Things Done (GTD) task manager — a
