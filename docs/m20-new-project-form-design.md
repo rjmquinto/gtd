@@ -72,10 +72,10 @@ tasks with contexts but no dates.
   undo entry. The source is never in `spawned`. `clarifyToProject` is gone.
 - `/projects/new` is matched before `/projects/<id>`. `TabBar` lights Projects
   for it, and `KEYMAP.screen.newProject` is `[]`.
-- **A pre-existing flake was found during the repeat runs:**
-  `organizeHeadingShowsTheFlushedTitle` fails in isolation, and fails
-  occasionally in the full file, on the pre-M20 code as well. It is in M12's
-  Organize heading, which M20 does not touch. It is recorded here and not fixed.
+- **A pre-existing flake was found and fixed:**
+  `organizeHeadingShowsTheFlushedTitle` (M12) sent `n` before L2 had rendered,
+  so the key was lost about one run in four, on pre-M20 code too. It now waits
+  for L2 first. It passed 25/25 in isolation and the Clarify file passed 15/15.
 
 ## 5. Tests
 

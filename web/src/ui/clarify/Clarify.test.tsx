@@ -619,6 +619,8 @@ describe('Clarify — M12 the task name is on top', () => {
     await userEvent.type(titleInput, 'renamed')
     titleInput.blur()
     await userEvent.keyboard('a')
+    // Wait for L2 before its key: an `n` sent while L1 is still mounted is lost.
+    await screen.findByText('Do it now')
     await userEvent.keyboard('n')
     expectTitleAbove(await screen.findByLabelText('Organize'), 'renamed')
   })
