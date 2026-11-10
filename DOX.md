@@ -248,6 +248,10 @@ result when the milestone is done. No project subagents are used.
   `make test` alone is not enough. It does not fail on gofmt, and it does not
   check `web/dist`. A flaky spec counts as a failing check: fix it, don't
   report it.
+- **Run the web suite on one core too**, as a stand-in for a slow CI runner:
+  `taskset -c 0 npm --prefix web run test`. It must pass, and every test it
+  flags as slow (over the 1.5 s `slowTestThreshold`) is fixed before the PR.
+  See `web/DOX.md` Work Guidance, "Timing failures come in two kinds".
 - **Open the PR through the Gitea API.** `gh` is not installed, and
   `/usr/bin/tea` is an unrelated app. POST to
   `https://gitea.internal.joshquinto.com/api/v1/repos/josh/gtd/pulls` with the

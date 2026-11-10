@@ -10,5 +10,10 @@ export default defineConfig({
     css: false,
     restoreMocks: true,
     clearMocks: true,
+    // The 5 s testTimeout stays the default. A test over 1.5 s is flagged in
+    // the run's output: on a slow CI runner it is the next "timed out in
+    // 5000ms". Make it cheaper (paste long text, it.each per case) instead of
+    // raising its timeout. See web/DOX.md.
+    slowTestThreshold: 1500,
   },
 })
