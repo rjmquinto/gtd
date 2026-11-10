@@ -581,46 +581,68 @@ describe('GlobalKeys — screen verbs still fire', () => {
     await settle()
   })
 
-  it('documentedScreenKeysAllHaveAnEffect', async () => {
-    const tokenToKey = (t: string): string =>
-      t === 'Space' ? ' ' : t === '1–9' ? '1' : t
+  // documentedScreenKeysAllHaveAnEffect — every key a screen documents does
+  // something observable: the DOM, the db, the focus (or, on Engage, the URL)
+  // changes. One test per key, so a slow runner never holds the whole map in one
+  // test's budget and a failure names its key. GlobalKeys is mounted alongside
+  // each screen, so a capture-phase layer that swallowed a non-owned key fails
+  // here. (`html` inequality is the weakest signal: a late useLiveQuery repaint
+  // could satisfy it. The db and active-element signals carry the real weight.)
+  const tokenToKey = (t: string): string => (t === 'Space' ? ' ' : t === '1–9' ? '1' : t)
 
-    async function dbSig(): Promise<string> {
-      const items = await db.items.toArray()
-      const projects = await db.projects.toArray()
-      const links = await db.item_contexts.toArray()
-      return JSON.stringify([
-        items
-          .map((i) => [i.id, i.status, i.sort_key, i.completed_at, i.live])
-          .sort(),
-        projects.map((p) => [p.id, p.status, p.live]).sort(),
-        links.map((l) => [l.id, l.live]).sort(),
-        await db.outbox.count(),
-      ])
+  async function dbSig(): Promise<string> {
+    const items = await db.items.toArray()
+    const projects = await db.projects.toArray()
+    const links = await db.item_contexts.toArray()
+    return JSON.stringify([
+      items.map((i) => [i.id, i.status, i.sort_key, i.completed_at, i.live]).sort(),
+      projects.map((p) => [p.id, p.status, p.live]).sort(),
+      links.map((l) => [l.id, l.live]).sort(),
+      await db.outbox.count(),
+    ])
+  }
+  const activeSig = () => {
+    const el = document.activeElement
+    return el
+      ? `${el.tagName}:${el.getAttribute('aria-label') ?? ''}:${el.getAttribute('role') ?? ''}`
+      : 'none'
+  }
+  async function snapshot(withSearch: boolean): Promise<string[]> {
+    const sig = [document.body.innerHTML, await dbSig(), activeSig()]
+    return withSearch ? [...sig, window.location.search] : sig
+  }
+  async function expectKeyHasAnEffect(
+    where: string,
+    keys: string,
+    prereq: string[],
+    withSearch = false,
+  ): Promise<void> {
+    for (const p of prereq) {
+      fireKey(p)
+      await settle()
     }
-    const activeSig = () => {
-      const el = document.activeElement
-      return el
-        ? `${el.tagName}:${el.getAttribute('aria-label') ?? ''}:${el.getAttribute('role') ?? ''}`
-        : 'none'
-    }
+    const before = await snapshot(withSearch)
+    fireKey(tokenToKey(keys))
+    await settle()
+    const after = await snapshot(withSearch)
+    expect(
+      after.some((v, i) => v !== before[i]),
+      `${where} key "${keys}" produced no observable effect`,
+    ).toBe(true)
+  }
 
-    // clarify — every key handled by Clarify's own handler, with GlobalKeys
-    // mounted alongside so a regression that let the capture-phase layer swallow
-    // a non-owned key would fail here. (`before/after.html` inequality is the
-    // weakest of the three signals — a late useLiveQuery repaint could satisfy
-    // it — so the db and active-element signals carry the real weight.)
-    const clarifyPrereq: Record<string, string[]> = {
-      u: ['s'],
-      d: ['a'],
-      w: ['a'],
-      n: ['a'],
-      p: ['a'],
-      x: ['a'],
-      Backspace: ['a'],
-    }
-    for (const entry of KEYMAP.screen.clarify) {
-      await db.items.clear()
+  const clarifyPrereq: Record<string, string[]> = {
+    u: ['s'],
+    d: ['a'],
+    w: ['a'],
+    n: ['a'],
+    p: ['a'],
+    x: ['a'],
+    Backspace: ['a'],
+  }
+  it.each(KEYMAP.screen.clarify.map((e) => e.keys))(
+    'documentedScreenKeysAllHaveAnEffect: clarify %s',
+    async (keys) => {
       await seedItem({ id: 'c1', title: 'first item' })
       await seedItem({ id: 'c2', title: 'second item' })
       render(
@@ -630,26 +652,15 @@ describe('GlobalKeys — screen verbs still fire', () => {
         </PrimaryInputProvider>,
       )
       await screen.findByDisplayValue('first item')
-      for (const p of clarifyPrereq[entry.keys] ?? []) {
-        fireKey(p)
-        await settle()
-      }
-      const before = { html: document.body.innerHTML, db: await dbSig(), active: activeSig() }
-      fireKey(tokenToKey(entry.keys))
-      await settle()
-      const after = { html: document.body.innerHTML, db: await dbSig(), active: activeSig() }
-      expect(
-        after.html !== before.html || after.db !== before.db || after.active !== before.active,
-        `clarify key "${entry.keys}" produced no observable effect`,
-      ).toBe(true)
-      cleanup()
-    }
+      await expectKeyHasAnEffect('clarify', keys, clarifyPrereq[keys] ?? [])
+    },
+  )
 
-    // engage
-    const engagePrereq: Record<string, string[]> = { k: ['j'] }
-    for (const entry of KEYMAP.screen.engage) {
-      await db.items.clear()
-      await db.contexts.clear()
+  const engagePrereq: Record<string, string[]> = { k: ['j'] }
+  it.each(KEYMAP.screen.engage.map((e) => e.keys))(
+    'documentedScreenKeysAllHaveAnEffect: engage %s',
+    async (keys) => {
+      window.history.replaceState(null, '', '/engage')
       await seedItem({ id: 'e1', title: 'engage a', status: 'next_action', sort_key: 1 })
       await seedItem({ id: 'e2', title: 'engage b', status: 'next_action', sort_key: 2 })
       await seedContext('ctx', '@ctx')
@@ -661,45 +672,19 @@ describe('GlobalKeys — screen verbs still fire', () => {
       )
       await screen.findByText('engage a')
       ;(document.activeElement as HTMLElement | null)?.blur()
-      for (const p of engagePrereq[entry.keys] ?? []) {
-        fireKey(p)
-        await settle()
-      }
-      const before = {
-        html: document.body.innerHTML,
-        db: await dbSig(),
-        active: activeSig(),
-        search: window.location.search,
-      }
-      fireKey(tokenToKey(entry.keys))
-      await settle()
-      const after = {
-        html: document.body.innerHTML,
-        db: await dbSig(),
-        active: activeSig(),
-        search: window.location.search,
-      }
-      expect(
-        after.html !== before.html ||
-          after.db !== before.db ||
-          after.active !== before.active ||
-          after.search !== before.search,
-        `engage key "${entry.keys}" produced no observable effect`,
-      ).toBe(true)
-      window.history.replaceState(null, '', '/engage')
-      cleanup()
-    }
+      await expectKeyHasAnEffect('engage', keys, engagePrereq[keys] ?? [], true)
+    },
+  )
 
-    // project detail
-    const projPrereq: Record<string, string[]> = {
-      '[': ['j'],
-      ']': ['j'],
-      Enter: ['j'],
-      k: ['j'],
-    }
-    for (const entry of KEYMAP.screen.project) {
-      await db.items.clear()
-      await db.projects.clear()
+  const projPrereq: Record<string, string[]> = {
+    '[': ['j'],
+    ']': ['j'],
+    Enter: ['j'],
+    k: ['j'],
+  }
+  it.each(KEYMAP.screen.project.map((e) => e.keys))(
+    'documentedScreenKeysAllHaveAnEffect: project %s',
+    async (keys) => {
       await seedProject({ id: 'P', title: 'Proj' })
       await seedItem({ id: 'p1', title: 'act 1', status: 'next_action', project_id: 'P', sort_key: 1 })
       await seedItem({ id: 'p2', title: 'act 2', status: 'next_action', project_id: 'P', sort_key: 2 })
@@ -711,19 +696,7 @@ describe('GlobalKeys — screen verbs still fire', () => {
         </PrimaryInputProvider>,
       )
       await screen.findByLabelText('Current next action')
-      for (const p of projPrereq[entry.keys] ?? []) {
-        fireKey(p)
-        await settle()
-      }
-      const before = { html: document.body.innerHTML, db: await dbSig(), active: activeSig() }
-      fireKey(tokenToKey(entry.keys))
-      await settle()
-      const after = { html: document.body.innerHTML, db: await dbSig(), active: activeSig() }
-      expect(
-        after.html !== before.html || after.db !== before.db || after.active !== before.active,
-        `project key "${entry.keys}" produced no observable effect`,
-      ).toBe(true)
-      cleanup()
-    }
-  }, 60_000)
+      await expectKeyHasAnEffect('project', keys, projPrereq[keys] ?? [])
+    },
+  )
 })
