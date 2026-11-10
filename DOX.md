@@ -232,6 +232,28 @@ result when the milestone is done. No project subagents are used.
 - **One commit per logical unit of work** — not one giant commit per milestone,
   and not per-file noise. Each commit is a coherent, self-contained change.
 
+### Pull requests
+- **An implemented plan ends with a PR.** When a plan's implementation is
+  finished, push the branch and open a PR into `main`. Do not stop at local
+  commits.
+- **Before opening it, every PR check must pass locally.** Run each job in
+  `.gitea/workflows/pr.yml` as CI runs it:
+  - **version-check**: `VERSION` is above `origin/main`'s.
+  - **go-test**: `make vet` and an empty `gofmt -l cmd internal web`, then
+    `go build ./cmd/gtdd` and `make test-go`.
+  - **web-test**: `npm --prefix web ci`, then `typecheck`, `lint` and `test`.
+  - **dist-check**: `make build-web` leaves `git status --porcelain web/dist`
+    empty, so commit the rebuilt `web/dist`.
+
+  `make test` alone is not enough. It does not fail on gofmt, and it does not
+  check `web/dist`. A flaky spec counts as a failing check: fix it, don't
+  report it.
+- **Open the PR through the Gitea API.** `gh` is not installed, and
+  `/usr/bin/tea` is an unrelated app. POST to
+  `https://gitea.internal.joshquinto.com/api/v1/repos/josh/gtd/pulls` with the
+  token read from `~/gitea-token`, and never print the token. Use the title
+  `M<n>: <summary> (v<VERSION>)`.
+
 ## Project
 
 `gtd` is a self-hosted, offline-first Getting Things Done (GTD) task manager — a
@@ -256,7 +278,7 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M19 complete — **v1 was reached at M6; M7–M19 are increments on top of
+M0–M20 complete — **v1 was reached at M6; M7–M20 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
@@ -266,9 +288,10 @@ tomorrow, the who on the title line), M13 (a "None" context filter and a
 row menu on Engage), M14 (Scheduled is a calendar: a task's date decides
 its tab, and a chore stays in Next), M15 (an add field on every Engage
 list), M16 (that add form's layout, declared rather than emergent), M17 (an
-end time on a dated task, plus a chore and a defer from Next's add form) and
-M18 (a full-screen task editor on Engage) and M19 (Clarify's title and note
-editable on every step, and a Back from every step) are all in. The server has
+end time on a dated task, plus a chore and a defer from Next's add form),
+M18 (a full-screen task editor on Engage), M19 (Clarify's title and note
+editable on every step, and a Back from every step) and M20 (one new-project
+form with a real first action, and a description on projects) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -717,6 +740,30 @@ task — and is **client-only**: no Go file, migration, wire field, `mutate.ts`,
 
 Design and the test-case list: `docs/m19-clarify-edit-and-back-design.md`.
 
+M20 answered *"there is a lot of friction on creating projects, to the point
+that I avoid it"*. Clarify's Project form copied the title into the next action
+and left the outcome empty, and neither it nor the Projects tab could give the
+first action a context, a date or a waiting-for. It is **not client-only**:
+`projects` gains `note` (migration `00007`, Dexie `version(6)`, the shared text
+fixture 40 → 43). `VERSION` 1.13.0.
+- **One form, two doors.** `ui/project/NewProjectForm.tsx` is Clarify's Project
+  step and the Projects tab's full-screen `/projects/new`. Title and outcome
+  start as the item's title, and the outcome follows the title until edited.
+  The description starts as the item's note. The first action starts empty,
+  and the user writes it with Next or Waiting, contexts, a description, a When
+  and a defer. Left blank, the project is created stalled.
+- **One write, built for templates.** `createProject(ProjectDraft, {sourceItemId})`
+  takes an **ordered list** of actions and writes them all in one `applyLocal`,
+  with `sort_key` 1…N so the first leads. Templates (a later milestone) will
+  seed that list. Each action goes through `taskOps`, `addTask`'s own
+  validation. `clarifyToProject` is gone.
+- **The accepted cost:** a pre-M20 client that pushes a project row wipes its
+  description (whole-row LWW; the runbook's relaunch step).
+- An all-waiting project is still stalled (M7), so a Waiting first action pins
+  the project under "Needs a next action".
+
+Design and the test-case list: `docs/m20-new-project-form-design.md`.
+
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
 
@@ -857,6 +904,18 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   `web/src/db/queries.ts`, `web/src/db/mutate.ts`, `web/src/routes.ts`,
   `web/src/nav.ts`, `internal/api/sync_convergence_test.go`. Detail in ./web,
   ./web/src/ui, ./internal/api.
+- **Creating a project (M20)** — one form, used by Clarify's Project step and
+  the Projects tab's `/projects/new`. It holds the title, the outcome (which
+  follows the title until edited), the project description, and an optional
+  first action with Next or Waiting, contexts, a description, a When and a
+  defer. The one write takes an ordered action list, ready for templates. The
+  description is a stored column end to end. Start:
+  `web/src/ui/project/NewProjectForm.tsx`. Files:
+  `web/src/ui/project/NewProjectScreen.tsx`, `web/src/ui/clarify/Clarify.tsx`,
+  `web/src/db/mutate.ts` (`createProject`, `taskOps`), `web/src/db/schema.ts`
+  (v6), `internal/store/migrations/00007_project_note.sql`,
+  `internal/store/projects.go`, `internal/api/projects.go`. Detail in
+  ./web/src/ui, ./web, ./internal/store, ./internal/api.
 - **Action kinds, in a project and (M13) on Engage** — delegate (`waiting_for`,
   with the "who")
   and park (`someday`) an action without leaving the list, one

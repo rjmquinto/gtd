@@ -34,6 +34,7 @@ func (s *server) listProjects(w http.ResponseWriter, r *http.Request) {
 type projectCreateReq struct {
 	Title        *string `json:"title"`
 	Outcome      *string `json:"outcome"`
+	Note         *string `json:"note"`
 	Status       *string `json:"status"`
 	SourceItemID *string `json:"source_item_id"`
 }
@@ -52,6 +53,10 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 	if req.Outcome != nil {
 		outcome = strings.TrimSpace(*req.Outcome)
 	}
+	note := ""
+	if req.Note != nil {
+		note = strings.TrimSpace(*req.Note)
+	}
 	status := domain.ProjectActive
 	if req.Status != nil {
 		status = domain.ProjectStatus(*req.Status)
@@ -60,13 +65,14 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := domain.ValidateProject(title, outcome); err != nil {
+	if err := domain.ValidateProject(title, outcome, note); err != nil {
 		writeDomainError(w, err)
 		return
 	}
 	created, err := s.projects.Create(r.Context(), domain.Project{
 		Title:        title,
 		Outcome:      outcome,
+		Note:         note,
 		Status:       status,
 		SourceItemID: req.SourceItemID,
 	})
@@ -98,7 +104,7 @@ func (s *server) patchProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var patch store.ProjectPatch
-	newTitle, newOutcome := cur.Title, cur.Outcome
+	newTitle, newOutcome, newNote := cur.Title, cur.Outcome, cur.Note
 
 	if rm, ok := raw["title"]; ok {
 		var v string
@@ -120,8 +126,18 @@ func (s *server) patchProject(w http.ResponseWriter, r *http.Request) {
 		newOutcome = v
 		patch.Outcome = &v
 	}
-	if patch.Title != nil || patch.Outcome != nil {
-		if err := domain.ValidateProject(newTitle, newOutcome); err != nil {
+	if rm, ok := raw["note"]; ok {
+		var v string
+		if err := json.Unmarshal(rm, &v); err != nil {
+			writeError(w, http.StatusBadRequest, "note must be a string")
+			return
+		}
+		v = strings.TrimSpace(v)
+		newNote = v
+		patch.Note = &v
+	}
+	if patch.Title != nil || patch.Outcome != nil || patch.Note != nil {
+		if err := domain.ValidateProject(newTitle, newOutcome, newNote); err != nil {
 			writeDomainError(w, err)
 			return
 		}

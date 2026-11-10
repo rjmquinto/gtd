@@ -9,7 +9,7 @@ import {
   clarifyDelegate,
   clarifyDoNow,
   clarifyToNextAction,
-  clarifyToProject,
+  createProject,
   clarifyToReference,
   clarifyToSomeday,
   clarifyToTrash,
@@ -19,8 +19,10 @@ import {
   undoClarify,
   updateItemText,
   type DecomposeChild,
+  type ProjectDraft,
   type UndoEntry,
 } from '../../db/mutate'
+import { NewProjectForm } from '../project/NewProjectForm'
 import { ClarifyItem } from './ClarifyItem'
 import { ClarifyText } from './ClarifyText'
 import { Decompose } from './Decompose'
@@ -53,9 +55,9 @@ export function Clarify() {
   const [editTitle, setEditTitle] = useState('')
   const [editNote, setEditNote] = useState('')
   const [editError, setEditError] = useState('')
-  const [projTitle, setProjTitle] = useState('')
-  const [projOutcome, setProjOutcome] = useState('')
-  const [projFirst, setProjFirst] = useState('')
+  // The Project step's seed (M20): set by `p` from the flushed title and
+  // note, then owned by NewProjectForm until it creates or goes Back.
+  const [projSeed, setProjSeed] = useState<ProjectDraft | null>(null)
 
   const skipRef = useRef(skip)
   skipRef.current = skip
@@ -229,18 +231,12 @@ export function Clarify() {
     setLevel('organize')
   }
 
-  async function submitProject(item: ItemRow) {
-    const { projectId, actionId } = await clarifyToProject(item.id, {
-      title: projTitle.trim() || item.title,
-      outcome: projOutcome.trim(),
-      firstAction: projFirst.trim() || item.title,
-    })
-    setUndoEntry(
-      makeEntry(item, [
-        { kind: 'project', id: projectId },
-        { kind: 'item', id: actionId },
-      ]),
-    )
+  // M20: the inbox item becomes the project — its title seeds the title and
+  // the outcome, its note seeds the project's description, and the next
+  // action is left for the user to write (blank = a stalled project).
+  async function submitProject(item: ItemRow, d: ProjectDraft) {
+    const { spawned } = await createProject(d, { sourceItemId: item.id })
+    setUndoEntry(makeEntry(item, spawned))
   }
 
   async function onDecomposeCommitted(item: ItemRow, spawnedIds: string[]) {
@@ -313,9 +309,12 @@ export function Clarify() {
         case 'p':
           if (!(await flushEdit())) return
           // The fields, not `current`: this closure's row predates the flush.
-          setProjTitle(editTitle.trim())
-          setProjOutcome('')
-          setProjFirst(editTitle.trim())
+          setProjSeed({
+            title: editTitle.trim(),
+            outcome: editTitle.trim(),
+            note: editNote,
+            actions: [{ title: '', status: 'next_action' }],
+          })
           setLevel('project')
           break
         case 'x':
@@ -430,50 +429,14 @@ export function Clarify() {
         />
       )}
 
-      {level === 'project' && (
-        <form
-          className="space-y-2 rounded border p-3"
-          aria-label="Project"
-          onSubmit={(e) => {
-            e.preventDefault()
-            void submitProject(current)
-          }}
-        >
-          <input
-            aria-label="Project title"
-            className="w-full rounded border px-2 py-1 text-base"
-            value={projTitle}
-            onChange={(e) => setProjTitle(e.target.value)}
-          />
-          <input
-            aria-label="Outcome"
-            className="w-full rounded border px-2 py-1 text-base"
-            placeholder="Outcome (optional)"
-            value={projOutcome}
-            onChange={(e) => setProjOutcome(e.target.value)}
-          />
-          <input
-            aria-label="First next action"
-            className="w-full rounded border px-2 py-1 text-base"
-            value={projFirst}
-            onChange={(e) => setProjFirst(e.target.value)}
-          />
-          <div className="flex gap-2">
-            <button
-              type="submit"
-              className="rounded bg-black px-3 py-2 text-sm text-white"
-            >
-              Create project
-            </button>
-            <button
-              type="button"
-              className="min-h-[44px] rounded border px-3 py-2 text-sm"
-              onClick={() => setLevel('l2')}
-            >
-              Back
-            </button>
-          </div>
-        </form>
+      {level === 'project' && projSeed && (
+        <NewProjectForm
+          initial={projSeed}
+          today={today}
+          autoFocus="action"
+          onCreate={(d) => submitProject(current, d)}
+          onBack={() => setLevel('l2')}
+        />
       )}
 
       {level === 'decompose' && (

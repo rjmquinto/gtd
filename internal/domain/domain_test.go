@@ -161,23 +161,23 @@ func TestValidateItem(t *testing.T) {
 }
 
 func TestValidateProject(t *testing.T) {
-	if err := ValidateProject("Launch site", "Site is live"); err != nil {
+	if err := ValidateProject("Launch site", "Site is live", ""); err != nil {
 		t.Errorf("valid project rejected: %v", err)
 	}
-	if err := ValidateProject("Launch site", ""); err != nil {
+	if err := ValidateProject("Launch site", "", ""); err != nil {
 		t.Errorf("valid project with empty outcome rejected: %v", err)
 	}
-	if err := ValidateProject("   ", ""); !errors.Is(err, ErrValidation) {
+	if err := ValidateProject("   ", "", ""); !errors.Is(err, ErrValidation) {
 		t.Errorf("whitespace-only title: got %v, want ErrValidation", err)
 	}
-	if err := ValidateProject("", ""); !errors.Is(err, ErrValidation) {
+	if err := ValidateProject("", "", ""); !errors.Is(err, ErrValidation) {
 		t.Errorf("empty title: got %v, want ErrValidation", err)
 	}
 	long := make([]byte, 501)
 	for i := range long {
 		long[i] = 'x'
 	}
-	if err := ValidateProject(string(long), ""); !errors.Is(err, ErrValidation) {
+	if err := ValidateProject(string(long), "", ""); !errors.Is(err, ErrValidation) {
 		t.Errorf("over-length title: got %v, want ErrValidation", err)
 	}
 }

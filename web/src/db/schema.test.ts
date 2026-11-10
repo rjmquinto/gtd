@@ -621,7 +621,7 @@ describe('db/schema — v4 upgrade', () => {
     try {
       for (const before of projects) {
         const after = await v4.projects.get(before.id as string)
-        expect(after).toEqual(before)
+        expect(after).toEqual({ ...before, note: '' }) // GtdDB also runs v6 (M20)
       }
     } finally {
       v4.close()
@@ -756,7 +756,8 @@ describe('db/schema — v5 upgrade (M17: occurrence_minutes)', () => {
     try {
       for (const before of projects) {
         const after = await v5.projects.get(before.id as string)
-        expect(after).toEqual(before)
+        // Opening GtdDB also runs v6 (M20), which adds `note` and nothing else.
+        expect(after).toEqual({ ...before, note: '' })
       }
     } finally {
       v5.close()
@@ -778,6 +779,11 @@ describe('db/schema — v5 upgrade (M17: occurrence_minutes)', () => {
 
   it('v5StoresIsByteIdenticalToV4', () => {
     expect(storesBlockFor(5)).toBe(storesBlockFor(4))
+  })
+
+  // M20: v6 adds projects.note — a column, not an index.
+  it('v6StoresIsByteIdenticalToV5', () => {
+    expect(storesBlockFor(6)).toBe(storesBlockFor(5))
   })
 })
 
@@ -820,3 +826,54 @@ function makeLink(over: Record<string, unknown> = {}): ItemContextRow {
     ...over,
   } as unknown as ItemContextRow
 }
+
+// The exact v5 schema, frozen — byte-identical to v4 (M17 added a column, not
+// an index). A real v5 install is what the v6 upgrade must open cleanly.
+const V5_STORES = V4_STORES
+
+async function makeV5(name: string): Promise<Dexie> {
+  const d = new Dexie(name)
+  d.version(1).stores(V1_STORES)
+  d.version(2).stores(V2_STORES)
+  d.version(3).stores(V3_STORES)
+  d.version(4).stores(V4_STORES)
+  d.version(5).stores(V5_STORES)
+  await d.open()
+  return d
+}
+
+describe('db/schema — v6 upgrade (M20: projects.note)', () => {
+  it('schemaV6BackfillsProjectNoteOnly', async () => {
+    const name = freshName()
+    const v5 = await makeV5(name)
+    const projects = [
+      v1Project({ server_seq: 31 }),
+      v1Project({ deleted_at: '000000000009-0000-00000000000000AA', live: 0, server_seq: 32 }),
+    ]
+    const items = [v4Item({ occurrence_minutes: null })]
+    await v5.table('projects').bulkAdd(projects)
+    await v5.table('items').bulkAdd(items)
+    await v5.table('outbox').add({
+      kind: 'project', id: projects[0].id,
+      updated_at: '000000000003-0000-00000000000000AA', attempts: 1, last_error: null,
+    })
+    await v5.table('meta').add({ key: 'hlc', value: '000000000005-0000-00000000000000AA' })
+    const outboxBefore = await v5.table('outbox').orderBy('seq').toArray()
+    v5.close()
+
+    const v6 = new GtdDB(name)
+    await v6.open()
+    try {
+      for (const before of projects) {
+        const after = await v6.projects.get(before.id as string)
+        expect(after).toEqual({ ...before, note: '' })
+      }
+      const it0 = await v6.items.get(items[0].id as string)
+      expect(it0).toEqual(items[0])
+      expect(await v6.outbox.orderBy('seq').toArray()).toEqual(outboxBefore)
+      expect((await v6.meta.get('hlc'))!.value).toBe('000000000005-0000-00000000000000AA')
+    } finally {
+      v6.close()
+    }
+  })
+})

@@ -77,6 +77,7 @@ const (
 	fieldContext   textField = "context"
 	fieldDelegated textField = "delegated"
 	fieldNote      textField = "note"
+	fieldProjNote  textField = "projectNote" // M20
 )
 
 type textCase struct {
@@ -131,6 +132,9 @@ var textFixture = []textCase{
 	{"nulOnlyTitleIsBlank", fieldTitle, "\u0000", false, "", "storage"},
 	{"titleAt500PlusNulFits", fieldTitle, strings.Repeat("a", 500) + "\u0000", true, strings.Repeat("a", 500), "-"},
 	{"contextNameWithAnInteriorNulIsStripped", fieldContext, "ho\u0000me", true, "home", "-"},
+	{"projectNoteIsNotTrimmed", fieldProjNote, "  plan  ", true, "  plan  ", "-"},
+	{"projectNoteAt100000", fieldProjNote, strings.Repeat("p", 100000), true, strings.Repeat("p", 100000), "-"},
+	{"projectNoteAt100001", fieldProjNote, strings.Repeat("p", 100001), false, "", "domain"},
 }
 
 func validateField(f textField, v string) error {
@@ -143,13 +147,15 @@ func validateField(f textField, v string) error {
 		return ValidateItemDetail(v, 1.0)
 	case fieldNote:
 		return ValidateItem("ok", v)
+	case fieldProjNote:
+		return ValidateProject("ok", "", v)
 	}
 	panic("unknown field " + string(f))
 }
 
 func TestTextFixtureServerAgrees(t *testing.T) {
-	if len(textFixture) != 40 {
-		t.Fatalf("textFixture has %d rows, want 40", len(textFixture))
+	if len(textFixture) != 43 {
+		t.Fatalf("textFixture has %d rows, want 43", len(textFixture))
 	}
 	for _, tc := range textFixture {
 		tc := tc

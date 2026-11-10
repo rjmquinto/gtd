@@ -63,12 +63,13 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
 
   const [title, setTitle] = useState('')
   const [outcome, setOutcome] = useState('')
+  const [note, setNote] = useState('')
   const [headerError, setHeaderError] = useState('')
   const [confirmDone, setConfirmDone] = useState(false)
 
   // updateProject is a field edit — it throws on a blank or over-long title.
   // Surface it inline; a void-ed rejecting promise is a bug (see ui/DOX.md).
-  function saveHeader(patch: { title?: string; outcome?: string }): void {
+  function saveHeader(patch: { title?: string; outcome?: string; note?: string }): void {
     void (async () => {
       try {
         await updateProject(projectId, patch)
@@ -111,10 +112,13 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
 
   const pTitle = project?.title
   const pOutcome = project?.outcome
+  // `?? ''`: a row pulled before the server carried `note` lacks the key.
+  const pNote = project ? (project.note ?? '') : undefined
   useEffect(() => {
     if (pTitle !== undefined) setTitle(pTitle)
     if (pOutcome !== undefined) setOutcome(pOutcome)
-  }, [pTitle, pOutcome])
+    if (pNote !== undefined) setNote(pNote)
+  }, [pTitle, pOutcome, pNote])
 
   // Route change (a different project) clears the transient view state.
   useEffect(() => {
@@ -302,6 +306,19 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
           onChange={(e) => setOutcome(e.target.value)}
           onBlur={() => {
             if (outcome !== project.outcome) saveHeader({ outcome })
+          }}
+        />
+        {/* M20: the project description — planning notes, kept apart from
+            the short outcome. Saved on blur, like the two fields above. */}
+        <textarea
+          aria-label="Project description"
+          className="w-full rounded border px-2 py-1 text-sm"
+          placeholder="Description…"
+          rows={3}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          onBlur={() => {
+            if (note !== (project.note ?? '')) saveHeader({ note })
           }}
         />
         {headerError && (

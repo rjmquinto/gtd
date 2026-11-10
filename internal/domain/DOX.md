@@ -346,7 +346,7 @@ hard — everything here is pure and deterministic.
   `TestTrimSpaceStripsNextLineButNotBom` pins the two-code-point divergence;
   `TestRuneCountAgreesOnAstralScalars` retires the old "untested astral
   boundary" note by measuring it; `TestTextFixtureServerAgrees` drives the
-  40-row shared `textFixture`, feeding `raw` and asserting `stored`.
+  43-row shared `textFixture` (M20 added three project-note rows), feeding `raw` and asserting `stored`.
 - `ValidateItemDates` coverage (`recurrence_test.go`): the accept/reject table
   (`TestValidateItemDatesTableAfterEndTimes` — the four string columns, with the
   fifth argument held at `nil` throughout so **every pre-M17 row's verdict is
@@ -368,7 +368,7 @@ hard — everything here is pure and deterministic.
   `web/src/domain/validate.ts`. Each port asserts the **same fixture table**
   as the Go test (the HLC golden vectors, the 7x7 matrix, the action-order
   fixture, the date parse/arithmetic tables, `mode1Fixture` +
-  `mode2Fixture` + both grammar tables, the 40-row `textFixture`, and M17's
+  `mode2Fixture` + both grammar tables, the 43-row `textFixture`, and M17's
   11-row `occurrenceMinutesFixture`). Change a
   fixture on both sides or on neither. **Removing `due_date` touched no pair:**
   no shared fixture ever contained a due date (the only Go table that did, the

@@ -591,7 +591,11 @@ table, and without it Lighthouse flags the manifest.
   post-patch validation, soft delete, and context linking. Start: `items.go`.
   Files: `render.go`.
 - **Project REST API** — project CRUD plus the child-items listing and
-  `source_item_id` provenance. Start: `projects.go`. Files: `render.go`.
+  `source_item_id` provenance. Since M20, `note`, the description, is on the
+  DTO and the sync row and is accepted on POST and PATCH. Absent means
+  untouched, and it is trimmed like an item note. A pre-M20 client's sync row
+  omits it and wipes it, as `TestConvergeAStaleClientWipesProjectNote` pins.
+  Start: `projects.go`. Files: `render.go`, `sync.go`, `project_note_test.go`.
 - **Context REST API** — context CRUD. Start: `contexts.go`. Files: `render.go`.
 - **Static PWA serving** — serves the embedded `web/dist` tree at `/`: two cache
   rules, per-build ETags with 304 revalidation, the SPA fallback for

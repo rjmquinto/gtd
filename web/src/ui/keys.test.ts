@@ -16,6 +16,7 @@ const ALL_KINDS = [
   'engage',
   'engageItem',
   'projects',
+  'newProject',
   'project',
   'more',
 ] as const
@@ -239,6 +240,7 @@ describe('keys — the keymap', () => {
           'a', 's', 'r', 't', 'k', 'u', 'd', 'n', 'p', 'w', 'x', 'Backspace',
         ],
         projects: [],
+        newProject: [],
         project: ['a', '[', ']', 'j', 'k', 'Enter', 'Space', '#', 'w', 's'],
         more: [],
       }

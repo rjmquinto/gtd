@@ -17,6 +17,7 @@ export type RouteKind =
   | 'engage'
   | 'engageItem'
   | 'projects'
+  | 'newProject'
   | 'project'
   | 'more'
 
@@ -111,6 +112,8 @@ export const KEYMAP: {
     // changes); while a field has focus the global layer blurs it instead.
     engageItem: [{ keys: 'Esc', label: 'Back to the list', action: 'back' }],
     projects: [],
+    // M20: the new-project form. Enter in a title field creates; no screen keys.
+    newProject: [],
     project: [
       { keys: 'a', label: 'Add an action', action: 'add' },
       { keys: '[', label: 'Move the focused action up', action: 'move' },

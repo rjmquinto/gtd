@@ -18,6 +18,7 @@ const SCREEN_TITLE: Record<RouteKind, string> = {
   engage: 'Engage',
   engageItem: 'Edit task',
   projects: 'Projects',
+  newProject: 'New project',
   project: 'Project detail',
   more: 'More',
 }

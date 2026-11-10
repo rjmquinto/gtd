@@ -188,13 +188,13 @@ func (ap *applier) applyProject(ctx context.Context, in domain.Project, update b
 	in.ServerSeq = seq
 	if update {
 		_, err = ap.tx.ExecContext(ctx,
-			`UPDATE projects SET title=?, outcome=?, status=?, source_item_id=?, completed_at=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
-			in.Title, in.Outcome, string(in.Status), in.SourceItemID, in.CompletedAt,
+			`UPDATE projects SET title=?, outcome=?, note=?, status=?, source_item_id=?, completed_at=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
+			in.Title, in.Outcome, in.Note, string(in.Status), in.SourceItemID, in.CompletedAt,
 			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq, in.Id)
 	} else {
 		_, err = ap.tx.ExecContext(ctx,
-			`INSERT INTO projects (`+projectCols+`) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-			in.Id, in.Title, in.Outcome, string(in.Status), in.SourceItemID, in.CompletedAt,
+			`INSERT INTO projects (`+projectCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+			in.Id, in.Title, in.Outcome, in.Note, string(in.Status), in.SourceItemID, in.CompletedAt,
 			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
 	}
 	if err != nil {
@@ -627,7 +627,7 @@ func validateChange(c Change) string {
 		if c.Project == nil {
 			return "missing project row"
 		}
-		if err := domain.ValidateProject(c.Project.Title, c.Project.Outcome); err != nil {
+		if err := domain.ValidateProject(c.Project.Title, c.Project.Outcome, c.Project.Note); err != nil {
 			return err.Error()
 		}
 		if d := storableText("title", c.Project.Title, 500); d != "" {

@@ -26,12 +26,16 @@ func ValidateItem(title, note string) error {
 	return checkOptionalText("note", note)
 }
 
-// ValidateProject checks a new or patched project's title and outcome.
-func ValidateProject(title, outcome string) error {
+// ValidateProject checks a new or patched project's title, outcome and note
+// (M20's description, bounded like an item's note).
+func ValidateProject(title, outcome, note string) error {
 	if err := checkRequiredText("title", title, maxTitleLen); err != nil {
 		return err
 	}
-	return checkOptionalText("outcome", outcome)
+	if err := checkOptionalText("outcome", outcome); err != nil {
+		return err
+	}
+	return checkOptionalText("note", note)
 }
 
 // ValidateItemDetail checks the M4 detail fields written by the clarify/engage
