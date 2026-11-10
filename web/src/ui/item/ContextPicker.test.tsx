@@ -144,7 +144,9 @@ describe('ContextPicker', () => {
       'Filter or create a context…',
     )
     const longName = 'x'.repeat(101)
-    await userEvent.type(input, longName)
+    // Paste, not type: one key per character is seconds on a slow runner.
+    await userEvent.click(input)
+    await userEvent.paste(longName)
     await userEvent.click(screen.getByRole('button', { name: `Create “${longName}”` }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/at most 100 characters/)

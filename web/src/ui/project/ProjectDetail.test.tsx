@@ -158,7 +158,9 @@ describe('ProjectDetail - M9 validation parity', () => {
 
       const titleInput = await screen.findByLabelText('Project title')
       await userEvent.clear(titleInput)
-      await userEvent.type(titleInput, 'a'.repeat(501))
+      // Paste, not type: one key per character is seconds on a slow runner.
+      await userEvent.click(titleInput)
+      await userEvent.paste('a'.repeat(501))
       titleInput.blur()
 
       expect(await screen.findByRole('alert')).toHaveTextContent(/at most 500 characters/)

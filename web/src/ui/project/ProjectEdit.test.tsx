@@ -39,7 +39,9 @@ describe('M11 §2.10 — the date and who panels report errors as alerts', () =>
     await userEvent.click(screen.getByRole('button', { name: 'Actions for row x' }))
     await userEvent.click(screen.getByRole('button', { name: 'Waiting for…' }))
     const who = await screen.findByLabelText('Waiting for who')
-    await userEvent.type(who, 'w'.repeat(201))
+    // Paste, not type: one key per character is seconds on a slow runner.
+    await userEvent.click(who)
+    await userEvent.paste('w'.repeat(201))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(await screen.findByRole('alert')).toHaveTextContent(/at most 200/)
 
