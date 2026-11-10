@@ -850,7 +850,9 @@ describe('M11 → M18 — editing title, note and contexts from Engage', () => {
 
     const longTitle = 'y'.repeat(501)
     await userEvent.clear(group.getByLabelText('Title'))
-    await userEvent.type(group.getByLabelText('Title'), longTitle)
+    // Paste, not type: one key per character is seconds on a slow runner.
+    await userEvent.click(group.getByLabelText('Title'))
+    await userEvent.paste(longTitle)
     await saveEditor()
 
     expect(await group.findByRole('alert')).toHaveTextContent(/at most 500/)

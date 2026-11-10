@@ -495,12 +495,12 @@ describe('EngageMembership — C14-C15 the grey does not reach the controls', ()
 // ===========================================================================
 
 describe('EngageMembership — C16 the row menu verbs land where the new model says', () => {
-  it('theRowMenuVerbsLandWhereTheNewModelSays', async () => {
-    // (a) Next greyed (defer T) -> Waiting for... -> waiting
+  // (a) Next greyed (defer T) -> Waiting for... -> waiting
+  it('theRowMenuVerbsLandWhereTheNewModelSays: nextGreyedWaitingForLandsOnWaiting', async () => {
     await seedItem({ id: 'a', title: 'rowA', status: 'next_action', defer_date: T })
-    let view = render(<Engage filters={filters('next')} />)
+    const view = render(<Engage filters={filters('next')} />)
     await screen.findByText('rowA')
-    let menu = await openMenu('rowA')
+    const menu = await openMenu('rowA')
     await userEvent.click(menu.getByRole('button', { name: 'Waiting for…' }))
     await userEvent.click(await screen.findByRole('button', { name: 'Save' }))
     await waitFor(async () => expect((await db.items.get('a'))!.status).toBe('waiting_for'))
@@ -508,26 +508,28 @@ describe('EngageMembership — C16 the row menu verbs land where the new model s
     await userEvent.click(await screen.findByRole('button', { name: 'Undo' }))
     await waitFor(async () => expect((await db.items.get('a'))!.status).toBe('next_action'))
     expect(await tabOf(view, 'rowA')).toBe('next')
-    view.unmount()
+  })
 
-    // (b) Next greyed -> Someday -> someday
+  // (b) Next greyed -> Someday -> someday
+  it('theRowMenuVerbsLandWhereTheNewModelSays: nextGreyedSomedayLandsOnSomeday', async () => {
     await seedItem({ id: 'b', title: 'rowB', status: 'next_action', defer_date: T })
-    view = render(<Engage filters={filters('next')} />)
+    const view = render(<Engage filters={filters('next')} />)
     await screen.findByText('rowB')
-    menu = await openMenu('rowB')
+    const menu = await openMenu('rowB')
     await userEvent.click(menu.getByRole('button', { name: 'Someday' }))
     await waitFor(async () => expect((await db.items.get('b'))!.status).toBe('someday'))
     expect(await tabOf(view, 'rowB')).toBe('someday')
     await userEvent.click(await screen.findByRole('button', { name: 'Undo' }))
     await waitFor(async () => expect((await db.items.get('b'))!.status).toBe('next_action'))
     expect(await tabOf(view, 'rowB')).toBe('next')
-    view.unmount()
+  })
 
-    // (c) Scheduled (occ T) -> Waiting for... -> waiting
+  // (c) Scheduled (occ T) -> Waiting for... -> waiting
+  it('theRowMenuVerbsLandWhereTheNewModelSays: scheduledWaitingForLandsOnWaiting', async () => {
     await seedItem({ id: 'c', title: 'rowC', status: 'next_action', occurrence_date: `${T}T00:00` })
-    view = render(<Engage filters={filters('scheduled')} />)
+    const view = render(<Engage filters={filters('scheduled')} />)
     await screen.findByText('rowC')
-    menu = await openMenu('rowC')
+    const menu = await openMenu('rowC')
     await userEvent.click(menu.getByRole('button', { name: 'Waiting for…' }))
     await userEvent.click(await screen.findByRole('button', { name: 'Save' }))
     await waitFor(async () => expect((await db.items.get('c'))!.status).toBe('waiting_for'))
@@ -535,13 +537,14 @@ describe('EngageMembership — C16 the row menu verbs land where the new model s
     await userEvent.click(await screen.findByRole('button', { name: 'Undo' }))
     await waitFor(async () => expect((await db.items.get('c'))!.status).toBe('next_action'))
     expect(await tabOf(view, 'rowC')).toBe('scheduled')
-    view.unmount()
+  })
 
-    // (d) Someday with defer T -> Make it a next action -> next, greyed
+  // (d) Someday with defer T -> Make it a next action -> next, greyed
+  it('theRowMenuVerbsLandWhereTheNewModelSays: somedayDeferredMakeNextLandsOnNextGreyed', async () => {
     await seedItem({ id: 'd', title: 'rowD', status: 'someday', defer_date: T })
-    view = render(<Engage filters={filters('someday')} />)
+    const view = render(<Engage filters={filters('someday')} />)
     await screen.findByText('rowD')
-    menu = await openMenu('rowD')
+    const menu = await openMenu('rowD')
     await userEvent.click(menu.getByRole('button', { name: 'Make it a next action' }))
     await waitFor(async () => expect((await db.items.get('d'))!.status).toBe('next_action'))
     expect(await tabOf(view, 'rowD')).toBe('next')
@@ -549,9 +552,10 @@ describe('EngageMembership — C16 the row menu verbs land where the new model s
     await userEvent.click(await screen.findByRole('button', { name: 'Undo' }))
     await waitFor(async () => expect((await db.items.get('d'))!.status).toBe('someday'))
     expect(await tabOf(view, 'rowD')).toBe('someday')
-    view.unmount()
+  })
 
-    // (e) Someday with occ Y -> Make it a next action -> scheduled, first
+  // (e) Someday with occ Y -> Make it a next action -> scheduled, first
+  it('theRowMenuVerbsLandWhereTheNewModelSays: somedayDatedMakeNextLandsOnScheduledFirst', async () => {
     await seedItem({
       id: 'decoy',
       title: 'decoy',
@@ -559,9 +563,9 @@ describe('EngageMembership — C16 the row menu verbs land where the new model s
       occurrence_date: `${F}T00:00`,
     })
     await seedItem({ id: 'e', title: 'rowE', status: 'someday', occurrence_date: `${Y}T00:00` })
-    view = render(<Engage filters={filters('someday')} />)
+    const view = render(<Engage filters={filters('someday')} />)
     await screen.findByText('rowE')
-    menu = await openMenu('rowE')
+    const menu = await openMenu('rowE')
     await userEvent.click(menu.getByRole('button', { name: 'Make it a next action' }))
     await waitFor(async () => expect((await db.items.get('e'))!.status).toBe('next_action'))
     expect(await tabOf(view, 'rowE')).toBe('scheduled')
@@ -570,9 +574,10 @@ describe('EngageMembership — C16 the row menu verbs land where the new model s
     await userEvent.click(await screen.findByRole('button', { name: 'Undo' }))
     await waitFor(async () => expect((await db.items.get('e'))!.status).toBe('someday'))
     expect(await tabOf(view, 'rowE')).toBe('someday')
-    view.unmount()
+  })
 
-    // (f) Waiting with defer T -> Make it a next action -> next, greyed
+  // (f) Waiting with defer T -> Make it a next action -> next, greyed
+  it('theRowMenuVerbsLandWhereTheNewModelSays: waitingDeferredMakeNextLandsOnNextGreyed', async () => {
     await seedItem({
       id: 'f',
       title: 'rowF',
@@ -580,9 +585,9 @@ describe('EngageMembership — C16 the row menu verbs land where the new model s
       delegated_to: 'Alex',
       defer_date: T,
     })
-    view = render(<Engage filters={filters('waiting')} />)
+    const view = render(<Engage filters={filters('waiting')} />)
     await screen.findByText('rowF')
-    menu = await openMenu('rowF')
+    const menu = await openMenu('rowF')
     await userEvent.click(menu.getByRole('button', { name: 'Make it a next action' }))
     await waitFor(async () => expect((await db.items.get('f'))!.status).toBe('next_action'))
     expect(await tabOf(view, 'rowF')).toBe('next')
@@ -590,7 +595,6 @@ describe('EngageMembership — C16 the row menu verbs land where the new model s
     await userEvent.click(await screen.findByRole('button', { name: 'Undo' }))
     await waitFor(async () => expect((await db.items.get('f'))!.status).toBe('waiting_for'))
     expect(await tabOf(view, 'rowF')).toBe('waiting')
-    view.unmount()
   })
 })
 

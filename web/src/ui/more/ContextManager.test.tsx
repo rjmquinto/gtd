@@ -58,7 +58,9 @@ describe('ContextManager - M9 validation parity', () => {
     render(<ContextManager />)
     const input = await screen.findByLabelText('New context name')
     const long = 'c'.repeat(101)
-    await userEvent.type(input, long)
+    // Paste, not type: one key per character is seconds on a slow runner.
+    await userEvent.click(input)
+    await userEvent.paste(long)
     await userEvent.click(screen.getByRole('button', { name: 'Add' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/at most 100 characters/)
@@ -74,7 +76,9 @@ describe('ContextManager - M9 validation parity', () => {
     const before = (await db.contexts.get('home'))!.updated_at
 
     await userEvent.clear(field)
-    await userEvent.type(field, 'c'.repeat(101))
+    // Paste, not type: one key per character is seconds on a slow runner.
+    await userEvent.click(field)
+    await userEvent.paste('c'.repeat(101))
     field.blur()
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/at most 100 characters/)

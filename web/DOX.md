@@ -1636,6 +1636,27 @@ file/image sharing, the Badging API.
   hygiene rules in that file: settle after the assertions or as an awaited
   action, never as the assertion, never replacing a `findBy*`, never in
   try/catch, never on a failing test.
+- **Timing failures come in two kinds, and each has its own fix.**
+  - **A race** fails fast with "Unable to find…" or a wrong value. The test
+    acted before the screen caught up, for example pressing a key before the
+    next Clarify step rendered. To fix it, wait for the screen to be ready
+    (`findBy*`) before the next key or click. Repeat the spec about 25× to
+    prove the fix.
+  - **A slow test** fails as "Test timed out in 5000ms", usually only on CI.
+    Reproduce it on one core with `taskset -c 0 npx vitest run <file>`. To fix
+    it, make the test cheaper:
+    - Set long text with `userEvent.click` plus `userEvent.paste`, never
+      `userEvent.type`. A long title or name check pays one re-render per key.
+    - Split a test that loops over cases into `it.each`, or into one `it` per
+      scenario.
+
+  `vitest.config.ts` sets `slowTestThreshold: 1500`, so a test that close to
+  the limit is flagged in the output. Treat that as work to do. **Never raise
+  the global `testTimeout` or turn on `retry`**: either one turns a red check
+  green and hides a real hang.
+
+  Example: in v1.13.1, `engageOverlongTitleShowsAnErrorAndKeepsTheText` timed
+  out in the release gate. It typed 501 characters and took 2.9 s locally.
 - **Test hazard: `src/test/seed.ts`'s `seq` counter is module-level and is never
   reset between tests or files.** `seedItem`/`seedProject` stamp
   `created_at`/`updated_at` as `ts(seq)` after incrementing it, so the value a

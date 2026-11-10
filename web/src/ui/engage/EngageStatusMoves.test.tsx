@@ -548,7 +548,9 @@ describe('EngageStatusMoves — W1-W9 the who panel on Engage', () => {
     const menu = await openMenu('X')
     await userEvent.click(menu.getByRole('button', { name: 'Waiting for…' }))
     const input = await screen.findByLabelText('Waiting for who')
-    await userEvent.type(input, 'x'.repeat(201))
+    // Paste, not type: one key per character is seconds on a slow runner.
+    await userEvent.click(input)
+    await userEvent.paste('x'.repeat(201))
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     expect(await screen.findByRole('alert')).toBeInTheDocument()

@@ -387,9 +387,13 @@ describe('Engage — M13 the None chip', () => {
       expect(params.get('ctx')).toBe('home')
       expect(params.get('untagged')).toBe('1')
     })
-    await screen.findByText('h task')
-    await screen.findByText('u task')
-    expect(screen.queryByText('w task')).toBeNull()
+    // The URL changes before the list re-queries, and each chip repaints the
+    // list on its own: wait for the end state as a whole, not one row at a time.
+    await waitFor(() => {
+      expect(screen.getByText('h task')).toBeInTheDocument()
+      expect(screen.getByText('u task')).toBeInTheDocument()
+      expect(screen.queryByText('w task')).toBeNull()
+    })
   })
 
   it('theCountFollowsTheSelectedTab', async () => {
