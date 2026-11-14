@@ -63,6 +63,7 @@ describe('EngageRowMenu — M2-M4 the entries by status', () => {
     expect(buttons.map((b) => b.textContent)).toEqual([
       'Waiting for…',
       'Someday',
+      'Make it a project…', // M21
     ])
     expect(menu.queryByRole('button', { name: 'Make it a next action' })).toBeNull()
     expect(menu.queryByRole('button', { name: 'Move up' })).toBeNull()
@@ -82,6 +83,7 @@ describe('EngageRowMenu — M2-M4 the entries by status', () => {
       'Make it a next action',
       'Waiting for…',
       'Someday',
+      'Make it a project…', // M21
     ])
   })
 
@@ -95,6 +97,7 @@ describe('EngageRowMenu — M2-M4 the entries by status', () => {
     expect(buttons.map((b) => b.textContent)).toEqual([
       'Make it a next action',
       'Waiting for…',
+      'Make it a project…', // M21
     ])
     expect(menu.queryByRole('button', { name: 'Someday' })).toBeNull()
   })

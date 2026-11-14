@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   engageItemPath,
+  engageProjectPath,
   engageSearch,
   parseEngageFilters,
   readRoute,
@@ -295,6 +296,34 @@ describe('M18 — the task editor route', () => {
     const [pathname, search] = path.split('?')
     expect(readRoute({ pathname, search: '?' + search })).toEqual({
       kind: 'engageItem',
+      id: '0190-ab',
+      filters,
+    })
+  })
+})
+
+describe('M21 — the make-it-a-project route', () => {
+  it('engageProjectRouteParsesIdAndFiltersNotAsItem', () => {
+    expect(readRoute(loc('/engage/project/abc?list=waiting&ctx=a'))).toEqual({
+      kind: 'engageToProject',
+      id: 'abc',
+      filters: { list: 'waiting', contextIds: ['a'], untagged: false },
+    })
+    // An item whose id is literally "project" still opens the editor.
+    expect(readRoute(loc('/engage/item/project?list=next')).kind).toBe('engageItem')
+    // No id: the list itself.
+    expect(readRoute(loc('/engage/project/?list=next'))).toEqual({
+      kind: 'engage',
+      filters: { list: 'next', contextIds: [], untagged: false },
+    })
+  })
+
+  it('engageProjectPathRoundTrips', () => {
+    const filters = { list: 'scheduled' as const, contextIds: ['x'], untagged: true }
+    const path = engageProjectPath('0190-ab', filters)
+    const [pathname, search] = path.split('?')
+    expect(readRoute({ pathname, search: '?' + search })).toEqual({
+      kind: 'engageToProject',
       id: '0190-ab',
       filters,
     })
