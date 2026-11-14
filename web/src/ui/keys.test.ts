@@ -15,6 +15,7 @@ const ALL_KINDS = [
   'clarify',
   'engage',
   'engageItem',
+  'engageToProject',
   'projects',
   'newProject',
   'project',
@@ -241,6 +242,7 @@ describe('keys — the keymap', () => {
         ],
         projects: [],
         newProject: [],
+        engageToProject: [], // M21: the M20 form, no screen keys
         project: ['a', '[', ']', 'j', 'k', 'Enter', 'Space', '#', 'w', 's'],
         more: [],
       }

@@ -1321,11 +1321,13 @@ There is still **no router library** — the whole thing is `src/routes.ts` plus
 - `src/routes.ts` stays **pure**: no DOM writes, no Dexie, no `history`. It owns
   the route table (`/`, `/capture`, `/share`, `/inbox`, `/clarify`, `/engage`,
   `/engage/item/<id>` (M18, the task editor — it carries the list's
-  `?list=&ctx=&untagged=` so leaving lands on the same tab), `/projects`,
+  `?list=&ctx=&untagged=` so leaving lands on the same tab),
+  `/engage/project/<id>` (M21, an Engage task made a project — the same
+  filters, for the same reason), `/projects`,
   `/projects/new` (M20, the new-project form, `?title=` carried from the list;
   matched before the id branch), `/projects/<id>`, `/more`; anything else -> `app`, never a 404), the
   share-payload mapping, and `parseEngageFilters` / `engageSearch` /
-  `engageItemPath`.
+  `engageItemPath` / `engageProjectPath`.
 - `src/nav.ts` owns everything that touches the DOM: `navigate(path,
   {replace, state})` over `history.pushState`/`replaceState`, and
   `useRoute(initial)` subscribing to `popstate` plus an internal event.
@@ -1339,8 +1341,9 @@ There is still **no router library** — the whole thing is `src/routes.ts` plus
   cannot be cancelled) and asks the same way; `proceed` releases the guard and
   completes the original navigation. It also holds a `beforeunload` prompt.
   The returned `release()` drops the guard for a screen leaving on its own
-  terms (a save, a confirmed discard). One holder at a time — today only the
-  task editor, and only while it has unsaved changes.
+  terms (a save, a confirmed discard). One holder at a time — the task editor,
+  `/projects/new` and (M21) the make-it-a-project step, each only while it
+  holds a change.
 - **Engage filter state lives in the URL** (`?list=&ctx=&untagged=`), not in
   Dexie and not in `meta`. It survives a reload for free and needs no schema. Unknown or
   garbage parameters fall back to defaults and never throw, so an old bookmark

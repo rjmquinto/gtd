@@ -282,7 +282,7 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M20 complete — **v1 was reached at M6; M7–M20 are increments on top of
+M0–M21 complete — **v1 was reached at M6; M7–M21 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
@@ -294,8 +294,9 @@ its tab, and a chore stays in Next), M15 (an add field on every Engage
 list), M16 (that add form's layout, declared rather than emergent), M17 (an
 end time on a dated task, plus a chore and a defer from Next's add form),
 M18 (a full-screen task editor on Engage), M19 (Clarify's title and note
-editable on every step, and a Back from every step) and M20 (one new-project
-form with a real first action, and a description on projects) are all in. The server has
+editable on every step, and a Back from every step), M20 (one new-project
+form with a real first action, and a description on projects) and M21 (an
+Engage task made a project, from its row menu) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -768,6 +769,22 @@ fixture 40 → 43). `VERSION` 1.13.0.
 
 Design and the test-case list: `docs/m20-new-project-form-design.md`.
 
+M21 answered *"there are times where I realize that tasks aren't as simple as
+they seem, and I want to turn them into projects"*. It is **client-only**: no
+`mutate.ts`, schema or wire change. `VERSION` 1.14.0.
+- **Clarify's Project step, from Engage.** The row menu's last entry, *Make it
+  a project…*, opens `/engage/project/<id>`. That route hosts `NewProjectForm`,
+  seeded exactly as Clarify's `p` seeds it: the title becomes the title and
+  the outcome, the note becomes the description, and the first action is left
+  blank. Create is the same `createProject(d, { sourceItemId })`, so the task is
+  trashed in the same transaction. It then lands on the new project's page.
+- **Back changes nothing.** It asks first only when the draft differs from its
+  seed.
+- **The accepted costs:** there is no undo bar (Create leaves the screen), a
+  repeating task's series ends, and a task's old project loses the action.
+
+Design and the test-case list: `docs/m21-task-to-project-design.md`.
+
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
 
@@ -920,6 +937,13 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   (v6), `internal/store/migrations/00007_project_note.sql`,
   `internal/store/projects.go`, `internal/api/projects.go`. Detail in
   ./web/src/ui, ./web, ./internal/store, ./internal/api.
+- **Making an Engage task a project (M21)** — the row menu's *Make it a
+  project…* runs Clarify's Project step on an organised task: the same seed,
+  the same `createProject` with the task as its trashed source, landing on the
+  new project. Client-only. Start: `web/src/ui/engage/TaskToProjectScreen.tsx`.
+  Files: `web/src/ui/engage/ActionList.tsx`,
+  `web/src/ui/project/NewProjectForm.tsx`, `web/src/routes.ts`. Detail in
+  ./web/src/ui.
 - **Action kinds, in a project and (M13) on Engage** — delegate (`waiting_for`,
   with the "who")
   and park (`someday`) an action without leaving the list, one

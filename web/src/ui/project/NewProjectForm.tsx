@@ -25,6 +25,7 @@ import { ContextPicker } from '../item/ContextPicker'
 import { DateField } from '../dates/DateFields'
 import { WhenFields } from '../dates/WhenFields'
 import { deferError } from '../dates/deferChoice'
+import { sameWhen } from '../dates/whenSeed'
 
 type ActionStatus = 'next_action' | 'waiting_for'
 
@@ -42,8 +43,13 @@ interface NewProjectFormProps {
   // outcome already filled, so it focuses the action; /projects/new focuses
   // the title when it is empty.
   autoFocus?: 'title' | 'action'
-  // Reports whether anything has been typed — /projects/new's leave guard.
+  // Reports whether the draft is dirty — the hosting screen's leave guard.
   onDirty?: (dirty: boolean) => void
+  // What "dirty" is measured against. 'empty' (the default, /projects/new):
+  // anything typed, so a carried title counts. 'initial' (M21, an Engage task
+  // made a project): anything that differs from `initial`, because the seed
+  // is the task as it already is and leaving it untouched discards nothing.
+  dirtyFrom?: 'empty' | 'initial'
 }
 
 function firstAction(d: ProjectDraft): NewTask {
@@ -57,6 +63,7 @@ export function NewProjectForm({
   onBack,
   autoFocus,
   onDirty,
+  dirtyFrom = 'empty',
 }: NewProjectFormProps) {
   const seedAction = firstAction(initial)
   const [title, setTitle] = useState(initial.title)
@@ -86,16 +93,29 @@ export function NewProjectForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const seedCtx = seedAction.contextIds ?? []
   const dirty =
-    !isBlank(title) ||
-    !isBlank(outcome) ||
-    !isBlank(note) ||
-    !isBlank(actTitle) ||
-    !isBlank(actNote) ||
-    !isBlank(who) ||
-    ctx.length > 0 ||
-    when.kind !== 'none' ||
-    defer !== null
+    dirtyFrom === 'initial'
+      ? title !== initial.title ||
+        outcome !== initial.outcome ||
+        note !== initial.note ||
+        actTitle !== seedAction.title ||
+        actNote !== (seedAction.note ?? '') ||
+        status !== (seedAction.status === 'waiting_for' ? 'waiting_for' : 'next_action') ||
+        who !== (seedAction.delegatedTo ?? '') ||
+        ctx.length !== seedCtx.length ||
+        ctx.some((c) => !seedCtx.includes(c)) ||
+        !sameWhen(when, seedAction.when ?? { kind: 'none' }) ||
+        defer !== (seedAction.deferDate ?? null)
+      : !isBlank(title) ||
+        !isBlank(outcome) ||
+        !isBlank(note) ||
+        !isBlank(actTitle) ||
+        !isBlank(actNote) ||
+        !isBlank(who) ||
+        ctx.length > 0 ||
+        when.kind !== 'none' ||
+        defer !== null
   useEffect(() => {
     onDirty?.(dirty)
   }, [dirty, onDirty])

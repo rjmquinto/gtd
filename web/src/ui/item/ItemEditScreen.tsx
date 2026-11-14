@@ -24,8 +24,8 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import type { ItemRow } from '../../db/schema'
 import { activeProjects, contextsForItems, liveItem, liveProject } from '../../db/queries'
 import { saveItem, type ItemSave, type WhenValue } from '../../db/mutate'
-import { engageSearch, type EngageFilters } from '../../routes'
-import { navigate, useLeaveGuard } from '../../nav'
+import type { EngageFilters } from '../../routes'
+import { useLeaveGuard } from '../../nav'
 import { isTyping } from '../keys'
 import { useToday } from '../dates/useToday'
 import { DateField } from '../dates/DateFields'
@@ -34,32 +34,7 @@ import { sameWhen, seededWhen } from '../dates/whenSeed'
 import { deferError } from '../dates/deferChoice'
 import { ContextPicker } from './ContextPicker'
 import { DiscardDialog } from './DiscardDialog'
-
-type EditableStatus = 'next_action' | 'waiting_for' | 'someday'
-
-const LISTS: [EditableStatus, string][] = [
-  ['next_action', 'Next'],
-  ['waiting_for', 'Waiting'],
-  ['someday', 'Someday'],
-]
-
-function isEditable(item: ItemRow | null): item is ItemRow & { status: EditableStatus } {
-  return (
-    item !== null &&
-    (item.status === 'next_action' ||
-      item.status === 'waiting_for' ||
-      item.status === 'someday')
-  )
-}
-
-// leaveEditor returns to the list the editor was opened from. An entry the list
-// pushed is popped, so no second list entry stacks up behind it; a cold deep
-// link has nothing to pop, so it replaces itself with the list instead.
-function leaveEditor(filters: EngageFilters): void {
-  const state = window.history.state as { fromList?: boolean } | null
-  if (state?.fromList) window.history.back()
-  else navigate('/engage' + engageSearch(filters), { replace: true })
-}
+import { LISTS, isEditable, leaveEditor, type EditableStatus } from './editable'
 
 interface ItemEditScreenProps {
   id: string
@@ -73,10 +48,11 @@ export function ItemEditScreen({ id, filters }: ItemEditScreenProps) {
   return <Editor key={id} item={item} filters={filters} />
 }
 
-function Gone({ onBack }: { onBack: () => void }) {
+// Gone is shared with M21's TaskToProjectScreen, which names its own header.
+export function Gone({ onBack, title }: { onBack: () => void; title?: string }) {
   return (
     <section className="space-y-4">
-      <Header onBack={onBack} />
+      <Header onBack={onBack} title={title} />
       <p role="status" className="text-sm text-gray-600">
         This task was changed elsewhere and can’t be edited here.
       </p>
@@ -88,10 +64,12 @@ function Header({
   onBack,
   onSave,
   canSave,
+  title = 'Edit task',
 }: {
   onBack: () => void
   onSave?: () => void
   canSave?: boolean
+  title?: string
 }) {
   return (
     <div className="sticky top-0 z-20 -mx-4 flex items-center justify-between border-b bg-white px-2 py-1">
@@ -106,7 +84,7 @@ function Header({
           <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5V20" />
         </svg>
       </button>
-      <h1 className="text-base font-semibold">Edit task</h1>
+      <h1 className="text-base font-semibold">{title}</h1>
       {onSave ? (
         <button
           type="button"
