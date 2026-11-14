@@ -14,9 +14,14 @@
 // project title, the outcome or the action title creates; Enter anywhere
 // else does what that control does.
 //
-// The draft carries an ordered `actions` list for project templates; this
-// form edits actions[0] only. The write (mutate.createProject) already takes
-// the whole list.
+// The draft carries an ordered `actions` list. actions[0] is the first action,
+// with every field above; actions[1…] are the OTHER ACTIONS (M22) — titles
+// only, all next_action, typed one per line under the first. Enter in "Add
+// another action…" appends a line and keeps the focus; Enter there while it is
+// EMPTY creates; a multi-line paste adds one action per non-blank line. Text
+// still in that field at Create is kept as the last action. The write
+// (mutate.createProject) takes the whole list and skips blank titles. See
+// docs/m22-project-actions-design.md.
 
 import { useEffect, useRef, useState } from 'react'
 import type { NewTask, ProjectDraft, WhenValue } from '../../db/mutate'
@@ -56,6 +61,18 @@ function firstAction(d: ProjectDraft): NewTask {
   return d.actions[0] ?? { title: '', status: 'next_action' }
 }
 
+// One listed other action. `key` is a stable render key, never the index, so
+// removing a row cannot shift another row's value or focus.
+interface OtherRow {
+  key: number
+  title: string
+}
+
+// splitLines turns pasted text into one title per non-blank line.
+function splitLines(text: string): string[] {
+  return text.split(/\r\n|\r|\n/).filter((l) => !isBlank(l))
+}
+
 export function NewProjectForm({
   initial,
   today,
@@ -80,11 +97,17 @@ export function NewProjectForm({
   const [when, setWhen] = useState<WhenValue>(seedAction.when ?? { kind: 'none' })
   const [defer, setDefer] = useState<string | null>(seedAction.deferDate ?? null)
   const [more, setMore] = useState(false)
+  const nextKey = useRef(0)
+  const [others, setOthers] = useState<OtherRow[]>(() =>
+    initial.actions.slice(1).map((a) => ({ key: nextKey.current++, title: a.title })),
+  )
+  const [pending, setPending] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
   const titleRef = useRef<HTMLInputElement>(null)
   const actionRef = useRef<HTMLInputElement>(null)
+  const addOtherRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     if (autoFocus === 'action') actionRef.current?.focus()
@@ -94,8 +117,15 @@ export function NewProjectForm({
   }, [])
 
   const seedCtx = seedAction.contextIds ?? []
+  const seedOthers = initial.actions.slice(1).map((a) => a.title)
+  const othersDirty =
+    !isBlank(pending) ||
+    (dirtyFrom === 'initial'
+      ? others.length !== seedOthers.length || others.some((o, i) => o.title !== seedOthers[i])
+      : others.some((o) => !isBlank(o.title)))
   const dirty =
-    dirtyFrom === 'initial'
+    othersDirty ||
+    (dirtyFrom === 'initial'
       ? title !== initial.title ||
         outcome !== initial.outcome ||
         note !== initial.note ||
@@ -115,7 +145,7 @@ export function NewProjectForm({
         !isBlank(who) ||
         ctx.length > 0 ||
         when.kind !== 'none' ||
-        defer !== null
+        defer !== null)
   useEffect(() => {
     onDirty?.(dirty)
   }, [dirty, onDirty])
@@ -152,12 +182,45 @@ export function NewProjectForm({
     if (defer !== null) action.deferDate = defer
     setBusy(true)
     try {
-      await onCreate({ title, outcome, note, actions: [action] })
+      const rest: NewTask[] = [...others.map((o) => o.title), pending].map((t) => ({
+        title: t,
+        status: 'next_action',
+      }))
+      await onCreate({ title, outcome, note, actions: [action, ...rest] })
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(false)
     }
+  }
+
+  function appendOthers(titles: string[]): void {
+    if (titles.length === 0) return
+    setError(null)
+    setOthers((cur) => [...cur, ...titles.map((t) => ({ key: nextKey.current++, title: t }))])
+  }
+
+  function addOtherKey(e: React.KeyboardEvent<HTMLInputElement>): void {
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+    e.preventDefault()
+    if (isBlank(pending)) {
+      void create()
+      return
+    }
+    appendOthers([pending])
+    setPending('')
+  }
+
+  function addOtherPaste(e: React.ClipboardEvent<HTMLInputElement>): void {
+    const text = e.clipboardData.getData('text/plain')
+    if (!/[\r\n]/.test(text)) return // one line: the input's own paste
+    e.preventDefault()
+    const input = e.currentTarget
+    const start = input.selectionStart ?? pending.length
+    const end = input.selectionEnd ?? pending.length
+    // Splice the paste into the field's text, then every line becomes a row.
+    appendOthers(splitLines(pending.slice(0, start) + text + pending.slice(end)))
+    setPending('')
   }
 
   function enterCreates(e: React.KeyboardEvent<HTMLInputElement>): void {
@@ -326,6 +389,58 @@ export function NewProjectForm({
             />
           </div>
         )}
+      </fieldset>
+
+      <fieldset className="space-y-2 border-t pt-3">
+        <legend className="text-sm font-medium">Other actions</legend>
+        {others.length > 0 && (
+          <ul aria-label="Other actions" className="space-y-2">
+            {others.map((o) => (
+              <li key={o.key} className="flex gap-2">
+                <input
+                  aria-label="Other action"
+                  className="flex-1 rounded border px-2 py-2 text-base"
+                  value={o.title}
+                  onChange={(e) => {
+                    setError(null)
+                    const v = e.target.value
+                    setOthers((cur) => cur.map((r) => (r.key === o.key ? { ...r, title: v } : r)))
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                      e.preventDefault()
+                      addOtherRef.current?.focus()
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  aria-label={`Remove ${o.title}`}
+                  className="min-h-[44px] min-w-[44px] rounded border text-sm"
+                  onClick={() => {
+                    setError(null)
+                    setOthers((cur) => cur.filter((r) => r.key !== o.key))
+                  }}
+                >
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <input
+          ref={addOtherRef}
+          aria-label="Add another action"
+          className="w-full rounded border px-2 py-2 text-base"
+          placeholder="Add another action…"
+          value={pending}
+          onChange={(e) => {
+            setError(null)
+            setPending(e.target.value)
+          }}
+          onKeyDown={addOtherKey}
+          onPaste={addOtherPaste}
+        />
       </fieldset>
 
       {error && (

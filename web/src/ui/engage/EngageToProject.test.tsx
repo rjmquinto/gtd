@@ -353,3 +353,24 @@ describe('M21 — leaving', () => {
     await settle()
   })
 })
+
+describe('M22 — Other actions from the Engage door', () => {
+  it('engageMakeProjectWithOthersWritesThem', async () => {
+    await seedItem({ id: 'x', title: 'Renew passport', status: 'next_action' })
+    renderEngage(nextFilters)
+    const f = await openStep('Renew passport')
+    await userEvent.type(f.getByLabelText('Next action'), 'Book a photo')
+    await userEvent.type(f.getByLabelText('Add another action'), 'Fill in the form{Enter}')
+    await userEvent.type(f.getByLabelText('Add another action'), 'Pay the fee')
+
+    await create()
+    const p = await newProject()
+    await waitFor(() => expect(window.location.pathname).toBe('/projects/' + p.id))
+    const acts = (await db.items.toArray())
+      .filter((i) => i.project_id === p.id)
+      .sort((a, b) => a.sort_key - b.sort_key)
+    expect(acts.map((a) => a.title)).toEqual(['Book a photo', 'Fill in the form', 'Pay the fee'])
+    expect(acts.every((a) => a.source_item_id === 'x')).toBe(true)
+    await settle()
+  })
+})

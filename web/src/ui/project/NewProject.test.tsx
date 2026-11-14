@@ -1,8 +1,10 @@
 // M20 — the new-project form: Clarify's Project step, /projects/new and the
 // Projects tab's entry into it. See docs/m20-new-project-form-design.md §6.
+// M22 — its Other actions, and Clarify's leave guard. See
+// docs/m22-project-actions-design.md §6.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Clarify } from '../clarify/Clarify'
 import { NewProjectScreen } from './NewProjectScreen'
@@ -10,6 +12,7 @@ import { ProjectList } from './ProjectList'
 import { db } from '../../db/schema'
 import { engageList, leadingNextActionId, localToday, projectSummaries } from '../../db/queries'
 import { addDays } from '../../domain/dates'
+import { navigate } from '../../nav'
 import { readRoute } from '../../routes'
 import { seedContext, seedItem, settle } from '../../test/seed'
 
@@ -182,6 +185,9 @@ describe('M20 — Clarify’s Project step', () => {
     await userEvent.type(screen.getByLabelText('Next action'), 'half-typed')
     const outboxBefore = await db.outbox.count()
     await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    // M22: a changed draft asks first.
+    const dialog = await screen.findByRole('alertdialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Discard' }))
     expect(await screen.findByRole('button', { name: 'Decompose' })).toBeInTheDocument()
     expect(await db.projects.count()).toBe(0)
     expect(await db.outbox.count()).toBe(outboxBefore)
@@ -262,5 +268,221 @@ describe('M20 — /projects/new and the Projects tab', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(screen.queryByRole('alertdialog')).toBeNull()
     await waitFor(() => expect(window.location.pathname).toBe('/projects'))
+  })
+})
+
+// addOther types one line into "Add another action…" and presses Enter.
+async function addOther(title: string): Promise<void> {
+  await userEvent.type(screen.getByLabelText('Add another action'), title + '{Enter}')
+}
+
+function otherValues(): string[] {
+  return screen
+    .queryAllByLabelText('Other action')
+    .map((el) => (el as HTMLInputElement).value)
+}
+
+// byKey: a project's live actions in sort_key order.
+async function byKey(projectId: string) {
+  return (await actionsOf(projectId)).sort((a, b) => a.sort_key - b.sort_key)
+}
+
+describe('M22 — Other actions on the new-project form', () => {
+  it('otherActionsEnterAddsAndKeepsFocus', async () => {
+    await toProjectStep()
+    await addOther('Draft guest list')
+    await addOther('Book caterer')
+    expect(otherValues()).toEqual(['Draft guest list', 'Book caterer'])
+    const add = screen.getByLabelText('Add another action')
+    expect(add).toHaveValue('')
+    expect(document.activeElement).toBe(add)
+    expect(await db.projects.count()).toBe(0)
+    await settle()
+  })
+
+  it('otherActionsEnterOnEmptyCreates', async () => {
+    await toProjectStep()
+    await addOther('Draft guest list')
+    await userEvent.keyboard('{Enter}')
+    const p = await createdProject()
+    expect((await actionsOf(p.id)).map((a) => a.title)).toEqual(['Draft guest list'])
+    await settle()
+  })
+
+  it('otherActionsPasteSplitsLines', async () => {
+    await toProjectStep()
+    await userEvent.click(screen.getByLabelText('Add another action'))
+    await userEvent.paste('Draft guest list\n\n  \r\nBook caterer\nOrder cake')
+    expect(otherValues()).toEqual(['Draft guest list', 'Book caterer', 'Order cake'])
+    expect(screen.getByLabelText('Add another action')).toHaveValue('')
+    // A one-line paste is just typing.
+    await userEvent.paste('Send invites')
+    expect(screen.getByLabelText('Add another action')).toHaveValue('Send invites')
+    expect(otherValues()).toHaveLength(3)
+    await settle()
+  })
+
+  it('otherActionsRemoveDropsTheRightRow', async () => {
+    await toProjectStep()
+    await addOther('One')
+    await addOther('Two')
+    await addOther('Three')
+    await userEvent.click(screen.getByRole('button', { name: 'Remove Two' }))
+    expect(otherValues()).toEqual(['One', 'Three'])
+    await create()
+    const p = await createdProject()
+    expect((await byKey(p.id)).map((a) => a.title)).toEqual(['One', 'Three'])
+    await settle()
+  })
+
+  it('otherActionsEditInPlace', async () => {
+    await toProjectStep()
+    await addOther('Book cater')
+    const [row] = screen.getAllByLabelText('Other action')
+    await userEvent.type(row, 'er{Enter}')
+    expect(otherValues()).toEqual(['Book caterer'])
+    // Enter in a listed row moves on to the add field; it does not create.
+    expect(document.activeElement).toBe(screen.getByLabelText('Add another action'))
+    expect(await db.projects.count()).toBe(0)
+    await create()
+    const p = await createdProject()
+    expect((await actionsOf(p.id)).map((a) => a.title)).toEqual(['Book caterer'])
+    await settle()
+  })
+
+  it('clarifyProjectWithOthersWritesThemInOrder', async () => {
+    await seedContext('c-phone', '@phone')
+    await toProjectStep('Plan Sam’s birthday')
+    await userEvent.type(screen.getByLabelText('Next action'), 'Call Ana about venue')
+    await userEvent.click(await form().findByRole('button', { name: '@phone' }))
+    await addOther('Draft guest list')
+    await addOther('Book caterer')
+    await create()
+    const p = await createdProject()
+    const acts = await byKey(p.id)
+    expect(acts.map((a) => a.title)).toEqual(['Call Ana about venue', 'Draft guest list', 'Book caterer'])
+    expect(acts.map((a) => a.sort_key)).toEqual([1, 2, 3])
+    expect(acts.every((a) => a.status === 'next_action')).toBe(true)
+    expect(acts.every((a) => a.source_item_id === 'x')).toBe(true)
+    expect(await leadingNextActionId(p.id)).toBe(acts[0].id)
+    const links = (await db.item_contexts.toArray()).filter((l) => l.live === 1)
+    expect(links.map((l) => l.item_id)).toEqual([acts[0].id])
+    const next = await engageList({ list: 'next', contextIds: ['c-phone'], untagged: false }, localToday())
+    expect(next.map((r) => r.id)).toEqual([acts[0].id])
+    await settle()
+  })
+
+  it('pendingAddTextIsKeptOnCreate', async () => {
+    await toProjectStep()
+    await addOther('Draft guest list')
+    await userEvent.type(screen.getByLabelText('Add another action'), 'Book caterer')
+    await create()
+    const p = await createdProject()
+    expect((await byKey(p.id)).map((a) => a.title)).toEqual(['Draft guest list', 'Book caterer'])
+    await settle()
+  })
+
+  it('onlyOthersFilledFirstOneLeadsNotStalled', async () => {
+    await toProjectStep()
+    await addOther('Draft guest list')
+    await addOther('Book caterer')
+    await create()
+    const p = await createdProject()
+    const acts = await byKey(p.id)
+    expect(acts.map((a) => a.title)).toEqual(['Draft guest list', 'Book caterer'])
+    expect(await leadingNextActionId(p.id)).toBe(acts[0].id)
+    const [summary] = await projectSummaries()
+    expect(summary.stalled).toBe(false)
+    await settle()
+  })
+
+  it('waitingFirstPlusOthersIsNotStalled', async () => {
+    await toProjectStep('Renew passport')
+    await userEvent.type(screen.getByLabelText('Next action'), 'Appointment confirmation')
+    await userEvent.click(screen.getByRole('radio', { name: 'Waiting' }))
+    await userEvent.type(screen.getByLabelText('Waiting for who'), 'DFA')
+    await addOther('Get a photo taken')
+    await create()
+    const p = await createdProject()
+    const acts = await byKey(p.id)
+    expect(acts.map((a) => a.status)).toEqual(['waiting_for', 'next_action'])
+    expect(await leadingNextActionId(p.id)).toBe(acts[1].id)
+    const [summary] = await projectSummaries()
+    expect(summary.stalled).toBe(false)
+    await settle()
+  })
+
+  it('clarifyUndoRemovesProjectAndAllActions', async () => {
+    await toProjectStep()
+    await seedItem({ id: 'y', title: 'other item' })
+    await userEvent.type(screen.getByLabelText('Next action'), 'first')
+    await addOther('second')
+    await addOther('third')
+    await create()
+    await screen.findByDisplayValue('other item')
+    await userEvent.keyboard('u')
+    await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('inbox'))
+    expect((await db.projects.toArray()).every((p) => p.live === 0)).toBe(true)
+    const spawned = (await db.items.toArray()).filter((i) => i.id !== 'x' && i.id !== 'y')
+    expect(spawned).toHaveLength(3)
+    expect(spawned.every((i) => i.live === 0)).toBe(true)
+    await settle()
+  })
+
+  it('clarifyBackWithOthersAsksDiscard', async () => {
+    await toProjectStep()
+    await addOther('Draft guest list')
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    let dialog = await screen.findByRole('alertdialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(otherValues()).toEqual(['Draft guest list'])
+
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    dialog = await screen.findByRole('alertdialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Discard' }))
+    expect(await screen.findByRole('button', { name: 'Decompose' })).toBeInTheDocument()
+    expect(await db.projects.count()).toBe(0)
+    // Opening the step again starts from the seed.
+    await userEvent.keyboard('p')
+    await screen.findByLabelText('Project title')
+    expect(otherValues()).toEqual([])
+    await settle()
+  })
+
+  it('clarifyBackUntouchedDoesNotAsk', async () => {
+    await toProjectStep()
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(await screen.findByRole('button', { name: 'Decompose' })).toBeInTheDocument()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await settle()
+  })
+
+  it('clarifyTabSwitchWithChangesAsks', async () => {
+    await toProjectStep()
+    await addOther('Draft guest list')
+    act(() => navigate('/inbox'))
+    let dialog = await screen.findByRole('alertdialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }))
+    expect(window.location.pathname).toBe('/clarify')
+    expect(otherValues()).toEqual(['Draft guest list'])
+
+    act(() => navigate('/inbox'))
+    dialog = await screen.findByRole('alertdialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(window.location.pathname).toBe('/inbox'))
+    expect(await db.projects.count()).toBe(0)
+    await settle()
+  })
+
+  it('projectsNewOthersMakeItDirty', async () => {
+    window.history.replaceState(null, '', '/projects/new')
+    render(<NewProjectScreen title="" />)
+    await screen.findByLabelText('Project title')
+    await userEvent.type(screen.getByLabelText('Add another action'), 'Clear the shelf')
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }))
+    expect(await screen.findByRole('alertdialog')).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/projects/new')
+    await settle()
   })
 })

@@ -679,8 +679,11 @@ disabled while `isTyping()`:
   action is never prefilled and never falls back to the item's title. Left
   blank, the project is created stalled. Focus lands on the Next action field.
   Create calls `createProject(d, { sourceItemId })`, and the undo entry is the
-  write's `spawned` list (project, action, links). Back returns to L2 and writes
-  nothing.
+  write's `spawned` list (project, every action, links). Back returns to L2 and
+  writes nothing. **Since M22 it asks first when the draft differs from its
+  seed** (`dirtyFrom="initial"`, Clarify's own `useLeaveGuard` and
+  `DiscardDialog` while `level === 'project'`), so a tab switch or g-chord asks
+  too. An untouched step leaves at once.
 - **Every Clarify step past L2 has a Back (M19).** Who?, Project and Decompose
   return to L2. Organize returns to L2 on the `n` branch and to Who?, name intact,
   on the `w` branch. Organize's Back drops the panel's unsaved picks without
@@ -1970,8 +1973,14 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   guards leaving with M18's `useLeaveGuard` and `DiscardDialog`. A carried
   title counts as typed there (`dirtyFrom`'s default, `'empty'`); M21's
   make-it-a-project step passes `'initial'` instead. Create there replaces the entry with
-  `/projects/<id>`. The draft's `actions` is a list for future templates, but
-  the form edits `actions[0]` only. Start: `project/NewProjectForm.tsx`.
+  `/projects/<id>`. **Other actions (M22):** below the first action, *Add
+  another action…* appends one title per Enter (a multi-line paste adds one
+  per non-blank line), and Enter on it empty creates. Listed rows edit in
+  place (Enter moves to the add field) and have a 44 px *Remove <title>*; their
+  render keys are a counter, never the index. They become `actions[1…]`, all
+  `next_action` and titles only, followed by any pending add-field text. A
+  blank first action therefore lets the first of them lead, and the project is
+  not stalled. Start: `project/NewProjectForm.tsx`.
   Files: `project/NewProjectScreen.tsx`, `clarify/Clarify.tsx`,
   `../db/mutate.ts` (`createProject`), `../routes.ts`, `keys.ts`
   (`newProject: []`), `ShortcutHelp.tsx`, `nav/TabBar.tsx`.

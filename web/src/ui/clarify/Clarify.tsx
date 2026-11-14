@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { navigate } from '../../nav'
+import { navigate, useLeaveGuard } from '../../nav'
 import { inboxQueue } from '../../db/queries'
 import { db } from '../../db/schema'
 import type { ItemRow } from '../../db/schema'
@@ -23,6 +23,7 @@ import {
   type UndoEntry,
 } from '../../db/mutate'
 import { NewProjectForm } from '../project/NewProjectForm'
+import { DiscardDialog } from '../item/DiscardDialog'
 import { ClarifyItem } from './ClarifyItem'
 import { ClarifyText } from './ClarifyText'
 import { Decompose } from './Decompose'
@@ -58,6 +59,21 @@ export function Clarify() {
   // The Project step's seed (M20): set by `p` from the flushed title and
   // note, then owned by NewProjectForm until it creates or goes Back.
   const [projSeed, setProjSeed] = useState<ProjectDraft | null>(null)
+  // Whether the Project step's draft differs from its seed (M22). While it
+  // does, Back, a tab switch, a g-chord or a reload asks first — the M21
+  // door's leave guard and DiscardDialog. An untouched step leaves at once.
+  const [projDirty, setProjDirty] = useState(false)
+  const [projConfirm, setProjConfirm] = useState<(() => void) | null>(null)
+  const releaseProj = useLeaveGuard(level === 'project' && projDirty, (proceed) =>
+    setProjConfirm(() => proceed),
+  )
+  const onProjDirty = useCallback((d: boolean) => setProjDirty(d), [])
+  useEffect(() => {
+    if (level !== 'project') {
+      setProjDirty(false)
+      setProjConfirm(null)
+    }
+  }, [level])
 
   const skipRef = useRef(skip)
   skipRef.current = skip
@@ -236,6 +252,7 @@ export function Clarify() {
   // action is left for the user to write (blank = a stalled project).
   async function submitProject(item: ItemRow, d: ProjectDraft) {
     const { spawned } = await createProject(d, { sourceItemId: item.id })
+    releaseProj()
     setUndoEntry(makeEntry(item, spawned))
   }
 
@@ -434,8 +451,30 @@ export function Clarify() {
           initial={projSeed}
           today={today}
           autoFocus="action"
+          dirtyFrom="initial"
+          onDirty={onProjDirty}
           onCreate={(d) => submitProject(current, d)}
-          onBack={() => setLevel('l2')}
+          onBack={() => {
+            if (projDirty) {
+              setProjConfirm(() => () => {
+                releaseProj()
+                setLevel('l2')
+              })
+            } else {
+              setLevel('l2')
+            }
+          }}
+        />
+      )}
+
+      {level === 'project' && projConfirm && (
+        <DiscardDialog
+          onKeep={() => setProjConfirm(null)}
+          onDiscard={() => {
+            const go = projConfirm
+            setProjConfirm(null)
+            go()
+          }}
         />
       )}
 
