@@ -15,7 +15,9 @@ no doc of its own** — they add no contract this doc does not already state:
 - `inbox/` — the inbox list and its "Process inbox" entry into clarify.
 - `clarify/` — the one-item-at-a-time decision flow, the live title and note,
   the organize panel, the decompose sub-flow and its draft persistence.
-- `engage/` — the four filtered lists: Scheduled, Next, Waiting, Someday.
+- `engage/` — the four filtered lists: Scheduled, Next, Waiting, Someday, and
+  M21's `TaskToProjectScreen.tsx` (an Engage task made a project, its own lazy
+  screen at `/engage/project/<id>`).
 - `project/` — the project list, the project detail with its derived next
   action and (M20) its Description, and M20's `NewProjectForm.tsx` (the one
   new-project form, also mounted by Clarify) with `NewProjectScreen.tsx` (its
@@ -37,7 +39,10 @@ no doc of its own** — they add no contract this doc does not already state:
   and M13's `WhoPanel.tsx` (the "waiting for who" form, extracted from the
   project row so both working lists open the same one), and M18's
   `ItemEditScreen.tsx` (the full-screen task editor, its own lazy screen in
-  `../App.tsx`) with `DiscardDialog.tsx` (its "Discard your changes?" confirm).
+  `../App.tsx`) with `DiscardDialog.tsx` (its "Discard your changes?" confirm),
+  and `editable.ts` (`isEditable`, `leaveEditor`, `LISTS` — plain helpers
+  shared by the editor and M21's make-it-a-project step, kept out of the
+  component file for the react-refresh reason).
   Imported only from the lazy `clarify/`, `engage/`, `project/` and `dates/`
   modules and App's lazy screen table — never from the capture path
   (`itemEditorIsNotOnTheCapturePath`).
@@ -1109,6 +1114,31 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   - **Engage's list keys are not mounted** while it shows — it replaces the
     Engage screen — so `j`/`k`/`Enter`/`a`/`1`–`9` cannot act on a list the
     user cannot see.
+- **Make it a project (`engage/TaskToProjectScreen.tsx`, M21) — Engage.** The
+  row menu's last entry, **Make it a project…**, on every tab and every row
+  (a task already in a project too; projects don't nest, so the old project
+  just loses the action). It pushes `/engage/project/<id>?list=…` with
+  `state: { fromList: true }` and writes nothing. Pinned by
+  `engage/EngageToProject.test.tsx`:
+  - **The seed is Clarify's `p`, exactly.** Title → title and outcome, note →
+    description, one **empty** action with the focus in it. The task's
+    contexts, defer, When and who are **not** carried over (the user's choice).
+    Seeded once, at mount.
+  - **Create** is one `createProject(d, { sourceItemId })`: the source is
+    trashed in the same transaction and every new row carries
+    `source_item_id`. It then **replaces** the entry with `/projects/<id>`, so
+    Back from the project lands on Engage. **No undo bar**: Engage's undo is
+    screen-local and Create leaves the screen. A repeating source's series
+    ends, as with Clarify's trash.
+  - **Dirty is "differs from the seed"** (`NewProjectForm`'s
+    `dirtyFrom="initial"`), not `/projects/new`'s "anything typed": the seed is
+    the task as it already is, so an untouched Back discards nothing and does
+    not ask. A change asks through the M18 leave guard and `DiscardDialog`;
+    leaving pops or replaces by `editable.leaveEditor`.
+  - **A task that stops being on an Engage list** shows the editor's `Gone`
+    notice. A `creating` flag, set before the write and cleared if it throws,
+    keeps our own Create from flashing it.
+  - No screen keys (`KEYMAP.screen.engageToProject` is `[]`, as `newProject`).
 - **The row Edit panel (`item/InlineItemEditor.tsx`, M11) — the project
   view** (Engage until M18, which replaced it there with the task editor).
   Title, note and contexts, one Save, one Cancel. Each rule below is pinned:
@@ -1708,6 +1738,13 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     `theMenuClosesWhenItsRowLeavesTheList`,
     `enterOnAFocusedMenuButtonActivatesItAndCompletesNothing` (the `isControl`
     pin on the new control) and `engageRowMenuIssuesZeroFetches`;
+  - **make it a project** (`engage/EngageToProject.test.tsx`, M21): the entry
+    on every tab, the Clarify seed and what it drops, Create (trash, provenance,
+    replace, a first action on Engage, a stalled project, a project action
+    becoming its own project, no `Gone` flash), and leaving (untouched Back
+    without a dialog, Keep/Discard, the tab bar, a cold deep link, a task
+    changed elsewhere). Rendered through `../test/engageHarness.tsx`, which
+    routes this screen too;
   - **every transition and its landing tab** (`engage/EngageStatusMoves.test.tsx`,
     T1–T18): all three verbs from all four tabs, including the delegate that
     sends a future-*occurrence* row into Waiting rather than leaving it on the
@@ -1889,11 +1926,22 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   and When. Save (the header check) is enabled only by a real change and writes
   once through `saveItem`; leaving with unsaved changes — Back, `Esc`, Android
   back, the tab bar — asks first, through `nav.useLeaveGuard`. Start:
-  `item/ItemEditScreen.tsx`. Files: `item/DiscardDialog.tsx`,
+  `item/ItemEditScreen.tsx`. Files: `item/DiscardDialog.tsx`, `item/editable.ts`,
   `engage/ActionList.tsx` (the row's Edit button), `../App.tsx`,
   `../routes.ts` (`engageItem`, `engageItemPath`), `../nav.ts`
   (`useLeaveGuard`), `../db/mutate.ts` (`saveItem`), `../db/queries.ts`
   (`liveItem`, `activeProjects`, `liveProject`), `keys.ts`.
+- **Make a task a project (M21)** — the Engage row menu's *Make it a
+  project…* opens Clarify's Project step for that task at
+  `/engage/project/<id>`: the M20 form seeded from the title and note, Create
+  trashing the task in the same `createProject` and landing on the new
+  project, Back writing nothing and asking only when the draft differs from
+  its seed. Start: `engage/TaskToProjectScreen.tsx`. Files:
+  `engage/ActionList.tsx` (the menu entry), `project/NewProjectForm.tsx`
+  (`dirtyFrom`), `item/editable.ts`, `item/ItemEditScreen.tsx` (`Gone`),
+  `../App.tsx`, `../routes.ts` (`engageToProject`, `engageProjectPath`),
+  `keys.ts`, `ShortcutHelp.tsx`, `nav/TabBar.tsx`, `../db/mutate.ts`
+  (`createProject`, unchanged).
 - **Row Edit panel (M11)** — edit an action's title, note and contexts from
   the project view, through the menu entry `⋯` → `Edit: title, note,
   contexts…` (Engage used the same entry from M13 until M18's task editor
@@ -1920,7 +1968,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   before the write. Enter in the project title, the outcome or the action title
   creates. Mounted by Clarify's Project step and by `/projects/new`, which
   guards leaving with M18's `useLeaveGuard` and `DiscardDialog`. A carried
-  title counts as typed. Create there replaces the entry with
+  title counts as typed there (`dirtyFrom`'s default, `'empty'`); M21's
+  make-it-a-project step passes `'initial'` instead. Create there replaces the entry with
   `/projects/<id>`. The draft's `actions` is a list for future templates, but
   the form edits `actions[0]` only. Start: `project/NewProjectForm.tsx`.
   Files: `project/NewProjectScreen.tsx`, `clarify/Clarify.tsx`,
@@ -1932,7 +1981,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   inverse, the per-row `⋯` menu that replaced six micro-links, the four status
   groups, and id-based row focus so a status change cannot move the cursor onto
   a different row. **M13 gives Engage the same three verbs** — *Make it a next
-  action*, *Waiting for…*, *Someday* — in its own `⋯` menu, each closing the
+  action*, *Waiting for…*, *Someday* (and since M21 a last entry, *Make it a
+  project…*, see its own entry) — in its own `⋯` menu, each closing the
   menu, moving the row to the tab `engageTab` now puts it in, and raising the
   undo bar; the who panel is shared (`item/WhoPanel.tsx`). Client-only: no
   server endpoint, no schema change, and **zero lines of `mutate.ts`** in M13.
