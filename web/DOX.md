@@ -1342,8 +1342,8 @@ There is still **no router library** — the whole thing is `src/routes.ts` plus
   completes the original navigation. It also holds a `beforeunload` prompt.
   The returned `release()` drops the guard for a screen leaving on its own
   terms (a save, a confirmed discard). One holder at a time — the task editor,
-  `/projects/new` and (M21) the make-it-a-project step, each only while it
-  holds a change.
+  `/projects/new`, (M21) the make-it-a-project step and (M22) Clarify's Project
+  step, each only while it holds a change.
 - **Engage filter state lives in the URL** (`?list=&ctx=&untagged=`), not in
   Dexie and not in `meta`. It survives a reload for free and needs no schema. Unknown or
   garbage parameters fall back to defaults and never throw, so an old bookmark

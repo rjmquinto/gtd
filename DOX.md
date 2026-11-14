@@ -282,7 +282,7 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M21 complete — **v1 was reached at M6; M7–M21 are increments on top of
+M0–M22 complete — **v1 was reached at M6; M7–M22 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
@@ -295,8 +295,9 @@ list), M16 (that add form's layout, declared rather than emergent), M17 (an
 end time on a dated task, plus a chore and a defer from Next's add form),
 M18 (a full-screen task editor on Engage), M19 (Clarify's title and note
 editable on every step, and a Back from every step), M20 (one new-project
-form with a real first action, and a description on projects) and M21 (an
-Engage task made a project, from its row menu) are all in. The server has
+form with a real first action, and a description on projects), M21 (an
+Engage task made a project, from its row menu) and M22 (several actions typed
+into a new project) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -784,6 +785,22 @@ they seem, and I want to turn them into projects"*. It is **client-only**: no
   repeating task's series ends, and a task's old project loses the action.
 
 Design and the test-case list: `docs/m21-task-to-project-design.md`.
+
+M22 answered *"as I think of whether the item is actionable or not (and decide
+that it's a project), I already get a gist of the tasks needed for it."* It is
+**client-only**: `createProject` already wrote an ordered action list, and only
+the form was missing. `VERSION` 1.15.0.
+- **Other actions on the one form.** Under the first action, *Add another
+  action…* takes one title per Enter, or one per line of a paste, and Enter on
+  it empty creates. Rows edit in place and can be removed. They are written
+  after the first action, in order, as plain next actions. It applies to all
+  three doors (Clarify, `/projects/new`, Engage).
+- **Clarify's Back asks first** when the step differs from its seed, through
+  the same leave guard as the other two doors.
+- **The accepted costs:** no reordering or per-action fields before Create;
+  the project page does both afterwards.
+
+Design and the test-case list: `docs/m22-project-actions-design.md`.
 
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
