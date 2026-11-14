@@ -34,6 +34,11 @@ const Engage = lazy(() =>
 const ItemEditScreen = lazy(() =>
   import('./ui/item/ItemEditScreen').then((m) => ({ default: m.ItemEditScreen })),
 )
+const TaskToProjectScreen = lazy(() =>
+  import('./ui/engage/TaskToProjectScreen').then((m) => ({
+    default: m.TaskToProjectScreen,
+  })),
+)
 const ProjectList = lazy(() =>
   import('./ui/project/ProjectList').then((m) => ({ default: m.ProjectList })),
 )
@@ -57,6 +62,8 @@ function Screen({ route }: { route: Route }) {
       return <Engage filters={route.filters} />
     case 'engageItem':
       return <ItemEditScreen key={route.id} id={route.id} filters={route.filters} />
+    case 'engageToProject':
+      return <TaskToProjectScreen key={route.id} id={route.id} filters={route.filters} />
     case 'projects':
       return <ProjectList />
     case 'newProject':

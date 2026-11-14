@@ -10,7 +10,7 @@ import {
 } from '../../db/queries'
 import { setItemStatus } from '../../db/mutate'
 import type { ItemRow } from '../../db/schema'
-import { engageItemPath, type EngageFilters } from '../../routes'
+import { engageItemPath, engageProjectPath, type EngageFilters } from '../../routes'
 import { navigate } from '../../nav'
 import { DateBadges } from '../dates/DateBadges'
 import { StatusBadge } from '../StatusBadge'
@@ -318,6 +318,18 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
                     Someday
                   </RowMenuButton>
                 )}
+                {/* M21: the task is bigger than one action. Opens Clarify's
+                    Project step for it; it writes nothing until Create. */}
+                <RowMenuButton
+                  onClick={() => {
+                    setExpanded(null)
+                    navigate(engageProjectPath(r.id, filters), {
+                      state: { fromList: true },
+                    })
+                  }}
+                >
+                  Make it a project…
+                </RowMenuButton>
               </div>
             )}
 

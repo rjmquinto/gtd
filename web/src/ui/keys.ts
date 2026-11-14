@@ -16,6 +16,7 @@ export type RouteKind =
   | 'clarify'
   | 'engage'
   | 'engageItem'
+  | 'engageToProject'
   | 'projects'
   | 'newProject'
   | 'project'
@@ -111,6 +112,9 @@ export const KEYMAP: {
     // M18: the task editor. Escape leaves (asking first when there are unsaved
     // changes); while a field has focus the global layer blurs it instead.
     engageItem: [{ keys: 'Esc', label: 'Back to the list', action: 'back' }],
+    // M21: an Engage task made a project — the M20 form, so no screen keys
+    // (the same as newProject).
+    engageToProject: [],
     projects: [],
     // M20: the new-project form. Enter in a title field creates; no screen keys.
     newProject: [],

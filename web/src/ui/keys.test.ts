@@ -15,6 +15,7 @@ const ALL_KINDS = [
   'clarify',
   'engage',
   'engageItem',
+  'engageToProject',
   'projects',
   'newProject',
   'project',

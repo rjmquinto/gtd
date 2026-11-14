@@ -34,6 +34,9 @@ export type Route =
   // M18: the full-screen task editor. It carries the list filters it was opened
   // from so that leaving lands on the same tab.
   | { kind: 'engageItem'; id: string; filters: EngageFilters }
+  // M21: an Engage task made a project — Clarify's Project step for a task
+  // that is already organised. Carries the filters for the same reason.
+  | { kind: 'engageToProject'; id: string; filters: EngageFilters }
   | { kind: 'projects' }
   // M20: the full-screen new-project form; `title` is carried from the
   // Projects tab's input (?title=).
@@ -80,6 +83,11 @@ export function engageItemPath(id: string, f: EngageFilters): string {
   return '/engage/item/' + encodeURIComponent(id) + engageSearch(f)
 }
 
+// engageProjectPath is the make-it-a-project step's URL for one task (M21).
+export function engageProjectPath(id: string, f: EngageFilters): string {
+  return '/engage/project/' + encodeURIComponent(id) + engageSearch(f)
+}
+
 export function readRoute(
   loc: Pick<Location, 'pathname' | 'search'> = window.location,
 ): Route {
@@ -88,6 +96,11 @@ export function readRoute(
   if (loc.pathname === '/clarify') return { kind: 'clarify' }
   if (loc.pathname === '/engage') {
     return { kind: 'engage', filters: parseEngageFilters(loc.search) }
+  }
+  if (loc.pathname.startsWith('/engage/project/')) {
+    const id = decodeURIComponent(loc.pathname.slice('/engage/project/'.length))
+    const filters = parseEngageFilters(loc.search)
+    return id ? { kind: 'engageToProject', id, filters } : { kind: 'engage', filters }
   }
   if (loc.pathname.startsWith('/engage/item/')) {
     const id = decodeURIComponent(loc.pathname.slice('/engage/item/'.length))
