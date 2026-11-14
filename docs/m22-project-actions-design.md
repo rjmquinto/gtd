@@ -79,4 +79,7 @@ missing.
 - `clarifyBackUntouchedDoesNotAsk`
 - `clarifyTabSwitchWithChangesAsks`
 - `projectsNewOthersMakeItDirty`
+
+In `ui/engage/EngageToProject.test.tsx`:
+
 - `engageMakeProjectWithOthersWritesThem`
