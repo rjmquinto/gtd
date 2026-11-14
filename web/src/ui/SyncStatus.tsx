@@ -3,6 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db/schema'
 import { getMeta } from '../db/meta'
 import { syncOnce } from '../sync/loop'
+import { APP_VERSION } from '../version'
 
 function useOnline(): boolean {
   const [online, setOnline] = useState(
@@ -45,6 +46,9 @@ export function SyncStatus() {
         <button className="underline" onClick={() => void syncOnce()}>
           Sync now
         </button>
+        <span className="ml-auto text-xs text-gray-500" title="App version">
+          v{APP_VERSION}
+        </span>
       </div>
       {persistGranted === false && (
         <div role="alert" className="text-xs text-amber-700">
