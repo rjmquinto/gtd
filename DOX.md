@@ -854,7 +854,8 @@ strings outsort every HLC. Discard it; M1 was dev-only.
 
 ### Release
 `./VERSION` (semver) is the single source of truth for image tags and release
-names. **Every PR must increment it** — `.gitea/workflows/pr.yml`'s
+names, and the client bundle embeds it (the header's version label), so
+bump it **before** the final `make build-web`. **Every PR must increment it** — `.gitea/workflows/pr.yml`'s
 `version-check` enforces it. Pushing to `main` runs the full gate, then builds
 and pushes `gitea.internal.joshquinto.com/josh/gtd` tagged with the version and
 `latest`, and cuts a `v<VERSION>` Gitea release. Nothing in CI deploys:
