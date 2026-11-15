@@ -4,6 +4,7 @@ import { db } from '../db/schema'
 import { getMeta } from '../db/meta'
 import { syncOnce } from '../sync/loop'
 import { APP_VERSION } from '../version'
+import { hhmm } from './clock'
 
 function useOnline(): boolean {
   const [online, setOnline] = useState(
@@ -40,7 +41,7 @@ export function SyncStatus() {
         <span>{pendingCount} pending</span>
         <span>
           {lastSync
-            ? `synced ${new Date(lastSync).toLocaleTimeString()}`
+            ? `synced ${hhmm(new Date(lastSync))}`
             : 'never synced'}
         </span>
         <button className="underline" onClick={() => void syncOnce()}>
