@@ -48,7 +48,9 @@ no doc of its own** — they add no contract this doc does not already state:
   (`itemEditorIsNotOnTheCapturePath`).
 
 Loose files at this level: the pre-M4 components `Capture.tsx`, `ItemList.tsx`,
-`Login.tsx`, `ShareTarget.tsx`, `SyncStatus.tsx`; the M6 global keyboard
+`Login.tsx`, `ShareTarget.tsx`, `SyncStatus.tsx` (with `clock.ts`, its
+zero-import 24-hour `hhmm` — not in `dates/`, which stays off the entry
+chunk); the M6 global keyboard
 layer `keys.ts` (pure `KEYMAP` + `isTyping` + M11's `isControl` + chord
 constants, zero imports),
 `GlobalKeys.tsx` (the capture-phase listener), `ShortcutHelp.tsx` (the lazy `?`

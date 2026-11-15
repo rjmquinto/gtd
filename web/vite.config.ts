@@ -31,6 +31,8 @@ export default defineConfig({
       },
     }),
   ],
+  // src/version.ts imports ../VERSION (outside this root) with ?raw.
+  server: { fs: { allow: ['..'] } },
   build: {
     outDir: 'dist',
     emptyOutDir: true,
