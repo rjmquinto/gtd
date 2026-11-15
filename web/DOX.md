@@ -2272,8 +2272,10 @@ file/image sharing, the Badging API.
 - **Frontend embed bridge** — exposes the built `dist/` tree to the Go server.
   Start: `web.go`. Files: `dist/`.
 - **Client version label** — a small `v<VERSION>` at the right of the
-  sync-status header, baked in at build time. Start: `src/version.ts`.
-  Files: `src/ui/SyncStatus.tsx`, `src/version.test.tsx`.
+  sync-status header, baked in at build time. The header's `synced HH:MM` is
+  24-hour with no seconds (`hhmm`), so the line fits a phone width. Start:
+  `src/version.ts`. Files: `src/ui/SyncStatus.tsx`, `src/ui/clock.ts`,
+  `src/version.test.tsx`.
 - **Local mirror and the single write path** — the Dexie schema (v6), the `live`
   flag, and the one transaction (`writeOp`) that writes a row plus its outbox
   reference, entered from `applyLocal` and `captureShared`; plus the M4 entry
