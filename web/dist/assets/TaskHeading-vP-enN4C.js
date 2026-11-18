@@ -1,1 +1,0 @@
-import{j as t}from"./index-DuHsmd1X.js";function s({title:e}){return t.jsx("h2",{className:"sticky top-0 z-10 -mx-3 -mt-3 line-clamp-2 break-words rounded-t border-b bg-white px-3 py-2 text-base font-semibold",children:e})}export{s as T};
