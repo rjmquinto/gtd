@@ -354,7 +354,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
           aria-label="Delete project"
         >
           <p className="text-sm">
-            Delete this project? Its actions stay, detached from any project.
+            Delete this project and all of its actions? This can’t be undone.
           </p>
           <div className="flex gap-2">
             <button

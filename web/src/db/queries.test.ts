@@ -31,6 +31,7 @@ import {
   delegateItem,
   deleteContext,
   deleteItem,
+  deleteProject,
   editItem,
   setItemStatus,
   undoComplete,
@@ -246,6 +247,26 @@ describe('db/queries', () => {
     const summaries = await projectSummaries()
     const stalled = summaries.filter((s) => s.stalled).map((s) => s.id)
     expect(stalled).toEqual(['stalled'])
+  })
+
+  // M24: a deleted project's actions are deleted with it, so none is left on
+  // any Engage list as a standalone action.
+  it('deletedProjectsActionsAreOffEveryEngageList', async () => {
+    await addProject({ id: 'P', status: 'active' })
+    await addItem({ id: 'a1', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await addItem({ id: 'a2', status: 'next_action', project_id: 'P', sort_key: 2 })
+    await addItem({ id: 'w', status: 'waiting_for', delegated_to: 'Finance', project_id: 'P', sort_key: 3 })
+    await addItem({ id: 's', status: 'someday', project_id: 'P', sort_key: 4 })
+    await addItem({ id: 'mine', status: 'next_action' })
+
+    await deleteProject('P')
+
+    const ids: string[] = []
+    for (const list of ['next', 'waiting', 'someday', 'scheduled'] as EngageList[]) {
+      ids.push(...(await engageList({ list, contextIds: [], untagged: false }, '2026-06-15')).map((r) => r.id))
+    }
+    expect(ids).toEqual(['mine'])
+    expect((await projectSummaries()).map((s) => s.id)).not.toContain('P')
   })
 })
 

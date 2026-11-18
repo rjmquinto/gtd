@@ -881,9 +881,11 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   transaction, enqueuing all of them. The server never cascades on sync — the
   client does, here. The same rule applies to the two M4 cascades:
   `deleteContext` tombstones the context **and every live link on it**, and
-  `deleteProject` tombstones the project and sets `project_id: null` on every
-  **live** child (already-tombstoned children are left completely alone — no
-  resurrect, no re-broadcast), each mirroring the store's own cascade.
+  `deleteProject` tombstones the project, every **live** child whatever its
+  status, and each child's live links (M24; it used to set `project_id: null`
+  instead). Already-tombstoned children are left completely alone — no
+  resurrect, no re-broadcast. Each child goes through `itemDeleteRefs`, the
+  same set `deleteItem` writes, and each cascade mirrors the store's own.
 - Ids are UUIDv7 (`uuidv7()` in `mutate.ts`), matching `domain.NewID()`. The
   server's "lower id wins" collision rule depends on v7's time ordering.
 - **`completed_at` follows `status`.** Every status write clears it for a
@@ -1850,7 +1852,8 @@ file/image sharing, the Badging API.
   and not moving `meta.hlc`; promotion writing **only** the promoted row (the
   incumbent's `updated_at` and `server_seq` untouched); 200 successive promotes
   all leaving a finite `sort_key`; `deleteContext` cascading in **one**
-  transaction; `deleteProject` leaving tombstoned children byte-identical;
+  transaction; `deleteProject` deleting every live child with its links (M24) and leaving
+  tombstoned children byte-identical;
   `engageLeaderIsProjectWideNotFilterScoped`; and the engage filters composing
   AND-across / OR-within over live rows only.
 - The M5 suite must keep asserting, because each maps to a way dates or

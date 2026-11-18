@@ -837,9 +837,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     renders a `role="dialog" aria-label="Delete project"` block — the same shape
     as the `confirmDone` block above it — and only the confirm calls
     `deleteProject` and navigates. It is correctly labelled, so it broke no
-    audit rule, but it is a one-tap unrecoverable cascade (`project_id: null`
-    onto every live child) on a screen the user is on constantly. Undoing it
-    would mean re-attaching N rows in a different, much larger transaction;
+    audit rule, but it is a one-tap unrecoverable cascade (since M24 it
+    tombstones every live child and its links; it used to detach them) on a
+    screen the user is on constantly. The confirm says so: *"Delete this
+    project and all of its actions? This can’t be undone."* Undoing it would
+    mean restoring N rows in a different, much larger transaction;
     where undo is infeasible, confirmation is the honest substitute.
   - **"Complete all" records no undo entry** and must not grow one: it is
     already behind a dialog naming every affected row, and an inverse would need

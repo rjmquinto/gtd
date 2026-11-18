@@ -168,8 +168,11 @@ func (s *ProjectStore) Update(ctx context.Context, id string, patch ProjectPatch
 	return out, nil
 }
 
-// SoftDelete tombstones the project and clears project_id on its non-tombstoned
-// child items, each child getting its own fresh server_seq.
+// SoftDelete tombstones the project, every non-tombstoned child item (M24:
+// deleting a project deletes its actions, whatever their status), and every
+// live context link on those children. Each row gets its own fresh server_seq.
+// Already-tombstoned children are left alone. The client's deleteProject
+// writes the same set.
 func (s *ProjectStore) SoftDelete(ctx context.Context, id string) error {
 	return s.db.withTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		now := s.db.clock.Now().String()
@@ -213,8 +216,11 @@ func (s *ProjectStore) SoftDelete(ctx context.Context, id string) error {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE items SET project_id = NULL, updated_at = ?, server_seq = ? WHERE id = ?`,
-				cnow, cseq, cid); err != nil {
+				`UPDATE items SET deleted_at = ?, updated_at = ?, server_seq = ? WHERE id = ?`,
+				cnow, cnow, cseq, cid); err != nil {
+				return err
+			}
+			if err := tombstoneItemLinks(ctx, tx, s.db.clock, cid); err != nil {
 				return err
 			}
 		}

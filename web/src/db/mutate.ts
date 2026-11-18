@@ -276,17 +276,24 @@ export async function completeItem(
 // It reports exactly what it tombstoned — the item first, then each live link,
 // in that order — so undoDelete can restore exactly that set and nothing else.
 export async function deleteItem(id: string): Promise<SpawnedRef[]> {
+  const refs = await itemDeleteRefs(id)
+  await applyLocal(refs.map((r) => ({ kind: r.kind, id: r.id, tombstone: true })))
+  return refs
+}
+
+// itemDeleteRefs is what deleting one item tombstones: the item, then each of
+// its live links. deleteItem and deleteProject (M24) share it, so a project's
+// actions are deleted exactly as a single action is.
+async function itemDeleteRefs(id: string): Promise<SpawnedRef[]> {
   const links = await db.item_contexts
     .where('item_id')
     .equals(id)
     .filter((l) => l.live === 1)
     .toArray()
-  const refs: SpawnedRef[] = [
+  return [
     { kind: 'item', id },
     ...links.map((l) => ({ kind: 'item_context' as const, id: l.id })),
   ]
-  await applyLocal(refs.map((r) => ({ kind: r.kind, id: r.id, tombstone: true })))
-  return refs
 }
 
 // undoDelete is the forward inverse of deleteItem — a NEW mutation, never a
@@ -1032,20 +1039,18 @@ export async function updateProject(
   await applyLocal([{ kind: 'project', id, set }])
 }
 
-// deleteProject cascades client-side: tombstone the project and set
-// project_id: null on every LIVE child (one op each, fresh HLC each).
-// Already-tombstoned children are left completely alone. Mirrors
-// ProjectStore.SoftDelete.
-export async function deleteProject(id: string): Promise<void> {
+// deleteProject cascades client-side (M24: deleting a project deletes its
+// actions). One transaction tombstones the project, every LIVE child item,
+// whatever its status, and each child's live links, one op each with a fresh
+// HLC. Already-tombstoned children are left completely alone. Mirrors
+// ProjectStore.SoftDelete. Returns what it tombstoned, project first, then each
+// child followed by its links.
+export async function deleteProject(id: string): Promise<SpawnedRef[]> {
   const kids = await liveProjectItems(id)
-  await applyLocal([
-    { kind: 'project', id, tombstone: true },
-    ...kids.map((k) => ({
-      kind: 'item' as const,
-      id: k.id,
-      set: { project_id: null },
-    })),
-  ])
+  const refs: SpawnedRef[] = [{ kind: 'project', id }]
+  for (const k of kids) refs.push(...(await itemDeleteRefs(k.id)))
+  await applyLocal(refs.map((r) => ({ kind: r.kind, id: r.id, tombstone: true })))
+  return refs
 }
 
 // --- project templates (M23) ----------------------------------------------

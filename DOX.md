@@ -282,7 +282,7 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M23 complete — **v1 was reached at M6; M7–M23 are increments on top of
+M0–M24 complete — **v1 was reached at M6; M7–M24 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
@@ -297,8 +297,8 @@ M18 (a full-screen task editor on Engage), M19 (Clarify's title and note
 editable on every step, and a Back from every step), M20 (one new-project
 form with a real first action, and a description on projects), M21 (an
 Engage task made a project, from its row menu), M22 (several actions typed
-into a new project) and M23 (project templates, a fifth synced kind) are all
-in. The server has
+into a new project), M23 (project templates, a fifth synced kind) and M24
+(deleting a project deletes its actions) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -829,6 +829,16 @@ fifth synced kind, migration `00008`, the **seventh port pair**, and Dexie v7.
 
 Design and the test-case list: `docs/m23-project-templates-design.md`.
 
+M24 answered *"deleting a project should delete its associated tasks too"*,
+after a deleted test project left its actions loose on Engage. **Delete
+project** now tombstones the project, every live action in it (any status) and
+their live context links, in one transaction, on the client (`deleteProject`,
+sharing `itemDeleteRefs` with `deleteItem`) and on the server
+(`ProjectStore.SoftDelete`). It used to detach them. No migration, wire change
+or Dexie version. An action added offline on another device still survives,
+because the server never cascades on sync. `VERSION` 1.18.0. Design:
+`docs/m24-delete-project-cascade-design.md`.
+
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
 
@@ -1024,7 +1034,8 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   ≥44 px leading checkbox that completes and reopens, labelled row buttons) plus
   a screen-local, single-level, timer-free undo bar over completion and item
   deletion on Engage, the project view and the recent-captures list, and a
-  two-step "Delete project" confirm. Undo is always a fresh forward write, so
+  two-step "Delete project" confirm (since M24 it deletes the project's
+  actions and their links too; `ProjectStore.SoftDelete` matches). Undo is always a fresh forward write, so
   un-deleting works through ordinary last-writer-wins with no server change.
   Client-only: one new `mutate.ts` export, zero lines of `queries.ts`, no schema
   or wire change. Start: `web/src/ui/UndoBar.tsx`. Files:
