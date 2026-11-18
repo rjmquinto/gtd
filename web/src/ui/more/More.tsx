@@ -1,6 +1,8 @@
 import { Suspense, lazy, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { getMeta, setMeta } from '../../db/meta'
+import { liveTemplates } from '../../db/queries'
+import { navigate } from '../../nav'
 import { ContextManager } from './ContextManager'
 
 // The `?` overlay is normally opened from the keyboard, which a phone does not
@@ -8,8 +10,8 @@ import { ContextManager } from './ContextManager'
 const ShortcutHelp = lazy(() => import('../ShortcutHelp'))
 
 // More holds everything that is neither capture nor a GTD list: context
-// management, the keyboard-help entry point, storage-persistence state, and
-// logout.
+// management, the project-templates entry (M23), the keyboard-help entry
+// point, storage-persistence state, and logout.
 //
 // It does NOT render <SyncStatus />. App renders that once for every route,
 // above the screen, so a copy here appeared twice on this tab and nowhere else.
@@ -21,6 +23,7 @@ export function More() {
     undefined,
   )
   const authState = useLiveQuery(() => getMeta<string>('auth_state'), [], undefined)
+  const templateCount = useLiveQuery(async () => (await liveTemplates()).length, [], undefined)
 
   async function logout() {
     await setMeta('token', '')
@@ -32,6 +35,21 @@ export function More() {
       <h1 className="text-lg font-semibold">More</h1>
 
       <ContextManager />
+
+      <section className="space-y-1 text-sm">
+        <h2 className="font-semibold">Project templates</h2>
+        <p className="text-xs text-gray-500">
+          Ready-made action lists to start a project from.
+          {templateCount !== undefined && ` ${templateCount} saved.`}
+        </p>
+        <button
+          type="button"
+          className="min-h-[44px] rounded border px-3 py-2 text-sm"
+          onClick={() => navigate('/templates')}
+        >
+          Templates
+        </button>
+      </section>
 
       <section className="space-y-1 text-sm">
         <h2 className="font-semibold">Keyboard</h2>

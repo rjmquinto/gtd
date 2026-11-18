@@ -17,9 +17,11 @@ const (
 	KindProject     Kind = "project"
 	KindContext     Kind = "context"
 	KindItemContext Kind = "item_context"
+	// KindProjectTemplate (M23) is the fifth synced kind.
+	KindProjectTemplate Kind = "project_template"
 )
 
-// Change is a tagged union over the four synced entities: exactly one pointer is
+// Change is a tagged union over the five synced entities: exactly one pointer is
 // non-nil and it matches Kind.
 type Change struct {
 	Kind        Kind
@@ -27,6 +29,7 @@ type Change struct {
 	Project     *domain.Project
 	Context     *domain.Context
 	ItemContext *domain.ItemContext
+	Template    *domain.ProjectTemplate
 }
 
 // ID returns the row id regardless of kind.
@@ -47,6 +50,10 @@ func (c Change) ID() string {
 	case KindItemContext:
 		if c.ItemContext != nil {
 			return c.ItemContext.Id
+		}
+	case KindProjectTemplate:
+		if c.Template != nil {
+			return c.Template.Id
 		}
 	}
 	return ""
@@ -71,6 +78,10 @@ func (c Change) UpdatedAt() string {
 		if c.ItemContext != nil {
 			return c.ItemContext.UpdatedAt
 		}
+	case KindProjectTemplate:
+		if c.Template != nil {
+			return c.Template.UpdatedAt
+		}
 	}
 	return ""
 }
@@ -94,6 +105,10 @@ func (c Change) ServerSeq() int64 {
 		if c.ItemContext != nil {
 			return c.ItemContext.ServerSeq
 		}
+	case KindProjectTemplate:
+		if c.Template != nil {
+			return c.Template.ServerSeq
+		}
 	}
 	return 0
 }
@@ -116,6 +131,10 @@ func (c Change) DeletedAt() *string {
 	case KindItemContext:
 		if c.ItemContext != nil {
 			return c.ItemContext.DeletedAt
+		}
+	case KindProjectTemplate:
+		if c.Template != nil {
+			return c.Template.DeletedAt
 		}
 	}
 	return nil
@@ -148,7 +167,7 @@ type ApplyResult struct {
 // processed that many changes, exercising the single-transaction rollback.
 var applyFailAfter int
 
-// MaxHLC returns the greatest updated_at across the four synced tables, or the
+// MaxHLC returns the greatest updated_at across the five synced tables, or the
 // zero HLC when there is none (or the stored value predates M2 and does not
 // parse as an HLC).
 func (db *DB) MaxHLC(ctx context.Context) (domain.HLC, error) {
@@ -159,6 +178,7 @@ func (db *DB) MaxHLC(ctx context.Context) (domain.HLC, error) {
 			UNION ALL SELECT MAX(updated_at) FROM projects
 			UNION ALL SELECT MAX(updated_at) FROM contexts
 			UNION ALL SELECT MAX(updated_at) FROM item_contexts
+			UNION ALL SELECT MAX(updated_at) FROM project_templates
 		)`).Scan(&s)
 	if err != nil {
 		return domain.HLC{}, err
@@ -174,7 +194,7 @@ func (db *DB) MaxHLC(ctx context.Context) (domain.HLC, error) {
 }
 
 // Changes returns the rows whose server_seq is greater than since, ascending, up
-// to limit, k-way merged across the four tables inside one read snapshot.
+// to limit, k-way merged across the five tables inside one read snapshot.
 func (db *DB) Changes(ctx context.Context, since int64, limit int) (ChangeSet, error) {
 	if limit <= 0 {
 		limit = 500
@@ -196,7 +216,7 @@ func (db *DB) Changes(ctx context.Context, since int64, limit int) (ChangeSet, e
 		return ChangeSet{}, err
 	}
 
-	lists := make([][]Change, 4)
+	lists := make([][]Change, 5)
 	scanners := []struct {
 		table string
 		scan  func(rowScanner) (Change, error)
@@ -217,12 +237,17 @@ func (db *DB) Changes(ctx context.Context, since int64, limit int) (ChangeSet, e
 			ic, err := scanItemContext(r)
 			return Change{Kind: KindItemContext, ItemContext: &ic}, err
 		}},
+		{"project_templates", func(r rowScanner) (Change, error) {
+			t, err := scanProjectTemplate(r)
+			return Change{Kind: KindProjectTemplate, Template: &t}, err
+		}},
 	}
 	cols := map[string]string{
-		"items":         itemCols,
-		"projects":      projectCols,
-		"contexts":      contextCols,
-		"item_contexts": itemContextCols,
+		"items":             itemCols,
+		"projects":          projectCols,
+		"contexts":          contextCols,
+		"item_contexts":     itemContextCols,
+		"project_templates": projectTemplateCols,
 	}
 	for i, s := range scanners {
 		rows, err := tx.QueryContext(ctx,
@@ -290,7 +315,8 @@ func (db *DB) Apply(ctx context.Context, in []Change) (ApplyResult, error) {
 		return res, nil
 	}
 
-	// Dependency sort (stable): contexts -> projects -> items -> item_contexts.
+	// Dependency sort (stable): contexts -> projects -> items -> item_contexts
+	// -> project_templates (which have no parent; last is arbitrary).
 	sorted := make([]Change, len(in))
 	copy(sorted, in)
 	sort.SliceStable(sorted, func(i, j int) bool {
@@ -335,6 +361,8 @@ func kindOrder(k Kind) int {
 		return 2
 	case KindItemContext:
 		return 3
+	case KindProjectTemplate:
+		return 4
 	}
-	return 4
+	return 5
 }

@@ -21,6 +21,9 @@ export type RouteKind =
   | 'newProject'
   | 'project'
   | 'more'
+  | 'templates'
+  | 'newTemplate'
+  | 'template'
 
 export type KeyAction =
   | 'navigate'
@@ -85,6 +88,9 @@ export const KEYMAP: {
     share: [],
     inbox: [],
     more: [],
+    templates: [],
+    newTemplate: [],
+    template: [],
     clarify: [
       { keys: 'a', label: 'Actionable', action: 'classify' },
       { keys: 's', label: 'Someday', action: 'classify' },

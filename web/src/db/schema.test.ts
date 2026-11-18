@@ -877,3 +877,62 @@ describe('db/schema — v6 upgrade (M20: projects.note)', () => {
     }
   })
 })
+
+// M23: v7 adds one table, project_templates, and no upgrade function.
+describe('db/schema — v7 (M23: project_templates)', () => {
+  function storesBlock(version: number): string {
+    const re = new RegExp(`this\\.version\\(${version}\\)\\s*\\.stores\\(\\{([\\s\\S]*?)\\}\\)`)
+    const m = schemaSource.match(re)
+    if (!m) throw new Error(`no .stores({...}) for this.version(${version})`)
+    return m[1].replace(/\s+/g, ' ').trim()
+  }
+
+  it('v7CarriesV6ForwardAndAddsOnlyProjectTemplates', () => {
+    const v6 = storesBlock(6).replace(/,$/, '')
+    const v7 = storesBlock(7).replace(/,$/, '')
+    expect(v7).toBe(`${v6}, project_templates: 'id, live'`)
+  })
+
+  it('v7HasNoUpgradeFunction', () => {
+    const v7 = schemaSource.slice(schemaSource.indexOf('this.version(7)'))
+    const end = v7.indexOf('\n  }\n}')
+    expect(v7.slice(0, end)).not.toContain('.upgrade(')
+  })
+
+  it('v7OpenLeavesEveryExistingRowAndTheOutboxAlone', async () => {
+    const name = freshName()
+    const v6 = new Dexie(name)
+    v6.version(1).stores(V1_STORES)
+    v6.version(2).stores(V2_STORES)
+    v6.version(3).stores(V3_STORES)
+    v6.version(4).stores(V4_STORES)
+    v6.version(5).stores(V5_STORES)
+    v6.version(6).stores(V5_STORES) // v6's stores are byte-identical to v5's
+    await v6.open()
+    const project: Record<string, unknown> = { ...v1Project({ server_seq: 41 }), note: 'n' }
+    await v6.table('projects').add(project)
+    await v6.table('outbox').add({
+      kind: 'project', id: project.id,
+      updated_at: '000000000003-0000-00000000000000AA', attempts: 0, last_error: null,
+    })
+    const outboxBefore = await v6.table('outbox').orderBy('seq').toArray()
+    v6.close()
+
+    const v7 = new GtdDB(name)
+    await v7.open()
+    try {
+      expect(await v7.projects.get(project.id as string)).toEqual(project)
+      expect(await v7.outbox.orderBy('seq').toArray()).toEqual(outboxBefore)
+      expect(await v7.project_templates.count()).toBe(0)
+    } finally {
+      v7.close()
+    }
+  })
+
+  it('emptyRowForATemplateHasEveryWireKey', () => {
+    expect(emptyRow('project_template', 't')).toEqual({
+      id: 't', name: '', outcome: '', note: '', actions: [],
+      created_at: '', updated_at: '', deleted_at: null, server_seq: 0, live: 1,
+    })
+  })
+})

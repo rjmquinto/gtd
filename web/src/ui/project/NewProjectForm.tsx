@@ -22,10 +22,24 @@
 // still in that field at Create is kept as the last action. The write
 // (mutate.createProject) takes the whole list and skips blank titles. See
 // docs/m22-project-actions-design.md.
+//
+// Start from template (M23): when any template exists, a row of choices sits
+// at the top. Picking one REPLACES the actions — its first action becomes the
+// first action, the rest become other actions carrying their kind, who and
+// contexts — and copies its outcome (when it has one) and its description
+// (under the project's own, so Clarify's inbox note is kept). The title stays:
+// a template is a kind of project, not a particular one; only an empty title
+// takes the template's name. If the actions were changed since the last
+// choice, picking asks "Replace the actions you typed?" first. None restores
+// the seed. See docs/m23-project-templates-design.md.
 
 import { useEffect, useRef, useState } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
 import type { NewTask, ProjectDraft, WhenValue } from '../../db/mutate'
+import { liveContexts, liveTemplates } from '../../db/queries'
+import type { ProjectTemplateRow } from '../../db/schema'
 import { isBlank } from '../../domain/validate'
+import { mergeNote, templateTasks } from '../templates/applyTemplate'
 import { ContextPicker } from '../item/ContextPicker'
 import { DateField } from '../dates/DateFields'
 import { WhenFields } from '../dates/WhenFields'
@@ -66,6 +80,60 @@ function firstAction(d: ProjectDraft): NewTask {
 interface OtherRow {
   key: number
   title: string
+  // Set only on a row a template filled in (M23); a typed row is a plain
+  // next action, as in M22.
+  status?: ActionStatus
+  who?: string
+  ctx?: string[]
+}
+
+function toOther(key: number, a: NewTask): OtherRow {
+  const row: OtherRow = { key, title: a.title }
+  if (a.status === 'waiting_for') {
+    row.status = 'waiting_for'
+    row.who = a.delegatedTo ?? ''
+  }
+  if (a.contextIds && a.contextIds.length > 0) row.ctx = a.contextIds
+  return row
+}
+
+// Filled records a template choice's header-field writes: `title`/`outcome`
+// are what it wrote (null = left alone), `note` the note it produced, and the
+// prev* fields what each held before.
+interface Filled {
+  title: string | null
+  prevTitle: string
+  outcome: string | null
+  prevOutcome: string
+  prevOwn: boolean
+  note: string
+  prevNote: string
+}
+
+// actionsKey fingerprints everything a template choice replaces, so the form
+// can tell whether the user changed the actions since the last choice.
+function actionsKey(v: {
+  actTitle: string
+  status: ActionStatus
+  who: string
+  ctx: string[]
+  actNote: string
+  when: WhenValue
+  defer: string | null
+  others: OtherRow[]
+  pending: string
+}): string {
+  return JSON.stringify([
+    v.actTitle,
+    v.status,
+    v.who,
+    v.ctx,
+    v.actNote,
+    v.when,
+    v.defer,
+    v.others.map((o) => [o.title, o.status ?? '', o.who ?? '', o.ctx ?? []]),
+    v.pending,
+  ])
 }
 
 // splitLines turns pasted text into one title per non-blank line.
@@ -99,11 +167,36 @@ export function NewProjectForm({
   const [more, setMore] = useState(false)
   const nextKey = useRef(0)
   const [others, setOthers] = useState<OtherRow[]>(() =>
-    initial.actions.slice(1).map((a) => ({ key: nextKey.current++, title: a.title })),
+    initial.actions.slice(1).map((a) => toOther(nextKey.current++, a)),
   )
   const [pending, setPending] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+
+  // M23: the template choice. `applied` is the chosen template's id (null =
+  // None); `replaceAsk` holds a choice waiting on "Replace the actions you
+  // typed?"; `baseKey` is actionsKey as the last choice (or the seed) left it.
+  const templates = useLiveQuery(() => liveTemplates(), [], undefined)
+  const contexts = useLiveQuery(() => liveContexts(), [], undefined)
+  const [applied, setApplied] = useState<string | null>(null)
+  const [replaceAsk, setReplaceAsk] = useState<ProjectTemplateRow | null | undefined>(undefined)
+  const [seedOthersRows] = useState(others)
+  // What the current template filled into the header fields, and what each
+  // held before, so a later choice can undo exactly that (and nothing typed).
+  const filled = useRef<Filled | null>(null)
+  const baseKey = useRef(
+    actionsKey({
+      actTitle: seedAction.title,
+      status: seedAction.status === 'waiting_for' ? 'waiting_for' : 'next_action',
+      who: seedAction.delegatedTo ?? '',
+      ctx: seedAction.contextIds ?? [],
+      actNote: seedAction.note ?? '',
+      when: seedAction.when ?? { kind: 'none' },
+      defer: seedAction.deferDate ?? null,
+      others: seedOthersRows,
+      pending: '',
+    }),
+  )
 
   const titleRef = useRef<HTMLInputElement>(null)
   const actionRef = useRef<HTMLInputElement>(null)
@@ -150,6 +243,105 @@ export function NewProjectForm({
     onDirty?.(dirty)
   }, [dirty, onDirty])
 
+  // setActions writes the first action and the other actions, and records the
+  // result as the new baseline for "did the user change the actions?".
+  function setActions(first: NewTask, rest: OtherRow[]): void {
+    const st: ActionStatus = first.status === 'waiting_for' ? 'waiting_for' : 'next_action'
+    const v = {
+      actTitle: first.title,
+      status: st,
+      who: first.delegatedTo ?? '',
+      ctx: first.contextIds ?? [],
+      actNote: first.note ?? '',
+      when: first.when ?? ({ kind: 'none' } as WhenValue),
+      defer: first.deferDate ?? null,
+      others: rest,
+      pending: '',
+    }
+    setActTitle(v.actTitle)
+    setStatus(v.status)
+    setWho(v.who)
+    setCtx(v.ctx)
+    setActNote(v.actNote)
+    setWhen(v.when)
+    setDefer(v.defer)
+    setOthers(v.others)
+    setPending('')
+    baseKey.current = actionsKey(v)
+  }
+
+  // chooseTemplate applies a template (or None = the seed) — see the header.
+  function chooseTemplate(t: ProjectTemplateRow | null, confirmed = false): void {
+    const changed =
+      actionsKey({ actTitle, status, who, ctx, actNote, when, defer, others, pending }) !==
+      baseKey.current
+    if (changed && !confirmed) {
+      setReplaceAsk(t)
+      return
+    }
+    setReplaceAsk(undefined)
+    setError(null)
+
+    // First undo what the previous choice filled in — but only a field the
+    // user has not edited since, so a typed title, outcome or note survives a
+    // switch (or None).
+    let nTitle = title
+    let nOutcome = outcome
+    let nOwn = outcomeOwn
+    let nNote = note
+    const f = filled.current
+    if (f) {
+      if (f.title !== null && nTitle === f.title) nTitle = f.prevTitle
+      if (f.outcome !== null && nOutcome === f.outcome) {
+        nOutcome = f.prevOutcome
+        nOwn = f.prevOwn
+      } else if (!nOwn) {
+        nOutcome = nTitle
+      }
+      if (nNote === f.note) nNote = f.prevNote
+      filled.current = null
+    }
+
+    if (t === null) {
+      setActions(seedAction, seedOthersRows)
+    } else {
+      const live = new Set((contexts ?? []).map((c) => c.id))
+      const tasks = templateTasks(t, live)
+      const first = tasks[0] ?? { title: '', status: 'next_action' as const }
+      setActions(
+        first,
+        tasks.slice(1).map((a) => toOther(nextKey.current++, a)),
+      )
+      const next: Filled = {
+        title: null,
+        prevTitle: nTitle,
+        outcome: null,
+        prevOutcome: nOutcome,
+        prevOwn: nOwn,
+        note: '',
+        prevNote: nNote,
+      }
+      if (isBlank(nTitle)) {
+        nTitle = t.name
+        next.title = t.name
+        if (!nOwn) nOutcome = t.name
+      }
+      if (!isBlank(t.outcome)) {
+        nOutcome = t.outcome
+        nOwn = true
+        next.outcome = t.outcome
+      }
+      nNote = mergeNote(nNote, t.note)
+      next.note = nNote
+      filled.current = next
+    }
+    setTitle(nTitle)
+    setOutcome(nOutcome)
+    setOutcomeOwn(nOwn)
+    setNote(nNote)
+    setApplied(t?.id ?? null)
+  }
+
   function changeTitle(v: string): void {
     setError(null)
     setTitle(v)
@@ -182,10 +374,12 @@ export function NewProjectForm({
     if (defer !== null) action.deferDate = defer
     setBusy(true)
     try {
-      const rest: NewTask[] = [...others.map((o) => o.title), pending].map((t) => ({
-        title: t,
-        status: 'next_action',
-      }))
+      const rest: NewTask[] = [...others, { key: -1, title: pending }].map((o) => {
+        const t: NewTask = { title: o.title, status: o.status ?? 'next_action' }
+        if (o.status === 'waiting_for') t.delegatedTo = o.who ?? ''
+        if (o.ctx && o.ctx.length > 0) t.contextIds = o.ctx
+        return t
+      })
       await onCreate({ title, outcome, note, actions: [action, ...rest] })
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -232,6 +426,59 @@ export function NewProjectForm({
 
   return (
     <div role="group" aria-label="Project" className="space-y-3 rounded border p-3">
+      {templates !== undefined && contexts !== undefined && templates.length > 0 && (
+        <div className="space-y-1">
+          <span id="new-project-template-label" className="text-xs text-gray-500">
+            Start from template
+          </span>
+          <div
+            role="group"
+            aria-labelledby="new-project-template-label"
+            className="flex flex-wrap gap-2"
+          >
+            {[null, ...templates].map((t) => (
+              <button
+                key={t?.id ?? 'none'}
+                type="button"
+                aria-pressed={applied === (t?.id ?? null)}
+                className={
+                  'min-h-[44px] rounded border px-3 text-sm ' +
+                  (applied === (t?.id ?? null) ? 'bg-black text-white' : 'bg-white')
+                }
+                onClick={() => chooseTemplate(t)}
+              >
+                {t?.name ?? 'None'}
+              </button>
+            ))}
+          </div>
+          {replaceAsk !== undefined && (
+            <div
+              role="alertdialog"
+              aria-label="Replace actions"
+              className="space-y-2 rounded border border-amber-400 p-2"
+            >
+              <p className="text-sm">Replace the actions you typed?</p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  className="min-h-[44px] rounded bg-black px-3 text-sm text-white"
+                  onClick={() => chooseTemplate(replaceAsk, true)}
+                >
+                  Replace
+                </button>
+                <button
+                  type="button"
+                  className="min-h-[44px] rounded border px-3 text-sm"
+                  onClick={() => setReplaceAsk(undefined)}
+                >
+                  Keep mine
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="space-y-1">
         <span aria-hidden="true" className="text-xs text-gray-500">Title</span>
         <input
@@ -396,7 +643,7 @@ export function NewProjectForm({
         {others.length > 0 && (
           <ul aria-label="Other actions" className="space-y-2">
             {others.map((o) => (
-              <li key={o.key} className="flex gap-2">
+              <li key={o.key} className="flex flex-wrap items-center gap-2">
                 <input
                   aria-label="Other action"
                   className="flex-1 rounded border px-2 py-2 text-base"
@@ -413,6 +660,20 @@ export function NewProjectForm({
                     }
                   }}
                 />
+                {(o.status === 'waiting_for' || (o.ctx && o.ctx.length > 0)) && (
+                  <span className="basis-full text-xs text-gray-600 order-last">
+                    {[
+                      o.status === 'waiting_for'
+                        ? 'waiting' + (o.who && !isBlank(o.who) ? ` · ${o.who}` : '')
+                        : null,
+                      ...(o.ctx ?? []).map(
+                        (c) => (contexts ?? []).find((x) => x.id === c)?.name ?? null,
+                      ),
+                    ]
+                      .filter((x): x is string => x !== null)
+                      .join(' · ')}
+                  </span>
+                )}
                 <button
                   type="button"
                   aria-label={`Remove ${o.title}`}

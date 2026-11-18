@@ -21,6 +21,15 @@ hard — everything here is pure and deterministic.
   "single next action per project" and "stalled project" rules.
 - `validate.go` — `ValidateItem`, `ValidateProject`, `ValidateContext`,
   `ValidateItemDetail`, `ValidateItemDates`.
+- `template.go` (M23) — `ProjectTemplate` (one synced row whose `Actions` is
+  the stored JSON text, verbatim), `TemplateAction`, `ParseTemplateActions`
+  and `ValidateProjectTemplate`, plus the two bounds `MaxTemplateActions` (50)
+  and `MaxTemplateActionCtxs` (20). The parser is strict about shape (an
+  array of objects with string fields; a `null` or array element is an
+  error) and **ignores unknown keys**, so a later client may add a field
+  without a stale server rejecting it. An action's status is `next_action`
+  or `waiting_for` only. Context ids must be UUID text, but they are soft
+  references: nothing here or in `../store` treats them as parents.
 - `dates.go` — the civil `Date` (`YYYY-MM-DD`) and `DateTime`
   (`YYYY-MM-DDTHH:MM`) types, `Weekday`, and all of their hand-rolled
   arithmetic: `ParseDate`, `ParseDateTime`, `AddDays`, `AddMonths`, `Weekday`,
@@ -360,7 +369,9 @@ hard — everything here is pure and deterministic.
   the one whose inversion would make a row undeletable.
   `item_test.go`'s `TestItemHasNoDueDateField` and
   `TestItemHasTheOccurrenceMinutesField` reflect over `Item`.
-- **Six files here are ported to TypeScript and must not drift**: `hlc.go` ->
+- **Seven files here are ported to TypeScript and must not drift** (M23 added
+  `template.go` -> `web/src/domain/template.ts`, against the 24-row
+  `templateFixture` and the two count bounds): `hlc.go` ->
   `web/src/sync/hlc.ts`, `transitions.go` -> `web/src/domain/transitions.ts`,
   `actions.go` -> `web/src/domain/actions.ts`, `dates.go` ->
   `web/src/domain/dates.ts`, `recurrence.go` ->
@@ -437,6 +448,10 @@ hard — everything here is pure and deterministic.
   `validate.go`. Files: `errors.go`, `dates.go`, `recurrence.go`. Ported to
   `../../web/src/domain/validate.ts`; the storage-shape half lives in
   `../store/sync_apply.go`.
+- **Project template rules (M23)** — the shape and bounds of a template and
+  its ordered actions, parsed from the stored JSON text. Start: `template.go`.
+  Files: `validate.go`. Ported to `../../web/src/domain/template.ts`; enforced
+  per row by `../store/sync_apply.go`'s `validateChange`.
 - **Hybrid logical clock** — the fixed-width, lexically sortable `updated_at`
   token, its codec, and the send/receive/drift-guard rules. Start: `hlc.go`.
 - **ID generation** — client-mintable, time-ordered UUIDv7. Start: `ids.go`.

@@ -23,13 +23,17 @@ and the merge-apply). This is the only package that issues SQL.
 - `seq.go` — `(*DB).withTx` and `nextSeq`: the transaction helper and the global
   change counter every write funnels through.
 - `sync.go` — `Kind`, the `Change` tagged union, `(*DB).Changes` (the paged
-  change feed), `MaxHLC`, `Clock()`, and the k-way merge over the four tables.
+  change feed), `MaxHLC`, `Clock()`, and the k-way merge over the five tables.
 - `sync_apply.go` — `(*DB).Apply`: the merge-apply that folds a client's pushed
   rows into the store under last-writer-wins, plus the collision resolvers and
   `validateChange`. `sqliteTextLen(s)` mirrors SQLite's `length(X)` for TEXT —
   the rune count of the prefix **before the first `U+0000`** — and
   `storableText(field, v, max)` is the storage-shape gate built on it. See
   "Required text is bounded as stored" under Sync engine.
+- `templates.go` (M23) — `projectTemplateCols` and `scanProjectTemplate`, the
+  column list and scanner the feed and `Apply` share. There is **no
+  `TemplateStore`**: templates have no REST CRUD and are written only through
+  `Apply`.
 - `items.go`, `projects.go`, `contexts.go`, `item_contexts.go` — one store type
   per entity (`ItemStore`, `ProjectStore`, `ContextStore`, `ItemContextStore`),
   each with `NewXStore(db)` and `Create` / `Get` / `List` / `Update` /
@@ -165,6 +169,20 @@ and the merge-apply). This is the only package that issues SQL.
   `applyProject`'s INSERT and UPDATE, and `scanProject`. **Bump
   `headSchemaVersion` in `project_note_test.go` with every new migration**,
   because the backup tests compare against it.
+- **`00008_project_templates.sql` (M23) creates one new STRICT table,
+  `project_templates`, and its `server_seq` index.** It touches no existing
+  row, so no `server_seq` or `updated_at` moves and the counter is unchanged.
+  It has **no CHECK and no REFERENCES**. `domain.ValidateProjectTemplate`
+  (through `validateChange`) is the only gate, and with no length CHECK on
+  `name` there is no `storableText` gate to keep in step. `actions` is
+  `TEXT NOT NULL DEFAULT '[]'`, the client's JSON array kept verbatim. Its
+  context ids are soft references, like `series_id`. The Down drops the index
+  and then the table, so it **discards every template**. Nothing references
+  the table, so no FK action fires and no other table loses a row.
+  **It adds an index, so an index-set test must measure at its own migration,
+  not at head.** The `00004`, `00005` and `00006` "adds no index" tests now
+  `downTo` their own version before taking the "after" set; before M23 they
+  compared head against N−1, which a later index-adding migration breaks.
 - **`00006_occurrence_minutes.sql` is one `ALTER TABLE items ADD COLUMN
   occurrence_minutes INTEGER` and one `DROP COLUMN` back** — nullable, no
   default, **no index, no CHECK, no data change**. It is the anti-`00005`: purely
@@ -253,7 +271,7 @@ and the merge-apply). This is the only package that issues SQL.
 - `bootstrapClock`: (1) read-or-create `meta['node_id']` — 16 hex chars from
   `crypto/rand`, written with `INSERT ... ON CONFLICT DO NOTHING` because a
   migration cannot portably generate randomness; (2) `MaxHLC(ctx)` =
-  `MAX(updated_at)` across the four synced tables; (3)
+  `MAX(updated_at)` across the five synced tables; (3)
   `domain.NewClock(nodeID, WithSeed(maxHLC))`. Step 2 is the restart guard: a
   server whose wall clock steps backwards (NTP, container restart, VM restore)
   must not re-issue HLCs below rows it already wrote.
@@ -268,7 +286,8 @@ and the merge-apply). This is the only package that issues SQL.
   state, which is not persisted and is reseeded from `MaxHLC` on restart.
 
 ### Sync columns
-Every **synced** row (`items`, `projects`, `contexts`, `item_contexts`) carries
+Every **synced** row (`items`, `projects`, `contexts`, `item_contexts` and,
+since M23, `project_templates`) carries
 `id` (UUIDv7 TEXT), `created_at`, `updated_at`, `deleted_at` (NULL = live), and
 `server_seq` (INTEGER). The `account` and `tokens` tables are server-local and
 deliberately carry none of these.
@@ -345,7 +364,7 @@ the earliest-dated one.
   Every mutating method funnels through `(*DB).withTx` for exactly this reason.
   A row written outside a transaction, or stamped with a counter value fetched
   outside it, can be missed by a `?since=` pull forever.
-- The counter is global across all four synced tables, so `server_seq` totally
+- The counter is global across all five synced tables, so `server_seq` totally
   orders every write in the database — that is what makes a single cursor work.
 - **Every row a write touches gets its own fresh `server_seq`**, including
   cascaded rows. A cascade that reuses one seq for several rows, or leaves a
@@ -357,7 +376,7 @@ the earliest-dated one.
 
 ### Sync engine
 
-**`Changes(ctx, since, limit)`** — the pull feed. Four `WHERE server_seq > ?
+**`Changes(ctx, since, limit)`** — the pull feed. Five `WHERE server_seq > ?
 ORDER BY server_seq LIMIT ?` queries, one per table, **k-way merged in Go** by
 `server_seq`. There is deliberately **no `change_log` table**: the live tables
 already are the log (`server_seq` is globally unique and monotone, each id
@@ -368,7 +387,7 @@ truth that can drift.
   the only way a delete propagates.
 - `Cursor` is the highest `server_seq` **actually emitted**, never the counter
   value — returning the counter on a truncated page would skip rows.
-- `limit` defaults to 500, clamps to 1000. The four selects run in one read
+- `limit` defaults to 500, clamps to 1000. The five selects run in one read
   transaction for a single snapshot.
 - `MaxSeq` on the result is the current counter value; the API layer uses
   `since > MaxSeq` to tell a client its cursor is ahead of the server (restore
@@ -513,7 +532,8 @@ real constraint failure does).
   retired name out of every non-test `.go`/`.sql` file except `00004` and
   `00005`.
 - **Referential integrity**: rows are dependency-sorted
-  (`contexts → projects → items → item_contexts`) *and* `checkParents`
+  (`contexts → projects → items → item_contexts → project_templates`, the last
+  having no parent) *and* `checkParents`
   pre-validates each FK against the batch-plus-DB (a tombstoned parent
   satisfies it). A dangling reference is rejected `missing_parent` for that row
   only; the rest of the batch still applies. Deferred FKs alone would fail the
@@ -573,7 +593,7 @@ real constraint failure does).
 ## Verification
 - `go test ./internal/store/` against a real temp-file SQLite database — covers
   migration application, pragma state, idempotent re-open, CRUD, filters, the
-  global `server_seq` interleave across all four synced tables, and the
+  global `server_seq` interleave across the synced tables, and the
   soft-delete cascades. The store opens with an injected fake-wall clock
   (`WithClock`) so HLCs are deterministic.
 - `clarify_test.go` covers migration 00003 in both directions and must keep
@@ -657,7 +677,15 @@ real constraint failure does).
   `deleted_at` non-NULL, `server_seq` bumped) for items, projects, and
   contexts. Swapping any `SoftDelete` for a hard `DELETE` must fail the suite —
   that is the check keeping M2's pull cursor honest.
-- `sync_test.go` covers the feed (all four kinds, tombstones, cursor advance,
+- `templates_test.go` (M23) covers migration `00008` (the table exists with no
+  CHECK or REFERENCES; the Down drops only it and leaves the counter and every
+  other row alone) and the fifth kind through `Apply` and the feed: `actions`
+  stored and fed **verbatim**, whole-row LWW (stale, duplicate, newer
+  replaces), tombstone then resurrect with the row kept, five malformed
+  templates each a per-row `invalid` with a **nil error** and the good row
+  applied, a context id that names nothing still applied (not a parent), and
+  `MaxHLC` seeing the table.
+- `sync_test.go` covers the feed (all four original kinds, tombstones, cursor advance,
   paging, k-way merge across kinds, the 500 default / 1000 clamp), and `Apply`
   (fresh seq per row, newer-HLC-wins, stale/duplicate no-ops, idempotent
   re-push with the counter unchanged, resurrect, insert-shaped row for a
@@ -713,8 +741,14 @@ real constraint failure does).
 - **Change counter** — the global, transactional `server_seq` that orders every
   write and drives the sync cursor. Start: `seq.go`. Files:
   `migrations/00002_domain.sql`.
-- **Sync change feed** — the paged, k-way-merged pull feed over all four synced
-  tables, tombstones included. Start: `sync.go`.
+- **Sync change feed** — the paged, k-way-merged pull feed over all five synced
+  tables, tombstones included. Start: `sync.go`. Files: `templates.go`.
+- **Project template persistence (M23)** — the fifth synced table: one row
+  per template with its ordered actions as verbatim JSON, written only
+  through `Apply` (plain whole-row LWW, no parent, no uniqueness rule, no
+  cascade) and validated per row. Start: `sync_apply.go`
+  (`applyProjectTemplate`). Files: `templates.go`,
+  `migrations/00008_project_templates.sql`, `templates_test.go`.
 - **Sync merge-apply** — folds a client's pushed rows in under HLC
   last-writer-wins: tombstone-inclusive lookup, FK pre-validation, deterministic
   collision resolution, one transaction. Start: `sync_apply.go`. Files:

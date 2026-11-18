@@ -13,7 +13,13 @@
 // A query module that read the clock itself would be untestable. Screens thread
 // it from useToday() (ui/dates/useToday.ts).
 
-import { db, type ContextRow, type ItemRow, type ProjectRow } from './schema'
+import {
+  db,
+  type ContextRow,
+  type ItemRow,
+  type ProjectRow,
+  type ProjectTemplateRow,
+} from './schema'
 import type { EngageFilters, EngageList } from '../routes'
 import { dateOf } from '../domain/dates'
 import { ruleMode } from '../domain/recurrence'
@@ -445,6 +451,20 @@ export async function pendingItemIds(): Promise<Set<string>> {
 export async function liveContexts(): Promise<ContextRow[]> {
   const rows = await db.contexts.where('live').equals(1).toArray()
   return rows.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+// liveTemplates — every live project template (M23), alphabetical by name,
+// ties by id so two same-named templates keep a stable order.
+export async function liveTemplates(): Promise<ProjectTemplateRow[]> {
+  const rows = await db.project_templates.where('live').equals(1).toArray()
+  return rows.sort((a, b) => a.name.localeCompare(b.name) || cmpStr(a.id, b.id))
+}
+
+// liveTemplate — one template for the editor: the row while it is live, null
+// once it is tombstoned or unknown (another device deleted it).
+export async function liveTemplate(id: string): Promise<ProjectTemplateRow | null> {
+  const row = await db.project_templates.get(id)
+  return row && row.live === 1 ? row : null
 }
 
 // liveItem — one item for the task editor (M18): the row while it is live, null

@@ -8,7 +8,7 @@ actually driven by a human, on a phone with a thumb or on a desktop with
 single-key verbs.
 
 ## Ownership
-Owns everything under `src/ui/`. Eight sub-folders, each a **grouping folder with
+Owns everything under `src/ui/`. Nine sub-folders, each a **grouping folder with
 no doc of its own** — they add no contract this doc does not already state:
 
 - `nav/` — the five-tab bar.
@@ -22,7 +22,12 @@ no doc of its own** — they add no contract this doc does not already state:
   action and (M20) its Description, and M20's `NewProjectForm.tsx` (the one
   new-project form, also mounted by Clarify) with `NewProjectScreen.tsx` (its
   lazy full-screen host at `/projects/new`).
-- `more/` — context management plus the settings surface.
+- `more/` — context management plus the settings surface, and (M23) the entry
+  to project templates.
+- `templates/` (M23) — `TemplateList.tsx` (`/templates`), `TemplateEditor.tsx`
+  (`/templates/new` and `/templates/<id>`), both lazy, and the pure
+  `applyTemplate.ts` (`templateTasks`, `mergeNote`) that the new-project
+  form's picker uses.
 - `dates/` — the defer date field, the four-mode When control
   (`WhenFields.tsx`: no date / a one-off / two repeat modes), the badge set,
   the inline editor those two are mounted in outside clarify, the
@@ -686,6 +691,9 @@ disabled while `isTyping()`:
   seed** (`dirtyFrom="initial"`, Clarify's own `useLeaveGuard` and
   `DiscardDialog` while `level === 'project'`), so a tab switch or g-chord asks
   too. An untouched step leaves at once.
+  **Since M23 the step may start from a template** (the form's own picker,
+  below). Clarify passes nothing new: the seed is unchanged, and undo still
+  removes everything through `spawned`.
 - **Every Clarify step past L2 has a Back (M19).** Who?, Project and Decompose
   return to L2. Organize returns to L2 on the `n` branch and to Who?, name intact,
   on the `w` branch. Organize's Back drops the panel's unsaved picks without
@@ -1365,7 +1373,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
 
 ## Verification
 - `npm --prefix web run test` — these screens are covered by
-  `clarify/Clarify.test.tsx`, `engage/Engage.test.tsx`,
+  `templates/Templates.test.tsx` (M23: the picker on all doors, the list, the
+  editor, the template writes), `clarify/Clarify.test.tsx`, `engage/Engage.test.tsx`,
   `project/ProjectDetail.test.tsx`, `more/ContextManager.test.tsx`,
   `nav/TabBar.test.tsx`, `ShareTarget.test.tsx`, the M5 files
   `clarify/OrganizeDates.test.tsx`, `clarify/RecurrenceUndo.test.tsx`,
@@ -1964,6 +1973,28 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   view with the derived next-action slot, reordering and completion. Start:
   `project/ProjectDetail.tsx`. Files: `project/ProjectList.tsx`
   (`byTitleThenId`), `project/ActionRow.tsx`, `project/AddAction.tsx`.
+- **Project templates screens (M23)** — More's *Project templates* section
+  (with its saved count) opens `/templates`. The list is by name, with the
+  action count and a named 44 px *Edit <name>* control (the row body is never
+  a control). The editor holds a name, an optional outcome and description,
+  and an ordered `<ol>` of actions. Each action has a title (Enter moves to
+  the add field), a Next/Waiting radiogroup with a *who* field for Waiting, a
+  context line and a *Contexts* toggle that opens `ContextPicker` for that row
+  only, and ↑ / ↓ / × at 44 px. *Add an action…* follows M22: Enter appends,
+  and a multi-line paste splits by line. Text left in it at Save is kept.
+  Save is `saveTemplate` (one row), then the screen leaves, popping the entry
+  when the list pushed it (`fromList`). Leaving with changes asks through
+  `useLeaveGuard` and `DiscardDialog`. Delete is a two-step `role="dialog"`
+  confirm. A template deleted elsewhere renders "This template was deleted."
+  Dead context ids are dropped when the editor opens, not on Save, so a
+  context created in the form a moment earlier is never lost to a stale live
+  query. The three route kinds are in `keys.ts` (no keys of their own) and
+  `ShortcutHelp.tsx`, and `TabBar` keeps **More** highlighted on all three.
+  Start: `templates/TemplateEditor.tsx`. Files: `templates/TemplateList.tsx`,
+  `templates/applyTemplate.ts`, `more/More.tsx`, `../routes.ts`,
+  `../App.tsx`, `nav/TabBar.tsx`, `keys.ts`, `ShortcutHelp.tsx`,
+  `../db/mutate.ts` (`saveTemplate`, `deleteTemplate`), `../db/queries.ts`
+  (`liveTemplates`, `liveTemplate`). Tests: `templates/Templates.test.tsx`.
 - **The new-project form (M20)** — one `role="group"` form, not a `<form>`
   (Enter in ContextPicker's filter must not submit). It holds the title, the
   outcome (it follows the title until typed in; a draft whose outcome differs
@@ -1982,7 +2013,25 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   render keys are a counter, never the index. They become `actions[1…]`, all
   `next_action` and titles only, followed by any pending add-field text. A
   blank first action therefore lets the first of them lead, and the project is
-  not stalled. Start: `project/NewProjectForm.tsx`.
+  not stalled. **Start from template (M23):** when `liveTemplates` **and**
+  `liveContexts` have loaded and at least one template exists, a 44 px
+  `aria-pressed` row of *None* plus each template sits at the top of the form.
+  Choosing one replaces the actions: its first action becomes the first
+  action, and the rest become other actions that **carry their kind, who and
+  contexts** (`OtherRow`'s optional `status` / `who` / `ctx`). Those rows show
+  a read-only `waiting · <who> · @ctx` line. A typed row is still a plain
+  next action. A dead context id is dropped by `templateTasks` before the
+  form holds it. A choice also fills the header fields: the title only when it
+  is blank (with the template's name), the outcome when the template has one
+  (which detaches it), and the note as the project's own note, a blank line,
+  then the template's description (`mergeNote`). The `Filled` ref records
+  exactly what a choice wrote, so the next choice, or *None*, undoes only the
+  fields the user has not edited since. **Replacing edited actions asks
+  first.** `actionsKey` fingerprints every field a choice replaces, and
+  `baseKey` holds its value after the last choice (or the seed). A mismatch
+  opens *"Replace the actions you typed?"* with **Replace** and **Keep
+  mine**. *None* restores the seed actions. The form never writes a
+  template. Start: `project/NewProjectForm.tsx`.
   Files: `project/NewProjectScreen.tsx`, `clarify/Clarify.tsx`,
   `../db/mutate.ts` (`createProject`), `../routes.ts`, `keys.ts`
   (`newProject: []`), `ShortcutHelp.tsx`, `nav/TabBar.tsx`.

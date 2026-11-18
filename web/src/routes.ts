@@ -43,6 +43,11 @@ export type Route =
   | { kind: 'newProject'; title: string }
   | { kind: 'project'; id: string }
   | { kind: 'more' }
+  // M23: project templates, reached from More. /templates lists them,
+  // /templates/new and /templates/<id> open the editor.
+  | { kind: 'templates' }
+  | { kind: 'newTemplate' }
+  | { kind: 'template'; id: string }
 
 const ENGAGE_LISTS: readonly EngageList[] = [
   'next',
@@ -117,6 +122,13 @@ export function readRoute(
     return id ? { kind: 'project', id } : { kind: 'projects' }
   }
   if (loc.pathname === '/more') return { kind: 'more' }
+  if (loc.pathname === '/templates') return { kind: 'templates' }
+  // Matched before the id branch: `new` is never a template id (UUIDv7).
+  if (loc.pathname === '/templates/new') return { kind: 'newTemplate' }
+  if (loc.pathname.startsWith('/templates/')) {
+    const id = decodeURIComponent(loc.pathname.slice('/templates/'.length))
+    return id ? { kind: 'template', id } : { kind: 'templates' }
+  }
   if (loc.pathname === '/share') {
     const q = new URLSearchParams(loc.search)
     const payload: SharePayload = {

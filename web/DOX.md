@@ -306,8 +306,8 @@ field under 500 ms, cold, offline). The order is the contract:
   instance — that is what avoids the cold start. Accepted cost: sharing into an
   already-open app performs a real navigation and discards in-progress text.
 
-### The Go ports — six files, one rule
-Six TypeScript files are behaviour-identical ports of a Go original in
+### The Go ports — seven files, one rule
+Seven TypeScript files are behaviour-identical ports of a Go original in
 `../internal/domain`. **Each asserts the same fixture table as its Go test.**
 Change a fixture on both sides or on neither — a silent divergence means two
 devices disagree about ordering, legality, *when the next occurrence falls*, or
@@ -321,6 +321,7 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
 | `src/domain/dates.ts` | `dates.go` | the date/datetime parse + arithmetic tables |
 | `src/domain/recurrence.ts` | `recurrence.go` | both grammar tables + `mode1Fixture` (29 rows) + `mode2Fixture` (7 rows) |
 | `src/domain/validate.ts` | `validate.go` | `textFixture` (43 rows since M20: `field`, `raw`, `accept`, `stored`) |
+| `src/domain/template.ts` | `template.go` | `templateFixture` (24 rows, M23: `name`, `tname`, `actions` JSON, `accept`) + the two count bounds |
 
 - **HLC**: the same `<12 hex physical ms>-<4 hex logical>-<16 hex node id>`
   encoding, the same 34-character fixed width, the same `now()` / `update()`
@@ -385,11 +386,24 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
     scalar count, so adding it to one side would *be* this bug again; and it
     changes stored bytes, which under per-entity LWW lets two devices flap
     between visually identical strings.
+- **template (M23)**: also one-directional, like validate. `checkTemplate`
+  returns the canonical template to store: a trimmed name and titles, a
+  trimmed who, and context ids as given. `checkTemplateActionsJson` is the
+  wire-text entry point the fixture drives. It reads optional fields the way
+  Go's decoder does: absent or `null` is `''` or `[]`, and any other non-string
+  is a shape error. It ignores unknown keys. The client is **stricter on
+  purpose** in one place: `isUuidText` takes only the canonical 36-character
+  form, where `uuid.Parse` also accepts braces, `urn:uuid:` and bare hex. No
+  fixture row exercises those, so the two sides agree on every row. **It is
+  its own file, not part of `validate.ts`**, because `validate.ts` is on the
+  capture path (zero imports, the 150-line cap in
+  `validateIsSmallEnoughForTheCapturePath`). `template.ts` imports only
+  `./validate`, and the capture path never calls it.
 - `src/sync/hlc.ts` must stay **free of Dexie imports**. The clock singleton and
   its persistence live in `src/db/meta.ts`; this keeps the port comparable to the
   Go original and avoids a `db` ↔ `sync` import cycle. `src/domain/` is pure for
   the same reason and imports nothing but `src/sync/hlc` types.
-- `src/domain/` gets **no DOX.md of its own**: five pure files whose only real
+- `src/domain/` gets **no DOX.md of its own**: six pure files whose only real
   contract is the port-parity rule stated here, alongside the identical rule for
   the HLC port. Splitting it across two docs would fragment one rule. Revisit
   only if `src/domain/` ever gains a **non-port** module.
@@ -443,6 +457,19 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   `applyLocal` wraps its ops in one transaction, a throw aborts the whole
   transaction, so a multi-entity clarify write stays all-or-nothing.
   `captureShared` calls `writeOp` directly and gets the guard for free.
+  **M23 scoped `name` by kind and added `actions`.** A `project_template`
+  name is bounded at `MAX_TITLE_LEN`, because it can become a project title;
+  a context name keeps `checkContextName`'s 100. A present `actions` must
+  equal `checkTemplateActions(actions)` by value (JSON-compared).
+- **Template writes (M23): `saveTemplate(draft, id?)` and `deleteTemplate(id)`.**
+  `saveTemplate` runs `checkTemplate` **before** `applyLocal`, so a bad draft
+  writes nothing, and then writes the whole row as **one op** (name, outcome,
+  note and the full `actions` array), because a template is one LWW unit.
+  It is a field edit, not a capture path: a blank or over-long value throws.
+  `deleteTemplate` is a plain tombstone with no cascade. A project made from a
+  template is a copy and never refers back to it, so nothing else changes.
+  Applying a template writes **no** template row: the form copies it, and
+  `createProject` is the only write (`applyingATemplateNeverWritesTheTemplate`).
   - Cost on the capture path is O(edges), not O(n): `trimSpace` walks in from
     both ends and allocates nothing, and the rune count runs only when
     `s.length > max`. No `Array.from` runs for a typed title.
@@ -911,7 +938,8 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   `openInstancesOfSeries`, `seriesOpenCounts`,
   `duplicateSeriesIds`, `projectActions`, `leadingNextActionId`,
   `projectSummaries`, `contextsForItems`, `liveContexts`, M11's
-  `pendingItemIds` and M13's `untaggedCount`. There is no overdue or due-today
+  `pendingItemIds`, M13's `untaggedCount`, and M23's `liveTemplates` (by name,
+  ties by id) and `liveTemplate(id)` (the row while live, else `null`). There is no overdue or due-today
   predicate and no overdue count (`queriesExportsNoOverduePredicate`), and
   **M12's `showFromDay` / `isUpcoming` are gone** — M14 rescoped that
   computation into `nextStartDay` / `notYet`, which membership never calls
@@ -1080,6 +1108,14 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   is client-only and stripped before a row goes on the wire.
 - A page's rows and `meta.cursor` are written in **one transaction**. Advancing
   the cursor outside it silently loses a page forever.
+- **A kind this client does not know is skipped (M23).** `applyRemoteRow`
+  returns at once when `knownKind(env.kind)` is false. Before M23, `tableFor`
+  returned `undefined` for an unknown kind and `table.get` threw. That rolled
+  back the page, and the loop retried the same page forever, so one row from a
+  newer server froze the client's cursor. That is exactly what a pre-M23
+  client does on its first `project_template`, which is why the M23 runbook
+  says to relaunch first. Skipping drops nothing that client could show
+  (`unknownKindIsSkippedAndThePageStillCommits`).
 
 ### The sync loop
 - Order is **push, then pull**. Pushing first means the server has merged this
@@ -1169,7 +1205,7 @@ un-tombstoning load-bearing, so an exempted tombstone would store a row a later
   after `cursor = 0` but before the final page resumes in re-enqueue mode. The
   server side is unchanged — see `internal/api/DOX.md`.
 
-### Dexie schema (version 5)
+### Dexie schema (version 7)
 ```
 items:         'id, live, status, [live+status], project_id,
                 [live+project_id], [live+status+project_id], series_id'
@@ -1179,6 +1215,7 @@ item_contexts: 'id, live, item_id, context_id, [item_id+context_id],
                 [live+item_id], [live+context_id]'
 outbox:        '++seq, kind, id, [kind+id]'
 meta:          'key'
+project_templates: 'id, live'      (v7, M23)
 ```
 **Version 4 (M10) is the first bump since M5, and its `.stores()` is
 byte-identical to v3** — the only change is a field removed, and `due_date` was
@@ -1210,6 +1247,18 @@ to v5** (`v6StoresIsByteIdenticalToV5` reads the source). The upgrade backfills
 runs every upgrade, so the older `…TouchesProjectsNotAtAll` tests expect the
 v6 key and nothing more. A row pulled from a pre-M20 server lacks the key, so
 readers use `project.note ?? ''`.
+
+**Version 7 (M23) adds one table, `project_templates: 'id, live'`, and has no
+upgrade function.** The six existing tables' keys are carried forward
+byte-identical, which `v7CarriesV6ForwardAndAddsOnlyProjectTemplates` asserts
+by reading the source. `v7HasNoUpgradeFunction` keeps it that way: a new
+table has nothing to backfill, and an upgrade would be the most dangerous
+code in the client for no gain. A template's mirror row is the wire row
+(`actions` a real array) plus `live`, and `emptyRow('project_template')`
+carries every key. `live` is the one index, because the list is small and
+read whole (`liveTemplates` sorts in JS). Every `ALL_TABLES` /
+`allTables` list (in `mutate.ts`, `applyRemote.ts` and `loop.ts`) includes
+the table, or a write to it would throw outside the transaction's scope.
 
 Mirror rows are the wire row plus `live`. Any schema change needs a new
 `db.version(n)` with an upgrade function — never edit an earlier version in
@@ -1330,7 +1379,8 @@ There is still **no router library** — the whole thing is `src/routes.ts` plus
   `/engage/project/<id>` (M21, an Engage task made a project — the same
   filters, for the same reason), `/projects`,
   `/projects/new` (M20, the new-project form, `?title=` carried from the list;
-  matched before the id branch), `/projects/<id>`, `/more`; anything else -> `app`, never a 404), the
+  matched before the id branch), `/projects/<id>`, `/more`, and M23's `/templates`,
+  `/templates/new` (matched before the id branch) and `/templates/<id>`; anything else -> `app`, never a 404), the
   share-payload mapping, and `parseEngageFilters` / `engageSearch` /
   `engageItemPath` / `engageProjectPath`.
 - `src/nav.ts` owns everything that touches the DOM: `navigate(path,
@@ -2276,7 +2326,7 @@ file/image sharing, the Badging API.
   24-hour with no seconds (`hhmm`), so the line fits a phone width. Start:
   `src/version.ts`. Files: `src/ui/SyncStatus.tsx`, `src/ui/clock.ts`,
   `src/version.test.tsx`.
-- **Local mirror and the single write path** — the Dexie schema (v6), the `live`
+- **Local mirror and the single write path** — the Dexie schema (v7), the `live`
   flag, and the one transaction (`writeOp`) that writes a row plus its outbox
   reference, entered from `applyLocal` and `captureShared`; plus the M4 entry
   points (clarify verbs, decomposition, undo, promote/move, project and context
@@ -2318,7 +2368,8 @@ file/image sharing, the Badging API.
   text-validation rules, each
   asserted against its Go test's fixture table. Start: `src/domain/actions.ts`.
   Files: `src/domain/transitions.ts`, `src/domain/dates.ts`,
-  `src/domain/recurrence.ts`, `src/domain/validate.ts`, `src/sync/hlc.ts`.
+  `src/domain/recurrence.ts`, `src/domain/validate.ts`,
+  `src/domain/template.ts` (M23), `src/sync/hlc.ts`.
   Detail in ../internal/domain.
 - **Validation parity** — the client never accepts a value the server would
   reject: Go's `unicode.IsSpace` trim carried verbatim, scalar-accurate rune
@@ -2330,6 +2381,13 @@ file/image sharing, the Badging API.
   `src/ui/project/`. The server half is
   `../internal/store/sync_apply.go` (`storableText`). Detail in
   ../internal/domain, ../internal/store, ./src/ui.
+- **Project templates, data side (M23)** — the fifth synced kind on the
+  client: the wire types, Dexie v7's `project_templates`, `saveTemplate` /
+  `deleteTemplate`, `liveTemplates` / `liveTemplate`, and the pull path's
+  skip of an unknown kind. Start: `src/db/mutate.ts` (`saveTemplate`). Files:
+  `src/sync/types.ts`, `src/db/schema.ts`, `src/db/queries.ts`,
+  `src/db/applyRemote.ts`, `src/domain/template.ts`. The screens are in
+  ./src/ui (`ui/templates/`).
 - **Client-side routing** — the pure route/filter table and the `pushState`
   navigation half, with engage filter state carried in the URL, the M18
   task-editor route (`/engage/item/<id>`) and the leave guard

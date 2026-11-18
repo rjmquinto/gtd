@@ -3,7 +3,7 @@
 // fields as `T | null`, never absent). The client never has to distinguish
 // absent from null.
 
-export type Kind = 'item' | 'project' | 'context' | 'item_context'
+export type Kind = 'item' | 'project' | 'context' | 'item_context' | 'project_template'
 
 export interface WireItem {
   id: string
@@ -63,7 +63,36 @@ export interface WireItemContext {
   server_seq: number
 }
 
-export type WireRow = WireItem | WireProject | WireContext | WireItemContext
+// M23: one action in a project template. Titles, kinds and contexts only —
+// no dates. context_ids are soft references (a deleted context is skipped
+// when the template is applied).
+export interface WireTemplateAction {
+  title: string
+  status: 'next_action' | 'waiting_for'
+  delegated_to: string
+  context_ids: string[]
+}
+
+// M23: a project template. `actions` is a real JSON array on the wire, in
+// order; the whole template is one last-writer-wins row.
+export interface WireProjectTemplate {
+  id: string
+  name: string
+  outcome: string
+  note: string
+  actions: WireTemplateAction[]
+  created_at: string
+  updated_at: string
+  deleted_at: string | null
+  server_seq: number
+}
+
+export type WireRow =
+  | WireItem
+  | WireProject
+  | WireContext
+  | WireItemContext
+  | WireProjectTemplate
 
 export interface ChangeEnvelope {
   kind: Kind

@@ -414,6 +414,27 @@ end time). Its reads are unaffected.
 
 Checklist item **M-48** below is the acceptance test.
 
+## Upgrading to 1.17.0 (M23): project templates
+
+1.17.0 adds project templates as a fifth synced kind. Migration `00008`
+creates one new table, `project_templates`, plus its `server_seq` index. No
+existing row is touched and there is nothing to count beforehand. The
+pre-migration snapshot fires (schema version 7 → 8):
+
+```sh
+docker compose pull && docker compose up -d
+docker compose logs --tail=50 gtdd     # expect: "pre-migration snapshot written" path=…/pre-migration-7-….db
+```
+
+**Relaunch every installed client** after the deploy, **before saving the
+first template**. A pre-1.17.0 client does not know the `project_template`
+kind. Its pull throws on the first template row, rolls back that page and
+retries forever, so it stops receiving every change after it. From 1.17.0 on,
+the client skips a kind it does not know, so the next new kind will not have
+this step.
+
+Checklist item **M-49** below is the acceptance test.
+
 ## Release verification
 
 `make test` is Go + node only — no Chrome, no network. The checks below need a
@@ -471,6 +492,7 @@ against `make run` locally or the tunnel host.
 | M-46 | **(M18) The editor's geometry: headless Chromium, then the phone by eye.** The M-40 harness against the real `gtdd` binary, at **360/390/412px**, on a task with a note, two contexts, a project, a defer date and a weekly repeat with an end. **FAIL** on any of: sideways overflow; the Back arrow or the check under **44px** in either dimension; the header not visible at the top of the viewport after scrolling to the bottom of the When section (it is `sticky`); any text field's computed `font-size` under **16px**; the List radios under 44px tall; the discard dialog's buttons under 44px tall or the dialog wider than the viewport. **Record** the editor's full scroll height at each width. | headless Chromium + phone |
 | M-47 | **(M19) Clarify's fields and Back: headless Chromium, then the phone.** The M-40 harness against the real `gtdd` binary, at **360/390/412px**, on an inbox item with a note, at each of L1, L2, Who? and Organize. **FAIL** on any of: sideways overflow; the Title or Note `font-size` under **16px**; a Back button under **44px** tall; on Organize, the Title not at the top of the viewport after scrolling to the panel's end (it is `sticky`); at L1 or L2 at 360×640, a verb below the bottom of the viewport's scrollable content, or the last verb's bottom edge above 50% of the viewport. **On the phone:** process an item, correct the title on the second screen, tap Next action, correct it again on Organize, pick a context and tap Commit: the row on Engage shows the last title and the context. On another item, reach Organize through Delegate, tap Back: Who? still holds the name; Back again, then Next action. Blank the title on Organize and tap Skip: the error shows and the item stays. | headless Chromium + phone |
 | M-48 | **(M20) Creating a project, on the phone and the desktop.** Installed PWA, after the relaunch. Clarify an inbox item that has a note: `Actionable` → `Project`. Confirm **Title and Outcome** hold the item's title, **Description** holds the note, the **Next action** field is empty and focused, and the keyboard opens there. Type a next action, tap a context, open *Description and dates*, set `On a date` next week, then **Create project**. On Engage → Scheduled, under that date, the action shows with the project chip. On the project page, the Description is there; edit it, leave the field, reload: the edit stayed. On the desktop, within one sync interval, the same description shows. Then on the Projects tab type a title and tap `+ New project`: the full-screen form opens with that title, and the Outcome follows the title as you edit it until you type in the Outcome. Use the Android back gesture: "Discard your changes?" appears; Keep editing. Leave the next action blank and Create: you land on the project page, and Back from there goes to the list, not the form. The project sits under "Needs a next action". At **360/390/412px** (the M-40 harness) the form has no sideways overflow, every field's `font-size` is at least **16px**, and `Create project`, `Back` and the Next/Waiting radios are at least **44px** tall. | phone + desktop + headless Chromium |
+| M-49 | **(M23) Templates, on the desktop and then the phone.** After the relaunch. On the desktop, More → Templates → New template: name *Work reimbursement*; paste the four actions as four lines; make the second Waiting for *Finance*; give the third `@computer`; move it with ↑/↓ and back; Save. On the phone, within one sync interval, More shows *1 saved* and the template opens with the same four actions, kinds and contexts. Capture "Reimburse mouse" with a note, Clarify → `Actionable` → `Project`, tap *Work reimbursement*: the title stays, the note is above the template's description, the next action is *Scan receipts*, and the other rows show `waiting · Finance` and `@computer`. Create. Engage → Next shows *Scan receipts*; the project page lists all four, in order. Then delete the template: the project is unchanged. At **360/390/412px** (the M-40 harness) the editor and the form's template row have no sideways overflow, every field's `font-size` is at least **16px**, and every button is at least **44px** tall. | desktop + phone + headless Chromium |
 
 ### M-25 arithmetic (R3)
 

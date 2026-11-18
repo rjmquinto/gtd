@@ -20,6 +20,9 @@ const ALL_KINDS = [
   'newProject',
   'project',
   'more',
+  'templates',
+  'newTemplate',
+  'template',
 ] as const
 
 describe('keys — the keymap', () => {
@@ -243,6 +246,9 @@ describe('keys — the keymap', () => {
         projects: [],
         newProject: [],
         engageToProject: [], // M21: the M20 form, no screen keys
+        templates: [], // M23: screens with no keys of their own
+        newTemplate: [],
+        template: [],
         project: ['a', '[', ']', 'j', 'k', 'Enter', 'Space', '#', 'w', 's'],
         more: [],
       }

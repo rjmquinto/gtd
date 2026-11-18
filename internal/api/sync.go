@@ -71,6 +71,22 @@ type syncItemContextRow struct {
 	ServerSeq int64   `json:"server_seq"`
 }
 
+// syncProjectTemplateRow (M23). `actions` is a JSON array carried as RAW
+// bytes: it is parsed and validated per row in store.validateChange, so a
+// malformed list is that row's `invalid` and never a 400 for the whole batch.
+// Absent or null is the empty list.
+type syncProjectTemplateRow struct {
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Outcome   string          `json:"outcome"`
+	Note      string          `json:"note"`
+	Actions   json.RawMessage `json:"actions"`
+	CreatedAt string          `json:"created_at"`
+	UpdatedAt string          `json:"updated_at"`
+	DeletedAt *string         `json:"deleted_at"`
+	ServerSeq int64           `json:"server_seq"`
+}
+
 // syncEnvelope is the {kind,row} wrapper used in both directions on responses.
 type syncEnvelope struct {
 	Kind string `json:"kind"`
@@ -212,6 +228,14 @@ func (s *server) postSync(w http.ResponseWriter, r *http.Request) {
 			}
 			ic := row.toDomain()
 			in = append(in, store.Change{Kind: store.KindItemContext, ItemContext: &ic})
+		case store.KindProjectTemplate:
+			var row syncProjectTemplateRow
+			if err := json.Unmarshal(env.Row, &row); err != nil {
+				writeError(w, http.StatusBadRequest, "malformed change row")
+				return
+			}
+			t := row.toDomain()
+			in = append(in, store.Change{Kind: store.KindProjectTemplate, Template: &t})
 		default:
 			// Unknown kind is forward-compatibility, not a request error.
 			preRejected = append(preRejected, rejectionDTO{
@@ -274,6 +298,8 @@ func encodeChange(c store.Change) syncEnvelope {
 		return syncEnvelope{Kind: string(store.KindContext), Row: fromDomainContext(*c.Context)}
 	case store.KindItemContext:
 		return syncEnvelope{Kind: string(store.KindItemContext), Row: fromDomainItemContext(*c.ItemContext)}
+	case store.KindProjectTemplate:
+		return syncEnvelope{Kind: string(store.KindProjectTemplate), Row: fromDomainProjectTemplate(*c.Template)}
 	}
 	return syncEnvelope{Kind: string(c.Kind)}
 }
@@ -355,6 +381,32 @@ func fromDomainItemContext(ic domain.ItemContext) syncItemContextRow {
 func (r syncItemContextRow) toDomain() domain.ItemContext {
 	return domain.ItemContext{
 		Id: r.ID, ItemID: r.ItemID, ContextID: r.ContextID,
+		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, DeletedAt: r.DeletedAt,
+		ServerSeq: r.ServerSeq,
+	}
+}
+
+func fromDomainProjectTemplate(t domain.ProjectTemplate) syncProjectTemplateRow {
+	actions := json.RawMessage(t.Actions)
+	if !json.Valid(actions) {
+		// Unreachable for a row Apply stored (validateChange parsed it), but
+		// an invalid RawMessage would fail the whole response's encoding.
+		actions = json.RawMessage(`[]`)
+	}
+	return syncProjectTemplateRow{
+		ID: t.Id, Name: t.Name, Outcome: t.Outcome, Note: t.Note, Actions: actions,
+		CreatedAt: t.CreatedAt, UpdatedAt: t.UpdatedAt, DeletedAt: t.DeletedAt,
+		ServerSeq: t.ServerSeq,
+	}
+}
+
+func (r syncProjectTemplateRow) toDomain() domain.ProjectTemplate {
+	actions := string(r.Actions)
+	if actions == "" || actions == "null" {
+		actions = "[]"
+	}
+	return domain.ProjectTemplate{
+		Id: r.ID, Name: r.Name, Outcome: r.Outcome, Note: r.Note, Actions: actions,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, DeletedAt: r.DeletedAt,
 		ServerSeq: r.ServerSeq,
 	}

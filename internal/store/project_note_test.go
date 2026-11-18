@@ -11,7 +11,7 @@ import (
 
 // headSchemaVersion is the newest goose migration. Bump it with every new
 // migration; the backup tests compare against it.
-const headSchemaVersion = 7
+const headSchemaVersion = 8
 
 // --- migration 00007 (M20: projects.note) ----------------------------------
 

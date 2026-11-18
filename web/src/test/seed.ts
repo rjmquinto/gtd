@@ -2,7 +2,7 @@
 // mirror rows DIRECTLY (not through mutate.ts) so a test starts from a known
 // state with an empty outbox — the assertions are about what the screen writes.
 
-import { db, type ItemRow, type ProjectRow } from '../db/schema'
+import { db, type ItemRow, type ProjectRow, type ProjectTemplateRow } from '../db/schema'
 
 // settle (and the per-screen helpers) live in ./settle now; re-exported so the
 // existing `from '../../test/seed'` imports keep working.
@@ -93,5 +93,24 @@ export async function seedLink(
     deleted_at: null,
     server_seq: 0,
     live: 1,
+  })
+}
+
+// seedTemplate writes a live project template (M23) directly, bypassing
+// mutate's validation like every seed here.
+export async function seedTemplate(
+  over: Partial<ProjectTemplateRow> & { id: string; name: string },
+): Promise<void> {
+  seq++
+  await db.project_templates.add({
+    outcome: '',
+    note: '',
+    actions: [],
+    created_at: ts(seq),
+    updated_at: ts(seq),
+    deleted_at: null,
+    server_seq: 0,
+    live: 1,
+    ...over,
   })
 }

@@ -22,6 +22,9 @@ const SCREEN_TITLE: Record<RouteKind, string> = {
   newProject: 'New project',
   project: 'Project detail',
   more: 'More',
+  templates: 'Project templates',
+  newTemplate: 'New template',
+  template: 'Edit template',
 }
 
 function Section({ title, rows }: { title: string; rows: KeyHelp[] }) {

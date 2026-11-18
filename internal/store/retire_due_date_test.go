@@ -414,7 +414,10 @@ func TestMigration00005DownThenUpIsStable(t *testing.T) {
 }
 
 func TestMigration00005IndexSetIsUnchanged(t *testing.T) {
-	db := testDB(t) // head, through 00005
+	db := testDB(t)
+	// Measure at 00005 itself, not at head: a later migration may add its
+	// own index (00008 does), which says nothing about 00005.
+	downTo(t, db.DB, 5)
 	after := indexNames(t, db)
 
 	downTo(t, db.DB, 4)

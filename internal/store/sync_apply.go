@@ -64,7 +64,7 @@ func (ap *applier) rejectWithStored(ctx context.Context, c Change, reason, detai
 // one processes a single incoming change.
 func (ap *applier) one(ctx context.Context, c Change) error {
 	switch c.Kind {
-	case KindItem, KindProject, KindContext, KindItemContext:
+	case KindItem, KindProject, KindContext, KindItemContext, KindProjectTemplate:
 	default:
 		ap.reject(c.Kind, c.ID(), "invalid", "unknown kind: "+string(c.Kind), nil)
 		return nil
@@ -131,6 +131,8 @@ func (ap *applier) upsert(ctx context.Context, c Change) error {
 		return ap.applyContext(ctx, *c.Context, found)
 	case KindItemContext:
 		return ap.applyItemContext(ctx, *c.ItemContext, found)
+	case KindProjectTemplate:
+		return ap.applyProjectTemplate(ctx, *c.Template, found)
 	}
 	return nil
 }
@@ -202,6 +204,36 @@ func (ap *applier) applyProject(ctx context.Context, in domain.Project, update b
 	}
 	p := in
 	ap.markAppliedChange(Change{Kind: KindProject, Project: &p})
+	return nil
+}
+
+// --- project template (M23) --------------------------------------------------
+
+// applyProjectTemplate is a plain whole-row LWW write: no parent, no
+// uniqueness rule (two templates may share a name), no cascade. `actions` is
+// stored verbatim — validateChange has already parsed and bounded it.
+func (ap *applier) applyProjectTemplate(ctx context.Context, in domain.ProjectTemplate, update bool) error {
+	seq, err := nextSeq(ctx, ap.tx)
+	if err != nil {
+		return err
+	}
+	in.ServerSeq = seq
+	if update {
+		_, err = ap.tx.ExecContext(ctx,
+			`UPDATE project_templates SET name=?, outcome=?, note=?, actions=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
+			in.Name, in.Outcome, in.Note, in.Actions,
+			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq, in.Id)
+	} else {
+		_, err = ap.tx.ExecContext(ctx,
+			`INSERT INTO project_templates (`+projectTemplateCols+`) VALUES (?,?,?,?,?,?,?,?,?)`,
+			in.Id, in.Name, in.Outcome, in.Note, in.Actions,
+			in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
+	}
+	if err != nil {
+		return err
+	}
+	t := in
+	ap.markAppliedChange(Change{Kind: KindProjectTemplate, Template: &t})
 	return nil
 }
 
@@ -501,6 +533,10 @@ func (ap *applier) getForSync(ctx context.Context, kind Kind, id string) (Change
 		ic, err := scanItemContext(ap.tx.QueryRowContext(ctx,
 			`SELECT `+itemContextCols+` FROM item_contexts WHERE id = ?`, id))
 		return notFoundOK(Change{Kind: KindItemContext, ItemContext: &ic}, err)
+	case KindProjectTemplate:
+		t, err := scanProjectTemplate(ap.tx.QueryRowContext(ctx,
+			`SELECT `+projectTemplateCols+` FROM project_templates WHERE id = ?`, id))
+		return notFoundOK(Change{Kind: KindProjectTemplate, Template: &t}, err)
 	}
 	return Change{}, false, nil
 }
@@ -653,6 +689,16 @@ func validateChange(c Change) string {
 		if c.ItemContext.ItemID == "" || c.ItemContext.ContextID == "" {
 			return "item_context missing item_id or context_id"
 		}
+	case KindProjectTemplate:
+		if c.Template == nil {
+			return "missing project_template row"
+		}
+		// The actions JSON is parsed HERE, per row, never at decode time: a
+		// malformed list is a per-row invalid, not a 400 for the whole batch.
+		if err := domain.ValidateProjectTemplate(c.Template.Name, c.Template.Outcome,
+			c.Template.Note, c.Template.Actions); err != nil {
+			return err.Error()
+		}
 	}
 	if ca := createdAtOf(c); ca != "" {
 		if _, err := domain.ParseHLC(ca); err != nil {
@@ -684,6 +730,10 @@ func createdAtOf(c Change) string {
 	case KindItemContext:
 		if c.ItemContext != nil {
 			return c.ItemContext.CreatedAt
+		}
+	case KindProjectTemplate:
+		if c.Template != nil {
+			return c.Template.CreatedAt
 		}
 	}
 	return ""

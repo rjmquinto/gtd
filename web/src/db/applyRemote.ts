@@ -28,6 +28,7 @@ import { compareHLC } from '../sync/hlc'
 import {
   db,
   deleteOutboxEntry,
+  knownKind,
   type MirrorRow,
   tableFor,
   toMirrorRow,
@@ -44,6 +45,7 @@ const ALL_TABLES = () => [
   db.projects,
   db.contexts,
   db.item_contexts,
+  db.project_templates,
   db.outbox,
   db.meta,
 ]
@@ -53,6 +55,9 @@ export async function applyRemoteRow(
   env: ChangeEnvelope,
   opts?: ApplyOpts,
 ): Promise<void> {
+  // A kind this client does not know (a newer server's) is skipped, so an
+  // un-updated client keeps pulling instead of stalling on one row.
+  if (!knownKind(env.kind)) return
   const table = tableFor(env.kind)
   const local = (await table.get(env.row.id)) as MirrorRow | undefined
   if (local && compareHLC(local.updated_at, env.row.updated_at) > 0) {
