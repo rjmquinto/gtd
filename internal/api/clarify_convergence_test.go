@@ -85,8 +85,9 @@ func (c *fakeClient) deleteContext(id string) {
 	}
 }
 
-// deleteProject tombstones the project and nulls project_id on every live child,
-// mirroring ProjectStore.SoftDelete.
+// deleteProject tombstones the project and deletes every live child with its
+// live links (M24), mirroring ProjectStore.SoftDelete and the client's
+// deleteProject.
 func (c *fakeClient) deleteProject(id string) {
 	c.touch("project", id, func(r map[string]any, ts string) { r["deleted_at"] = ts })
 	var childIDs []string
@@ -96,7 +97,7 @@ func (c *fakeClient) deleteProject(id string) {
 		}
 	}
 	for _, cid := range childIDs {
-		c.touch("item", cid, func(r map[string]any, ts string) { r["project_id"] = nil })
+		c.DeleteItem(cid)
 	}
 }
 
@@ -364,9 +365,12 @@ func TestConcurrentProjectDeleteAndActionAdd(t *testing.T) {
 		t.Fatalf("P not tombstoned")
 	}
 	for _, c := range []string{"c1", "c2"} {
-		if srv["item|"+c]["project_id"] != nil {
-			t.Fatalf("%s project_id = %v, want null", c, srv["item|"+c]["project_id"])
+		if srv["item|"+c]["deleted_at"] == nil {
+			t.Fatalf("%s not tombstoned with its project (M24)", c)
 		}
+	}
+	if srv["item|c3"]["deleted_at"] != nil {
+		t.Fatalf("c3, added offline on another device, was deleted: the server must never cascade on sync")
 	}
 	if fmt.Sprint(srv["item|c3"]["project_id"]) != "P" {
 		t.Fatalf("c3 project_id = %v, want P (FK parent exists, tombstoned)", srv["item|c3"]["project_id"])
