@@ -19,9 +19,10 @@ every row they touch comes from `../store`.
 - `items.go`, `projects.go`, `contexts.go` — the entity handlers.
 - `render.go` — the REST wire DTOs (`itemDTO`, `projectDTO`, `contextDTO`,
   `contextRef`) and the domain-to-DTO mapping.
-- `sync.go` — `GET`/`POST /api/sync`, the four sync-row DTOs (distinct from the
+- `sync.go` — `GET`/`POST /api/sync`, the five sync-row DTOs (distinct from the
   REST ones — see below), the `{kind,row}` envelope, and the `maxSyncBatch`
-  cap.
+  cap. The fifth, `syncProjectTemplateRow` (M23), has **no REST twin**:
+  templates are written only through sync.
 - Not owned: business rules (`../domain`), persistence (`../store`), the
   credential primitives (`../auth`), process lifecycle (`../../cmd/gtdd`).
 
@@ -222,6 +223,15 @@ every row they touch comes from `../store`.
   interleaved with the batch; re-downloading your own writes once is cheap.
 - Unknown `kind` → 200 with that entry `invalid` (forward-compat for M5), not a
   400 for the whole request.
+- **`project_template.actions` is a real JSON array on the wire, carried as
+  `json.RawMessage` (M23).** It is never decoded into a struct here: the store
+  parses it per row in `validateChange`, so a malformed list (an object, a
+  number title, a bad context id) is that row's `invalid` and the batch still
+  returns 200. Decoding it here would make one bad element a 400 for the
+  whole batch, which is the wedge described next. An absent or `null` key is
+  stored as `[]`. On the way out, a stored value that is somehow not valid
+  JSON is emitted as `[]` rather than failing the whole response.
+  `templates_test.go` pins all three.
 - **A row whose JSON cannot be decoded is a 400 for the WHOLE batch**, not a
   per-row `invalid` — including a non-finite `sort_key`. JSON has no `NaN` or
   `Infinity` literal, and Go's decoder rejects an out-of-range float literal
@@ -582,8 +592,10 @@ table, and without it Lighthouse flags the manifest.
   extraction. Start: `auth.go`. Files: `../auth/`. Detail in ../auth.
 - **Sync endpoint** — the authenticated `GET`/`POST /api/sync` pair: paged pull
   feed and batched last-writer-wins push, with the tombstone-carrying sync DTOs.
-  Start: `sync.go`. Files: `../store/sync.go`, `../store/sync_apply.go`. Detail
-  in ../store.
+  Since M23 it carries a fifth kind, `project_template`, with its `actions`
+  as a raw JSON array.
+  Start: `sync.go`. Files: `../store/sync.go`, `../store/sync_apply.go`,
+  `templates_test.go`. Detail in ../store.
 - **Item REST API** — capture, list/filter, status transitions, the M4 detail
   fields (`delegated_to`, `sort_key`, `source_item_id`), the five scheduling
   fields (`defer_date`, `rrule`, `series_id`, `occurrence_date` and

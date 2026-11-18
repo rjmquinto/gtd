@@ -282,7 +282,7 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M22 complete — **v1 was reached at M6; M7–M22 are increments on top of
+M0–M23 complete — **v1 was reached at M6; M7–M23 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
@@ -296,8 +296,9 @@ end time on a dated task, plus a chore and a defer from Next's add form),
 M18 (a full-screen task editor on Engage), M19 (Clarify's title and note
 editable on every step, and a Back from every step), M20 (one new-project
 form with a real first action, and a description on projects), M21 (an
-Engage task made a project, from its row menu) and M22 (several actions typed
-into a new project) are all in. The server has
+Engage task made a project, from its row menu), M22 (several actions typed
+into a new project) and M23 (project templates, a fifth synced kind) are all
+in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -802,6 +803,32 @@ the form was missing. `VERSION` 1.15.0.
 
 Design and the test-case list: `docs/m22-project-actions-design.md`.
 
+M23 answered *"I want now to create project templates, which makes it easier
+for me to start up projects of the same type."* It is **not client-only**: a
+fifth synced kind, migration `00008`, the **seventh port pair**, and Dexie v7.
+`VERSION` 1.17.0.
+- **`project_template` is one synced row.** It holds a name, an outcome, a
+  description and `actions`: an ordered JSON array of `{title, status,
+  delegated_to, context_ids}`, with status Next or Waiting and no dates. The
+  whole template is one LWW unit. The server stores `actions` verbatim and
+  parses it **per row in `validateChange`**, never at decode, so a bad list is
+  that row's `invalid` and not a batch 400. Context ids are soft references,
+  never parents.
+- **Set up in More → Templates** (`/templates`, `/templates/new`,
+  `/templates/<id>`): name, outcome, description, and ordered actions with a
+  kind, who and contexts. There is no REST endpoint; writes go through sync.
+- **Applied from the new-project form**, at all three doors. *Start from
+  template* replaces the actions, copies the outcome and appends the
+  description under the project's own note. The title stays unless it is
+  blank. A template is **copied** when it is applied, so a project never
+  refers back to it.
+- **The client now skips a kind it does not know** on pull (`knownKind`), so
+  the next new kind will not stall an un-updated client.
+- **The accepted cost:** a pre-M23 client stalls on its first pulled template
+  until it is relaunched (the runbook's step).
+
+Design and the test-case list: `docs/m23-project-templates-design.md`.
+
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
 
@@ -947,14 +974,27 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   the Projects tab's `/projects/new`. It holds the title, the outcome (which
   follows the title until edited), the project description, and an optional
   first action with Next or Waiting, contexts, a description, a When and a
-  defer. The one write takes an ordered action list, ready for templates. The
-  description is a stored column end to end. Start:
+  defer. The one write takes an ordered action list, which M23's templates
+  fill. The description is a stored column end to end. Start:
   `web/src/ui/project/NewProjectForm.tsx`. Files:
   `web/src/ui/project/NewProjectScreen.tsx`, `web/src/ui/clarify/Clarify.tsx`,
   `web/src/db/mutate.ts` (`createProject`, `taskOps`), `web/src/db/schema.ts`
   (v6), `internal/store/migrations/00007_project_note.sql`,
   `internal/store/projects.go`, `internal/api/projects.go`. Detail in
   ./web/src/ui, ./web, ./internal/store, ./internal/api.
+- **Project templates (M23)** — reusable project shapes, synced as the fifth
+  kind. More → Templates lists and edits them (name, outcome, description,
+  ordered actions with Next/Waiting, who and contexts). The new-project form's
+  *Start from template* copies one into the draft at all three doors. The
+  seventh port pair validates a template on both sides. Start:
+  `web/src/ui/templates/TemplateEditor.tsx`. Files:
+  `web/src/ui/templates/`, `web/src/ui/project/NewProjectForm.tsx`,
+  `web/src/domain/template.ts`, `web/src/db/mutate.ts` (`saveTemplate`,
+  `deleteTemplate`), `web/src/db/queries.ts`, `web/src/db/schema.ts` (v7),
+  `internal/domain/template.go`, `internal/store/templates.go`,
+  `internal/store/sync_apply.go`, `internal/store/migrations/00008_project_templates.sql`,
+  `internal/api/sync.go`. Detail in ./web/src/ui, ./web, ./internal/domain,
+  ./internal/store, ./internal/api.
 - **Making an Engage task a project (M21)** — the row menu's *Make it a
   project…* runs Clarify's Project step on an organised task: the same seed,
   the same `createProject` with the task as its trashed source, landing on the
@@ -999,7 +1039,9 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   in the row's own free-text field, `assertStorable` at the head of the one
   local write path, and — on the server — `validateChange` bounding required
   text as SQLite stores it, so a CHECK constraint can never be what catches a
-  bad row and 500s a whole push. Start: `web/src/domain/validate.ts`. Files:
+  bad row and 500s a whole push. M23 adds the seventh pair,
+  `web/src/domain/template.ts` against `internal/domain/template.go`.
+  Start: `web/src/domain/validate.ts`. Files:
   `internal/domain/validate.go`, `internal/store/sync_apply.go`,
   `web/src/db/mutate.ts`, `web/src/routes.ts`, `web/src/ui/`. Detail in
   ./internal/domain, ./internal/store, ./web.
