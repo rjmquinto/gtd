@@ -581,31 +581,69 @@ describe('mutate.test.ts / M4 projects + reorder', () => {
     expect(await db.outbox.where('kind').equals('item_context').count()).toBe(3)
   })
 
-  it('deleteProjectNullsLiveChildrenOnly', async () => {
+  // M24: deleting a project deletes its actions. Every LIVE child, whatever
+  // its status, goes with its live links; a dead child and everything outside
+  // the project are byte-identical afterwards.
+  const lnk = (id: string, item: string): ItemContextRow =>
+    ({ id, item_id: item, context_id: 'ctx', created_at: T0, updated_at: T0, deleted_at: null, server_seq: 0, live: 1 }) as ItemContextRow
+
+  async function seedProjectToDelete(): Promise<void> {
     await db.projects.add(projRow({ id: 'P' }))
     await db.items.add(itemRow({ id: 'c1', status: 'next_action', project_id: 'P', sort_key: 1 }))
-    await db.items.add(itemRow({ id: 'c2', status: 'next_action', project_id: 'P', sort_key: 2 }))
+    await db.items.add(itemRow({ id: 'c2', status: 'waiting_for', delegated_to: 'Finance', project_id: 'P', sort_key: 2 }))
+    await db.items.add(itemRow({ id: 'c3', status: 'done', completed_at: T0, project_id: 'P', sort_key: 3 }))
     await db.items.add(
       itemRow({
         id: 'dead',
         status: 'next_action',
         project_id: 'P',
-        sort_key: 3,
+        sort_key: 4,
         deleted_at: '000000000005-0000-00000000000000AA',
         live: 0,
       }),
     )
+    await db.items.add(itemRow({ id: 'loose', status: 'next_action' }))
+    await db.item_contexts.add(lnk('L1', 'c1'))
+    await db.item_contexts.add(lnk('L3', 'c3'))
+    await db.item_contexts.add(lnk('Lloose', 'loose'))
+  }
+
+  it('deleteProjectTombstonesLiveChildrenAndTheirLinks', async () => {
+    await seedProjectToDelete()
     const deadBefore = await db.items.get('dead')
+    const looseBefore = await db.items.get('loose')
+    const looseLinkBefore = await db.item_contexts.get('Lloose')
 
     await deleteProject('P')
 
     expect((await db.projects.get('P'))!.live).toBe(0)
-    for (const id of ['c1', 'c2']) {
-      const c = await db.items.get(id)
-      expect(c!.project_id).toBeNull()
-      expect(c!.updated_at).not.toBe(T0)
+    for (const id of ['c1', 'c2', 'c3']) {
+      const c = (await db.items.get(id))!
+      expect(c.live).toBe(0)
+      expect(c.deleted_at).not.toBeNull()
+      expect(c.project_id).toBe('P') // kept on the tombstone
     }
+    for (const id of ['L1', 'L3']) expect((await db.item_contexts.get(id))!.live).toBe(0)
     expect(await db.items.get('dead')).toEqual(deadBefore)
+    expect(await db.items.get('loose')).toEqual(looseBefore)
+    expect(await db.item_contexts.get('Lloose')).toEqual(looseLinkBefore)
+
+    expect(await db.outbox.where('kind').equals('project').count()).toBe(1)
+    expect(await db.outbox.where('kind').equals('item').count()).toBe(3)
+    expect(await db.outbox.where('kind').equals('item_context').count()).toBe(2)
+  })
+
+  it('deleteProjectReturnsWhatItTombstoned', async () => {
+    await seedProjectToDelete()
+    const refs = await deleteProject('P')
+    expect(refs[0]).toEqual({ kind: 'project', id: 'P' })
+    expect(refs.slice(1).map((r) => `${r.kind}:${r.id}`).sort()).toEqual(
+      ['item:c1', 'item:c2', 'item:c3', 'item_context:L1', 'item_context:L3'].sort(),
+    )
+    // Each child is followed by its own links.
+    const at = (k: string) => refs.findIndex((r) => `${r.kind}:${r.id}` === k)
+    expect(at('item_context:L1')).toBe(at('item:c1') + 1)
+    expect(at('item_context:L3')).toBe(at('item:c3') + 1)
   })
 
   it('linkContextIsIdempotentAndNeverUnTombstones', async () => {
