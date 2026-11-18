@@ -62,6 +62,7 @@ const allTables = () => [
   db.projects,
   db.contexts,
   db.item_contexts,
+  db.project_templates,
   db.outbox,
   db.meta,
 ]

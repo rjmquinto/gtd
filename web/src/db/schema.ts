@@ -10,6 +10,7 @@ import type {
   WireItem,
   WireItemContext,
   WireProject,
+  WireProjectTemplate,
   WireRow,
 } from '../sync/types'
 
@@ -19,7 +20,8 @@ export type ItemRow = WireItem & { live: Live }
 export type ProjectRow = WireProject & { live: Live }
 export type ContextRow = WireContext & { live: Live }
 export type ItemContextRow = WireItemContext & { live: Live }
-export type MirrorRow = ItemRow | ProjectRow | ContextRow | ItemContextRow
+export type ProjectTemplateRow = WireProjectTemplate & { live: Live }
+export type MirrorRow = ItemRow | ProjectRow | ContextRow | ItemContextRow | ProjectTemplateRow
 
 export interface OutboxEntry {
   seq?: number
@@ -40,6 +42,7 @@ export class GtdDB extends Dexie {
   projects!: Table<ProjectRow, string>
   contexts!: Table<ContextRow, string>
   item_contexts!: Table<ItemContextRow, string>
+  project_templates!: Table<ProjectTemplateRow, string>
   outbox!: Table<OutboxEntry, number>
   meta!: Table<MetaRow, string>
 
@@ -214,6 +217,22 @@ export class GtdDB extends Dexie {
             if (r.note === undefined) r.note = ''
           })
       })
+    // Version 7 (M23): a NEW table, project_templates, and nothing else. The
+    // six existing tables' keys are carried forward byte-identical. There is
+    // no upgrade function: a new table has no rows to backfill, and touching
+    // any existing row would stamp nothing but still risks the push-the-
+    // whole-mirror hazard every upgrade is guarded against.
+    this.version(7).stores({
+      items:
+        'id, live, status, [live+status], project_id, [live+project_id], [live+status+project_id], series_id',
+      projects: 'id, live, status, [live+status]',
+      contexts: 'id, live, name',
+      item_contexts:
+        'id, live, item_id, context_id, [item_id+context_id], [live+item_id], [live+context_id]',
+      outbox: '++seq, kind, id, [kind+id]',
+      meta: 'key',
+      project_templates: 'id, live',
+    })
   }
 }
 
@@ -226,6 +245,9 @@ export async function resetDatabase(): Promise<void> {
   await db.open()
 }
 
+// tableFor names the mirror table for a kind, or undefined for a kind this
+// client does not know (a newer server's). Callers on the pull path skip such
+// a row rather than throw — a throw there would stall the cursor forever.
 export function tableFor(kind: Kind): Table<MirrorRow, string> {
   switch (kind) {
     case 'item':
@@ -236,7 +258,21 @@ export function tableFor(kind: Kind): Table<MirrorRow, string> {
       return db.contexts as unknown as Table<MirrorRow, string>
     case 'item_context':
       return db.item_contexts as unknown as Table<MirrorRow, string>
+    case 'project_template':
+      return db.project_templates as unknown as Table<MirrorRow, string>
   }
+}
+
+// knownKind reports whether this client mirrors `kind`. The pull path checks
+// it before tableFor, so a newer server's kind is skipped, not a crash.
+export function knownKind(kind: string): kind is Kind {
+  return (
+    kind === 'item' ||
+    kind === 'project' ||
+    kind === 'context' ||
+    kind === 'item_context' ||
+    kind === 'project_template'
+  )
 }
 
 // toMirrorRow adds the derived `live` flag to a wire row.
@@ -284,6 +320,8 @@ export function emptyRow(kind: Kind, id: string): MirrorRow {
       return { ...common, name: '' }
     case 'item_context':
       return { ...common, item_id: '', context_id: '' }
+    case 'project_template':
+      return { ...common, name: '', outcome: '', note: '', actions: [] }
   }
 }
 

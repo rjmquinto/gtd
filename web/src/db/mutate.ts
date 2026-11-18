@@ -36,6 +36,7 @@ import {
   requireText,
   truncateRunes,
 } from '../domain/validate'
+import { checkTemplate, checkTemplateActions, type TemplateActionText } from '../domain/template'
 import { localToday, openInstancesOfSeries } from './queries'
 import { ensureClock } from './meta'
 import {
@@ -85,6 +86,7 @@ const ALL_TABLES = () => [
   db.projects,
   db.contexts,
   db.item_contexts,
+  db.project_templates,
   db.outbox,
   db.meta,
 ]
@@ -109,7 +111,23 @@ function assertStorable(kind: Kind, set: Record<string, unknown> | undefined): v
     eq('title', requireText('title', set.title, MAX_TITLE_LEN), set.title)
   }
   if (typeof set.name === 'string') {
-    eq('name', checkContextName(set.name), set.name)
+    // A template's name is bounded like a project title (it can become one);
+    // a context's name keeps its own bound.
+    const canonical =
+      kind === 'project_template'
+        ? requireText('name', set.name, MAX_TITLE_LEN)
+        : checkContextName(set.name)
+    eq('name', canonical, set.name)
+  }
+  // A template's action list (M23) must already be canonical, compared by
+  // value: the entry point passed it through checkTemplate.
+  if ('actions' in set) {
+    const canonical = JSON.stringify(checkTemplateActions(set.actions))
+    if (JSON.stringify(set.actions) !== canonical) {
+      throw new Error(
+        `assertStorable: ${kind}.actions is not canonical — the entry point must run checkTemplate before writeOp`,
+      )
+    }
   }
   if (typeof set.delegated_to === 'string') {
     eq('delegated_to', checkDelegatedTo(set.delegated_to), set.delegated_to)
@@ -1028,6 +1046,41 @@ export async function deleteProject(id: string): Promise<void> {
       set: { project_id: null },
     })),
   ])
+}
+
+// --- project templates (M23) ----------------------------------------------
+
+// TemplateDraft is everything the template editor collects. Writing it is one
+// whole-row op: the template is one last-writer-wins row, so the action list
+// is replaced as a unit and never half-merges.
+export interface TemplateDraft {
+  name: string
+  outcome: string
+  note: string
+  actions: TemplateActionText[]
+}
+
+// saveTemplate creates (no id) or replaces (id) a template. It is a field
+// edit, not a capture path: a blank or over-long value THROWS, and
+// checkTemplate runs before the transaction opens, so a bad draft writes
+// nothing. Returns the template id.
+export async function saveTemplate(d: TemplateDraft, id?: string): Promise<string> {
+  const v = checkTemplate(d)
+  const tid = id ?? uuidv7()
+  await applyLocal([
+    {
+      kind: 'project_template',
+      id: tid,
+      set: { name: v.name, outcome: v.outcome, note: v.note, actions: v.actions },
+    },
+  ])
+  return tid
+}
+
+// deleteTemplate tombstones a template. No cascade: a project created from a
+// template is a copy and never refers back to it.
+export async function deleteTemplate(id: string): Promise<void> {
+  await applyLocal([{ kind: 'project_template', id, tombstone: true }])
 }
 
 export async function addProjectAction(
