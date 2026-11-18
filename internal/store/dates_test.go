@@ -90,6 +90,9 @@ func TestMigration00004Up(t *testing.T) {
 
 func TestMigration00004AddsNoIndex(t *testing.T) {
 	db := testDB(t)
+	// Measure at 00004 itself, not at head: a later migration may add its
+	// own index (00008 does), which says nothing about 00004.
+	downTo(t, db.DB, 4)
 	after := indexNames(t, db)
 
 	downTo(t, db.DB, 3) // revert 00004

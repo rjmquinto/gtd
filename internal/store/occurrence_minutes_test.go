@@ -71,6 +71,9 @@ func TestMigration00006Up(t *testing.T) {
 // S2: 00006 adds no index.
 func TestMigration00006AddsNoIndex(t *testing.T) {
 	db := testDB(t)
+	// Measure at 00006 itself, not at head: a later migration may add its
+	// own index (00008 does), which says nothing about 00006.
+	downTo(t, db.DB, 6)
 	after := indexNames(t, db)
 
 	downTo(t, db.DB, 5) // revert 00006
