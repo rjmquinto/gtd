@@ -317,7 +317,9 @@ describe('ProjectDetail — Delete project confirm', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Delete project' }))
 
-    expect(screen.getByRole('dialog', { name: 'Delete project' })).toBeInTheDocument()
+    const dialog = screen.getByRole('dialog', { name: 'Delete project' })
+    // M24: the confirm says the actions go too.
+    expect(dialog).toHaveTextContent('Delete this project and all of its actions? This can’t be undone.')
     expect(await db.projects.get('P')).toEqual(pBefore) // byte-identical, live
     expect(await db.outbox.count()).toBe(0)
     expect(window.location.pathname).toBe('/projects/P') // no navigation
@@ -358,7 +360,10 @@ describe('ProjectDetail — Delete project confirm', () => {
     await waitFor(async () =>
       expect((await db.projects.get('P'))!.deleted_at).not.toBeNull(),
     )
-    expect((await db.items.get('L'))!.project_id).toBeNull()
+    // M24: the action is deleted with its project, not detached.
+    const l = (await db.items.get('L'))!
+    expect(l.live).toBe(0)
+    expect(l.project_id).toBe('P')
     expect(window.location.pathname).toBe('/projects')
     await settle()
   })
