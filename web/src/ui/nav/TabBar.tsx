@@ -15,7 +15,7 @@ const TABS: Tab[] = [
   { label: 'Inbox', path: '/inbox', kinds: ['inbox', 'clarify'] },
   { label: 'Engage', path: '/engage', kinds: ['engage', 'engageItem', 'engageToProject'] },
   { label: 'Projects', path: '/projects', kinds: ['projects', 'newProject', 'project'] },
-  { label: 'More', path: '/more', kinds: ['more'] },
+  { label: 'More', path: '/more', kinds: ['more', 'templates', 'newTemplate', 'template'] },
 ]
 
 export function TabBar({ route }: { route: Route }) {

@@ -51,6 +51,12 @@ const ProjectDetail = lazy(() =>
 const More = lazy(() =>
   import('./ui/more/More').then((m) => ({ default: m.More })),
 )
+const TemplateList = lazy(() =>
+  import('./ui/templates/TemplateList').then((m) => ({ default: m.TemplateList })),
+)
+const TemplateEditor = lazy(() =>
+  import('./ui/templates/TemplateEditor').then((m) => ({ default: m.TemplateEditor })),
+)
 
 function Screen({ route }: { route: Route }) {
   switch (route.kind) {
@@ -72,6 +78,12 @@ function Screen({ route }: { route: Route }) {
       return <ProjectDetail projectId={route.id} />
     case 'more':
       return <More />
+    case 'templates':
+      return <TemplateList />
+    case 'newTemplate':
+      return <TemplateEditor key="new" id={null} />
+    case 'template':
+      return <TemplateEditor key={route.id} id={route.id} />
     default:
       return null
   }
