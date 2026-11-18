@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -327,7 +328,10 @@ func TestSoftDeleteItemTombstonesContextLinks(t *testing.T) {
 	}
 }
 
-func TestSoftDeleteProjectNullsChildItems(t *testing.T) {
+// M24: deleting a project deletes its actions. Every live child is tombstoned
+// (whatever its status) with its live context links; a dead child and every
+// row outside the project are left alone.
+func TestSoftDeleteProjectTombstonesChildItemsAndLinks(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
 	items := NewItemStore(db)
@@ -338,14 +342,41 @@ func TestSoftDeleteProjectNullsChildItems(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Three live children, whose pre-delete server_seq we capture.
+	// Three live children of different statuses, whose pre-delete server_seq
+	// we capture.
 	var children []domain.Item
-	for _, title := range []string{"c1", "c2", "c3"} {
-		c, err := items.Create(ctx, domain.Item{Title: title, ProjectID: &p.Id})
+	for i, st := range []domain.Status{domain.StatusNextAction, domain.StatusSomeday, domain.StatusInbox} {
+		c, err := items.Create(ctx, domain.Item{Title: fmt.Sprintf("c%d", i+1), Status: st, ProjectID: &p.Id})
 		if err != nil {
 			t.Fatal(err)
 		}
 		children = append(children, c)
+	}
+
+	// A context linked to c1 and to an item in another project: c1's link
+	// goes with it, the other item and its link stay.
+	contexts := NewContextStore(db)
+	links := NewItemContextStore(db)
+	home, err := contexts.Create(ctx, domain.Context{Name: "@home"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := projects.Create(ctx, domain.Project{Title: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep, err := items.Create(ctx, domain.Item{Title: "keep", Status: domain.StatusNextAction, ProjectID: &other.Id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{children[0].Id, keep.Id} {
+		if err := links.Link(ctx, id, home.Id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keepBefore, err := items.Get(ctx, keep.Id)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	// A fourth child, tombstoned before the project delete: it must be left
@@ -402,22 +433,52 @@ func TestSoftDeleteProjectNullsChildItems(t *testing.T) {
 			t.Fatal(err)
 		}
 		if count != 1 {
-			t.Fatalf("child %s row count = %d, want 1", c.Title, count)
+			t.Fatalf("child %s row count = %d, want 1 (row must not be hard-deleted)", c.Title, count)
 		}
-		got, err := items.Get(ctx, c.Id)
-		if err != nil {
-			t.Fatalf("Get child %s: %v", c.Title, err)
+		if _, err := items.Get(ctx, c.Id); !errors.Is(err, domain.ErrNotFound) {
+			t.Errorf("Get child %s: got %v, want ErrNotFound (tombstoned)", c.Title, err)
 		}
-		if got.ProjectID != nil {
-			t.Errorf("child %s project_id = %v, want nil", c.Title, *got.ProjectID)
+		var seq int64
+		var deletedAt, projectID sql.NullString
+		if err := db.QueryRowContext(ctx,
+			`SELECT server_seq, deleted_at, project_id FROM items WHERE id = ?`, c.Id).
+			Scan(&seq, &deletedAt, &projectID); err != nil {
+			t.Fatal(err)
 		}
-		if got.ServerSeq <= c.ServerSeq {
-			t.Errorf("child %s server_seq %d not bumped past pre-delete %d", c.Title, got.ServerSeq, c.ServerSeq)
+		if !deletedAt.Valid {
+			t.Errorf("child %s deleted_at is NULL, want a tombstone", c.Title)
 		}
-		if seenSeq[got.ServerSeq] {
-			t.Errorf("child %s server_seq %d is not distinct across children", c.Title, got.ServerSeq)
+		if !projectID.Valid || projectID.String != p.Id {
+			t.Errorf("child %s project_id = %v, want %s (kept on the tombstone)", c.Title, projectID, p.Id)
 		}
-		seenSeq[got.ServerSeq] = true
+		if seq <= c.ServerSeq {
+			t.Errorf("child %s server_seq %d not bumped past pre-delete %d", c.Title, seq, c.ServerSeq)
+		}
+		if seenSeq[seq] {
+			t.Errorf("child %s server_seq %d is not distinct across children", c.Title, seq)
+		}
+		seenSeq[seq] = true
+	}
+
+	// c1's link is tombstoned; the unrelated item and its link are untouched.
+	var liveLinks int
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM item_contexts WHERE item_id = ? AND deleted_at IS NULL`, children[0].Id).
+		Scan(&liveLinks); err != nil {
+		t.Fatal(err)
+	}
+	if liveLinks != 0 {
+		t.Errorf("c1 live links after project delete = %d, want 0", liveLinks)
+	}
+	keepAfter, err := items.Get(ctx, keep.Id)
+	if err != nil {
+		t.Fatalf("Get unrelated item: %v", err)
+	}
+	if keepAfter.ServerSeq != keepBefore.ServerSeq {
+		t.Errorf("unrelated item server_seq changed: %d -> %d", keepBefore.ServerSeq, keepAfter.ServerSeq)
+	}
+	if got, err := links.ListForItem(ctx, keep.Id); err != nil || len(got) != 1 {
+		t.Errorf("unrelated item contexts = %v (err %v), want its one link", got, err)
 	}
 
 	// The tombstoned child is untouched: deleted_at, server_seq, project_id all

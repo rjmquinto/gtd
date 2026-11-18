@@ -563,10 +563,14 @@ real constraint failure does).
   that item, one fresh `server_seq` each.
 - `ContextStore.SoftDelete` likewise tombstones every active `item_contexts` row
   for that context.
-- `ProjectStore.SoftDelete` does **not** delete child items. It sets their
-  `project_id` to NULL and bumps each child's `server_seq`. Already-tombstoned
-  children are left completely untouched — no seq bump, no null-out — so a
-  cascade never resurrects or re-broadcasts a dead row.
+- `ProjectStore.SoftDelete` deletes the project's child items too (M24; until
+  then it detached them). It tombstones every live child, whatever its status,
+  and each child's live `item_contexts` rows (via `tombstoneItemLinks`), one
+  fresh `server_seq` each. Already-tombstoned children are left completely
+  untouched — no seq bump — so a cascade never resurrects or re-broadcasts a
+  dead row. The client's `deleteProject` writes the same set; the server never
+  cascades on sync, so a child added offline elsewhere survives, pointing at the
+  tombstoned project.
 - The FK actions in the schema (`ON DELETE SET NULL` / `ON DELETE CASCADE`) are
   a backstop for a hard delete that must never happen. They are not the cascade
   mechanism; the explicit code above is, because only it assigns `server_seq`.
