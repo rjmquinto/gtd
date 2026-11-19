@@ -1088,12 +1088,20 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `/engage/item/<id>?list=…&ctx=…` (the list's filters ride along, so leaving
   lands on the same tab). A sticky header holds Back (top left) and Save, a
   check (top right). Each rule below is pinned (`ItemEditScreen.test.tsx`):
-  - **Fields, in order:** Title, Note, List (Next / Waiting / Someday — a radio
-    group over `status`; Scheduled is not a choice because it follows from the
-    When date, and a hint says so), Waiting for (shown only on Waiting,
-    prefilled from `delegated_to`, which stays provenance), Project (active
-    projects, plus the task's current one if it is no longer active, so opening
-    never silently moves it), Contexts (the shared picker), Defer until, When.
+  - **Fields, in order:** Title, Note, Project (with its description), List
+    (Next / Waiting / Someday — a radio group over `status`; Scheduled is not
+    a choice because it follows from the When date, and a hint says so),
+    Waiting for (shown only on Waiting, prefilled from `delegated_to`, which
+    stays provenance), Contexts (the shared picker), Defer until, When.
+  - **Project is read-only (M25); its description is not.** The block after
+    Note shows the project's title as plain text (live, so a rename shows) or
+    "No project". You move a task between projects with Clarify or *Make it a
+    project…*, never here. A task in a live project also gets a **Project
+    description** textarea (`projects.note`, shared by every task in the
+    project). It is seeded at mount and staged like any field, and saved
+    as `saveItem`'s `projectNote`. The wrapper loads the item and its live
+    project in one `useLiveQuery`, so the Editor mounts, and seeds, only
+    once both are known.
   - **Seeded once, at mount; dirty is a comparison.** Every field is compared
     with its seed, so an edit undone by hand makes the screen clean again —
     never a "touched" flag. Contexts use `InlineItemEditor`'s touched map, and
@@ -1101,7 +1109,7 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     `WhenFields` re-emits on mount, so When is compared with `sameWhen`.
   - **Save is disabled while nothing has changed.** It writes only the fields
     that differ from their seed, in **one** `mutate.saveItem` (one item op,
-    then the link ops, one transaction), then returns to the list. So a pull
+    the project-description op, then the link ops, one transaction), then returns to the list. So a pull
     that lands mid-edit survives in every field the user did not touch.
     `saveItem` reuses `whenSet` (setWhen's rules), `checkContextChange` +
     `contextOps` (editItem's) and attachToProject's append rather than
@@ -1603,9 +1611,16 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     first (`hardwareBackWithChangesAsksFirst` fails if `interceptPop` stops
     undoing the pop; `revertingAnEditDisablesSaveAgain` fails if contexts
     drop out of the dirty check — both checked by mutation), errors keeping
-    the screen open, a gone task, and the cold deep link. Plus
+    the screen open, a gone task, and the cold deep link. M25's block covers
+    the project and its description: `projectIsReadOnly`,
+    `noProjectShowsNoDescriptionField`,
+    `editingProjectDescriptionEnablesSaveAndRevertingDisablesIt`,
+    `saveWritesProjectDescriptionAndReturnsToTheList` (the next task in the
+    project shows it), `projectDescriptionPullDoesNotClobberTyping` and
+    `projectDescriptionChangeAsksBeforeLeaving`. Plus
     `../nav.test.ts` (the guard, G1–G4), `../routes.test.ts` (R1–R2) and
-    `../db/mutate.test.ts` (`saveItem`, S1–S5). Engage tests that open the
+    `../db/mutate.test.ts` (`saveItem`, S1–S5, plus M25's five
+    `saveItem…ProjectNote…` cases). Engage tests that open the
     editor render through `../test/engageHarness.tsx`; wait on
     `editorClosed()` after a save — "the row left the list" is no signal
     while the editor hides the list entirely.
@@ -1938,15 +1953,15 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `dates/DateBadges.tsx`, `engage/ActionList.tsx`, `project/ActionRow.tsx`,
   `project/ProjectDetail.tsx` (the chips query).
 - **Task editor (M18)** — tap an Engage task to edit every field on one
-  scrollable screen: title, note, list, waiting-for, project, contexts, defer
-  and When. Save (the header check) is enabled only by a real change and writes
+  scrollable screen: title, note, the project's description (with the project
+  shown read-only, M25), list, waiting-for, contexts, defer and When. Save (the header check) is enabled only by a real change and writes
   once through `saveItem`; leaving with unsaved changes — Back, `Esc`, Android
   back, the tab bar — asks first, through `nav.useLeaveGuard`. Start:
   `item/ItemEditScreen.tsx`. Files: `item/DiscardDialog.tsx`, `item/editable.ts`,
   `engage/ActionList.tsx` (the row's Edit button), `../App.tsx`,
   `../routes.ts` (`engageItem`, `engageItemPath`), `../nav.ts`
   (`useLeaveGuard`), `../db/mutate.ts` (`saveItem`), `../db/queries.ts`
-  (`liveItem`, `activeProjects`, `liveProject`), `keys.ts`.
+  (`liveItem`, `liveProject`), `keys.ts`.
 - **Make a task a project (M21)** — the Engage row menu's *Make it a
   project…* opens Clarify's Project step for that task at
   `/engage/project/<id>`: the M20 form seeded from the title and note, Create

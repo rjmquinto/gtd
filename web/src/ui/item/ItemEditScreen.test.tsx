@@ -1,5 +1,6 @@
 // M18 — the full-screen task editor, E1–E17. See
-// docs/m18-item-edit-screen-design.md.
+// docs/m18-item-edit-screen-design.md. M25 — the project read-only, and its
+// description editable: docs/m25-task-editor-project-note-design.md.
 //
 // Rendered through the Engage harness (list + editor, routed as App routes
 // them). Every editor query is scoped to the `Editing <title>` group.
@@ -63,7 +64,7 @@ describe('M18 — opening the editor', () => {
   })
 
   it('editorShowsEveryField', async () => {
-    await seedProject({ id: 'P', title: 'Kitchen' })
+    await seedProject({ id: 'P', title: 'Kitchen', note: 'tiles: 30 x 60' })
     await seedContext('c1', '@home')
     await seedContext('c2', '@phone')
     await seedItem({
@@ -86,7 +87,8 @@ describe('M18 — opening the editor', () => {
     expect(editor.getByRole('radio', { name: 'Next' })).toBeChecked()
     expect(editor.getByRole('radio', { name: 'Waiting' })).not.toBeChecked()
     expect(editor.getByRole('radio', { name: 'Someday' })).not.toBeChecked()
-    expect(editor.getByLabelText('Project')).toHaveValue('P')
+    expect(editor.getByTestId('edit-project')).toHaveTextContent('Kitchen')
+    expect(editor.getByLabelText('Project description')).toHaveValue('tiles: 30 x 60')
     await waitFor(() =>
       expect(editor.getByRole('button', { name: '@home' })).toHaveAttribute('aria-pressed', 'true'),
     )
@@ -176,14 +178,13 @@ describe('M18 — saving', () => {
   it('saveWritesOnceAndReturnsToTheList', async () => {
     await seedProject({ id: 'P', title: 'Kitchen' })
     await seedContext('c1', '@home')
-    await seedItem({ id: 'x', title: 'Dentist', status: 'next_action' })
+    await seedItem({ id: 'x', title: 'Dentist', status: 'next_action', project_id: 'P' })
     renderEngage(nextFilters)
     const editor = await openEditor('Dentist')
 
     await userEvent.clear(editor.getByLabelText('Title'))
     await userEvent.type(editor.getByLabelText('Title'), 'Dentist checkup')
     await userEvent.click(editor.getByRole('radio', { name: 'Someday' }))
-    await userEvent.selectOptions(editor.getByLabelText('Project'), 'P')
     await userEvent.click(editor.getByRole('button', { name: '@home' }))
     fireEvent.change(editor.getByLabelText('Defer until'), { target: { value: '2099-03-01' } })
     await userEvent.click(editor.getByRole('tab', { name: 'On a date' }))
@@ -301,6 +302,105 @@ describe('M18 — saving', () => {
     await waitFor(() => expect(screen.queryByText('Dentist')).toBeNull())
     await showList(scheduledFilters)
     expect(await screen.findByText('Dentist')).toBeInTheDocument()
+    await settle()
+  })
+})
+
+describe('M25 — the project, read-only, and its description', () => {
+  it('projectIsReadOnly', async () => {
+    await seedProject({ id: 'P', title: 'Make a shelf' })
+    await seedProject({ id: 'Q', title: 'Garden' })
+    await seedItem({ id: 'x', title: 'Measure', status: 'next_action', project_id: 'P' })
+    renderEngage(nextFilters)
+    const editor = await openEditor('Measure')
+
+    expect(editor.getByTestId('edit-project')).toHaveTextContent('Make a shelf')
+    expect(editor.queryByRole('combobox')).toBeNull()
+    expect(editor.queryByText('Garden')).toBeNull()
+    await settle()
+  })
+
+  it('noProjectShowsNoDescriptionField', async () => {
+    await seedProject({ id: 'P', title: 'Make a shelf' })
+    await seedItem({ id: 'x', title: 'Email Alex', status: 'next_action' })
+    renderEngage(nextFilters)
+    const editor = await openEditor('Email Alex')
+
+    expect(editor.getByTestId('edit-project')).toHaveTextContent('No project')
+    expect(editor.queryByLabelText('Project description')).toBeNull()
+    await settle()
+  })
+
+  it('editingProjectDescriptionEnablesSaveAndRevertingDisablesIt', async () => {
+    await seedProject({ id: 'P', title: 'Make a shelf', note: 'n0' })
+    await seedItem({ id: 'x', title: 'Measure', status: 'next_action', project_id: 'P' })
+    renderEngage(nextFilters)
+    const editor = await openEditor('Measure')
+    await settle()
+    expect(saveButton()).toBeDisabled()
+
+    await userEvent.type(editor.getByLabelText('Project description'), 'X')
+    expect(saveButton()).toBeEnabled()
+    await userEvent.type(editor.getByLabelText('Project description'), '{Backspace}')
+    expect(saveButton()).toBeDisabled()
+  })
+
+  it('saveWritesProjectDescriptionAndReturnsToTheList', async () => {
+    await seedProject({ id: 'P', title: 'Make a shelf' })
+    await seedItem({ id: 'x', title: 'Record measurements', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await seedItem({ id: 'y', title: 'Cut wood to dimension', status: 'next_action', project_id: 'P', sort_key: 2 })
+    renderEngage(nextFilters)
+    const editor = await openEditor('Record measurements')
+
+    await userEvent.type(editor.getByLabelText('Project description'), '80 x 30 cm')
+    await saveEditor()
+    await listIsBack()
+
+    expect((await db.projects.get('P'))!.note).toBe('80 x 30 cm')
+    // The project changed; the task did not.
+    expect(await itemOutboxCount('x')).toBe(0)
+    expect(await db.outbox.where('[kind+id]').equals(['project', 'P']).count()).toBe(1)
+
+    // The next task in the project shows it. (Next lists only a project's
+    // leading action, so open it by its URL.)
+    act(() => navigate('/engage/item/y?list=next'))
+    const next = within(
+      await screen.findByRole('group', { name: 'Editing Cut wood to dimension' }),
+    )
+    expect(next.getByLabelText('Project description')).toHaveValue('80 x 30 cm')
+    await settle()
+  })
+
+  it('projectDescriptionPullDoesNotClobberTyping', async () => {
+    await seedProject({ id: 'P', title: 'Make a shelf', note: 'n0' })
+    await seedItem({ id: 'x', title: 'Measure', status: 'next_action', project_id: 'P' })
+    renderEngage(nextFilters)
+    const editor = await openEditor('Measure')
+
+    await userEvent.type(editor.getByLabelText('Project description'), ' mine')
+    await act(async () => {
+      await db.projects.update('P', { note: 'remote', title: 'Build a shelf' })
+    })
+    await settle()
+
+    expect(editor.getByLabelText('Project description')).toHaveValue('n0 mine')
+    // The title is display only, so it follows the live row.
+    expect(editor.getByTestId('edit-project')).toHaveTextContent('Build a shelf')
+  })
+
+  it('projectDescriptionChangeAsksBeforeLeaving', async () => {
+    await seedProject({ id: 'P', title: 'Make a shelf' })
+    await seedItem({ id: 'x', title: 'Measure', status: 'next_action', project_id: 'P' })
+    renderEngage(nextFilters)
+    const editor = await openEditor('Measure')
+    await userEvent.type(editor.getByLabelText('Project description'), 'notes')
+
+    await userEvent.click(screen.getByRole('button', { name: 'Back to list' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Discard your changes?' })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Discard' }))
+    await listIsBack()
+    expect((await db.projects.get('P'))!.note).toBe('')
+    expect(await db.outbox.count()).toBe(0)
     await settle()
   })
 })

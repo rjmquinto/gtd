@@ -532,7 +532,11 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   M8's `undoDelete(refs)`, M11's `editItem` and M18's `saveItem`.
 - **`saveItem(id, s: ItemSave)` (M18) is the task editor's one write**: every
   field the editor can change (text, status, `delegated_to`, project, defer,
-  When, context links), in ONE `applyLocal` — one item op, then the link ops.
+  When, context links — and, since M25, `projectNote`, the description of the
+  task's current live project), in ONE `applyLocal` — one item op, then the
+  project op, then the link ops. `projectNote` uses `checkProjectText`
+  (updateProject's check), and it throws when the task has no live project.
+  The editor no longer sends `projectId`. The field stays for the API.
   It restates no rule: it calls the private helpers its single-purpose
   siblings call — `whenSet` (setWhen's validation and set-building),
   `checkContextChange` + `contextOps` (editItem's link logic) — plus
