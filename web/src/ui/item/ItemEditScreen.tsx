@@ -16,13 +16,19 @@
 // never a "touched" flag — editing a field back to its seed makes the screen
 // clean again.
 //
+// The task's project is shown read-only (M25): moving a task between projects
+// is not this screen's job. What IS editable is the project's description —
+// shared by every task in the project, so one task can leave notes (say, the
+// measurements) for the next. It is staged and seeded like every other field,
+// and saveItem writes it as a project op in the same transaction.
+//
 // No autoFocus (the phone's soft keyboard must not open on arrival) and no
 // <form> (Enter in the context filter must not submit).
 
 import { useEffect, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import type { ItemRow } from '../../db/schema'
-import { activeProjects, contextsForItems, liveItem, liveProject } from '../../db/queries'
+import type { ItemRow, ProjectRow } from '../../db/schema'
+import { contextsForItems, liveItem, liveProject } from '../../db/queries'
 import { saveItem, type ItemSave, type WhenValue } from '../../db/mutate'
 import type { EngageFilters } from '../../routes'
 import { useLeaveGuard } from '../../nav'
@@ -42,10 +48,17 @@ interface ItemEditScreenProps {
 }
 
 export function ItemEditScreen({ id, filters }: ItemEditScreenProps) {
-  const item = useLiveQuery(() => liveItem(id), [id])
-  if (item === undefined) return null
+  // The item and its live project load together, so the Editor mounts — and
+  // takes its seeds — only once both are known.
+  const loaded = useLiveQuery(async () => {
+    const item = await liveItem(id)
+    const project = item?.project_id ? await liveProject(item.project_id) : null
+    return { item, project }
+  }, [id])
+  if (loaded === undefined) return null
+  const { item, project } = loaded
   if (!isEditable(item)) return <Gone onBack={() => leaveEditor(filters)} />
-  return <Editor key={id} item={item} filters={filters} />
+  return <Editor key={id} item={item} project={project} filters={filters} />
 }
 
 // Gone is shared with M21's TaskToProjectScreen, which names its own header.
@@ -110,9 +123,11 @@ function Header({
 
 function Editor({
   item,
+  project,
   filters,
 }: {
   item: ItemRow & { status: EditableStatus }
+  project: ProjectRow | null
   filters: EngageFilters
 }) {
   const today = useToday()
@@ -123,7 +138,7 @@ function Editor({
     note: item.note,
     status: item.status,
     delegatedTo: item.delegated_to,
-    projectId: item.project_id ?? '',
+    projectNote: project?.note ?? '',
     deferDate: item.defer_date,
     when: seededWhen(item),
   }))
@@ -132,7 +147,7 @@ function Editor({
   const [note, setNote] = useState(seed.note)
   const [status, setStatus] = useState<EditableStatus>(seed.status)
   const [delegatedTo, setDelegatedTo] = useState(seed.delegatedTo)
-  const [projectId, setProjectId] = useState(seed.projectId)
+  const [projectNote, setProjectNote] = useState(seed.projectNote)
   const [deferDate, setDeferDate] = useState<string | null>(seed.deferDate)
   const [when, setWhen] = useState<WhenValue>(seed.when)
   // Per-context intent, as InlineItemEditor: true = touched on, false = touched
@@ -159,19 +174,6 @@ function Editor({
     if (!on && liveLinkedIds.has(cid)) remove.push(cid)
   }
 
-  const projects = useLiveQuery(() => activeProjects(), [], [])
-  // A task filed under a project that is no longer active keeps that project
-  // selectable, so opening the editor never silently moves it.
-  const seedProject = useLiveQuery(
-    () => (seed.projectId === '' ? null : liveProject(seed.projectId)),
-    [seed.projectId],
-    null,
-  )
-  const projectOptions =
-    seed.projectId !== '' && !projects.some((p) => p.id === seed.projectId)
-      ? [{ id: seed.projectId, title: seedProject?.title ?? 'Current project' }, ...projects]
-      : projects
-
   const delegateChanged = status === 'waiting_for' && delegatedTo !== seed.delegatedTo
   const whenChanged = !sameWhen(when, seed.when)
   const dirty =
@@ -179,7 +181,7 @@ function Editor({
     note !== seed.note ||
     status !== seed.status ||
     delegateChanged ||
-    projectId !== seed.projectId ||
+    (project !== null && projectNote !== seed.projectNote) ||
     deferDate !== seed.deferDate ||
     whenChanged ||
     add.length > 0 ||
@@ -230,7 +232,7 @@ function Editor({
     if (note !== seed.note) s.note = note
     if (status !== seed.status) s.status = status
     if (delegateChanged) s.delegatedTo = delegatedTo
-    if (projectId !== seed.projectId) s.projectId = projectId === '' ? null : projectId
+    if (project !== null && projectNote !== seed.projectNote) s.projectNote = projectNote
     if (deferDate !== seed.deferDate) s.deferDate = deferDate
     if (whenChanged) s.when = when
     if (add.length > 0 || remove.length > 0) s.contexts = { add, remove }
@@ -278,6 +280,31 @@ function Editor({
           }}
         />
       </label>
+
+      <div className="space-y-1">
+        <span className="text-xs text-gray-500">Project</span>
+        <p className="text-base" data-testid="edit-project">
+          {project ? project.title : 'No project'}
+        </p>
+        {project && (
+          <div className="space-y-1">
+            <textarea
+              aria-label="Project description"
+              className="w-full rounded border px-2 py-1 text-base"
+              rows={4}
+              placeholder="Description…"
+              value={projectNote}
+              onChange={(e) => {
+                setError(null)
+                setProjectNote(e.target.value)
+              }}
+            />
+            <span className="text-xs text-gray-500">
+              Shared by every task in this project.
+            </span>
+          </div>
+        )}
+      </div>
 
       <div className="space-y-1">
         <span id="edit-list-label" className="text-xs text-gray-500">
@@ -331,28 +358,6 @@ function Editor({
           />
         </label>
       )}
-
-      <div className="space-y-1">
-        <label className="text-xs text-gray-500" htmlFor="edit-project">
-          Project
-        </label>
-        <select
-          id="edit-project"
-          className="w-full rounded border px-2 py-2 text-base"
-          value={projectId}
-          onChange={(e) => {
-            setError(null)
-            setProjectId(e.target.value)
-          }}
-        >
-          <option value="">No project</option>
-          {projectOptions.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.title}
-            </option>
-          ))}
-        </select>
-      </div>
 
       <ContextPicker
         inputId={`edit-contexts-${item.id}`}
