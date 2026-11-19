@@ -282,7 +282,7 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M24 complete — **v1 was reached at M6; M7–M24 are increments on top of
+M0–M25 complete — **v1 was reached at M6; M7–M25 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
@@ -297,8 +297,9 @@ M18 (a full-screen task editor on Engage), M19 (Clarify's title and note
 editable on every step, and a Back from every step), M20 (one new-project
 form with a real first action, and a description on projects), M21 (an
 Engage task made a project, from its row menu), M22 (several actions typed
-into a new project), M23 (project templates, a fifth synced kind) and M24
-(deleting a project deletes its actions) are all in. The server has
+into a new project), M23 (project templates, a fifth synced kind), M24
+(deleting a project deletes its actions) and M25 (the task editor shows its
+project read-only and edits the project's description) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -838,6 +839,15 @@ sharing `itemDeleteRefs` with `deleteItem`) and on the server
 or Dexie version. An action added offline on another device still survives,
 because the server never cascades on sync. `VERSION` 1.18.0. Design:
 `docs/m24-delete-project-cascade-design.md`.
+
+M25 took the Project picker out of the task editor and put the **project's
+description** in its place: the project's title as plain text, and a
+**Project description** textarea that is staged like every other field. That
+way one task can leave notes for the next. For example, "Record measurements"
+writes the numbers, and "Cut wood to dimension" reads them. `saveItem` gained
+`projectNote`, written as a project op in the same transaction. No migration,
+wire change, Dexie version or Go change. `VERSION` 1.19.0. Design:
+`docs/m25-task-editor-project-note-design.md`.
 
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
