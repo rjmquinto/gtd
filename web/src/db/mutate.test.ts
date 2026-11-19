@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import mutateSource from './mutate.ts?raw'
 import { db, type ContextRow, type ItemContextRow, type ItemRow, type ProjectRow } from './schema'
-import { countRunes } from '../domain/validate'
+import { MAX_TEXT_LEN, countRunes } from '../domain/validate'
 import { __resetClockForTests, getMeta } from './meta'
 import { leadingNextActionId, projectActions } from './queries'
 import {
@@ -3094,6 +3094,64 @@ describe('M18 mutate.test.ts / saveItem', () => {
     const cleared = (await db.items.get('I'))!
     expect(cleared).toMatchObject({ rrule: null, occurrence_date: null, occurrence_minutes: null })
     expect(cleared.series_id).toBe('I') // provenance, as setWhen
+  })
+
+  // M25: the task editor edits the project's description.
+  it('saveItemWritesProjectNoteInTheSameTransaction', async () => {
+    await seed({ project_id: 'P' })
+    const txSpy = vi.spyOn(db, 'transaction')
+    await saveItem('I', { title: 'Measure', projectNote: 'shelf 80 x 30 cm' })
+    expect(txSpy).toHaveBeenCalledTimes(1)
+    expect((await db.items.get('I'))!.title).toBe('Measure')
+    expect((await db.projects.get('P'))!.note).toBe('shelf 80 x 30 cm')
+    expect(await db.outbox.where('kind').equals('item').count()).toBe(1)
+    expect(await db.outbox.where('kind').equals('project').count()).toBe(1)
+  })
+
+  it('saveItemProjectNoteOnlyWritesNoItemOp', async () => {
+    await seed({ project_id: 'P' })
+    const before = await db.items.get('I')
+    await saveItem('I', { projectNote: 'n' })
+    expect(await db.items.get('I')).toEqual(before)
+    expect((await db.projects.get('P'))!.note).toBe('n')
+    expect(await db.outbox.where('kind').equals('item').count()).toBe(0)
+    expect(await db.outbox.where('kind').equals('project').count()).toBe(1)
+  })
+
+  it('saveItemDropsAnUnchangedProjectNote', async () => {
+    await seed({ project_id: 'P' })
+    await db.projects.update('P', { note: 'same' })
+    const txSpy = vi.spyOn(db, 'transaction')
+    await saveItem('I', { projectNote: 'same' })
+    expect(txSpy).not.toHaveBeenCalled()
+    expect(await db.outbox.count()).toBe(0)
+  })
+
+  it('saveItemProjectNoteWithoutAProjectThrowsAndWritesNothing', async () => {
+    await seed() // I has no project
+    await db.projects.add(projRow({ id: 'X', title: 'Gone', live: 0, deleted_at: T0 }))
+    await db.items.add(itemRow({ id: 'K', title: 'Orphan', status: 'next_action', project_id: 'X' }))
+    for (const id of ['I', 'K']) {
+      const txSpy = vi.spyOn(db, 'transaction')
+      const itemsBefore = await db.items.toArray()
+      await expect(saveItem(id, { title: 'ok', projectNote: 'n' }), id).rejects.toThrow()
+      expect(txSpy, id).not.toHaveBeenCalled()
+      expect(await db.items.toArray()).toEqual(itemsBefore)
+      expect(await db.outbox.count()).toBe(0)
+      txSpy.mockRestore()
+    }
+  })
+
+  it('saveItemOverlongProjectNoteThrowsAndWritesNothing', async () => {
+    await seed({ project_id: 'P' })
+    await db.projects.update('P', { note: '' })
+    const txSpy = vi.spyOn(db, 'transaction')
+    await expect(
+      saveItem('I', { title: 'ok', projectNote: 'x'.repeat(MAX_TEXT_LEN + 1) }),
+    ).rejects.toThrow()
+    expect(txSpy).not.toHaveBeenCalled()
+    expect((await db.projects.get('P'))!.note).toBe('')
+    expect(await db.outbox.count()).toBe(0)
   })
 })
 

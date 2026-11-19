@@ -1362,6 +1362,10 @@ export interface ItemSave {
   deferDate?: string | null
   when?: WhenValue
   contexts?: ContextChange
+  // projectNote (M25) — the description of the project the task is in NOW,
+  // edited from the task editor. Written as a project op in the same
+  // transaction; a task with no live project rejects it.
+  projectNote?: string
 }
 
 // saveItem writes an editor's changes in ONE applyLocal — one item op, then the
@@ -1371,7 +1375,9 @@ export interface ItemSave {
 //   - status: canTransitionTo, with statusOp's completed_at: null;
 //   - project: attachToProject's append (sort_key = max + 1, finiteKey);
 //   - defer: parseDate (setItemDates); when: whenSet (setWhen);
-//   - contexts: checkContextChange + contextOps (editItem).
+//   - contexts: checkContextChange + contextOps (editItem);
+//   - projectNote: checkProjectText (updateProject), one project op on the
+//     task's current project, after the item op and before the link ops.
 // Every validation and read happens before the transaction; any throw leaves
 // zero writes. A field equal to the value stored NOW is dropped (as editItem
 // does), and nothing at all to write returns without a transaction.
@@ -1388,6 +1394,16 @@ export async function saveItem(id: string, s: ItemSave): Promise<void> {
     throw new Error(`illegal status transition: ${cur.status} -> ${s.status}`)
   }
   const when = s.when === undefined ? {} : whenSet(id, s.when, cur)
+  let projectOp: LocalOp | null = null
+  if (s.projectNote !== undefined) {
+    const note = checkProjectText({ note: s.projectNote }).note!
+    const pid = cur.project_id
+    const proj = pid ? await db.projects.get(pid) : undefined
+    if (!pid || !proj || proj.live !== 1) {
+      throw new Error(`saveItem: item ${id} has no live project`)
+    }
+    if (note !== (proj.note ?? '')) projectOp = { kind: 'project', id: pid, set: { note } }
+  }
 
   const set: Record<string, unknown> = {}
   if (checked.title !== undefined && checked.title !== cur.title) set.title = checked.title
@@ -1412,6 +1428,7 @@ export async function saveItem(id: string, s: ItemSave): Promise<void> {
 
   const ops: LocalOp[] = []
   if (Object.keys(set).length > 0) ops.push({ kind: 'item', id, set })
+  if (projectOp) ops.push(projectOp)
   ops.push(...(await contextOps(id, change)))
   if (ops.length === 0) return
   await applyLocal(ops)
