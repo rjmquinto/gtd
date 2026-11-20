@@ -49,6 +49,12 @@ and the merge-apply). This is the only package that issues SQL.
   date field** — the server never filters by date, series, mode or length
   (`TestItemFilterStillHasNoDateFields` scans for a length or duration field
   too).
+- `notes.go` (M26) — the notes hand-off ledger, `note_exports`:
+  `PendingReferences`, `AbandonStaleNoteExports`, `BeginNoteExport`,
+  `FinishNoteExport` (the conditional tombstone, one transaction) and
+  `NoteExportFor`. The table is **server-only and unsynced**, like `account`
+  and `tokens`: no `server_seq`, never in the feed. Its caller is
+  `../notes`, which owns the invariants.
 - The `account` and `tokens` schema lives in `migrations/` here, but the code
   that reads and writes those tables belongs to `../auth`.
 - Not owned: domain rules and status transitions (`../domain`), HTTP concerns
@@ -753,6 +759,11 @@ real constraint failure does).
   cascade) and validated per row. Start: `sync_apply.go`
   (`applyProjectTemplate`). Files: `templates.go`,
   `migrations/00008_project_templates.sql`, `templates_test.go`.
+- **Notes hand-off ledger (M26)** — the unsynced `note_exports` table and the
+  conditional tombstone: an item is tombstoned (with its links, one
+  transaction) only while it is still a live reference at the exported HLC.
+  Start: `notes.go`. Files: `migrations/00009_note_exports.sql`,
+  `notes_test.go`. The exporter is `../notes`.
 - **Sync merge-apply** — folds a client's pushed rows in under HLC
   last-writer-wins: tombstone-inclusive lookup, FK pre-validation, deterministic
   collision resolution, one transaction. Start: `sync_apply.go`. Files:

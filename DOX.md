@@ -298,8 +298,10 @@ editable on every step, and a Back from every step), M20 (one new-project
 form with a real first action, and a description on projects), M21 (an
 Engage task made a project, from its row menu), M22 (several actions typed
 into a new project), M23 (project templates, a fifth synced kind), M24
-(deleting a project deletes its actions) and M25 (the task editor shows its
-project read-only and edits the project's description) are all in. The server has
+(deleting a project deletes its actions), M25 (the task editor shows its
+project read-only and edits the project's description) and M26 (references
+hand off to the notes app: the server writes each one as a Markdown page into
+SilverBullet's inbox folder, then tombstones it) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -990,6 +992,13 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   `web/src/db/queries.ts`, `web/src/db/mutate.ts`, `web/src/routes.ts`,
   `web/src/nav.ts`, `internal/api/sync_convergence_test.go`. Detail in ./web,
   ./web/src/ui, ./internal/api.
+- **Notes hand-off (M26)** — GTD keeps no reference library: a reference
+  filed in Clarify is written by the server as a Markdown page into the notes
+  app's inbox (SilverBullet, sharing a Docker volume), and tombstoned in GTD
+  only once the page is on disk. More shows how many wait to send. Start:
+  `internal/notes/exporter.go`. Files: `internal/store/notes.go`,
+  `internal/api/sync.go`, `cmd/gtdd/main.go`, `compose.yml`,
+  `web/src/ui/more/More.tsx`. Detail in ./internal/notes.
 - **Creating a project (M20)** — one form, used by Clarify's Project step and
   the Projects tab's `/projects/new`. It holds the title, the outcome (which
   follows the title until edited), the project description, and an optional
@@ -1303,6 +1312,10 @@ When date); and a second way to refuse a navigation besides
   rate limiting, first-run account bootstrap.
 - internal/api/ — HTTP surface: the REST endpoints, auth middleware, error
   shape, and embedded-PWA serving (cache rules, ETags, SPA fallback).
+- internal/notes/ — the notes hand-off (M26): each live reference written as
+  a Markdown page into the notes inbox (`GTD_NOTES_INBOX`), then tombstoned;
+  its four no-loss invariants. The only server code that writes files outside
+  the database.
 - web/ — sub-root: the React + Dexie PWA — mirror, outbox, the six
   `internal/domain` ports, sync loop, client-side routing, the read-only query
   layer with its one clock-free Engage membership function (a date means
