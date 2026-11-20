@@ -1,7 +1,7 @@
 import { Suspense, lazy, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { getMeta, setMeta } from '../../db/meta'
-import { liveTemplates } from '../../db/queries'
+import { liveReferenceCount, liveTemplates } from '../../db/queries'
 import { navigate } from '../../nav'
 import { ContextManager } from './ContextManager'
 
@@ -10,8 +10,9 @@ import { ContextManager } from './ContextManager'
 const ShortcutHelp = lazy(() => import('../ShortcutHelp'))
 
 // More holds everything that is neither capture nor a GTD list: context
-// management, the project-templates entry (M23), the keyboard-help entry
-// point, storage-persistence state, and logout.
+// management, the project-templates entry (M23), the notes hand-off's waiting
+// count (M26, only while any wait), the keyboard-help entry point,
+// storage-persistence state, and logout.
 //
 // It does NOT render <SyncStatus />. App renders that once for every route,
 // above the screen, so a copy here appeared twice on this tab and nowhere else.
@@ -24,6 +25,7 @@ export function More() {
   )
   const authState = useLiveQuery(() => getMeta<string>('auth_state'), [], undefined)
   const templateCount = useLiveQuery(async () => (await liveTemplates()).length, [], undefined)
+  const waitingReferences = useLiveQuery(liveReferenceCount, [], undefined)
 
   async function logout() {
     await setMeta('token', '')
@@ -50,6 +52,18 @@ export function More() {
           Templates
         </button>
       </section>
+
+      {waitingReferences !== undefined && waitingReferences > 0 && (
+        <section className="space-y-1 text-sm">
+          <h2 className="font-semibold">Notes hand-off</h2>
+          <p role="status" className="text-xs text-gray-500">
+            {waitingReferences === 1
+              ? '1 reference waiting to send to your notes.'
+              : `${waitingReferences} references waiting to send to your notes.`}{' '}
+            They go once this device syncs.
+          </p>
+        </section>
+      )}
 
       <section className="space-y-1 text-sm">
         <h2 className="font-semibold">Keyboard</h2>

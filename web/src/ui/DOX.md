@@ -22,8 +22,12 @@ no doc of its own** — they add no contract this doc does not already state:
   action and (M20) its Description, and M20's `NewProjectForm.tsx` (the one
   new-project form, also mounted by Clarify) with `NewProjectScreen.tsx` (its
   lazy full-screen host at `/projects/new`).
-- `more/` — context management plus the settings surface, and (M23) the entry
-  to project templates.
+- `more/` — context management plus the settings surface, (M23) the entry
+  to project templates, and (M26) the notes hand-off's "N references waiting
+  to send" line, shown only while a device still holds live references (the
+  server tombstones each one once its page is in the notes app). Clarify's
+  Reference button carries the hint "Send to notes" as its description, not
+  its name.
 - `templates/` (M23) — `TemplateList.tsx` (`/templates`), `TemplateEditor.tsx`
   (`/templates/new` and `/templates/<id>`), both lazy, and the pure
   `applyTemplate.ts` (`templateTasks`, `mergeNote`) that the new-project
@@ -2090,6 +2094,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   button. Start: `GlobalKeys.tsx`. Files: `keys.ts`, `ShortcutHelp.tsx`,
   `PrimaryInputContext.tsx`, `engage/ActionList.tsx`,
   `project/ProjectDetail.tsx`.
+- **Notes hand-off count (M26)** — More's "N references waiting to send"
+  line, from `liveReferenceCount`, shown only while any wait; and Clarify's
+  "Send to notes" hint on the Reference verb. The hand-off itself is the
+  server's (`../../../internal/notes`). Start: `more/More.tsx`. Files:
+  `clarify/ClarifyItem.tsx`, `../db/queries.ts`.
 - **Contexts and settings** — context CRUD with the cascading delete, the
   device/settings surface, and the touch-reachable "Keyboard shortcuts" entry
   that opens the lazy `ShortcutHelp`. Start: `more/More.tsx`. Files:
