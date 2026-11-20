@@ -1,0 +1,317 @@
+package notes
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"gitea.internal.joshquinto.com/josh/gtd/internal/domain"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/store"
+)
+
+const (
+	// SettleDelay is how long a reference must sit unchanged before it is
+	// handed off, so an immediate undo or re-clarify never races the export.
+	SettleDelay = 2 * time.Minute
+	// Interval is the safety-net pass period.
+	Interval = time.Minute
+	// batch is how many references one query loads.
+	batch = 100
+	// maxSuffix bounds the " (n)" collision suffix.
+	maxSuffix = 999
+	// fileMode and dirMode let the notes app (another uid in the same group)
+	// edit what gtdd writes.
+	fileMode fs.FileMode = 0o664
+	dirMode  fs.FileMode = 0o775
+)
+
+// Exporter writes live references into dir and then tombstones them.
+type Exporter struct {
+	db  *store.DB
+	dir string
+	log *slog.Logger
+	now func() time.Time
+	loc *time.Location
+
+	mu sync.Mutex // one pass at a time
+
+	// beforeFinish is a test hook run between the file write and
+	// FinishNoteExport.
+	beforeFinish func(id string)
+}
+
+// Option configures an Exporter.
+type Option func(*Exporter)
+
+// WithNow overrides the wall clock (tests).
+func WithNow(f func() time.Time) Option { return func(e *Exporter) { e.now = f } }
+
+// WithLocation sets the zone the captured date is written in (default
+// time.Local, which follows TZ).
+func WithLocation(l *time.Location) Option { return func(e *Exporter) { e.loc = l } }
+
+// New returns an Exporter for the inbox folder dir.
+func New(db *store.DB, dir string, log *slog.Logger, opts ...Option) *Exporter {
+	e := &Exporter{db: db, dir: dir, log: log, now: time.Now, loc: time.Local}
+	for _, o := range opts {
+		o(e)
+	}
+	return e
+}
+
+// PrepareInbox checks the inbox folder at startup. dir must be absolute and
+// its parent must already exist: only the last path element is created, so an
+// unmounted notes volume fails loudly instead of quietly collecting pages
+// nobody will see. dir must be writable (a probe file is written and removed).
+func PrepareInbox(dir string) error {
+	if dir == "" {
+		return errors.New("GTD_NOTES_INBOX is not set: set it to the notes app's inbox folder (the Docker image uses /notes/Inbox; mount the notes volume at /notes)")
+	}
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("GTD_NOTES_INBOX %q must be an absolute path", dir)
+	}
+	dir = filepath.Clean(dir)
+	parent := filepath.Dir(dir)
+	if st, err := os.Stat(parent); err != nil || !st.IsDir() {
+		return fmt.Errorf("notes folder %s does not exist: mount the notes volume there (GTD_NOTES_INBOX=%s)", parent, dir)
+	}
+	if err := os.Mkdir(dir, dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("create notes inbox %s: %w", dir, err)
+	}
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return fmt.Errorf("notes inbox %s is not a folder", dir)
+	}
+	probe, err := os.CreateTemp(dir, ".gtdd-probe-*")
+	if err != nil {
+		return fmt.Errorf("notes inbox %s is not writable: %w", dir, err)
+	}
+	name := probe.Name()
+	probe.Close()
+	if err := os.Remove(name); err != nil {
+		return fmt.Errorf("notes inbox %s: remove probe: %w", dir, err)
+	}
+	return nil
+}
+
+// Run passes at start, on every poke, on the Interval ticker, and when the
+// earliest unsettled reference settles, until ctx is done. Pass errors are
+// logged; the next pass retries.
+func (e *Exporter) Run(ctx context.Context, poke <-chan struct{}) {
+	tick := time.NewTicker(Interval)
+	defer tick.Stop()
+	settle := time.NewTimer(time.Hour)
+	settle.Stop()
+	defer settle.Stop()
+	for {
+		n, next, err := e.pass(ctx)
+		if err != nil && ctx.Err() == nil {
+			e.log.Error("notes hand-off pass failed", "err", err)
+		} else if n > 0 {
+			e.log.Info("notes hand-off", "sent", n)
+		}
+		settle.Stop()
+		if !next.IsZero() {
+			settle.Reset(max(next.Sub(e.now()), time.Second))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-poke:
+		case <-tick.C:
+		case <-settle.C:
+		}
+	}
+}
+
+// RunOnce runs one pass and reports how many references it handed off.
+func (e *Exporter) RunOnce(ctx context.Context) (int, error) {
+	n, _, err := e.pass(ctx)
+	return n, err
+}
+
+// pass hands off every settled reference. It returns the count, and when the
+// earliest still-unsettled reference will settle (zero if none).
+func (e *Exporter) pass(ctx context.Context) (int, time.Time, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if _, err := e.db.AbandonStaleNoteExports(ctx); err != nil {
+		return 0, time.Time{}, err
+	}
+	sent := 0
+	var next time.Time
+	skip := map[string]bool{}
+	for {
+		refs, err := e.db.PendingReferences(ctx, batch+len(skip))
+		if err != nil {
+			return sent, next, err
+		}
+		progressed := false
+		for _, r := range refs {
+			if skip[r.ID] {
+				continue
+			}
+			due, err := settledAt(r.UpdatedAt)
+			if err != nil {
+				return sent, next, fmt.Errorf("item %s: %w", r.ID, err)
+			}
+			due = due.Add(SettleDelay)
+			if e.now().Before(due) {
+				skip[r.ID] = true
+				if next.IsZero() || due.Before(next) {
+					next = due
+				}
+				continue
+			}
+			ok, err := e.export(ctx, r)
+			if err != nil {
+				return sent, next, fmt.Errorf("item %s: %w", r.ID, err)
+			}
+			if ok {
+				sent++
+			} else {
+				skip[r.ID] = true // moved on mid-export; the next pass retries
+			}
+			progressed = true
+		}
+		if len(refs) < batch+len(skip) || !progressed {
+			return sent, next, nil
+		}
+	}
+}
+
+// settledAt is the wall time an item last changed, from its HLC.
+func settledAt(updatedAt string) (time.Time, error) {
+	h, err := domain.ParseHLC(updatedAt)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return h.Time(), nil
+}
+
+// export writes one reference and tombstones it. ok is false when the item
+// changed between the write and the tombstone (its row stays pending).
+func (e *Exporter) export(ctx context.Context, r store.PendingReference) (bool, error) {
+	captured, err := settledAt(r.CreatedAt)
+	if err != nil {
+		return false, err
+	}
+	captured = captured.In(e.loc)
+	content := Render(Page{
+		ID: r.ID, Title: r.Title, Note: r.Note, Captured: captured, ProjectTitle: r.ProjectTitle,
+	})
+	digest := sha256.Sum256(content)
+	sum := hex.EncodeToString(digest[:])
+
+	name, overwrite, err := e.choosePath(r, captured)
+	if err != nil {
+		return false, err
+	}
+	if err := e.db.BeginNoteExport(ctx, r.ID, name, r.UpdatedAt, sum); err != nil {
+		return false, err
+	}
+	if err := writeFile(e.dir, name, content, overwrite); err != nil {
+		return false, err
+	}
+	if e.beforeFinish != nil {
+		e.beforeFinish(r.ID)
+	}
+	return e.db.FinishNoteExport(ctx, r.ID, r.UpdatedAt)
+}
+
+// choosePath picks the file name. A pending row's own file is reused (and may
+// be replaced) while it is missing or still exactly what gtdd wrote; anything
+// else gets a fresh, unused name, so a page the user has touched — or one from
+// an earlier, finished hand-off of the same item — is never overwritten.
+func (e *Exporter) choosePath(r store.PendingReference, captured time.Time) (string, bool, error) {
+	if x := r.Export; x != nil && x.State == store.NoteExportPending {
+		b, err := os.ReadFile(filepath.Join(e.dir, x.Path))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return x.Path, false, nil
+		case err != nil:
+			return "", false, err
+		}
+		d := sha256.Sum256(b)
+		if hex.EncodeToString(d[:]) == x.SHA256 {
+			return x.Path, true, nil
+		}
+	}
+	base := captured.Format("2006-01-02") + " " + SafeTitle(r.Title)
+	for n := 1; n <= maxSuffix; n++ {
+		name := base + ".md"
+		if n > 1 {
+			name = fmt.Sprintf("%s (%d).md", base, n)
+		}
+		_, err := os.Lstat(filepath.Join(e.dir, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			return name, false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+	}
+	return "", false, fmt.Errorf("no free file name for %q", base)
+}
+
+// writeFile writes content to dir/name durably: a temp file in dir, fsync,
+// chmod, then into place, then an fsync of dir. With overwrite false it never
+// replaces an existing file (a hard link fails on an existing name); with
+// overwrite true it renames over the old file atomically. The notes app never
+// sees a half-written page either way.
+func writeFile(dir, name string, content []byte, overwrite bool) error {
+	tmp, err := os.CreateTemp(dir, ".gtdd-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) //nolint:errcheck // gone after a rename; best effort otherwise
+	if _, err := tmp.Write(content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(fileMode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	final := filepath.Join(dir, name)
+	if overwrite {
+		err = os.Rename(tmpName, final)
+	} else {
+		err = os.Link(tmpName, final)
+	}
+	if err != nil {
+		return err
+	}
+	return syncDir(dir)
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// sha256Sum is the hex digest the ledger stores.
+func sha256Sum(b []byte) string {
+	d := sha256.Sum256(b)
+	return hex.EncodeToString(d[:])
+}
