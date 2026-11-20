@@ -25,8 +25,15 @@ services:
       # Ignored once the account row exists; not a password-change mechanism.
       GTD_INITIAL_USER: ${GTD_INITIAL_USER:-}
       GTD_INITIAL_PASSWORD: ${GTD_INITIAL_PASSWORD:-}
+      # The notes hand-off (M26) needs no setting here: the image sets
+      # GTD_NOTES_INBOX=/notes/Inbox, and gtdd refuses to start if it cannot
+      # write there. Set TZ (e.g. TZ: Asia/Manila) so a page's `captured` date
+      # is your local day rather than UTC's.
     volumes:
       - gtd-data:/data
+      # Shared with silverbullet: gtdd writes each reference as a page into
+      # Inbox/ of the same folder SilverBullet serves.
+      - notes:/notes
     networks:
       - default
       # Attach to the existing cloudflared network so the tunnel can reach
@@ -37,8 +44,35 @@ services:
     # ports:
     #   - "127.0.0.1:8080:8080"
 
+  # The notes app (M26) — the Zettelkasten that GTD's references are handed
+  # off to. It serves the same `notes` volume gtdd writes into, so a reference
+  # filed in Clarify appears as a page under Inbox/ about two minutes later.
+  silverbullet:
+    image: ghcr.io/silverbulletmd/silverbullet:2.12.1
+    restart: unless-stopped
+    # Start after gtdd so a fresh `notes` volume is first mounted by gtdd and
+    # takes its /notes ownership (uid 10001). SilverBullet then runs as the
+    # folder's owner, so both containers can edit every page.
+    depends_on:
+      - gtdd
+    environment:
+      # "user:password", passed through from the shell like the gtdd password:
+      #   SB_USER='me:...' docker compose up -d
+      # Required: an empty SB_USER would serve the notes with no login.
+      SB_USER: ${SB_USER:?set SB_USER=user:password for SilverBullet}
+    volumes:
+      - notes:/data
+    networks:
+      - default
+      # Tunnel ingress rule:  notes.<domain> -> http://silverbullet:3000
+      # - tunnel
+    # No `ports:`, as for gtdd. For local testing, uncomment:
+    # ports:
+    #   - "127.0.0.1:3000:3000"
+
 volumes:
   gtd-data:
+  notes:
 
 networks:
   default:
