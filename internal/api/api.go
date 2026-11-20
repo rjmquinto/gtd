@@ -21,6 +21,10 @@ type Config struct {
 	Limiter *auth.Limiter
 	WebFS   fs.FS  // built PWA, served at /
 	Commit  string // build revision, reported by /healthz
+	// NotesPoke (M26), when non-nil, is signalled — never blocking — after a
+	// POST /api/sync that applied at least one item row, so the notes
+	// exporter looks for references without waiting for its ticker.
+	NotesPoke chan<- struct{}
 }
 
 type server struct {
@@ -31,6 +35,7 @@ type server struct {
 	links    *store.ItemContextStore
 	auth     *auth.Store
 	limiter  *auth.Limiter
+	poke     chan<- struct{}
 }
 
 // Handler returns the root http.Handler for gtdd.
@@ -43,6 +48,7 @@ func Handler(cfg Config) http.Handler {
 		links:    store.NewItemContextStore(cfg.DB),
 		auth:     cfg.Auth,
 		limiter:  cfg.Limiter,
+		poke:     cfg.NotesPoke,
 	}
 
 	mux := http.NewServeMux()

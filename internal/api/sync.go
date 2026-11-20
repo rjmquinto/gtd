@@ -252,6 +252,7 @@ func (s *server) postSync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
+	s.pokeNotes(result.Applied)
 
 	resp := postSyncResponse{
 		Applied:   []syncEnvelope{},
@@ -409,5 +410,23 @@ func (r syncProjectTemplateRow) toDomain() domain.ProjectTemplate {
 		Id: r.ID, Name: r.Name, Outcome: r.Outcome, Note: r.Note, Actions: actions,
 		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, DeletedAt: r.DeletedAt,
 		ServerSeq: r.ServerSeq,
+	}
+}
+
+// pokeNotes signals the notes exporter (M26) when the batch applied an item
+// row. The send never blocks: the channel holds one pending poke, and a poke
+// already queued covers this one.
+func (s *server) pokeNotes(applied []store.Change) {
+	if s.poke == nil {
+		return
+	}
+	for _, c := range applied {
+		if c.Kind == store.KindItem {
+			select {
+			case s.poke <- struct{}{}:
+			default:
+			}
+			return
+		}
 	}
 }
