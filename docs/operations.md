@@ -14,6 +14,8 @@ no config file and no CLI flags.
 | `GTD_BACKUP_DIR` | `<dir(GTD_DB)>/backups` | Output directory for `gtdd backup`'s auto-named file and for the pre-migration snapshot. Created `0o750` only when a file is actually written. |
 | `GTD_MIGRATION_SNAPSHOT` | `on` | Set to `off` to disable the pre-migration snapshot. |
 | `GTD_MIGRATION_SNAPSHOT_MAX_BYTES` | `1073741824` (1 GiB) | Skip the pre-migration snapshot when `GTD_DB` is larger than this. |
+| `GTD_NOTES_INBOX` | *(none; the image sets `/notes/Inbox`)* | **Required.** The notes app's inbox folder, where each reference is written as a page (see "Notes hand-off"). Must be absolute, its parent must exist, and it must be writable, or `gtdd` exits 1. |
+| `TZ` | *(UTC)* | Zone for a handed-off page's `captured` date and file-name date, e.g. `Asia/Manila`. |
 
 ## First run
 
@@ -245,6 +247,59 @@ safe: the migration is a pure function of each row, so the re-migrated
 `occurrence_date` values are byte-identical to the ones the clients already
 hold, and the `reset` re-pull converges exactly as above.
 
+## Notes hand-off (M26)
+
+GTD keeps no reference library. A reference filed in Clarify (`r`) is
+written by `gtdd` as a Markdown page into SilverBullet's `Inbox/` and then
+deleted from GTD, so it shows up in your notes, not in any GTD list.
+
+**How it fits together.** `compose.yml` runs `silverbullet` next to `gtdd`.
+They share the named volume `notes`, mounted at `/notes` in `gtdd` and at
+`/data` in SilverBullet. `gtdd` writes into `/notes/Inbox`, which
+SilverBullet shows as the `Inbox/` folder of your space.
+
+**First start.** SilverBullet needs a login, and compose refuses to start
+without one:
+
+```sh
+SB_USER='me:a-long-password' GTD_INITIAL_USER=me GTD_INITIAL_PASSWORD='...' docker compose up -d
+```
+
+Add a tunnel ingress rule `notes.<domain> -> http://silverbullet:3000` and
+uncomment the `tunnel` network on the `silverbullet` service, as for `gtdd`.
+
+**Ownership.** `gtdd` runs as uid 10001. A fresh `notes` volume takes
+`/notes`'s ownership from the `gtdd` image on its first mount (`silverbullet`
+`depends_on: gtdd` so that `gtdd` mounts it first), and SilverBullet runs as
+the folder's owner, so both can edit every page. If `gtdd` exits with
+"not writable", fix the volume once:
+
+```sh
+docker run --rm -v gtd_notes:/n alpine chown -R 10001:10001 /n
+```
+
+(`gtd_notes` is `<compose project>_notes`; check with `docker volume ls`.)
+
+**Timing.** A reference is sent about two minutes after it was last changed,
+so an Undo straight after filing never races the hand-off. More shows "N
+references waiting to send" while a device holds references it has not
+synced yet; the count drops as the deletions sync back.
+
+**What gtdd never does:** delete a file in the notes folder, overwrite a
+page it did not write, or overwrite one you have edited. It deletes a
+reference from GTD only after its page is safely on disk.
+
+**Duplicates, and when they happen.** You may see a second page named
+`… (2).md` if:
+- you pressed Undo after the deletion had already synced, so the item came
+  back to your GTD inbox and was filed again; or
+- you restored a GTD backup taken before some references were sent.
+
+In both cases the earlier page is untouched; delete whichever you don't want.
+
+**The ledger.** `note_exports` in the GTD database records each hand-off
+(file name, state). It is server-only and never synced.
+
 ## Cloudflare
 
 - No inbound ports. `cloudflared` reaches `gtdd` over the Docker network at
@@ -434,6 +489,25 @@ the client skips a kind it does not know, so the next new kind will not have
 this step.
 
 Checklist item **M-49** below is the acceptance test.
+
+## Upgrading to 1.20.0 (M26): the notes hand-off
+
+1.20.0 requires the notes volume and a SilverBullet login. Before deploying:
+
+1. Pull the new `compose.yml` (it adds the `silverbullet` service and the
+   `notes` volume) and set `SB_USER` (see "Notes hand-off").
+2. Deploy. Migration `00009` adds one server-only table, `note_exports`; no
+   synced row is touched, so no device re-pulls. The pre-migration snapshot
+   fires (schema version 8 → 9).
+
+```sh
+SB_USER='me:...' docker compose pull && SB_USER='me:...' docker compose up -d
+docker compose logs --tail=50 gtdd   # expect: "notes hand-off ready" inbox=/notes/Inbox
+```
+
+Every reference filed **before** 1.20.0 is sent on the first pass, oldest
+first, into `Inbox/`, under the date it was captured. No client relaunch is
+needed: there is no wire change.
 
 ## Release verification
 
