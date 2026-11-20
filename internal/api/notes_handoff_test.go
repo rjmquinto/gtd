@@ -78,7 +78,7 @@ func TestHandedOffReferenceArrivesAsATombstoneOnPull(t *testing.T) {
 	postSync(t, a, refEnvelope("r1", "reference", ua))
 	cursor := int64(getSync(t, a, "?since=0")["cursor"].(float64))
 
-	dir := filepath.Join(t.TempDir(), "Inbox")
+	dir := filepath.Join(t.TempDir(), "inbox")
 	if err := notes.PrepareInbox(dir); err != nil {
 		t.Fatal(err)
 	}

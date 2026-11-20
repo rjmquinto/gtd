@@ -73,7 +73,7 @@ func New(db *store.DB, dir string, log *slog.Logger, opts ...Option) *Exporter {
 // nobody will see. dir must be writable (a probe file is written and removed).
 func PrepareInbox(dir string) error {
 	if dir == "" {
-		return errors.New("GTD_NOTES_INBOX is not set: set it to the notes app's inbox folder (the Docker image uses /notes/Inbox; mount the notes volume at /notes)")
+		return errors.New("GTD_NOTES_INBOX is not set: set it to the notes app's inbox folder (the Docker image uses /notes/inbox; mount the notes volume at /notes)")
 	}
 	if !filepath.IsAbs(dir) {
 		return fmt.Errorf("GTD_NOTES_INBOX %q must be an absolute path", dir)

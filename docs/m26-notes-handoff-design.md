@@ -22,7 +22,7 @@ Decisions, in order:
 
 ## What it does
 The server writes every live reference as a page into SilverBullet's
-`Inbox/` (a shared volume) and then tombstones it, so every device pulls the
+`inbox/` (a shared volume) and then tombstones it, so every device pulls the
 deletion through the existing feed. That includes the backlog filed before
 1.20.0. The client is unchanged apart from copy and a count: Clarify's
 Reference button reads "Send to notes", and More shows how many references a
@@ -56,8 +56,8 @@ A two-minute **settle delay** keeps the common undo (right after pressing
 
 ## Configuration
 `GTD_NOTES_INBOX` is required by the binary, with no Go default, and checked
-before the database opens: absolute, parent exists (only `Inbox` may be
-created), writable. The Dockerfile sets `/notes/Inbox`.
+before the database opens: absolute, parent exists (only `inbox` may be
+created), writable. The Dockerfile sets `/notes/inbox`.
 
 **Changed from the approved plan:** the image *does* create `/notes` (owned
 by `gtd`) and declares `VOLUME /notes`. Docker gives a fresh named volume the

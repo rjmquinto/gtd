@@ -1,6 +1,6 @@
 // Package notes hands GTD reference items off to the notes app (M26): each
 // live reference becomes one Markdown page in the notes inbox folder
-// (GTD_NOTES_INBOX, SilverBullet's Inbox/), and only once that page is durably
+// (GTD_NOTES_INBOX, SilverBullet's inbox/), and only once that page is durably
 // on disk is the item tombstoned in GTD. See DOX.md for the invariants.
 package notes
 

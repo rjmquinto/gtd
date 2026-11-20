@@ -14,7 +14,7 @@ no config file and no CLI flags.
 | `GTD_BACKUP_DIR` | `<dir(GTD_DB)>/backups` | Output directory for `gtdd backup`'s auto-named file and for the pre-migration snapshot. Created `0o750` only when a file is actually written. |
 | `GTD_MIGRATION_SNAPSHOT` | `on` | Set to `off` to disable the pre-migration snapshot. |
 | `GTD_MIGRATION_SNAPSHOT_MAX_BYTES` | `1073741824` (1 GiB) | Skip the pre-migration snapshot when `GTD_DB` is larger than this. |
-| `GTD_NOTES_INBOX` | *(none; the image sets `/notes/Inbox`)* | **Required.** The notes app's inbox folder, where each reference is written as a page (see "Notes hand-off"). Must be absolute, its parent must exist, and it must be writable, or `gtdd` exits 1. |
+| `GTD_NOTES_INBOX` | *(none; the image sets `/notes/inbox`)* | **Required.** The notes app's inbox folder, where each reference is written as a page (see "Notes hand-off"). Must be absolute, its parent must exist, and it must be writable, or `gtdd` exits 1. |
 | `TZ` | *(UTC)* | Zone for a handed-off page's `captured` date and file-name date, e.g. `Asia/Manila`. |
 
 ## First run
@@ -250,13 +250,13 @@ hold, and the `reset` re-pull converges exactly as above.
 ## Notes hand-off (M26)
 
 GTD keeps no reference library. A reference filed in Clarify (`r`) is
-written by `gtdd` as a Markdown page into SilverBullet's `Inbox/` and then
+written by `gtdd` as a Markdown page into SilverBullet's `inbox/` and then
 deleted from GTD, so it shows up in your notes, not in any GTD list.
 
 **How it fits together.** `compose.yml` runs `silverbullet` next to `gtdd`.
 They share the named volume `notes`, mounted at `/notes` in `gtdd` and at
-`/data` in SilverBullet. `gtdd` writes into `/notes/Inbox`, which
-SilverBullet shows as the `Inbox/` folder of your space.
+`/data` in SilverBullet. `gtdd` writes into `/notes/inbox`, which
+SilverBullet shows as the `inbox/` folder of your space.
 
 **First start.** SilverBullet needs a login, and compose refuses to start
 without one:
@@ -502,11 +502,11 @@ Checklist item **M-49** below is the acceptance test.
 
 ```sh
 SB_USER='me:...' docker compose pull && SB_USER='me:...' docker compose up -d
-docker compose logs --tail=50 gtdd   # expect: "notes hand-off ready" inbox=/notes/Inbox
+docker compose logs --tail=50 gtdd   # expect: "notes hand-off ready" inbox=/notes/inbox
 ```
 
 Every reference filed **before** 1.20.0 is sent on the first pass, oldest
-first, into `Inbox/`, under the date it was captured. No client relaunch is
+first, into `inbox/`, under the date it was captured. No client relaunch is
 needed: there is no wire change.
 
 ## Release verification
