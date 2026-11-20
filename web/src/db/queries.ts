@@ -382,8 +382,9 @@ export async function projectSummaries(): Promise<ProjectSummary[]> {
       .where('[live+project_id]')
       .equals([1, p.id])
       .toArray()
+    // A reference is not an action (M26), so it is not "open" work.
     const openCount = items.filter(
-      (i) => i.status !== 'done' && i.status !== 'trash',
+      (i) => i.status !== 'done' && i.status !== 'trash' && i.status !== 'reference',
     ).length
     out.push({
       id: p.id,
@@ -465,6 +466,13 @@ export async function liveTemplates(): Promise<ProjectTemplateRow[]> {
 export async function liveTemplate(id: string): Promise<ProjectTemplateRow | null> {
   const row = await db.project_templates.get(id)
   return row && row.live === 1 ? row : null
+}
+
+// liveReferenceCount — live references not yet handed off to the notes app
+// (M26). The server's exporter tombstones each one once its page is written,
+// so this is the client's view of what is still waiting to be sent.
+export async function liveReferenceCount(): Promise<number> {
+  return db.items.where('[live+status]').equals([1, 'reference']).count()
 }
 
 // liveItem — one item for the task editor (M18): the row while it is live, null
