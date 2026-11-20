@@ -1,12 +1,16 @@
 interface Verb {
   key: string
   label: string
+  // hint is a second, smaller line under the label. The button's name stays
+  // the label (aria-label, since a name from content would swallow the hint)
+  // and the hint is read as its description (aria-describedby).
+  hint?: string
 }
 
 const L1: Verb[] = [
   { key: 'a', label: 'Actionable' },
   { key: 's', label: 'Someday' },
-  { key: 'r', label: 'Reference' },
+  { key: 'r', label: 'Reference', hint: 'Send to notes' },
   { key: 't', label: 'Trash' },
   { key: 'k', label: 'Skip' },
   { key: 'u', label: 'Undo' },
@@ -62,9 +66,16 @@ export function ClarifyItem({ level, canUndo, onVerb }: ClarifyItemProps) {
             key={v.key}
             type="button"
             className={verbClassName(v.key)}
+            aria-label={v.hint ? v.label : undefined}
+            aria-describedby={v.hint ? `verb-hint-${v.key}` : undefined}
             onClick={() => onVerb(v.key)}
           >
             {v.label}
+            {v.hint && (
+              <span id={`verb-hint-${v.key}`} className="block text-xs text-gray-600">
+                {v.hint}
+              </span>
+            )}
           </button>
         ))}
       </div>

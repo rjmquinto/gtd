@@ -22,9 +22,11 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+	_ "time/tzdata" // TZ works in the alpine image without its tzdata package
 
 	"gitea.internal.joshquinto.com/josh/gtd/internal/api"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/auth"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/notes"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/store"
 	"gitea.internal.joshquinto.com/josh/gtd/web"
 )
@@ -88,12 +90,19 @@ usage:
 
 environment:
   GTD_ADDR, GTD_DB, GTD_INITIAL_USER, GTD_INITIAL_PASSWORD,
-  GTD_BACKUP_DIR, GTD_MIGRATION_SNAPSHOT, GTD_MIGRATION_SNAPSHOT_MAX_BYTES
+  GTD_BACKUP_DIR, GTD_MIGRATION_SNAPSHOT, GTD_MIGRATION_SNAPSHOT_MAX_BYTES,
+  GTD_NOTES_INBOX (required: the notes app's inbox folder), TZ
 `)
 }
 
 func run(log *slog.Logger) error {
 	cfg := loadConfig()
+
+	// The notes inbox is checked before anything else: a hand-off that cannot
+	// write must stop the server from starting, not fail quietly later.
+	if err := notes.PrepareInbox(cfg.notesInbox); err != nil {
+		return err
+	}
 
 	var opts []store.Option
 	if cfg.snapshotEnabled {
@@ -115,20 +124,34 @@ func run(log *slog.Logger) error {
 	}
 	limiter := auth.NewLimiter()
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// The notes hand-off (M26): one goroutine, poked after each sync push that
+	// applied an item. It stops with ctx; a pass in flight finishes its file
+	// write or is abandoned before the tombstone, never in between.
+	poke := make(chan struct{}, 1)
+	exporter := notes.New(db, cfg.notesInbox, log)
+	exportDone := make(chan struct{})
+	go func() {
+		defer close(exportDone)
+		exporter.Run(ctx, poke)
+	}()
+	defer func() { stop(); <-exportDone }()
+	log.Info("notes hand-off ready", "inbox", cfg.notesInbox)
+
 	srv := &http.Server{
 		Addr: cfg.addr,
 		Handler: api.Handler(api.Config{
-			DB:      db,
-			Auth:    authStore,
-			Limiter: limiter,
-			WebFS:   web.FS(),
-			Commit:  commit(),
+			DB:        db,
+			Auth:      authStore,
+			Limiter:   limiter,
+			WebFS:     web.FS(),
+			Commit:    commit(),
+			NotesPoke: poke,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -158,6 +181,7 @@ type config struct {
 	backupDir        string
 	snapshotEnabled  bool
 	snapshotMaxBytes int64
+	notesInbox       string
 }
 
 func loadConfig() config {
@@ -170,6 +194,9 @@ func loadConfig() config {
 		backupDir:        env("GTD_BACKUP_DIR", defaultBackupDir(dbPath)),
 		snapshotEnabled:  env("GTD_MIGRATION_SNAPSHOT", "on") != "off",
 		snapshotMaxBytes: envInt64("GTD_MIGRATION_SNAPSHOT_MAX_BYTES", 1<<30),
+		// No default: the Dockerfile sets /notes/inbox, and a run without it
+		// refuses to start (notes.PrepareInbox).
+		notesInbox: os.Getenv("GTD_NOTES_INBOX"),
 	}
 }
 

@@ -2,6 +2,8 @@
 
 # Local dev database (gitignored).
 GTD_DB ?= dist-local/gtd.db
+# Local notes inbox (M26). Must be absolute; its parent must exist.
+GTD_NOTES_INBOX ?= $(CURDIR)/dist-local/notes/inbox
 
 # Go package set for our own code, derived so a new top-level package can't be
 # silently dropped from the gate. The filter keeps `./...` from walking into
@@ -16,8 +18,8 @@ build:
 
 .PHONY: run
 run:
-	mkdir -p dist-local
-	GTD_ADDR=127.0.0.1:8080 GTD_DB=$(GTD_DB) go run ./cmd/gtdd
+	mkdir -p dist-local/notes
+	GTD_ADDR=127.0.0.1:8080 GTD_DB=$(GTD_DB) GTD_NOTES_INBOX=$(GTD_NOTES_INBOX) go run ./cmd/gtdd
 
 # Full milestone gate: Go suite, then the frontend type-check and suite.
 # `npm run test` is `vitest run`, which transpiles without type-checking, so a

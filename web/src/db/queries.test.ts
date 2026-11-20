@@ -18,6 +18,7 @@ import {
   inboxQueue,
   isDeferred,
   leadingNextActionId,
+  liveReferenceCount,
   localToday,
   nextStartDay,
   notYet,
@@ -415,6 +416,25 @@ describe('db/queries — M7 action kinds', () => {
     expect(p.stalled).toBe(true)
     expect(p.nextActionId).toBeNull()
     expect(p.openCount).toBe(2)
+  })
+
+  it('projectOpenCountIgnoresReferences', async () => {
+    await addProject({ id: 'P', status: 'active' })
+    await addItem({ id: 'n', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await addItem({ id: 'r', status: 'reference', project_id: 'P', sort_key: 2 })
+
+    const p = (await projectSummaries()).find((s) => s.id === 'P')!
+    expect(p.openCount).toBe(1)
+  })
+
+  it('liveReferenceCountCountsLiveReferencesOnly', async () => {
+    await addItem({ id: 'r1', status: 'reference' })
+    await addItem({ id: 'r2', status: 'reference' })
+    await addItem({ id: 'gone', status: 'reference', deleted_at: ts(99), live: 0 })
+    await addItem({ id: 'n', status: 'next_action' })
+    await addItem({ id: 'i', status: 'inbox' })
+
+    expect(await liveReferenceCount()).toBe(2)
   })
 
   it('projectOfOnlySomedayRowsIsStalled', async () => {
