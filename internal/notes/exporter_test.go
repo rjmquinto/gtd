@@ -31,7 +31,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	dir := filepath.Join(t.TempDir(), "Inbox")
+	dir := filepath.Join(t.TempDir(), "inbox")
 	if err := PrepareInbox(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -424,16 +424,16 @@ func TestPrepareInbox(t *testing.T) {
 	if err := PrepareInbox(""); err == nil || !strings.Contains(err.Error(), "GTD_NOTES_INBOX") {
 		t.Errorf("unset: %v", err)
 	}
-	if err := PrepareInbox("rel/Inbox"); err == nil {
+	if err := PrepareInbox("rel/inbox"); err == nil {
 		t.Error("relative path accepted")
 	}
-	if err := PrepareInbox(filepath.Join(root, "missing", "Inbox")); err == nil || !strings.Contains(err.Error(), "mount") {
+	if err := PrepareInbox(filepath.Join(root, "missing", "inbox")); err == nil || !strings.Contains(err.Error(), "mount") {
 		t.Errorf("missing parent: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "missing")); err == nil {
 		t.Error("the missing parent was created")
 	}
-	ok := filepath.Join(root, "Inbox")
+	ok := filepath.Join(root, "inbox")
 	if err := PrepareInbox(ok); err != nil {
 		t.Fatalf("existing parent: %v", err)
 	}

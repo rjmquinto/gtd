@@ -74,7 +74,7 @@ here.
   - `GTD_MIGRATION_SNAPSHOT_MAX_BYTES` — size guard for that snapshot, via the
     new `envInt64` helper (default `1<<30`, 1 GiB).
   - `GTD_NOTES_INBOX` (M26) — the notes app's inbox folder. **Required, with
-    no Go default**: the Dockerfile sets `/notes/Inbox`, `make run` a folder
+    no Go default**: the Dockerfile sets `/notes/inbox`, `make run` a folder
     under `dist-local/`. `run` checks it (`notes.PrepareInbox`) **first,
     before `store.Open`**, and exits 1 when it is unset, relative, under a
     missing parent, or not writable. Only the last path element may be

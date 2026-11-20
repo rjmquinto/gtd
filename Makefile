@@ -3,7 +3,7 @@
 # Local dev database (gitignored).
 GTD_DB ?= dist-local/gtd.db
 # Local notes inbox (M26). Must be absolute; its parent must exist.
-GTD_NOTES_INBOX ?= $(CURDIR)/dist-local/notes/Inbox
+GTD_NOTES_INBOX ?= $(CURDIR)/dist-local/notes/inbox
 
 # Go package set for our own code, derived so a new top-level package can't be
 # silently dropped from the gate. The filter keeps `./...` from walking into

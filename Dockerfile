@@ -26,7 +26,7 @@ VOLUME /data /notes
 EXPOSE 8080
 ENV GTD_ADDR=:8080 \
     GTD_DB=/data/gtd.db \
-    GTD_NOTES_INBOX=/notes/Inbox
+    GTD_NOTES_INBOX=/notes/inbox
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \
   CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
 ENTRYPOINT ["gtdd"]
