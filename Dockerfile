@@ -15,13 +15,18 @@ FROM alpine:3.24
 # The HEALTHCHECK uses BusyBox wget; GNU wget would only add pcre2 to scan.
 RUN apk upgrade --no-cache \
  && adduser -D -u 10001 gtd \
- && mkdir /data && chown gtd:gtd /data
+ && mkdir /data /notes && chown gtd:gtd /data /notes
 USER gtd
 COPY --from=build /gtdd /usr/local/bin/gtdd
-VOLUME /data
+# /notes is the notes app's space (SilverBullet's /data), shared through a
+# named volume (compose.yml). A fresh volume takes this directory's gtd
+# ownership on first mount, and VOLUME keeps an unmounted run's pages on an
+# anonymous volume rather than in the container layer.
+VOLUME /data /notes
 EXPOSE 8080
 ENV GTD_ADDR=:8080 \
-    GTD_DB=/data/gtd.db
+    GTD_DB=/data/gtd.db \
+    GTD_NOTES_INBOX=/notes/Inbox
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \
   CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
 ENTRYPOINT ["gtdd"]
