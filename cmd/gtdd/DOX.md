@@ -11,8 +11,8 @@ Owns `main.go` (entrypoint, the `dispatch` command router, `run`, config
 loading, dependency construction, graceful shutdown, build-revision reporting)
 and `backup.go` (the `gtdd backup` subcommand — flag parsing, auto-naming,
 `--keep` pruning; the copy itself is `store.VacuumInto`). Delegates the HTTP
-surface to `internal/api`, persistence to `internal/store`, credentials to
-`internal/auth`, and the embedded frontend to `web`. No business logic lives
+surface to `internal/gtd/api`, persistence to `internal/gtd/store`, credentials to
+`internal/platform/auth`, and the embedded frontend to `web/gtd`. No business logic lives
 here.
 
 ## Local Contracts
@@ -35,7 +35,7 @@ here.
 ### `gtdd backup [path] [--keep N]`
 - Never calls `store.Open` — that runs migrations and writes `meta.node_id`. It
   uses `store.VacuumInto`, which opens the source **read-only**. See
-  `internal/store/DOX.md`.
+  `internal/gtd/store/DOX.md`.
 - **stdout is exactly one line: the absolute path of the created file** (so
   `B=$(gtdd backup)` works). Everything else — one slog JSON line with path,
   bytes and duration, plus any error — goes to stderr.
@@ -123,7 +123,7 @@ here.
   The copy is `store.VacuumInto`. Start: `backup.go`.
 - **Notes hand-off wiring (M26)** — `GTD_NOTES_INBOX`, the startup check, the
   exporter goroutine and its poke channel. Start: `main.go`. Files:
-  `notes_test.go`. The hand-off itself is `../../internal/notes`.
+  `notes_test.go`. The hand-off itself is `../../internal/gtd/notes`.
 
 ## Child DOX Index
 - (none)

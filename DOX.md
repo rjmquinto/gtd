@@ -239,19 +239,19 @@ result when the milestone is done. No project subagents are used.
 - **Before opening it, every PR check must pass locally.** Run each job in
   `.gitea/workflows/pr.yml` as CI runs it:
   - **version-check**: `VERSION` is above `origin/main`'s.
-  - **go-test**: `make vet` and an empty `gofmt -l cmd internal web`, then
+  - **go-test**: `make vet` and an empty `gofmt -l cmd internal web/gtd`, then
     `go build ./cmd/gtdd` and `make test-go`.
-  - **web-test**: `npm --prefix web ci`, then `typecheck`, `lint` and `test`.
-  - **dist-check**: `make build-web` leaves `git status --porcelain web/dist`
-    empty, so commit the rebuilt `web/dist`.
+  - **web-test**: `npm --prefix web/gtd ci`, then `typecheck`, `lint` and `test`.
+  - **dist-check**: `make build-web` leaves `git status --porcelain web/gtd/dist`
+    empty, so commit the rebuilt `web/gtd/dist`.
 
   `make test` alone is not enough. It does not fail on gofmt, and it does not
-  check `web/dist`. A flaky spec counts as a failing check: fix it, don't
+  check `web/gtd/dist`. A flaky spec counts as a failing check: fix it, don't
   report it.
 - **Run the web suite on one core too**, as a stand-in for a slow CI runner:
-  `taskset -c 0 npm --prefix web run test`. It must pass, and every test it
+  `taskset -c 0 npm --prefix web/gtd run test`. It must pass, and every test it
   flags as slow (over the 1.5 s `slowTestThreshold`) is fixed before the PR.
-  See `web/DOX.md` Work Guidance, "Timing failures come in two kinds".
+  See `web/gtd/DOX.md` Work Guidance, "Timing failures come in two kinds".
 - **Open the PR through the Gitea API.** `gh` is not installed, and
   `/usr/bin/tea` is an unrelated app. POST to
   `https://gitea.internal.joshquinto.com/api/v1/repos/josh/gtd/pulls` with the
@@ -271,6 +271,13 @@ prompt, no cold start. Full design rationale and milestones:
 `~/.claude/plans/for-this-repository-i-m-dapper-volcano.md`.
 
 ### Architecture
+- **One repo, one Go module, sibling apps (M27).** An app's code lives in
+  `cmd/<app>/` (its binary), `internal/<app>/` (its backend packages) and
+  `web/<app>/` (its own npm project, with committed `dist/`). Code that two or
+  more apps share lives only in `internal/platform/`, and **platform code never
+  imports an app package** (`TestPlatformNeverImportsAnApp`). gtd is the only
+  app today; Strata (a self-hosted outliner) joins as a sibling. The repo keeps
+  one `VERSION`, one image and one release.
 - One Go binary (`gtdd`) serves the JSON API and the embedded PWA from a single
   SQLite file. Deployed via Docker behind an existing Cloudflare tunnel — no
   reverse proxy, no host ports, no cert management in this repo.
@@ -301,14 +308,17 @@ into a new project), M23 (project templates, a fifth synced kind), M24
 (deleting a project deletes its actions), M25 (the task editor shows its
 project read-only and edits the project's description) and M26 (references
 hand off to the notes app: the server writes each one as a Markdown page into
-SilverBullet's inbox folder, then tombstones it) are all in. The server has
+SilverBullet's inbox folder, then tombstones it) and M27 (the repo becomes a
+monorepo of sibling apps: gtd's backend moves to `internal/gtd/`, its PWA to
+`web/gtd/`, and the clock, ids and auth to `internal/platform/`, with no
+behaviour change) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
 clock stamps every synced row's `updated_at` (fixed-width, lexically sortable,
 node id embedded); `GET`/`POST /api/sync` provide a paged change feed and a
 batched last-writer-wins merge with deterministic offline-collision resolution;
-and `web/` is the real Vite + React + Dexie client with a mirror, an outbox,
+and `web/gtd/` is the real Vite + React + Dexie client with a mirror, an outbox,
 a background push/pull loop and `navigator.storage.persist()`. It is also an
 installable Android PWA: a hand-written manifest with `display: standalone`, a
 GET `share_target`, a Quick-capture shortcut and `launch_handler`; a Workbox
@@ -361,13 +371,13 @@ rather than silently lost or resurrected.
 
 M7 answered "can I create waiting and scheduled tasks under a project?" and is
 **client-only** — that is the useful finding, recorded so nobody re-derives it.
-No Go production file, no migration, no `internal/domain` rule, no wire-format
+No Go production file, no migration, no `internal/gtd/domain` rule, no wire-format
 change, no Dexie `db.version()` bump, no new query, no new index, no server
 endpoint and no new port pair. `store.Apply`
 copies a client item row verbatim and shape-validates only, so `waiting_for` or
 `someday` with a `project_id` has round-tripped since M2 — the eleven new
-`internal/api/sync_convergence_test.go` cases pin it. What M7 added lives
-entirely in `web/src/ui/` plus one `mutate.ts` export: delegate (`w`, with an
+`internal/gtd/api/sync_convergence_test.go` cases pin it. What M7 added lives
+entirely in `web/gtd/src/ui/` plus one `mutate.ts` export: delegate (`w`, with an
 inline row-local "waiting for who" panel) and park (`s`) a project action in
 place, `Enter` as the single un-wait / un-park / reopen inverse, a per-row `⋯`
 menu replacing six unreachable micro-links, four status groups, id-based row
@@ -382,7 +392,7 @@ the project view.
 
 M8 answered a bug report from the real deployment — *"whenever I click on a task
 body, it just disappears"* — and is **client-only** on the same terms as M7: no
-Go production file, no migration, no `internal/domain` rule, no wire change, no
+Go production file, no migration, no `internal/gtd/domain` rule, no wire change, no
 Dexie `db.version()` bump, **zero lines of `queries.ts`**, no server endpoint,
 no new keyboard verb and no new port pair. It establishes the
 durable **row contract**: *a row body is never a control, and a destructive verb
@@ -397,17 +407,17 @@ item deletion, and a two-step "Delete project" confirm where undo is infeasible.
 a rollback. The one previously-incidental behaviour it makes load-bearing is
 **un-tombstoning** — `deleted_at` is an ordinary LWW column, so a restore at a
 higher HLC resurrects a row on the server and on every other device; nine
-test-only cases in `internal/api/sync_convergence_test.go` pin it. It also fixed
+test-only cases in `internal/gtd/api/sync_convergence_test.go` pin it. It also fixed
 a latent orphan-link bug: `setItemStatus` now reports **every** row the
 recurrence mint created, not just the minted item, so undoing a do-now on a
 recurring item with contexts no longer leaves live links pointing at a
 tombstoned item.
 
 M9 is **validation parity — client-side parity plus one server-side fix**, and
-is the first milestone since M6 that is not client-only. `internal/domain/
-validate.go` and the ad-hoc guards in `web/src/db/mutate.ts` were the same rule
+is the first milestone since M6 that is not client-only. `internal/gtd/domain/
+validate.go` and the ad-hoc guards in `web/gtd/src/db/mutate.ts` were the same rule
 implemented twice with no shared fixture; M9 makes them the **sixth port pair**
-(`web/src/domain/validate.ts`), asserted on both sides against a 40-row
+(`web/gtd/src/domain/validate.ts`), asserted on both sides against a 40-row
 `textFixture`. The invariant is one-directional — **the client must never accept
 what the server will reject** — because a rejection comes back `invalid`, never
 clears that row's outbox entry, and (since `validateChange` runs before
@@ -421,7 +431,7 @@ time in `writeOp`. **The server-side fix**: `validateChange` now bounds required
 text **as SQLite stores it** — untrimmed and NUL-truncated — so a row it passes
 can never fail a table CHECK. That was the last path by which one bad row could
 500 `Apply`'s single transaction and roll back an entire push, and it was
-reachable with plain ASCII. Still zero production lines in `internal/domain`,
+reachable with plain ASCII. Still zero production lines in `internal/gtd/domain`,
 no migration, no wire-format change, no Dexie `db.version()` bump, zero lines of
 `queries.ts` and no new endpoint.
 
@@ -443,7 +453,7 @@ Migration `00005` **migrates before it drops** (every due date becomes
 `occurrence_date = <due>T00:00`), gives each migrated row a fresh `server_seq`
 from the counter and leaves its `updated_at` alone — the reasoning, and the
 counter-versus-`MAX(items.server_seq)` trap the review caught, are in
-`internal/store/DOX.md`. Its Down restores the column's shape only. The deploy
+`internal/gtd/store/DOX.md`. Its Down restores the column's shape only. The deploy
 runbook, including a pre-flight count that must run against the **old** build,
 is in `docs/operations.md`. The wire is accept-and-drop in both directions (no
 `DisallowUnknownFields` — a rejection would make a row undeletable), Dexie went
@@ -453,7 +463,7 @@ new endpoint.
 
 M11 answered *"a way to update the context of a task, under Engage or
 Projects"* and *"edit the task name and description"*, and is **client-only**
-on the M7/M8 terms: no Go production file, no migration, no `internal/domain`
+on the M7/M8 terms: no Go production file, no migration, no `internal/gtd/domain`
 rule, no wire change, no Dexie `db.version()` bump, no endpoint, no `KEYMAP`
 change and no port pair. One row-local Edit panel — title, note and contexts,
 one Save — opens from Engage's new `edit` expander and from the project row's
@@ -462,11 +472,11 @@ one Save — opens from Engage's new `edit` expander and from the project row's
 context-only edit writes link rows only and **cannot** collide with another
 device's completion, while a title or note edit is ordinary whole-row LWW on
 the item (pinned in both orders). Both working lists moved to **one fixed
-60 px row** (`web/src/ui/item/rowLayout.ts`), which makes the undo contract's
+60 px row** (`web/gtd/src/ui/item/rowLayout.ts`), which makes the undo contract's
 "every title truncates to one line" true on Engage and the project view at
 last, and project rows show context chips for the first time. The row's layout
 was set by **real-browser measurement**, not jsdom, in three rounds (design doc
-R2–R4, all recorded in `web/src/ui/DOX.md`):
+R2–R4, all recorded in `web/gtd/src/ui/DOX.md`):
 - **R2:** a chip cap of one on Engage and two in a project, with a `+N` that
   never shrinks, and a positioned meta line — after an `sr-only` node escaping
   an unpositioned `overflow-hidden` ancestor made the page 468 px wide at every
@@ -485,7 +495,7 @@ a repeating instance leaves the next instance with the old contexts.
 M12 answered three requests — the task's name on top when setting dates and
 contexts, defer from tomorrow (then next week's Monday), and Scheduled as the
 first Engage tab with each task in at most one tab — and is **client-only** on
-the M7/M8/M11 terms: no Go production file, no migration, no `internal/domain`
+the M7/M8/M11 terms: no Go production file, no migration, no `internal/gtd/domain`
 rule, no wire change, no Dexie `db.version()` bump, no endpoint, no `KEYMAP`
 change, no port pair, and **zero** lines of `mutate.ts`.
 - **One membership function.** `queries.engageTab` puts every task in at most
@@ -517,7 +527,7 @@ The browser acceptance (M-25 with M-30) passed in headless Chromium on
 M13 answered three requests — a way to see tasks with no context, and a way to
 move a task to Someday and to Waiting and back — and is **client-only on the
 M7/M8/M11/M12 terms**: no Go production file, no migration, no
-`internal/domain` rule, no wire change, no Dexie `db.version()` bump, no
+`internal/gtd/domain` rule, no wire change, no Dexie `db.version()` bump, no
 endpoint, no index, no `KEYMAP` change, no port pair and **zero lines of
 `mutate.ts`**. Three test-only Go convergence cases were added.
 - **A `None (N)` chip** sits first in Engage's context chip row, selects the
@@ -554,7 +564,7 @@ review and measurements: `docs/m13-untagged-and-row-menu-design.md`.
 M14 answered a rejection of M12's model rather than a feature request — *"my
 use case is chores — it is a task, not a commitment"* — and is **client-only
 on the M7/M8/M11/M12/M13 terms**: no Go file at all (not even a test), no
-migration, no `internal/domain` rule, no wire change, no Dexie `db.version()`
+migration, no `internal/gtd/domain` rule, no wire change, no Dexie `db.version()`
 bump, no endpoint, no index, no `KEYMAP` change, no port pair, **zero lines of
 `mutate.ts` and of `routes.ts`**. Three production files changed:
 `db/queries.ts`, `ui/engage/ActionList.tsx`, `ui/dates/DateBadges.tsx`.
@@ -642,7 +652,7 @@ file, no test deleted or loosened (all 49 M15 cases pass unmodified).
   written to catch exactly that and **never ran**; it is rewritten with a
   title-**width** floor, a line-count rule and a date-width floor, which is what
   it had been missing.
-- **The durable rule this leaves behind** is in `web/src/ui/DOX.md`'s row
+- **The durable rule this leaves behind** is in `web/gtd/src/ui/DOX.md`'s row
   contract: `min-w-0` belongs on text that may truncate, never on a field that
   must be typed into.
 
@@ -697,7 +707,7 @@ variant or transaction site; **six port pairs before and six after**.
   "relaunch every installed client" step is therefore not optional; it is **M-44**.
 - **The durable rules this leaves behind:** a migration's data shape includes the
   **head schema version number**, so sweep `gooseVersionRaw`/`GetDBVersion`
-  alongside the column names (five assertions in `internal/store/backup_test.go`
+  alongside the column names (five assertions in `internal/gtd/store/backup_test.go`
   went stale in exactly that blind spot); a `vNStoresIsByteIdenticalTo…` test must
   read the real source, never two frozen fixtures (M17's shipped vacuous and was
   caught at review); and a commit plan may not promise per-commit greenness across
@@ -717,7 +727,7 @@ the top left. **Client-only**: no Go file, migration, wire field, index or
   tasks, and it listed "tap the title, open an editor" as rejected. Opening a
   screen writes nothing, so the contract's actual danger cannot come back
   through it; the project view keeps its inert title until a later milestone
-  moves it to the same editor (`web/src/ui/DOX.md`).
+  moves it to the same editor (`web/gtd/src/ui/DOX.md`).
 - **Save is enabled only by a real change and writes once.** Dirty is a field
   comparison against seeds taken once at mount (an edit undone by hand is
   clean again), and Save sends only changed fields through one new entry
@@ -725,7 +735,7 @@ the top left. **Client-only**: no Go file, migration, wire field, index or
   `setWhen` and `editItem` use, so no rule gained a second copy.
 - **Leaving with unsaved changes asks first, however you leave.** The arrow,
   `Esc`, the tab bar, a `g`-chord and **Android's back gesture** all hit one
-  leave guard in `web/src/nav.ts`; a `popstate` cannot be cancelled, so the
+  leave guard in `web/gtd/src/nav.ts`; a `popstate` cannot be cancelled, so the
   guard undoes it and asks. This is the app's first navigation that can be
   refused, and there is one way to do it.
 - **The row `⋯` menu keeps only the one-tap moves** (Make it a next action,
@@ -856,28 +866,28 @@ strings outsort every HLC. Discard it; M1 was dev-only.
 
 ### Build & run
 - `make test` — the milestone gate: the Go suite, then `npm ci`, the frontend
-  `tsc -b` type-check, and the frontend vitest suite in `web/`. **The gate
+  `tsc -b` type-check, and the frontend vitest suite in `web/gtd/`. **The gate
   requires node**, because the frontend is half the product; a Go-only gate
   would let the client's tests rot. The `typecheck` step is load-bearing:
   `vitest run` transpiles without type-checking, so without it a type error in a
   `*.test.ts` file would pass the gate while breaking `make build-web` — and
-  `web/dist` is committed, so that is a broken deploy. (This bit M5.)
+  `web/gtd/dist` is committed, so that is a broken deploy. (This bit M5.)
 - `make test-go` — Go tests only, the fast inner loop for backend work.
 - `make verify HOST=<origin>` — the manual end-to-end curl checks (V1–V12) in
   `scripts/verify.sh` against a running server (`make run` locally, or the
   tunnel host). **Not** part of `make test` — it needs a live origin and,
   for the Lighthouse check, Chrome.
-- `make build-web` — `npm ci` + Vite build into `web/dist`. **`web/dist` is
-  committed build output**: run this and `git add web/dist` (never `git add -u`)
-  after any change under `web/src`, `web/index.html` or `web/public`, or the
+- `make build-web` — `npm ci` + Vite build into `web/gtd/dist`. **`web/gtd/dist` is
+  committed build output**: run this and `git add web/gtd/dist` (never `git add -u`)
+  after any change under `web/gtd/src`, `web/gtd/index.html` or `web/gtd/public`, or the
   served app references assets — now including `sw.js` and the manifest — that
-  are not in the repository. `go test ./internal/api/` fails loudly when this is
-  skipped. See `web/DOX.md`.
-- `npm --prefix web run icons` — regenerates the committed PWA icons from
-  `web/public/icon.svg`. Run by hand only; there is no image step in the build.
+  are not in the repository. `go test ./internal/gtd/api/` fails loudly when this is
+  skipped. See `web/gtd/DOX.md`.
+- `npm --prefix web/gtd run icons` — regenerates the committed PWA icons from
+  `web/gtd/public/icon.svg`. Run by hand only; there is no image step in the build.
 - `.gitattributes` forces `text` on every source extension so a stray control
   byte can never make `git diff` treat a source file as binary. This actually
-  happened — a NUL in `web/src/sync/loop.ts`'s `mapKey` made the sync loop, the
+  happened — a NUL in `web/gtd/src/sync/loop.ts`'s `mapKey` made the sync loop, the
   most safety-critical file in the client, unreviewable from M2 until M6.
 - `make run` — local server on `127.0.0.1:8080` with a gitignored dev DB. On a
   **fresh database this now needs `GTD_INITIAL_USER` and
@@ -923,16 +933,16 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   from one SQLite file: env config, migrations on open, first-run account
   bootstrap, graceful shutdown, build-revision in `/healthz`; plus the
   `backup` / `version` / `help` subcommands that run instead of the server.
-  Start: `cmd/gtdd/main.go`. Files: `cmd/gtdd/backup.go`, `internal/api/`,
-  `internal/store/`, `web/web.go`. Detail in ./cmd/gtdd, ./internal/api,
-  ./internal/store.
+  Start: `cmd/gtdd/main.go`. Files: `cmd/gtdd/backup.go`, `internal/gtd/api/`,
+  `internal/gtd/store/`, `web/gtd/web.go`. Detail in ./cmd/gtdd, ./internal/gtd/api,
+  ./internal/gtd/store.
 - **Backup & migration safety** — `gtdd backup` writes a consistent compacted
   copy via `VACUUM INTO` on a read-only handle (never `store.Open`, so it never
   writes the source), with auto-naming, same-second collision retry, `--keep N`
   pruning of auto-named files only, and an fsync; plus an always-on
   `VACUUM INTO` snapshot before any pending migration, size-guarded and
-  abort-on-failure. Start: `internal/store/backup.go`. Files:
-  `cmd/gtdd/backup.go`, `docs/operations.md`. Detail in ./internal/store,
+  abort-on-failure. Start: `internal/gtd/store/backup.go`. Files:
+  `cmd/gtdd/backup.go`, `docs/operations.md`. Detail in ./internal/gtd/store,
   ./cmd/gtdd.
 - **GTD domain model** — the item/project/context entities, the status state
   machine (`inbox -> next_action | waiting_for | someday | reference | done |
@@ -940,37 +950,37 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   single-next-action and stalled-project rules, the civil-date and recurrence
   rules, and the text-validation rules. Implemented once in Go and ported to
   TypeScript — **six** file pairs against shared fixtures — so client and server
-  can never disagree. Start: `internal/domain/transitions.go`. Files:
-  `internal/domain/`, `web/src/domain/`. Detail in ./internal/domain, ./web.
+  can never disagree. Start: `internal/gtd/domain/transitions.go`. Files:
+  `internal/gtd/domain/`, `web/gtd/src/domain/`. Detail in ./internal/gtd/domain, ./web/gtd.
 - **Auth perimeter** — the app's own auth is the only gate in front of the
   tunnel: argon2id passwords, per-device revocable tokens, per-user and per-IP
-  login rate limiting, no default account. Start: `internal/auth/password.go`.
-  Files: `internal/auth/`, `internal/api/auth.go`. Detail in ./internal/auth,
-  ./internal/api.
+  login rate limiting, no default account. Start: `internal/platform/auth/password.go`.
+  Files: `internal/platform/auth/`, `internal/gtd/api/auth.go`. Detail in ./internal/platform/auth,
+  ./internal/gtd/api.
 - **Persistence and change ordering** — SQLite storage for every entity, plus
   the global transactional `server_seq` counter and tombstone rules that the
-  sync cursor is built on. Start: `internal/store/seq.go`. Files:
-  `internal/store/`. Detail in ./internal/store.
+  sync cursor is built on. Start: `internal/gtd/store/seq.go`. Files:
+  `internal/gtd/store/`. Detail in ./internal/gtd/store.
 - **Offline-first sync** — the project-spanning feature: a hybrid logical clock
   stamped on every synced row, the `GET`/`POST /api/sync` pair (a paged change
   feed plus a batched last-writer-wins merge that resolves concurrent offline
   edits, tombstones and duplicate-name collisions deterministically), and the
   client mirror/outbox/loop that lets the UI read and write IndexedDB only. The
-  same HLC encoding is implemented twice — `internal/domain/hlc.go` and
-  `web/src/sync/hlc.ts` — and must stay byte-identical. Includes **restore
+  same HLC encoding is implemented twice — `internal/platform/hlc/hlc.go` and
+  `web/gtd/src/sync/hlc.ts` — and must stay byte-identical. Includes **restore
   recovery**: when a `gtdd backup` restore rewinds `server_seq`, the server
   replies `reset: true` to an ahead client, and the client's re-pull re-enqueues
   any strictly-newer local row or tombstone at its existing HLC
   (`meta.reset_pending`, durable across a mid-reset restart). Start:
-  `internal/store/sync_apply.go`. Files: `internal/store/sync.go`,
-  `internal/api/sync.go`, `internal/domain/hlc.go`, `web/src/sync/`,
-  `web/src/db/`. Detail in ./internal/store, ./internal/domain, ./web.
+  `internal/gtd/store/sync_apply.go`. Files: `internal/gtd/store/sync.go`,
+  `internal/gtd/api/sync.go`, `internal/platform/hlc/hlc.go`, `web/gtd/src/sync/`,
+  `web/gtd/src/db/`. Detail in ./internal/gtd/store, ./internal/gtd/domain, ./web/gtd.
 - **Capture, Clarify & Organize (REST)** — create an inbox item, move it through
   the GTD states, attach it to a project, tag it with contexts, and list by
   status. The server-side surface; the offline client reaches the same data
   through `/api/sync`, not through these endpoints. Start:
-  `internal/api/items.go`. Files: `internal/api/projects.go`,
-  `internal/api/contexts.go`. Detail in ./internal/api.
+  `internal/gtd/api/items.go`. Files: `internal/gtd/api/projects.go`,
+  `internal/gtd/api/contexts.go`. Detail in ./internal/gtd/api.
 
 - **The GTD loop (client)** — the milestone that made the app usable: five-tab
   navigation, one-item-at-a-time inbox clarification with single-key verbs and a
@@ -988,49 +998,49 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   the active context filter. Entirely client-side over the
   Dexie mirror — one read
   module, one write path, no new server endpoint. Start:
-  `web/src/ui/clarify/Clarify.tsx`. Files: `web/src/ui/`, `web/src/ui/item/`,
-  `web/src/db/queries.ts`, `web/src/db/mutate.ts`, `web/src/routes.ts`,
-  `web/src/nav.ts`, `internal/api/sync_convergence_test.go`. Detail in ./web,
-  ./web/src/ui, ./internal/api.
+  `web/gtd/src/ui/clarify/Clarify.tsx`. Files: `web/gtd/src/ui/`, `web/gtd/src/ui/item/`,
+  `web/gtd/src/db/queries.ts`, `web/gtd/src/db/mutate.ts`, `web/gtd/src/routes.ts`,
+  `web/gtd/src/nav.ts`, `internal/gtd/api/sync_convergence_test.go`. Detail in ./web/gtd,
+  ./web/gtd/src/ui, ./internal/gtd/api.
 - **Notes hand-off (M26)** — GTD keeps no reference library: a reference
   filed in Clarify is written by the server as a Markdown page into the notes
   app's inbox (SilverBullet, sharing a Docker volume), and tombstoned in GTD
   only once the page is on disk. More shows how many wait to send. Start:
-  `internal/notes/exporter.go`. Files: `internal/store/notes.go`,
-  `internal/api/sync.go`, `cmd/gtdd/main.go`, `compose.yml`,
-  `web/src/ui/more/More.tsx`. Detail in ./internal/notes.
+  `internal/gtd/notes/exporter.go`. Files: `internal/gtd/store/notes.go`,
+  `internal/gtd/api/sync.go`, `cmd/gtdd/main.go`, `compose.yml`,
+  `web/gtd/src/ui/more/More.tsx`. Detail in ./internal/gtd/notes.
 - **Creating a project (M20)** — one form, used by Clarify's Project step and
   the Projects tab's `/projects/new`. It holds the title, the outcome (which
   follows the title until edited), the project description, and an optional
   first action with Next or Waiting, contexts, a description, a When and a
   defer. The one write takes an ordered action list, which M23's templates
   fill. The description is a stored column end to end. Start:
-  `web/src/ui/project/NewProjectForm.tsx`. Files:
-  `web/src/ui/project/NewProjectScreen.tsx`, `web/src/ui/clarify/Clarify.tsx`,
-  `web/src/db/mutate.ts` (`createProject`, `taskOps`), `web/src/db/schema.ts`
-  (v6), `internal/store/migrations/00007_project_note.sql`,
-  `internal/store/projects.go`, `internal/api/projects.go`. Detail in
-  ./web/src/ui, ./web, ./internal/store, ./internal/api.
+  `web/gtd/src/ui/project/NewProjectForm.tsx`. Files:
+  `web/gtd/src/ui/project/NewProjectScreen.tsx`, `web/gtd/src/ui/clarify/Clarify.tsx`,
+  `web/gtd/src/db/mutate.ts` (`createProject`, `taskOps`), `web/gtd/src/db/schema.ts`
+  (v6), `internal/gtd/store/migrations/00007_project_note.sql`,
+  `internal/gtd/store/projects.go`, `internal/gtd/api/projects.go`. Detail in
+  ./web/gtd/src/ui, ./web/gtd, ./internal/gtd/store, ./internal/gtd/api.
 - **Project templates (M23)** — reusable project shapes, synced as the fifth
   kind. More → Templates lists and edits them (name, outcome, description,
   ordered actions with Next/Waiting, who and contexts). The new-project form's
   *Start from template* copies one into the draft at all three doors. The
   seventh port pair validates a template on both sides. Start:
-  `web/src/ui/templates/TemplateEditor.tsx`. Files:
-  `web/src/ui/templates/`, `web/src/ui/project/NewProjectForm.tsx`,
-  `web/src/domain/template.ts`, `web/src/db/mutate.ts` (`saveTemplate`,
-  `deleteTemplate`), `web/src/db/queries.ts`, `web/src/db/schema.ts` (v7),
-  `internal/domain/template.go`, `internal/store/templates.go`,
-  `internal/store/sync_apply.go`, `internal/store/migrations/00008_project_templates.sql`,
-  `internal/api/sync.go`. Detail in ./web/src/ui, ./web, ./internal/domain,
-  ./internal/store, ./internal/api.
+  `web/gtd/src/ui/templates/TemplateEditor.tsx`. Files:
+  `web/gtd/src/ui/templates/`, `web/gtd/src/ui/project/NewProjectForm.tsx`,
+  `web/gtd/src/domain/template.ts`, `web/gtd/src/db/mutate.ts` (`saveTemplate`,
+  `deleteTemplate`), `web/gtd/src/db/queries.ts`, `web/gtd/src/db/schema.ts` (v7),
+  `internal/gtd/domain/template.go`, `internal/gtd/store/templates.go`,
+  `internal/gtd/store/sync_apply.go`, `internal/gtd/store/migrations/00008_project_templates.sql`,
+  `internal/gtd/api/sync.go`. Detail in ./web/gtd/src/ui, ./web/gtd, ./internal/gtd/domain,
+  ./internal/gtd/store, ./internal/gtd/api.
 - **Making an Engage task a project (M21)** — the row menu's *Make it a
   project…* runs Clarify's Project step on an organised task: the same seed,
   the same `createProject` with the task as its trashed source, landing on the
-  new project. Client-only. Start: `web/src/ui/engage/TaskToProjectScreen.tsx`.
-  Files: `web/src/ui/engage/ActionList.tsx`,
-  `web/src/ui/project/NewProjectForm.tsx`, `web/src/routes.ts`. Detail in
-  ./web/src/ui.
+  new project. Client-only. Start: `web/gtd/src/ui/engage/TaskToProjectScreen.tsx`.
+  Files: `web/gtd/src/ui/engage/ActionList.tsx`,
+  `web/gtd/src/ui/project/NewProjectForm.tsx`, `web/gtd/src/routes.ts`. Detail in
+  ./web/gtd/src/ui.
 - **Action kinds, in a project and (M13) on Engage** — delegate (`waiting_for`,
   with the "who")
   and park (`someday`) an action without leaving the list, one
@@ -1043,12 +1053,12 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   Client-only: one new `mutate.ts` export in M7 and none in M13, zero lines of
   `queries.ts` in M7, no
   server, schema or domain change — an all-`waiting_for` project is still
-  stalled, by design. Start: `web/src/ui/project/ActionRow.tsx`. Files:
-  `web/src/ui/project/ProjectDetail.tsx`, `web/src/ui/engage/ActionList.tsx`,
-  `web/src/ui/item/WhoChip.tsx`, `web/src/ui/item/WhoPanel.tsx`,
-  `web/src/ui/useUndo.ts`,
-  `web/src/ui/keys.ts`, `web/src/db/mutate.ts`,
-  `internal/api/sync_convergence_test.go`. Detail in ./web/src/ui, ./internal/api.
+  stalled, by design. Start: `web/gtd/src/ui/project/ActionRow.tsx`. Files:
+  `web/gtd/src/ui/project/ProjectDetail.tsx`, `web/gtd/src/ui/engage/ActionList.tsx`,
+  `web/gtd/src/ui/item/WhoChip.tsx`, `web/gtd/src/ui/item/WhoPanel.tsx`,
+  `web/gtd/src/ui/useUndo.ts`,
+  `web/gtd/src/ui/keys.ts`, `web/gtd/src/db/mutate.ts`,
+  `internal/gtd/api/sync_convergence_test.go`. Detail in ./web/gtd/src/ui, ./internal/gtd/api.
 - **Safe completion and undo** — the row contract (an inert title, a named
   ≥44 px leading checkbox that completes and reopens, labelled row buttons) plus
   a screen-local, single-level, timer-free undo bar over completion and item
@@ -1057,10 +1067,10 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   actions and their links too; `ProjectStore.SoftDelete` matches). Undo is always a fresh forward write, so
   un-deleting works through ordinary last-writer-wins with no server change.
   Client-only: one new `mutate.ts` export, zero lines of `queries.ts`, no schema
-  or wire change. Start: `web/src/ui/UndoBar.tsx`. Files:
-  `web/src/ui/useUndo.ts`, `web/src/ui/engage/ActionList.tsx`,
-  `web/src/ui/project/`, `web/src/ui/ItemList.tsx`, `web/src/db/mutate.ts`,
-  `internal/api/sync_convergence_test.go`. Detail in ./web/src/ui, ./internal/api.
+  or wire change. Start: `web/gtd/src/ui/UndoBar.tsx`. Files:
+  `web/gtd/src/ui/useUndo.ts`, `web/gtd/src/ui/engage/ActionList.tsx`,
+  `web/gtd/src/ui/project/`, `web/gtd/src/ui/ItemList.tsx`, `web/gtd/src/db/mutate.ts`,
+  `internal/gtd/api/sync_convergence_test.go`. Detail in ./web/gtd/src/ui, ./internal/gtd/api.
 - **Validation parity** — the guarantee that a row the client accepts is a row
   the server can store, so the outbox always drains. The sixth Go↔TypeScript
   port pair (Go's `unicode.IsSpace` trim and scalar rune counts carried
@@ -1070,19 +1080,19 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   local write path, and — on the server — `validateChange` bounding required
   text as SQLite stores it, so a CHECK constraint can never be what catches a
   bad row and 500s a whole push. M23 adds the seventh pair,
-  `web/src/domain/template.ts` against `internal/domain/template.go`.
-  Start: `web/src/domain/validate.ts`. Files:
-  `internal/domain/validate.go`, `internal/store/sync_apply.go`,
-  `web/src/db/mutate.ts`, `web/src/routes.ts`, `web/src/ui/`. Detail in
-  ./internal/domain, ./internal/store, ./web.
+  `web/gtd/src/domain/template.ts` against `internal/gtd/domain/template.go`.
+  Start: `web/gtd/src/domain/validate.ts`. Files:
+  `internal/gtd/domain/validate.go`, `internal/gtd/store/sync_apply.go`,
+  `web/gtd/src/db/mutate.ts`, `web/gtd/src/routes.ts`, `web/gtd/src/ui/`. Detail in
+  ./internal/gtd/domain, ./internal/gtd/store, ./web/gtd.
 - **Global keyboard layer** — a single capture-phase `keydown` listener above
   the screens: `g`-chord tab navigation, a `?` shortcut overlay rendered from a
   pure `KEYMAP` (also the source of the per-screen verb docs), `/` to focus the
   current screen's registered primary input, and `Escape` semantics. Reads no
   Dexie, writes nothing, adds no mutating shortcut. Start:
-  `web/src/ui/GlobalKeys.tsx`. Files: `web/src/ui/keys.ts`,
-  `web/src/ui/ShortcutHelp.tsx`, `web/src/ui/PrimaryInputContext.tsx`. Detail in
-  ./web/src/ui.
+  `web/gtd/src/ui/GlobalKeys.tsx`. Files: `web/gtd/src/ui/keys.ts`,
+  `web/gtd/src/ui/ShortcutHelp.tsx`, `web/gtd/src/ui/PrimaryInputContext.tsx`. Detail in
+  ./web/gtd/src/ui.
 - **Manual verification** — the curl/Lighthouse end-to-end checks that are not
   in the automated gate (they need a live origin and Chrome), run with
   `make verify HOST=<origin>`, plus the M-1…M-40 manual checklist in
@@ -1118,7 +1128,7 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   silently drops the end time from any row it pushes. Start: `scripts/verify.sh`.
   Files: `docs/operations.md`, `Makefile`.
 - **CI / release** — Gitea Actions: four required PR checks (version bump, Go
-  build/vet/test, web type-check/lint/test, and a committed-`web/dist` drift
+  build/vet/test, web type-check/lint/test, and a committed-`web/gtd/dist` drift
   guard) and, on push to main, the full gate followed by a Docker image push to
   the Gitea registry plus a `v<VERSION>` release. Start:
   `.gitea/workflows/pr.yml`. Files: `.gitea/workflows/release.yml`, `VERSION`,
@@ -1131,10 +1141,10 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   service worker with zero runtime caching, the pre-React boot shell and its
   handoff into React, and the static-serving rules (two cache rules, ETags, SPA
   fallback) that let a new service worker actually reach an installed client.
-  Start: `web/src/main.tsx`. Files: `web/index.html`,
-  `web/public/manifest.webmanifest`, `web/src/boot.ts`, `web/src/routes.ts`,
-  `web/src/pwa/`, `web/src/ui/ShareTarget.tsx`, `internal/api/static.go`. Detail
-  in ./web, ./internal/api.
+  Start: `web/gtd/src/main.tsx`. Files: `web/gtd/index.html`,
+  `web/gtd/public/manifest.webmanifest`, `web/gtd/src/boot.ts`, `web/gtd/src/routes.ts`,
+  `web/gtd/src/pwa/`, `web/gtd/src/ui/ShareTarget.tsx`, `internal/gtd/api/static.go`. Detail
+  in ./web/gtd, ./internal/gtd/api.
 
 - **Dates, one-offs, end times & recurrence** — defer dates, one-off dated items
   (an
@@ -1159,20 +1169,20 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   server stores and shape-validates four strings and one bounded integer, and
   **all end-time arithmetic is client-only** (Go never renders, so the port
   surface is one predicate). Start:
-  `internal/domain/recurrence.go`. Files: `internal/domain/dates.go`,
-  `internal/domain/validate.go`, `internal/store/migrations/00004_dates.sql`,
-  `internal/store/migrations/00006_occurrence_minutes.sql`,
-  `web/src/domain/`, `web/src/db/mutate.ts`, `web/src/db/queries.ts`,
-  `web/src/ui/dates/`. Detail in ./internal/domain, ./internal/store, ./web.
+  `internal/gtd/domain/recurrence.go`. Files: `internal/gtd/domain/dates.go`,
+  `internal/gtd/domain/validate.go`, `internal/gtd/store/migrations/00004_dates.sql`,
+  `internal/gtd/store/migrations/00006_occurrence_minutes.sql`,
+  `web/gtd/src/domain/`, `web/gtd/src/db/mutate.ts`, `web/gtd/src/db/queries.ts`,
+  `web/gtd/src/ui/dates/`. Detail in ./internal/gtd/domain, ./internal/gtd/store, ./web/gtd.
 - **`due_date` retirement** — the removal of a shipped field end to end: migration
   `00005` (migrate into `occurrence_date`, fresh `server_seq` from the counter,
   `updated_at` untouched, then `DROP COLUMN`; irreversible), accept-and-drop on
   both wire decoders, the Dexie v4 upgrade that deletes the mirror key without
   replicating the migration, and source scans on both sides that keep the name
-  from coming back. Start: `internal/store/migrations/00005_retire_due_date.sql`.
-  Files: `internal/store/sync_apply.go`, `internal/api/sync.go`,
-  `internal/api/retire_due_date_convergence_test.go`, `web/src/db/schema.ts`,
-  `docs/operations.md`. Detail in ./internal/store, ./internal/api, ./web.
+  from coming back. Start: `internal/gtd/store/migrations/00005_retire_due_date.sql`.
+  Files: `internal/gtd/store/sync_apply.go`, `internal/gtd/api/sync.go`,
+  `internal/gtd/api/retire_due_date_convergence_test.go`, `web/gtd/src/db/schema.ts`,
+  `docs/operations.md`. Detail in ./internal/gtd/store, ./internal/gtd/api, ./web/gtd.
 
 _v1 is complete (M0–M6); M7–M18 are increments on top of it. Next: the weekly
 review workflow — v2, which is where a "recently completed" list belongs. M13
@@ -1267,13 +1277,13 @@ strings into a shared module — `rowLayout.ts` exists because two screens share
 a row, and one call site does not need one. From M17: multi-day and all-day
 spanning events (the `< 24 h` bound is structural, by the user's decision); an
 `occurrence_end` / `occurrence_end_time` column, or any second stored datetime on
-an item (the analysis against it is in `internal/domain/DOX.md`, and a test pins
+an item (the analysis against it is in `internal/gtd/domain/DOX.md`, and a test pins
 that no such column exists); an end on a chore's anchor, or on a date-only
 `T00:00` occurrence; a duration-chip picker (30 m / 1 h / 2 h / custom) and any
 visible `Starts` / `Ends` relabelling of the existing time input; a CHECK
 constraint on `occurrence_minutes` (it would turn a slipped value into a raw
 constraint error and a whole-batch rollback inside `Apply` instead of
-`validateChange`'s clean per-row rejection — see `internal/store/DOX.md`; an
+`validateChange`'s clean per-row rejection — see `internal/gtd/store/DOX.md`; an
 earlier version of this line said it would make the migration's Down
 impossible, which is false against `modernc.org/sqlite`); rejecting a length that has no date (it would make that row
 undeletable); calendar-anchored repeat creation from Next (it would land the row
@@ -1295,38 +1305,10 @@ When date); and a second way to refuse a navigation besides
 
 - cmd/gtdd/ — the `gtdd` executable: process wiring, config, startup order,
   HTTP lifecycle, and the `backup` / `version` / `help` subcommands.
-- internal/domain/ — GTD entities, the status state machine, the derived
-  single-next-action rule, IDs, the hybrid logical clock, civil dates, the two
-  recurrence grammars, and validation (including the one-directional
-  rule ⇒ anchor rule that makes a one-off legal, and the deliberately
-  cross-field-free occurrence-length bound that makes an end time safe under
-  whole-row LWW). No DB or HTTP imports.
-- internal/store/ — SQLite: pragmas, goose migrations (including the one
-  data-changing, irreversible migration, `00005`, and the purely additive
-  `00006` whose lack of a CHECK is what keeps its Down possible), the
-  per-entity query layer,
-  the `server_seq` counter, the tombstone/cascade rules, and the sync engine
-  (change feed, merge-apply, and the storage-shape gate that keeps a CHECK
-  constraint from ever being what catches a bad row).
-- internal/auth/ — the security perimeter: argon2id, per-device tokens, login
-  rate limiting, first-run account bootstrap.
-- internal/api/ — HTTP surface: the REST endpoints, auth middleware, error
-  shape, and embedded-PWA serving (cache rules, ETags, SPA fallback).
-- internal/notes/ — the notes hand-off (M26): each live reference written as
-  a Markdown page into the notes inbox (`GTD_NOTES_INBOX`), then tombstoned;
-  its four no-loss invariants. The only server code that writes files outside
-  the database.
-- web/ — sub-root: the React + Dexie PWA — mirror, outbox, the six
-  `internal/domain` ports, sync loop, client-side routing, the read-only query
-  layer with its one clock-free Engage membership function (a date means
-  Scheduled, a chore means Next) and its untagged filter, the
-  clarify/engage/project/dates
-  screens, the recurrence mint (which carries an occurrence's length verbatim and
-  its defer date as an offset), the row contract, the shared one-line row (with
-  the who on its title line), the row Edit panel, M18's full-screen task
-  editor on Engage, the per-row action menu both working lists share, the one When control that owns the whole "when" fact
-  including M17's optional end time, the undo path, and
-  the instant-capture/install path (manifest,
-  service worker, share target, boot shell) — plus its Go embed bridge and
-  committed `dist/` build output.
+- internal/gtd/ — the gtd backend: its domain rules, SQLite store and sync
+  engine, HTTP API, and the notes hand-off. Each has its own child doc.
+- internal/platform/ — code shared by every app in this repo: the hybrid
+  logical clock, UUIDv7 ids and the auth library. It imports no app package.
+- web/ — the frontends, one npm project per app. Today only `gtd/`, the
+  sub-root for gtd's React + Dexie PWA.
 - .gitea/ — Gitea Actions CI/CD: the PR gate and the release/publish workflow.

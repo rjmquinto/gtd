@@ -10,4 +10,4 @@
 *.out
 
 # Frontend (added in M2)
-/web/node_modules/
+/web/*/node_modules/

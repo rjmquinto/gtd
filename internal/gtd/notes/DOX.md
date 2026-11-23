@@ -1,0 +1,85 @@
+# internal/gtd/notes
+
+## Purpose
+The notes hand-off (M26): GTD's reference items leave GTD for the user's
+notes app (SilverBullet). Each live `reference` item becomes one Markdown page
+in the notes inbox folder, and only once that page is durably on disk is the
+item tombstoned in GTD. This is the only package in the server that writes
+files outside the database.
+
+## Ownership
+- `render.go` — `Page`, `Render` (YAML frontmatter + the note verbatim) and
+  `SafeTitle` (the title part of a file name). Pure.
+- `exporter.go` — `PrepareInbox` (the startup check), `Exporter` with `Run`
+  (the goroutine) and `RunOnce` (one pass), path choice and the atomic write.
+- The ledger it drives (`note_exports`, server-only and unsynced) is owned by
+  `../store` (`notes.go`, `migrations/00009_note_exports.sql`). Wiring and the
+  `GTD_NOTES_INBOX` variable are `../../../cmd/gtdd`. The poke after a sync push
+  is `../api/sync.go` (`pokeNotes`).
+
+## Local Contracts
+
+### Invariants — every change here must keep all four
+- **Nothing is tombstoned before its file is durably on disk** (temp file,
+  `fsync`, link/rename, `fsync` of the folder, then `store.FinishNoteExport`).
+- **The client never tombstones a reference.** The hand-off is a server-stamped
+  soft delete that devices pull like any other change. No wire change.
+- **gtdd never deletes a file** in the notes folder. An abandoned export
+  leaves its page in place.
+- **gtdd never overwrites a file it did not write, or one changed since.** A
+  fresh name is placed with a hard link, which fails on an existing name; only
+  a `pending` ledger path whose bytes still match the ledger's SHA-256 is
+  replaced (by rename).
+
+### The pass
+1. `AbandonStaleNoteExports`: a `pending` row whose item is no longer a live
+   reference (undone, re-clarified, deleted elsewhere) becomes `abandoned`.
+2. For each live reference, oldest first, whose `updated_at` HLC is at least
+   `SettleDelay` (2 min) old: choose the path → `BeginNoteExport` (path,
+   version HLC, digest) → write → `FinishNoteExport`, which tombstones the item
+   and its links **only if** it is still a live reference at that same HLC.
+   If not, the row stays pending and the next pass rewrites the same path.
+3. An I/O or DB error stops the pass and is logged by `Run`; the item stays
+   live, and the next pass retries.
+
+`Run` passes at start, on a poke (buffered chan of one, sent without blocking
+by the API after a push that applied an item), every `Interval` (1 min), and
+when the earliest unsettled reference settles. Passes never overlap
+(`Exporter.mu`).
+
+### Names and pages
+- File name: `<YYYY-MM-DD of created_at> <SafeTitle>.md`, then ` (2)`, ` (3)`…
+  up to 999 on a clash. The date is in `time.Local`, so it follows `TZ` (the
+  binary embeds `time/tzdata`). A previously `done` or `abandoned` item gets a
+  fresh name, never its old one.
+- `SafeTitle` drops control and format characters and ``/ \ : * ? " < > | # ^ [ ] { }``,
+  collapses whitespace, trims leading/trailing dots and spaces, caps at 80
+  runes, and falls back to `Untitled`.
+- Frontmatter keys: `gtd_id`, `title` (the original, unsanitised title),
+  `captured`, `project` (only with a live project), `tags: [inbox]`. Free text
+  is a double-quoted YAML scalar (`strconv.Quote`), so no title can break it.
+- Files are `0664` in a `0775` folder so the notes app, running as the folder
+  owner or in its group, can edit them.
+
+### Accepted, by design
+- An undo after the tombstone has synced resurrects the item in GTD (a later
+  HLC wins); the page also stays in the notes app.
+- A backup restore rewinds the ledger, so already-sent references are sent
+  again under numbered names. Pages are never lost, only duplicated.
+
+## Verification
+- `go test ./internal/gtd/notes/` — rendering, names, every invariant above
+  (crash between write and finish, a user edit of a pending page, an edit or
+  undo mid-export, resurrection, settle delay, no deletes, mode, poke and
+  non-overlap).
+- `go test ./internal/gtd/api/ -run 'Poke|HandedOff'` — the non-blocking poke and
+  the tombstone arriving on pull.
+
+## Feature Map
+- **Notes hand-off (M26)** — every live reference written as a Markdown page
+  into the notes inbox, then tombstoned in GTD. Start: `exporter.go`. Files:
+  `render.go`, `../store/notes.go`, `../store/migrations/00009_note_exports.sql`,
+  `../api/sync.go` (`pokeNotes`), `../../../cmd/gtdd/main.go`.
+
+## Child DOX Index
+- (none)

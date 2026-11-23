@@ -7,7 +7,7 @@ GTD_NOTES_INBOX ?= $(CURDIR)/dist-local/notes/inbox
 
 # Go package set for our own code, derived so a new top-level package can't be
 # silently dropped from the gate. The filter keeps `./...` from walking into
-# web/node_modules, which after `npm install` holds a stray vendored Go package
+# web/*/node_modules, which after `npm install` holds a stray vendored Go package
 # (flatted) that is not ours. `go list` does not type-check, so this keeps
 # working even if that vendored file ever breaks.
 GO_PKGS := $(shell go list ./... | grep -v '/node_modules/')
@@ -24,24 +24,24 @@ run:
 # Full milestone gate: Go suite, then the frontend type-check and suite.
 # `npm run test` is `vitest run`, which transpiles without type-checking, so a
 # type error confined to a *.test.ts file would otherwise pass the gate while
-# breaking `make build-web` (`tsc -b`) — and web/dist is committed, so that is a
+# breaking `make build-web` (`tsc -b`) — and web/gtd/dist is committed, so that is a
 # broken deploy. `typecheck` runs the same `tsc -b` and closes the hole.
 .PHONY: test
 test: test-go
-	npm --prefix web ci
-	npm --prefix web run typecheck
-	npm --prefix web run test
+	npm --prefix web/gtd ci
+	npm --prefix web/gtd run typecheck
+	npm --prefix web/gtd run test
 
 # Go-only tests: the fast inner loop while working on the backend.
 .PHONY: test-go
 test-go:
 	go test $(GO_PKGS)
 
-# Build the PWA into web/dist (committed build output).
+# Build the gtd PWA into web/gtd/dist (committed build output).
 .PHONY: build-web
 build-web:
-	npm --prefix web ci
-	npm --prefix web run build
+	npm --prefix web/gtd ci
+	npm --prefix web/gtd run build
 
 .PHONY: vet
 vet:

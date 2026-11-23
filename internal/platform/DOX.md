@@ -1,0 +1,74 @@
+# internal/platform
+
+## Purpose
+Code shared by every app in this repo (gtd today; Strata next). Each app
+lives in its own `cmd/<app>`, `internal/<app>/` and `web/<app>/`; anything two
+or more apps need lives here, once.
+
+## Ownership
+- `hlc/` — the hybrid logical clock: the `HLC` type and its fixed-width codec,
+  `ParseHLC`, `NewNodeID`, the process `Clock` (`Now`, `Update`, `Last`, and
+  the `WithWall`/`WithSeed`/`WithMaxDrift` options), and the sentinels
+  `ErrMalformedHLC` and `ErrClockDrift`. Moved from gtd's `domain` in M27.
+- `ids/` — `NewID()`, the UUIDv7 row id. Moved from gtd's `domain` in M27.
+- `auth/` — the auth library: argon2id hashing, per-device tokens, the login
+  limiter and first-run account bootstrap. Has its own child doc. Its HTTP
+  handlers still live in `../gtd/api` until M28.
+- `layout_test.go` — the guard for this whole subtree.
+- Not owned: anything app-specific. An app's own constructs (a store, a
+  schema, an endpoint) stay in that app; only the library they share is here.
+
+## Local Contracts
+- **Platform code never imports an app package** (`internal/gtd/...`,
+  `internal/strata/...`, `web/...`). It may import other platform packages,
+  the standard library and modules. `TestPlatformNeverImportsAnApp` parses
+  every Go file here, tests included, and fails on a violation.
+- **The HLC string is the wire format of every synced row's `updated_at`, in
+  every app.** Its form is `<12 hex physical ms>-<4 hex logical>-<16 hex node
+  id>`, uppercase, always `HLCLen` (34) bytes. The fields are fixed-width and
+  uppercase hex sorts under byte comparison, so **a byte-wise comparison of two
+  HLC strings is exactly a field-wise comparison of (Physical, Logical, Node)**
+  — the same rule in Go, TypeScript and SQL, with no parsing. The node id is
+  inside the string, so last-writer-wins is one string compare and ties break
+  by node id for free; two byte-identical HLCs are the same event, which is
+  what makes a re-pushed sync batch a provable no-op.
+  `TestHLCStringFormatIsUnchanged` pins one encoding.
+- **`Clock` is stateful and process-owned.** Each app's store constructs it,
+  seeds it from the max HLC already on disk, and threads it to every stamping
+  site. `Now()` issues a local (send) event; `Update(remote)` folds in a
+  received HLC (Lamport-style: take the max physical, bump logical). A remote
+  more than `maxDrift` (default 10 min) ahead of the wall clock is rejected
+  with `ErrClockDrift` and `last` is **not** advanced — poisoning the clock
+  with a far-future value is exactly the attack the guard prevents. Modest skew
+  (a device a few minutes fast) is accepted and ordered correctly.
+- **`ErrMalformedHLC` is standalone.** Before M27 it wrapped gtd's
+  `ErrValidation`; platform code cannot know an app's error kinds, and no
+  caller ever surfaced a parse error to a client (the sync paths turn it into
+  a per-row `invalid` rejection), so nothing observable changed.
+- **`updated_at` may be string-compared for LWW and clock seeding — and
+  nothing else.** Each app's `server_seq` remains its only sync cursor.
+- **`NewID` returns a UUIDv7 string:** time-ordered, so ids minted in sequence
+  sort lexically in creation order and an offline client can mint its own.
+  Deterministic collision resolution in sync ("lower id wins") relies on this.
+- **The TypeScript HLC port must not drift.** `hlc/hlc.go` is normative;
+  `web/gtd/src/sync/hlc.ts` is behaviour-identical and asserts the same golden
+  vector table.
+
+## Verification
+- `go test ./internal/platform/...`.
+- `hlc`: the shared golden-vector table, lexical order == causal order across
+  mixed `Now()`/`Update()` runs, the drift-reject-does-not-advance guarantee,
+  the node-id tiebreak, and the format pin.
+- `ids`: `TestIDsAreUUIDv7` (version 7, unique, lexically non-decreasing).
+- The layout guard above.
+
+## Feature Map
+- **Hybrid logical clock** — the fixed-width, lexically sortable `updated_at`
+  token, its codec, and the send/receive/drift-guard rules. Start:
+  `hlc/hlc.go`. Ported to `../../web/gtd/src/sync/hlc.ts`.
+- **ID generation** — client-mintable, time-ordered UUIDv7. Start: `ids/ids.go`.
+- **Layout guard** — platform imports no app. Start: `layout_test.go`.
+
+## Child DOX Index
+- auth/ — the auth library: argon2id, per-device tokens, login rate limiting,
+  first-run account bootstrap.

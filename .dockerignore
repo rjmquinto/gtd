@@ -1,5 +1,5 @@
 # Keep .git — the build stamps vcs.revision into the binary.
-web/node_modules
+web/*/node_modules
 **/*.db
 **/*.db-wal
 **/*.db-shm
