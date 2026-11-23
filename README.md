@@ -44,14 +44,14 @@ energy fields.
 ```sh
 make test        # the gate: Go suite, then the web (vitest) suite — needs node
 make test-go     # Go only, the fast inner loop
-make build-web   # npm ci + Vite build into web/dist (committed build output)
+make build-web   # npm ci + Vite build into web/gtd/dist (committed build output)
 make run         # local server on 127.0.0.1:8080 (gitignored dev DB)
 make verify HOST=http://127.0.0.1:8080   # manual end-to-end curl checks
 make docker      # build the container image
 ```
 
-`web/dist` is committed so `go build` and Docker stay node-free — run
-`make build-web` and `git add web/dist` after any change under `web/src`.
+`web/gtd/dist` is committed so `go build` and Docker stay node-free — run
+`make build-web` and `git add web/gtd/dist` after any change under `web/gtd/src`.
 
 Config is environment only:
 

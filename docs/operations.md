@@ -526,7 +526,7 @@ against `make run` locally or the tunnel host.
 | M-6 | Share into an already-running instance → it is reused, not cold-started | phone |
 | M-7 | **Capture latency (the binding constraint):** cold from the icon and from the Quick-capture shortcut, tap → caret visible. Budget **< 500 ms**. **PASSES** (2026-09-05, Android + Chrome, installed) — by observation, not a 60 fps recording, so no millisecond figure is on record. Re-run properly if the boot path changes. | phone |
 | M-8 | Two browser profiles against `make run`: DevTools-offline capture in one, go online, it appears in the other within one sync interval | desktop |
-| M-9 | Clean checkout builds with no node toolchain (`go build ./...` against the committed `web/dist`) | — |
+| M-9 | Clean checkout builds with no node toolchain (`go build ./...` against the committed `web/gtd/dist`) | — |
 | M-10 | Two devices complete the same recurring instance offline → two flagged instances, one tap resolves | two devices |
 | M-11 | App left open across local midnight → a deferred item surfaces with no reload | any device |
 | M-12 | `gtdd backup` on the live deployment while capturing from the phone; the output file opens and contains the item captured just before it | real deploy |
