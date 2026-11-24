@@ -11,11 +11,10 @@ and the merge-apply). This is the only package that issues SQL.
   builds (or accepts via `WithClock`) the process HLC `Clock`, and returns `*DB`
   (an embedded `*sql.DB` plus an unexported `clock` and
   `migrationSnapshotPath`). Also `ensureNodeID` and `bootstrapClock`.
-- `backup.go` — `VacuumInto(ctx, src, dst)` (the standalone read-only backup
-  copy behind `gtdd backup`), the `WithMigrationSnapshot(dir, maxBytes)` option,
-  `(*DB).MigrationSnapshotPath()`, `snapshotBeforeMigrate`, and
-  `const BackupTimeFormat = "20060102T150405Z"`. See "Backup and snapshots"
-  below.
+- `backup.go` — the `WithMigrationSnapshot(dir, maxBytes)` option,
+  `(*DB).MigrationSnapshotPath()` and `snapshotBeforeMigrate`. The copy itself
+  — `VacuumInto` / `VacuumIntoDB` — and `BackupTimeFormat` moved to
+  `../../platform/sqlitex` in M28, unchanged. See "Backup and snapshots" below.
 - `migrations/*.sql` — goose migration files, embedded via `//go:embed`. Applied
   in order on every `Open`; must be idempotent to re-run (goose's version row is
   the guard — `00005` cannot re-run at all, because its Up drops the column it
@@ -55,8 +54,12 @@ and the merge-apply). This is the only package that issues SQL.
   `NoteExportFor`. The table is **server-only and unsynced**, like `account`
   and `tokens`: no `server_seq`, never in the feed. Its caller is
   `../notes`, which owns the invariants.
-- The `account` and `tokens` schema lives in `migrations/` here, but the code
-  that reads and writes those tables belongs to `../../platform/auth`.
+- **Legacy, frozen: the `account` and `tokens` tables** (`00002`). Since M28
+  the account and the device tokens live in the shared `auth.db`
+  (`../../platform/auth` owns that schema). These two tables are read once, by
+  `auth.ImportLegacy` on the first 1.22 start, and never written again; they
+  stay so a rollback to 1.21 still starts. A later release drops them — the
+  first migration since `00005` that changes data, so it needs its own design.
 - Not owned: domain rules and status transitions (`../domain`), HTTP concerns
   and status-code mapping (`../api`).
 
@@ -244,7 +247,7 @@ and the merge-apply). This is the only package that issues SQL.
   `store` reads **no** environment: `cmd/gtdd` reads `GTD_*` and supplies these.
 
 ### Backup and snapshots (`backup.go`)
-- **`VacuumInto(ctx, src, dst)` never calls `Open`.** `Open` writes
+- **`sqlitex.VacuumInto(ctx, src, dst)` never calls `Open`.** `Open` writes
   (`ensureNodeID` inserts a row, migrations run), and a backup command must not
   mutate the database it is copying. `VacuumInto` opens the source with
   `sql.Open("sqlite", "file:<src>?mode=ro")`, sets only `PRAGMA busy_timeout`,
@@ -295,8 +298,8 @@ and the merge-apply). This is the only package that issues SQL.
 Every **synced** row (`items`, `projects`, `contexts`, `item_contexts` and,
 since M23, `project_templates`) carries
 `id` (UUIDv7 TEXT), `created_at`, `updated_at`, `deleted_at` (NULL = live), and
-`server_seq` (INTEGER). The `account` and `tokens` tables are server-local and
-deliberately carry none of these.
+`server_seq` (INTEGER). The legacy `account` and `tokens` tables are
+server-local and deliberately carry none of these.
 
 `items` additionally carries `delegated_to TEXT NOT NULL DEFAULT ''`,
 `sort_key REAL NOT NULL DEFAULT 0.0` and `source_item_id TEXT`; `projects`
@@ -743,11 +746,10 @@ real constraint failure does).
 - **Database lifecycle** — open, configure, migrate the SQLite file, and build
   the process HLC clock (node id + max-HLC seed). Start: `store.go`. Files:
   `migrations/`.
-- **Backup and pre-migration snapshot** — `VacuumInto`, a consistent compacted
-  WAL-free copy of the file taken through a read-only handle (never `Open`,
-  never a source write); plus the always-on `VACUUM INTO` snapshot before any
-  pending migration, size-guarded and abort-on-failure. Start: `backup.go`.
-  Files: `store.go`. The `gtdd backup` CLI wrapper is in `../../../cmd/gtdd`.
+- **Backup and pre-migration snapshot** — the always-on `VACUUM INTO`
+  snapshot before any pending migration, size-guarded and abort-on-failure,
+  through `sqlitex.VacuumIntoDB`. Start: `backup.go`. Files: `store.go`. The
+  read-only copy behind `gtdd backup` is `../../platform/sqlitex`. The `gtdd backup` CLI wrapper is in `../../../cmd/gtdd`.
 - **Change counter** — the global, transactional `server_seq` that orders every
   write and drives the sync cursor. Start: `seq.go`. Files:
   `migrations/00002_domain.sql`.
