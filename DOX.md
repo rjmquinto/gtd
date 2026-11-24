@@ -275,9 +275,11 @@ prompt, no cold start. Full design rationale and milestones:
   `cmd/<app>/` (its binary), `internal/<app>/` (its backend packages) and
   `web/<app>/` (its own npm project, with committed `dist/`). Code that two or
   more apps share lives only in `internal/platform/`, and **platform code never
-  imports an app package** (`TestPlatformNeverImportsAnApp`). gtd is the only
-  app today; Strata (a self-hosted outliner) joins as a sibling. The repo keeps
-  one `VERSION`, one image and one release.
+  imports an app package** (`TestPlatformNeverImportsAnApp`). The apps are gtd
+  and (M29) Strata, a self-hosted outliner; one app never imports another's
+  code (Strata's API test, which builds a gtd handler to prove the shared login,
+  is the one test-only exception). The repo keeps one `VERSION`, one image
+  (both binaries) and one release.
 - One Go binary (`gtdd`) serves the JSON API and the embedded PWA from a single
   SQLite file. Deployed via Docker behind an existing Cloudflare tunnel — no
   reverse proxy, no host ports, no cert management in this repo.
@@ -314,6 +316,9 @@ monorepo of sibling apps: gtd's backend moves to `internal/gtd/`, its PWA to
 behaviour change) and M28 (shared auth: the account and device tokens move to
 their own `auth.db`, imported once from `gtd.db` so nobody signs out, and the
 login endpoints and bearer middleware move to `internal/platform/authhttp`)
+and M29 (the Strata walking skeleton: `cmd/stratad`, `internal/strata/`,
+`web/strata/` — an offline daily-notes outliner sharing gtd's login — plus
+`internal/platform/webstatic` and `backupcli`, extracted from gtd unchanged)
 are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
@@ -1308,11 +1313,16 @@ When date); and a second way to refuse a navigation besides
 
 - cmd/gtdd/ — the `gtdd` executable: process wiring, config, startup order,
   HTTP lifecycle, and the `backup` / `version` / `help` subcommands.
+- cmd/stratad/ — the `stratad` executable (M29): Strata's server; requires
+  the account gtdd creates in the shared auth.db.
 - internal/gtd/ — the gtd backend: its domain rules, SQLite store and sync
   engine, HTTP API, and the notes hand-off. Each has its own child doc.
+- internal/strata/ — Strata's backend (M29): its store (pages, blocks, the
+  feed and the LWW merge) and API.
 - internal/platform/ — code shared by every app in this repo: the hybrid
   logical clock, UUIDv7 ids, SQLite plumbing, the auth library with the shared
-  `auth.db`, and its HTTP layer. It imports no app package.
-- web/ — the frontends, one npm project per app. Today only `gtd/`, the
-  sub-root for gtd's React + Dexie PWA.
+  `auth.db`, its HTTP layer, PWA serving and the backup subcommand. It imports
+  no app package.
+- web/ — the frontends, one npm project per app: `gtd/` and (M29) `strata/`,
+  each a sub-root.
 - .gitea/ — Gitea Actions CI/CD: the PR gate and the release/publish workflow.

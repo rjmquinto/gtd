@@ -9,7 +9,8 @@ COPY . .
 # modernc.org/sqlite is pure Go, so the binary is fully static with CGO off.
 # .git is present in the build context so `go build` can stamp vcs.revision,
 # which /healthz reports.
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /gtdd ./cmd/gtdd
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /gtdd ./cmd/gtdd \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /stratad ./cmd/stratad
 
 FROM alpine:3.24
 # The HEALTHCHECK uses BusyBox wget; GNU wget would only add pcre2 to scan.
@@ -17,7 +18,10 @@ RUN apk upgrade --no-cache \
  && adduser -D -u 10001 gtd \
  && mkdir /data /notes /auth && chown gtd:gtd /data /notes /auth
 USER gtd
-COPY --from=build /gtdd /usr/local/bin/gtdd
+# One image, two binaries: gtdd (the default entrypoint) and stratad (the
+# strata service overrides the entrypoint). Both answer /healthz on 8080, so the
+# HEALTHCHECK below serves both.
+COPY --from=build /gtdd /stratad /usr/local/bin/
 # /notes is the notes app's space (SilverBullet's /data), shared through a
 # named volume (compose.yml). A fresh volume takes this directory's gtd
 # ownership on first mount, and VOLUME keeps an unmounted run's pages on an

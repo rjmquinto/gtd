@@ -12,14 +12,25 @@ GTD_NOTES_INBOX ?= $(CURDIR)/dist-local/notes/inbox
 # working even if that vendored file ever breaks.
 GO_PKGS := $(shell go list ./... | grep -v '/node_modules/')
 
+# The web projects, one per app (each its own npm project with committed dist/).
+WEB_APPS := gtd strata
+
 .PHONY: build
 build:
 	go build -trimpath -o dist-local/gtdd ./cmd/gtdd
+	go build -trimpath -o dist-local/stratad ./cmd/stratad
 
 .PHONY: run
 run:
 	mkdir -p dist-local/notes
 	GTD_ADDR=127.0.0.1:8080 GTD_DB=$(GTD_DB) GTD_NOTES_INBOX=$(GTD_NOTES_INBOX) go run ./cmd/gtdd
+
+# Strata beside a local gtdd: it shares gtdd's auth.db (run `make run` once
+# first, so the account exists).
+.PHONY: run-strata
+run-strata:
+	mkdir -p dist-local
+	STRATA_ADDR=127.0.0.1:8081 STRATA_DB=dist-local/strata.db STRATA_AUTH_DB=dist-local/auth.db go run ./cmd/stratad
 
 # Full milestone gate: Go suite, then the frontend type-check and suite.
 # `npm run test` is `vitest run`, which transpiles without type-checking, so a
@@ -28,20 +39,23 @@ run:
 # broken deploy. `typecheck` runs the same `tsc -b` and closes the hole.
 .PHONY: test
 test: test-go
-	npm --prefix web/gtd ci
-	npm --prefix web/gtd run typecheck
-	npm --prefix web/gtd run test
+	for app in $(WEB_APPS); do \
+		npm --prefix web/$$app ci && \
+		npm --prefix web/$$app run typecheck && \
+		npm --prefix web/$$app run test || exit 1; \
+	done
 
 # Go-only tests: the fast inner loop while working on the backend.
 .PHONY: test-go
 test-go:
 	go test $(GO_PKGS)
 
-# Build the gtd PWA into web/gtd/dist (committed build output).
+# Build every app's PWA into web/<app>/dist (committed build output).
 .PHONY: build-web
 build-web:
-	npm --prefix web/gtd ci
-	npm --prefix web/gtd run build
+	for app in $(WEB_APPS); do \
+		npm --prefix web/$$app ci && npm --prefix web/$$app run build || exit 1; \
+	done
 
 .PHONY: vet
 vet:

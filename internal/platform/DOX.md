@@ -19,6 +19,12 @@ or more apps need lives here, once.
   `/api/auth/*` routes, `RequireAuth`, `TokenID` and `ClientIP`, with the same
   `{"error": msg}` shape every app uses. Moved from gtd's api with no
   behaviour change.
+- `webstatic/` (M29) — `New(fs)`: an app's embedded PWA with the two cache
+  rules, per-build ETags, the SPA fallback and no listing or traversal. Moved
+  from gtd's api unchanged.
+- `backupcli/` (M29) — the `<app> backup [path] [--keep N]` subcommand,
+  driven by a `Spec` of sources (the first is the one stdout line). Moved from
+  `cmd/gtdd` unchanged.
 - `sqlitex/` (M28) — SQLite plumbing: `Open` (DSN, one connection, the
   pragmas), `Migrate` (embedded goose migrations through a Provider, never
   goose's globals), `VacuumInto`/`VacuumIntoDB` (the read-only backup copy)
@@ -87,6 +93,8 @@ or more apps need lives here, once.
   Start: `sqlitex/sqlitex.go`.
 - **Auth HTTP layer (M28)** — login, logout, devices and the bearer
   middleware, shared by every app. Start: `authhttp/authhttp.go`.
+- **PWA file serving (M29)** — Start: `webstatic/webstatic.go`.
+- **Backup subcommand (M29)** — Start: `backupcli/backupcli.go`.
 
 ## Child DOX Index
 - auth/ — the auth library: argon2id, per-device tokens, login rate limiting,

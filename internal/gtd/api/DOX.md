@@ -10,8 +10,10 @@ every row they touch comes from `../store`.
 - `api.go` — `Handler(Config) http.Handler`: builds the router, owns `/healthz`
   and the `/api/` catch-all, and holds the JSON/error writers
   (`writeJSON`, `writeError`, `writeDomainError`, `decodeJSON`).
-- `static.go` — `newStaticHandler(fs.FS) *staticHandler`: serves the embedded
-  PWA at `/` with the cache rules, per-build ETags and the SPA fallback below.
+- The PWA at `/` is served by `webstatic.New(cfg.WebFS)` from
+  `../../platform/webstatic` (moved there unchanged in M29, so Strata serves
+  its PWA the same way); this package mounts it and keeps the end-to-end tests
+  in `static_test.go`.
 - `Config` — the dependency struct (`*store.DB`, `*auth.Store`,
   `*auth.Limiter`, `fs.FS` for the PWA, build commit).
 - Auth is **mounted, not implemented, here** (M28): `Handler` builds
@@ -280,8 +282,8 @@ every row they touch comes from `../store`.
   `store.Changes` / `store.Apply`, map the result back. All conflict logic is in
   `../store`.
 
-### Static PWA serving (`static.go`)
-Everything that is not `/healthz` and not `/api` is served by `staticHandler`
+### Static PWA serving (`../../platform/webstatic`)
+Everything that is not `/healthz` and not `/api` is served by `webstatic.New`
 from the embedded `web/gtd/dist` tree. `mime.AddExtensionType(".webmanifest",
 "application/manifest+json")` runs in `init()` — it is not in Go's built-in
 table, and without it Lighthouse flags the manifest.
@@ -294,7 +296,7 @@ table, and without it Lighthouse flags the manifest.
     `workbox-<hash>.js` and the icons in one rule. A stale `sw.js` pins itself
     on every client and is painful to dislodge; this is the origin layer of the
     three that prevent it (see `docs/operations.md` and `../../../web/gtd/DOX.md`).
-- **Per-build ETags.** `newStaticHandler` walks the FS once at construction,
+- **Per-build ETags.** `webstatic.New` walks the FS once at construction,
   hashing every file (sha256, first 16 bytes, base64url, RFC-quoted), and caches
   `index.html` plus its ETag. `http.ServeContent` then answers `If-None-Match`
   with a 304, so a `no-cache` revalidation costs one conditional request.
@@ -619,7 +621,9 @@ table, and without it Lighthouse flags the manifest.
   rules, per-build ETags with 304 revalidation, the SPA fallback for
   extensionless paths (`/capture`, `/share`), hard 404s for missing files with
   an extension, no directory listings, and the `/api/` JSON 404 that keeps the
-  fallback off the API. Start: `static.go`. Files: `api.go`, `../../../web/gtd/web.go`.
+  fallback off the API. Start: `../../platform/webstatic/webstatic.go`. Files:
+  `api.go` (the mount and the /api/ 404), `static_test.go`,
+  `../../../web/gtd/web.go`.
   Detail in ../../../web/gtd.
 
 ## Child DOX Index
