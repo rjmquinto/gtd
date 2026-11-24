@@ -41,13 +41,18 @@ func Open(path string) (*sql.DB, error) {
 // one dst transaction, keeping ids, hashes and timestamps, so every device
 // that was signed in stays signed in.
 //
-// It runs only when dst has no account and src has one, so it is idempotent
-// and can never overwrite or merge. imported reports whether it copied, and n
+// It runs at most once in dst's life — only while dst has no account, has
+// never imported before (meta.legacy_import), and src has an account — so it
+// can never overwrite or merge, and deleting dst's account later (the
+// password-reset procedure) does not bring the frozen legacy one back. imported reports whether it copied, and n
 // how many tokens. src is read by table and column name only: no app package
 // is involved.
 func ImportLegacy(ctx context.Context, dst, src *sql.DB) (imported bool, n int, err error) {
 	dstHas, err := NewStore(dst).AccountExists(ctx)
 	if err != nil || dstHas {
+		return false, 0, err
+	}
+	if done, err := alreadyImported(ctx, dst); err != nil || done {
 		return false, 0, err
 	}
 	var tables int
@@ -107,6 +112,13 @@ func ImportLegacy(ctx context.Context, dst, src *sql.DB) (imported bool, n int, 
 	if has > 0 {
 		return false, 0, nil
 	}
+	var imports int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM meta WHERE key = 'legacy_import'`).Scan(&imports); err != nil {
+		return false, 0, err
+	}
+	if imports > 0 {
+		return false, 0, nil
+	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO account (id, username, password_hash, created_at) VALUES (1, ?, ?, ?)`,
 		a.Username, a.PasswordHash, a.CreatedAt); err != nil {
@@ -128,4 +140,11 @@ func ImportLegacy(ctx context.Context, dst, src *sql.DB) (imported bool, n int, 
 		return false, 0, err
 	}
 	return true, len(toks), nil
+}
+
+// alreadyImported reports whether dst has recorded a legacy import.
+func alreadyImported(ctx context.Context, dst *sql.DB) (bool, error) {
+	var n int
+	err := dst.QueryRowContext(ctx, `SELECT COUNT(*) FROM meta WHERE key = 'legacy_import'`).Scan(&n)
+	return n > 0, err
 }

@@ -246,3 +246,25 @@ func TestEnsureAccountErrorNamesNoApp(t *testing.T) {
 		t.Errorf("platform error names an app's settings: %q", err)
 	}
 }
+
+// TestImportLegacyNeverRunsTwice: the password-reset procedure deletes the
+// account from auth.db. The frozen legacy account still sits in the old app
+// database; it must not come back on the next start.
+func TestImportLegacyNeverRunsTwice(t *testing.T) {
+	ctx := context.Background()
+	src := legacySrc(t)
+	seedLegacy(t, src)
+	dst := testAuthStore(t)
+	if ok, _, err := ImportLegacy(ctx, dst, src); !ok || err != nil {
+		t.Fatalf("first import = %v, %v", ok, err)
+	}
+	if _, err := dst.Exec(`DELETE FROM account; DELETE FROM tokens`); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _, err := ImportLegacy(ctx, dst, src); ok || err != nil {
+		t.Fatalf("import after a reset = %v, %v; want false, nil", ok, err)
+	}
+	if exists, _ := NewStore(dst).AccountExists(ctx); exists {
+		t.Fatal("the legacy account came back after a password reset")
+	}
+}
