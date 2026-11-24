@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -73,9 +72,6 @@ func migratedDueDateRig(t *testing.T) (h http.Handler, token, itemID, ua, dueDat
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	if err := auth.EnsureAccount(context.Background(), db.DB, "me", "correct horse"); err != nil {
-		t.Fatalf("EnsureAccount: %v", err)
-	}
 	downToV4(t, db.DB)
 
 	itemID = ids.NewID()
@@ -115,7 +111,7 @@ func migratedDueDateRig(t *testing.T) (h http.Handler, token, itemID, ua, dueDat
 
 	h = Handler(Config{
 		DB:      db2,
-		Auth:    auth.NewStore(db2.DB),
+		Auth:    testAuthStore(t),
 		Limiter: auth.NewLimiter(),
 		WebFS:   gtdweb.FS(),
 		Commit:  "test",

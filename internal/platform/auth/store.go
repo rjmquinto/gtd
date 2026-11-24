@@ -52,6 +52,9 @@ func NewStore(db *sql.DB) *Store {
 	return &Store{db: db, lastTouch: make(map[string]time.Time)}
 }
 
+// Ping checks the credentials database is reachable (for /healthz).
+func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
+
 func nowRFC3339() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
 // AccountExists reports whether the single account row is present.

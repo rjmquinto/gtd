@@ -536,10 +536,7 @@ func openStoreAt(t *testing.T, path string) *store.DB {
 // as the seeded (or copied-in) account.
 func serverOn(t *testing.T, db *store.DB) *testAPI {
 	t.Helper()
-	authStore := auth.NewStore(db.DB)
-	if err := auth.EnsureAccount(t.Context(), db.DB, "me", "correct horse"); err != nil {
-		t.Fatalf("EnsureAccount: %v", err)
-	}
+	authStore := testAuthStore(t)
 	h := Handler(Config{
 		DB: db, Auth: authStore, Limiter: auth.NewLimiter(), WebFS: gtdweb.FS(), Commit: "test",
 	})

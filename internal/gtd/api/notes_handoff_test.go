@@ -26,12 +26,9 @@ func refEnvelope(id, status, ua string) envelope {
 
 func TestApplyWithAnItemPokesTheExporterWithoutBlocking(t *testing.T) {
 	db := openStoreAt(t, filepath.Join(t.TempDir(), "gtd.db"))
-	if err := auth.EnsureAccount(t.Context(), db.DB, "me", "correct horse"); err != nil {
-		t.Fatal(err)
-	}
 	poke := make(chan struct{}, 1)
 	a := &testAPI{h: Handler(Config{
-		DB: db, Auth: auth.NewStore(db.DB), Limiter: auth.NewLimiter(), WebFS: gtdweb.FS(),
+		DB: db, Auth: testAuthStore(t), Limiter: auth.NewLimiter(), WebFS: gtdweb.FS(),
 		Commit: "test", NotesPoke: poke,
 	})}
 	rec := a.do(t, http.MethodPost, "/api/auth/login", "",
