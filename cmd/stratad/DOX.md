@@ -1,0 +1,45 @@
+# cmd/stratad
+
+## Purpose
+The `stratad` executable: the Strata server. It serves Strata's sync API and
+embedded PWA from `strata.db`, and checks logins against the shared `auth.db`
+that `gtdd` creates. Process wiring only — config, construction, the HTTP
+lifecycle and the `backup` / `version` / `help` subcommands.
+
+## Ownership
+Owns `main.go` and `main_test.go`. Delegates the HTTP surface to
+`internal/strata/api`, persistence to `internal/strata/store`, the login to
+`internal/platform/auth` + `authhttp`, backups to `internal/platform/backupcli`
+and the frontend to `web/strata` (package `stratweb`).
+
+## Local Contracts
+- **Configuration**, environment only:
+  - `STRATA_ADDR` (default `:8080`);
+  - `STRATA_DB` (default `strata.db`; compose sets `/data/strata.db`);
+  - `STRATA_AUTH_DB` — **required, no default**: the `auth.db` gtdd shares
+    (compose mounts the `auth` volume at `/auth`);
+  - `STRATA_BACKUP_DIR` (default `<dir(STRATA_DB)>/backups`).
+- **Strata never creates or imports an account.** Startup opens `strata.db`,
+  then `auth.db`, and exits 1 with "no account in auth.db yet: start gtdd
+  first" when there is none — even with `GTD_INITIAL_*` set
+  (`TestStratadNeverCreatesAnAccount`). The login is GTD's.
+- **`stratad backup`** copies `strata.db` only (`strata-<stamp>.db`, one stdout
+  line, `--keep`); `auth.db` is backed up by `gtdd backup`.
+- Exit codes: `0` ok · `1` runtime failure · `2` usage error. An unknown first
+  argument is a usage error and never starts the server.
+- Each process keeps its own login limiter (`auth.NewLimiter`), as documented in
+  `internal/platform/auth`.
+
+## Verification
+- `go test ./cmd/stratad/`.
+- Manual: with a `gtdd` that has run once, `make run-strata`, then
+  `curl localhost:8081/healthz`.
+
+## Feature Map
+- **Server bootstrap** — config, open both databases, require the account,
+  serve, shut down on signal. Start: `main.go`.
+- **`stratad backup`** — `backupcli.Run` with the `strata` source. Start:
+  `main.go` (`dispatch`).
+
+## Child DOX Index
+- (none)

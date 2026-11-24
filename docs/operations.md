@@ -263,6 +263,35 @@ safe: the migration is a pure function of each row, so the re-migrated
 `occurrence_date` values are byte-identical to the ones the clients already
 hold, and the `reset` re-pull converges exactly as above.
 
+## Strata (M29)
+
+Strata is the outliner that runs beside gtd: daily notes and blocks, offline
+on the phone, synced through its own server. It is the same image with the
+`stratad` entrypoint (the `strata` service in `compose.yml`) and its own
+database, `/data/strata.db` on the `strata-data` volume. **It signs in with
+the GTD account**: it mounts the shared `auth` volume and checks logins
+against `/auth/auth.db`, so there is no second password.
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `STRATA_ADDR` | `:8080` | Listen address. |
+| `STRATA_DB` | `strata.db` (compose: `/data/strata.db`) | Strata's database. |
+| `STRATA_AUTH_DB` | *(none — required)* | The shared `auth.db` (compose: `/auth/auth.db`). |
+| `STRATA_BACKUP_DIR` | `<dir(STRATA_DB)>/backups` | Where `stratad backup` writes. |
+
+- **First start:** `stratad` refuses to start until `gtdd` has created the
+  account (`no account in auth.db yet: start gtdd first`). Compose starts it
+  after `gtdd`; if it exits once on a brand-new install, `restart:
+  unless-stopped` brings it back once `gtdd` is up.
+- **Tunnel:** add `strata.<domain> -> http://strata:8080` and uncomment the
+  `tunnel` network on the `strata` service.
+- **Devices:** each Strata sign-in is a device named `Strata · web` in GTD's
+  device list; revoking it there signs Strata out on its next request.
+- **Backup:** `docker exec <strata container> stratad backup --keep 3` writes
+  `/data/backups/strata-<stamp>.db` (one stdout line, the same rules as
+  `gtdd backup`). `auth.db` is covered by `gtdd backup`. Back up the
+  `strata-data` volume with `/data/strata.db*` excluded, as for gtd.
+
 ## Notes hand-off (M26)
 
 GTD keeps no reference library. A reference filed in Clarify (`r`) is
@@ -546,6 +575,20 @@ The copy happens once in `auth.db`'s life. `gtd.db` keeps its old `account` and
 `tokens` tables, unused and frozen, so a rollback to 1.21 still starts and
 signs in — but devices signed in **after** the upgrade must sign in again on
 1.21. A later release drops those tables.
+
+## Upgrading to 1.23.0 (M29): Strata
+
+1.23.0 adds the `strata` service; gtd itself is unchanged (its static file
+server and backup command moved into shared code with no change in
+behaviour). Pull the new `compose.yml`, add the tunnel rule above, and:
+
+```sh
+SB_USER='me:...' docker compose pull && SB_USER='me:...' docker compose up -d
+docker compose logs --tail=20 strata   # expect: "auth database ready", then "listening"
+```
+
+Open `https://strata.<domain>`, sign in with the GTD account, and install it
+from the browser menu like gtd. SilverBullet keeps running until Strata's v1.
 
 ## Release verification
 

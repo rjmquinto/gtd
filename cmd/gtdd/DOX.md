@@ -9,8 +9,9 @@ small set of non-server subcommands (`backup`, `version`, `help`).
 ## Ownership
 Owns `main.go` (entrypoint, the `dispatch` command router, `run`, config
 loading, dependency construction, graceful shutdown, build-revision reporting)
-and `backup.go` (the `gtdd backup` subcommand — flag parsing, auto-naming,
-`--keep` pruning; the copy itself is `sqlitex.VacuumInto`). Delegates the HTTP
+and `backup.go` (the `gtdd backup` subcommand: since M29 a thin
+`backupcli.Spec` with the `gtd` and `auth` sources; the flag parsing, naming,
+`--keep` pruning and copy are `internal/platform/backupcli`). Delegates the HTTP
 surface to `internal/gtd/api`, persistence to `internal/gtd/store`, credentials to
 `internal/platform/auth`, and the embedded frontend to `web/gtd`. No business logic lives
 here.
@@ -49,13 +50,12 @@ here.
   `sqlitex.BackupTimeFormat` (`20060102T150405Z`). `GTD_BACKUP_DIR` is the default
   directory. A same-second name collision retries `-1`…`-9`, then fails (exit 1,
   never an overwrite).
-- `--keep N` prunes auto-named backups — `autoNamePattern` =
-  `^gtd-\d{8}T\d{6}Z(-\d)?\.db$` and, separately, `authAutoNamePattern` =
-  `^auth-…` — keeping the newest N of each by mtime. It runs
-  **only** for the configured backup dir with no path arg, never follows a
-  symlink or non-regular file, and never matches `pre-migration-*.db`. The
-  `\d{8}T\d{6}Z` body must track `sqlitex.BackupTimeFormat` — a comment in
-  `backup.go` says so.
+- `--keep N` prunes auto-named backups — `backupcli.Pattern("gtd")` =
+  `^gtd-\d{8}T\d{6}Z(-\d)?\.db$` and, separately, `Pattern("auth")` —
+  keeping the newest N of each by mtime. It runs **only** for the configured
+  backup dir with no path arg, never follows a symlink or non-regular file, and
+  never matches `pre-migration-*.db`. The `\d{8}T\d{6}Z` body must track
+  `sqlitex.BackupTimeFormat` — `backupcli.Pattern`'s comment says so.
 - The flag must precede the path (`gtdd backup --keep 3`, not
   `gtdd backup /dir --keep 3`) — Go's `flag` stops at the first positional. A
   flag after the path is a loud usage error, not a silent ignore. Every doc
@@ -133,8 +133,8 @@ here.
 - **`gtdd backup` subcommand** — flag parsing, output-path resolution
   (explicit / existing-dir / auto-named with same-second collision retry),
   the `auth.db` copy beside it, `--keep N` pruning of both kinds, and the
-  one-line-path stdout contract. The copy is `sqlitex.VacuumInto`. Start:
-  `backup.go`. Files: `auth_test.go`.
+  one-line-path stdout contract — all `internal/platform/backupcli`, driven by
+  `backup.go`. Start: `backup.go`. Files: `auth_test.go`, `backup_test.go`.
 - **Notes hand-off wiring (M26)** — `GTD_NOTES_INBOX`, the startup check, the
   exporter goroutine and its poke channel. Start: `main.go`. Files:
   `notes_test.go`. The hand-off itself is `../../internal/gtd/notes`.

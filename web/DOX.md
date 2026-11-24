@@ -21,3 +21,6 @@ this doc adds none of its own beyond the layout rule below.
   `internal/gtd/domain` ports and the platform HLC port, sync loop, routing,
   the screens, the install/capture path) plus its Go embed bridge (`gtdweb`)
   and committed `dist/`.
+- strata/ — sub-root (M29): Strata's React + Dexie PWA — daily notes and
+  blocks, its sync loop (copied from gtd's), sort keys and the display tree,
+  plus its Go embed bridge (`stratweb`) and committed `dist/`.
