@@ -14,6 +14,7 @@ import (
 	"gitea.internal.joshquinto.com/josh/gtd/internal/gtd/store"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/auth"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/hlc"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/sqlitex"
 	gtdweb "gitea.internal.joshquinto.com/josh/gtd/web/gtd"
 )
 
@@ -570,7 +571,7 @@ func TestRestoredBackupServesResetToAnAheadClient(t *testing.T) {
 	}
 
 	copyPath := filepath.Join(dir, "restore.db")
-	if err := store.VacuumInto(context.Background(), srcPath, copyPath); err != nil {
+	if err := sqlitex.VacuumInto(context.Background(), srcPath, copyPath); err != nil {
 		t.Fatalf("VacuumInto: %v", err)
 	}
 
@@ -640,7 +641,7 @@ func TestRestoredBackupKeepsTheServerNodeID(t *testing.T) {
 	}
 
 	copyPath := filepath.Join(dir, "restore.db")
-	if err := store.VacuumInto(context.Background(), srcPath, copyPath); err != nil {
+	if err := sqlitex.VacuumInto(context.Background(), srcPath, copyPath); err != nil {
 		t.Fatal(err)
 	}
 	cp := openStoreAt(t, copyPath)

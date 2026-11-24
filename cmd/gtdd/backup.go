@@ -13,7 +13,7 @@ import (
 	"sort"
 	"time"
 
-	"gitea.internal.joshquinto.com/josh/gtd/internal/gtd/store"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/sqlitex"
 )
 
 // errUsage marks a usage error (bad flag, too many arguments); dispatch turns it
@@ -24,7 +24,7 @@ var errUsage = errors.New("usage error")
 // optional -N same-second collision suffix. It deliberately does NOT match
 // pre-migration-*.db, which --keep must never touch.
 //
-// The \d{8}T\d{6}Z body must stay in lockstep with store.BackupTimeFormat
+// The \d{8}T\d{6}Z body must stay in lockstep with sqlitex.BackupTimeFormat
 // ("20060102T150405Z"). Changing that layout without widening this pattern would
 // orphan every backup written under the new format from --keep pruning.
 var autoNamePattern = regexp.MustCompile(`^gtd-\d{8}T\d{6}Z(-\d)?\.db$`)
@@ -93,7 +93,7 @@ func runBackup(stdout, stderr io.Writer, args []string) error {
 	}
 
 	start := time.Now()
-	if err := store.VacuumInto(context.Background(), cfg.dbPath, dst); err != nil {
+	if err := sqlitex.VacuumInto(context.Background(), cfg.dbPath, dst); err != nil {
 		return fmt.Errorf("backup: %w", err)
 	}
 	fi, _ := os.Stat(dst)
@@ -115,7 +115,7 @@ func runBackup(stdout, stderr io.Writer, args []string) error {
 
 // autoBackupName builds <dir>/gtd-<stamp>.db, appending -i for i > 0.
 func autoBackupName(dir string, t time.Time, i int) string {
-	name := "gtd-" + t.UTC().Format(store.BackupTimeFormat)
+	name := "gtd-" + t.UTC().Format(sqlitex.BackupTimeFormat)
 	if i > 0 {
 		name += fmt.Sprintf("-%d", i)
 	}
