@@ -257,7 +257,7 @@ export function pasteOutline(text: string): PastedLine[] {
       } else spaces++
     }
     units += Math.floor(spaces / 2)
-    lines.push({ units, text: line.slice(ws.length).replace(MARKER, '').trimEnd() })
+    lines.push({ units, text: line.slice(ws.length).replace(MARKER, '') })
   }
   if (lines.length === 0) return []
   const base = Math.min(...lines.map((l) => l.units))

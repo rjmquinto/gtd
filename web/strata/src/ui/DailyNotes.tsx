@@ -59,7 +59,7 @@ function DayNote({
                 text=""
                 label="Today's first note"
                 autoFocus={false}
-                onSave={(text) => saveBlock(day, firstId, text)}
+                onSave={(text) => saveBlock({ pageId, rootId: null, day }, firstId, text)}
                 onEnter={() => {}}
                 onBackspaceEmpty={() => {}}
                 onFocused={() => {}}
@@ -72,7 +72,7 @@ function DayNote({
                 text={b.text}
                 label={`Note ${i + 1} of ${friendlyDay(day)}`}
                 autoFocus={focusId === b.id}
-                onSave={(text) => saveBlock(day, b.id, text)}
+                onSave={(text) => saveBlock({ pageId, rootId: null, day }, b.id, text)}
                 onEnter={async () => setFocusId(await insertBlockAfter(b.id))}
                 onBackspaceEmpty={async () => {
                   setFocusId(i > 0 ? ordered[i - 1].id : null)
