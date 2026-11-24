@@ -11,9 +11,18 @@ or more apps need lives here, once.
   the `WithWall`/`WithSeed`/`WithMaxDrift` options), and the sentinels
   `ErrMalformedHLC` and `ErrClockDrift`. Moved from gtd's `domain` in M27.
 - `ids/` — `NewID()`, the UUIDv7 row id. Moved from gtd's `domain` in M27.
-- `auth/` — the auth library: argon2id hashing, per-device tokens, the login
-  limiter and first-run account bootstrap. Has its own child doc. Its HTTP
-  handlers still live in `../gtd/api` until M28.
+- `auth/` — the auth library and the shared credentials database: argon2id
+  hashing, per-device tokens, the login limiter, first-run account bootstrap,
+  and (M28) `Open` over auth's own schema plus the one-time `ImportLegacy`.
+  Has its own child doc.
+- `authhttp/` (M28) — the HTTP side of auth: `Handlers.Mount` for the five
+  `/api/auth/*` routes, `RequireAuth`, `TokenID` and `ClientIP`, with the same
+  `{"error": msg}` shape every app uses. Moved from gtd's api with no
+  behaviour change.
+- `sqlitex/` (M28) — SQLite plumbing: `Open` (DSN, one connection, the
+  pragmas), `Migrate` (embedded goose migrations through a Provider, never
+  goose's globals), `VacuumInto`/`VacuumIntoDB` (the read-only backup copy)
+  and `BackupTimeFormat`.
 - `layout_test.go` — the guard for this whole subtree.
 - Not owned: anything app-specific. An app's own constructs (a store, a
   schema, an endpoint) stay in that app; only the library they share is here.
@@ -50,6 +59,12 @@ or more apps need lives here, once.
 - **`NewID` returns a UUIDv7 string:** time-ordered, so ids minted in sequence
   sort lexically in creation order and an offline client can mint its own.
   Deterministic collision resolution in sync ("lower id wins") relies on this.
+- **`sqlitex.Migrate` never touches goose's package-global state.** gtd's
+  store still drives goose globally; a second user of the globals in the same
+  process would race it (`TestMigrateUsesNoGlobalGooseState`).
+- **The auth HTTP contract is shared, not per-app.** Routes, status codes and
+  error messages in `authhttp` are what every client relies on; an app mounts
+  them and wraps its own routes in `RequireAuth`, and never reimplements them.
 - **The TypeScript HLC port must not drift.** `hlc/hlc.go` is normative;
   `web/gtd/src/sync/hlc.ts` is behaviour-identical and asserts the same golden
   vector table.
@@ -68,6 +83,10 @@ or more apps need lives here, once.
   `hlc/hlc.go`. Ported to `../../web/gtd/src/sync/hlc.ts`.
 - **ID generation** — client-mintable, time-ordered UUIDv7. Start: `ids/ids.go`.
 - **Layout guard** — platform imports no app. Start: `layout_test.go`.
+- **SQLite plumbing (M28)** — one way to open, migrate and back up a database.
+  Start: `sqlitex/sqlitex.go`.
+- **Auth HTTP layer (M28)** — login, logout, devices and the bearer
+  middleware, shared by every app. Start: `authhttp/authhttp.go`.
 
 ## Child DOX Index
 - auth/ — the auth library: argon2id, per-device tokens, login rate limiting,

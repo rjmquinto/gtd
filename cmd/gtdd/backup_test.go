@@ -200,7 +200,7 @@ func TestPruneBackupsKeepsNewestAndSkipsProtectedNames(t *testing.T) {
 	}
 
 	log := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
-	if err := pruneBackups(dir, 2, log); err != nil {
+	if err := pruneBackups(dir, autoNamePattern, 2, log); err != nil {
 		t.Fatalf("pruneBackups: %v", err)
 	}
 

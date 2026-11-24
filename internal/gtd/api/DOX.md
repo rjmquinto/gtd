@@ -14,8 +14,10 @@ every row they touch comes from `../store`.
   PWA at `/` with the cache rules, per-build ETags and the SPA fallback below.
 - `Config` — the dependency struct (`*store.DB`, `*auth.Store`,
   `*auth.Limiter`, `fs.FS` for the PWA, build commit).
-- `auth.go` — `requireAuth` middleware, `clientIP`, and the login / logout /
-  token-listing / revoke handlers.
+- Auth is **mounted, not implemented, here** (M28): `Handler` builds
+  `authhttp.New(cfg.Auth, cfg.Limiter)`, calls `Mount(mux)` for the five
+  `/api/auth/*` routes, and wraps every gtd route in `authH.RequireAuth`. The
+  handlers, the middleware and `ClientIP` live in `../../platform/authhttp`.
 - `items.go`, `projects.go`, `contexts.go` — the entity handlers.
 - `render.go` — the REST wire DTOs (`itemDTO`, `projectDTO`, `contextDTO`,
   `contextRef`) and the domain-to-DTO mapping.
@@ -143,12 +145,14 @@ every row they touch comes from `../store`.
 
 ### Auth
 - Everything under `/api` except `POST /api/auth/login` is wrapped in
-  `requireAuth` — `GET`/`POST /api/sync` included, no exception. `/healthz` and
+  `authhttp.RequireAuth` — `GET`/`POST /api/sync` included, no exception
+  (`TestGtdRoutesStillRequireAuth` reads `api.go` and checks every wrapped
+  route answers 401 without a token). `/healthz` and
   the static file server are unauthenticated.
-- `requireAuth` reads `Authorization: Bearer <token>`, looks up
+- `RequireAuth` reads `Authorization: Bearer <token>`, looks up
   `auth.HashToken(plaintext)`, refreshes `last_used_at` (throttled to once per
   5 min per token, in `../../platform/auth`), and stashes the token id in the request
-  context (`tokenID(ctx)`). A revoked token is indistinguishable from an unknown
+  context (`authhttp.TokenID(ctx)`). A revoked token is indistinguishable from an unknown
   one — both 401. The throttle matters because the sync loop calls an
   authenticated endpoint on a timer.
 - **Client IP comes from `CF-Connecting-IP` first**, falling back to
@@ -319,7 +323,7 @@ table, and without it Lighthouse flags the manifest.
 - `newTestServer(t)` still exists, **only** for `static_test.go` and
   `embed_test.go` — it builds `Handler` with a real store but nil `Auth`, so it
   may hit only unauthenticated routes (`/`, `/healthz`, `/sw.js`, and the `/api`
-  401 that `requireAuth` returns before touching the store). A comment on it
+  401 that `RequireAuth` returns before touching the store). A comment on it
   says so.
 
 ## Verification
@@ -585,11 +589,13 @@ table, and without it Lighthouse flags the manifest.
   files that are in the embed.
 
 ## Feature Map
-- **Health endpoint** — liveness/readiness with DB ping and build revision.
-  Start: `api.go`.
+- **Health endpoint** — liveness/readiness with a ping of both `gtd.db` and the
+  shared `auth.db`, and the build revision. Start: `api.go`.
 - **Auth perimeter (HTTP)** — login, bearer-token middleware, logout, device
   token listing, per-device and revoke-all revocation, `CF-Connecting-IP`
-  extraction. Start: `auth.go`. Files: `../../platform/auth/`. Detail in ../../platform/auth.
+  extraction — mounted from the shared layer since M28. Start:
+  `../../platform/authhttp/authhttp.go`. Files: `api.go` (the mount and the
+  wrapping), `auth_guard_test.go`. Detail in ../../platform/DOX.md.
 - **Sync endpoint** — the authenticated `GET`/`POST /api/sync` pair: paged pull
   feed and batched last-writer-wins push, with the tombstone-carrying sync DTOs.
   Since M23 it carries a fifth kind, `project_template`, with its `actions`

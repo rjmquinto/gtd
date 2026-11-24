@@ -311,7 +311,10 @@ hand off to the notes app: the server writes each one as a Markdown page into
 SilverBullet's inbox folder, then tombstones it) and M27 (the repo becomes a
 monorepo of sibling apps: gtd's backend moves to `internal/gtd/`, its PWA to
 `web/gtd/`, and the clock, ids and auth to `internal/platform/`, with no
-behaviour change) are all in. The server has
+behaviour change) and M28 (shared auth: the account and device tokens move to
+their own `auth.db`, imported once from `gtd.db` so nobody signs out, and the
+login endpoints and bearer middleware move to `internal/platform/authhttp`)
+are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -1308,7 +1311,8 @@ When date); and a second way to refuse a navigation besides
 - internal/gtd/ — the gtd backend: its domain rules, SQLite store and sync
   engine, HTTP API, and the notes hand-off. Each has its own child doc.
 - internal/platform/ — code shared by every app in this repo: the hybrid
-  logical clock, UUIDv7 ids and the auth library. It imports no app package.
+  logical clock, UUIDv7 ids, SQLite plumbing, the auth library with the shared
+  `auth.db`, and its HTTP layer. It imports no app package.
 - web/ — the frontends, one npm project per app. Today only `gtd/`, the
   sub-root for gtd's React + Dexie PWA.
 - .gitea/ — Gitea Actions CI/CD: the PR gate and the release/publish workflow.

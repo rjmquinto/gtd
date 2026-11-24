@@ -17,15 +17,18 @@ rate limiting, and first-run account bootstrap.
 - `store.go` — `Store` over the `account` and `tokens` tables: `AccountExists`,
   `CreateAccount`, `GetAccount`, `CreateToken`, `LookupToken`, `TouchToken`
   (5-minute per-token write throttle), `RevokeToken`, `RevokeAllTokens`,
-  `ListTokens`; `ErrNoAccount`, `ErrTokenNotFound`.
+  `ListTokens`, `Ping`; `ErrNoAccount`, `ErrTokenNotFound`.
+- `db.go` (M28) — `Open(path)`: the shared credentials database through
+  `../sqlitex` plus auth's own `migrations/` (applied with a goose Provider);
+  `ImportLegacy(ctx, dst, src)`: the one-time copy of a pre-1.22 app
+  database's account and every token.
+- `migrations/00001_auth.sql` — `account` and `tokens` (DDL and index verbatim
+  from gtd's `00002`, so the import is row for row) and `meta`.
 - `bootstrap.go` — `EnsureAccount(ctx, *sql.DB, username, password) error` and
   `ErrNeedInitialCredentials`.
-- Not owned (until M28): the `account` / `tokens` **schema**, which still
-  lives in gtd's `../../gtd/store/migrations/`; HTTP wiring, bearer-token
-  parsing, and client-IP extraction, which live in `../../gtd/api/auth.go`.
-  This is platform code (`../DOX.md`): it imports no app package, so its tests
-  build the two tables from their own copy of the DDL (`authSchema` in
-  `auth_test.go`) instead of opening gtd's store. M28 moves the schema here.
+- Not owned: the HTTP side — handlers, bearer middleware, client-IP
+  extraction — which is `../authhttp`; and which file an app opens (each
+  app's binary reads its own setting, e.g. gtd's `GTD_AUTH_DB`).
 
 ## Local Contracts
 - **Never log, echo, or persist a token plaintext.** `NewToken` returns it once;
@@ -36,10 +39,24 @@ rate limiting, and first-run account bootstrap.
 - argon2id parameters are constants in `password.go` (64 MiB, t=2, p=2, 32-byte
   key, 16-byte salt) and the encoded string carries its own parameters, so
   raising them stays backward-compatible with existing hashes.
+- **One `auth.db`, shared by every app.** It is the only place the account and
+  the tokens live; an app opens it with `Open` and never keeps its own copy.
+  Two processes may write it at once (SQLite's `busy_timeout` covers it); each
+  process keeps its own `Limiter`, so a guesser gets one budget per app — an
+  accepted cost, documented in `docs/operations.md`.
+- **`ImportLegacy` runs at most once in `auth.db`'s life**: only while `dst`
+  has no account, has no `meta.legacy_import`, and `src` has an account — all
+  re-checked inside the write transaction. Deleting the account later (the
+  password-reset procedure) therefore never brings the frozen legacy one back.
+  It copies revoked tokens too, keeping ids, hashes and timestamps, so every
+  signed-in device stays signed in.
+- **No pre-migration snapshot of `auth.db` yet.** Its only migration creates
+  it. The first migration that changes an existing `auth.db` must add one.
 - **No default account, ever.** `EnsureAccount` creates the single account row
   (`id = 1`) only when none exists *and* both username and password are
   non-empty; otherwise it returns `ErrNeedInitialCredentials` and the process
-  refuses to start. When an account already exists it is a no-op and ignores its
+  refuses to start. Its message names no app; each binary rewords it with the
+  variables it reads. When an account already exists it is a no-op and ignores its
   arguments — changing the password is not a startup-env operation.
 - **This package is byte-exact about passwords, and that fact is load-bearing
   when diagnosing a login failure.** Whatever bytes reach `EnsureAccount` are
@@ -86,8 +103,13 @@ rate limiting, and first-run account bootstrap.
 - The round-trip must keep covering **shell- and compose-hostile passwords**:
   `$`-runs, `$$`, `${BRACED}`, backslashes and quotes, a trailing space, and
   non-ASCII — each verifying exactly and each rejecting its interpolated form.
+- `db_test.go`: `Open` creates the three tables; `ImportLegacy` copies every
+  row verbatim, keeps revoked tokens revoked, leaves imported tokens
+  authenticating, is a no-op with an account or with nothing to import, is one
+  transaction, and never runs twice (`TestImportLegacyNeverRunsTwice`).
 - The lockout-survives-a-correct-password behaviour is asserted end-to-end in
-  `../../gtd/api` (`TestLoginRateLimitPerUser`, `TestLoginRateLimitPerIP`).
+  `../authhttp` and `../../gtd/api` (`TestLoginRateLimitPerUser`,
+  `TestLoginRateLimitPerIP`).
 
 ## Feature Map
 - **Password hashing** — argon2id hash and constant-time verify. Start:
@@ -98,6 +120,9 @@ rate limiting, and first-run account bootstrap.
   backoff. Start: `limiter.go`.
 - **First-run account bootstrap** — create the single account or refuse to
   start. Start: `bootstrap.go`. Files: `store.go`.
+- **Shared credentials database (M28)** — open `auth.db` with auth's own
+  schema, and the one-time import from a pre-1.22 app database. Start:
+  `db.go`. Files: `migrations/`.
 
 ## Child DOX Index
 - (none)

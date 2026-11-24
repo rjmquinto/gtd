@@ -11,9 +11,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
-	"gitea.internal.joshquinto.com/josh/gtd/internal/gtd/store"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/sqlitex"
 )
 
 // errUsage marks a usage error (bad flag, too many arguments); dispatch turns it
@@ -24,10 +25,15 @@ var errUsage = errors.New("usage error")
 // optional -N same-second collision suffix. It deliberately does NOT match
 // pre-migration-*.db, which --keep must never touch.
 //
-// The \d{8}T\d{6}Z body must stay in lockstep with store.BackupTimeFormat
+// The \d{8}T\d{6}Z body must stay in lockstep with sqlitex.BackupTimeFormat
 // ("20060102T150405Z"). Changing that layout without widening this pattern would
 // orphan every backup written under the new format from --keep pruning.
 var autoNamePattern = regexp.MustCompile(`^gtd-\d{8}T\d{6}Z(-\d)?\.db$`)
+
+// authAutoNamePattern matches the shared auth.db copy written beside each
+// auto-named gtd backup (M28): auth-<same stamp>.db. --keep prunes it on its
+// own, by the same rules.
+var authAutoNamePattern = regexp.MustCompile(`^auth-\d{8}T\d{6}Z(-\d)?\.db$`)
 
 func defaultBackupDir(dbPath string) string {
 	return filepath.Join(filepath.Dir(dbPath), "backups")
@@ -75,13 +81,16 @@ func runBackup(stdout, stderr io.Writer, args []string) error {
 		}
 	}
 
-	var dst string
+	// dst is the gtd copy; authDst is the auth.db copy written beside it with
+	// the same stamp (auto-named) or as <name>.auth.db (an explicit file).
+	var dst, authDst string
 	if autoNamed {
 		now := time.Now()
 		for i := 0; i <= 9; i++ {
-			cand := autoBackupName(outDir, now, i)
-			if _, err := os.Stat(cand); errors.Is(err, os.ErrNotExist) {
-				dst = cand
+			cand := autoBackupName(outDir, "gtd-", now, i)
+			authCand := autoBackupName(outDir, "auth-", now, i)
+			if free(cand) && free(authCand) {
+				dst, authDst = cand, authCand
 				break
 			}
 		}
@@ -90,10 +99,11 @@ func runBackup(stdout, stderr io.Writer, args []string) error {
 		}
 	} else {
 		dst = arg
+		authDst = strings.TrimSuffix(arg, ".db") + ".auth.db"
 	}
 
 	start := time.Now()
-	if err := store.VacuumInto(context.Background(), cfg.dbPath, dst); err != nil {
+	if err := sqlitex.VacuumInto(context.Background(), cfg.dbPath, dst); err != nil {
 		return fmt.Errorf("backup: %w", err)
 	}
 	fi, _ := os.Stat(dst)
@@ -101,11 +111,33 @@ func runBackup(stdout, stderr io.Writer, args []string) error {
 	if fi != nil {
 		size = fi.Size()
 	}
-	log.Info("backup written", "path", dst, "bytes", size, "duration", time.Since(start).String())
+
+	// The shared auth.db (M28). Missing means a pre-1.22 deploy that has not
+	// started yet: the gtd copy is still the whole state, so warn and succeed.
+	// A failed copy is a failed backup (exit 1), but the gtd file is kept.
+	var authSize int64
+	switch _, err := os.Stat(cfg.authDBPath); {
+	case errors.Is(err, os.ErrNotExist):
+		log.Warn("auth database not found; backed up gtd only", "auth_db", cfg.authDBPath)
+		authDst = ""
+	case err != nil:
+		return fmt.Errorf("backup: auth database %s: %w (the gtd backup %s was kept)", cfg.authDBPath, err, dst)
+	default:
+		if err := sqlitex.VacuumInto(context.Background(), cfg.authDBPath, authDst); err != nil {
+			return fmt.Errorf("backup: auth database: %w (the gtd backup %s was kept)", err, dst)
+		}
+		if afi, _ := os.Stat(authDst); afi != nil {
+			authSize = afi.Size()
+		}
+	}
+	log.Info("backup written", "path", dst, "bytes", size,
+		"auth_path", authDst, "auth_bytes", authSize, "duration", time.Since(start).String())
 
 	if *keep > 0 && outDir == cfg.backupDir && fs.Arg(0) == "" {
-		if err := pruneBackups(outDir, *keep, log); err != nil {
-			log.Warn("prune failed", "err", err)
+		for _, pat := range []*regexp.Regexp{autoNamePattern, authAutoNamePattern} {
+			if err := pruneBackups(outDir, pat, *keep, log); err != nil {
+				log.Warn("prune failed", "err", err)
+			}
 		}
 	}
 
@@ -113,18 +145,25 @@ func runBackup(stdout, stderr io.Writer, args []string) error {
 	return nil
 }
 
-// autoBackupName builds <dir>/gtd-<stamp>.db, appending -i for i > 0.
-func autoBackupName(dir string, t time.Time, i int) string {
-	name := "gtd-" + t.UTC().Format(store.BackupTimeFormat)
+// free reports that nothing exists at path.
+func free(path string) bool {
+	_, err := os.Lstat(path)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+// autoBackupName builds <dir>/<prefix><stamp>.db, appending -i for i > 0.
+func autoBackupName(dir, prefix string, t time.Time, i int) string {
+	name := prefix + t.UTC().Format(sqlitex.BackupTimeFormat)
 	if i > 0 {
 		name += fmt.Sprintf("-%d", i)
 	}
 	return filepath.Join(dir, name+".db")
 }
 
-// pruneBackups deletes auto-named backups in dir beyond the newest keep, by
-// mtime. It never follows a symlink and never matches pre-migration-*.db.
-func pruneBackups(dir string, keep int, log *slog.Logger) error {
+// pruneBackups deletes the backups in dir whose names match pattern beyond the
+// newest keep, by mtime. It never follows a symlink, and neither pattern
+// matches pre-migration-*.db.
+func pruneBackups(dir string, pattern *regexp.Regexp, keep int, log *slog.Logger) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -135,7 +174,7 @@ func pruneBackups(dir string, keep int, log *slog.Logger) error {
 	}
 	var found []backup
 	for _, e := range entries {
-		if !autoNamePattern.MatchString(e.Name()) {
+		if !pattern.MatchString(e.Name()) {
 			continue
 		}
 		full := filepath.Join(dir, e.Name())

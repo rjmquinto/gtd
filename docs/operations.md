@@ -9,6 +9,7 @@ no config file and no CLI flags.
 | --- | --- | --- |
 | `GTD_ADDR` | `:8080` | Listen address. Bind to the container network only — never publish a host port. |
 | `GTD_DB` | `/data/gtd.db` | SQLite file. Put it on a named volume; it is the entire application state. |
+| `GTD_AUTH_DB` | `<dir(GTD_DB)>/auth.db` (the image sets `/auth/auth.db`) | The shared credentials database: the account and every device token. On its own `auth` volume so Strata can share the login without seeing `gtd.db`. |
 | `GTD_INITIAL_USER` | *(none)* | Username for the single account, used only on first run. |
 | `GTD_INITIAL_PASSWORD` | *(none)* | Password for that account, used only on first run. |
 | `GTD_BACKUP_DIR` | `<dir(GTD_DB)>/backups` | Output directory for `gtdd backup`'s auto-named file and for the pre-migration snapshot. Created `0o750` only when a file is actually written. |
@@ -110,15 +111,18 @@ the container clears every lockout, because the limiter is in-memory.
 
 There is no password-reset path and no recovery mode — deliberately, since the
 app is on the public internet with no Access layer. If the password is genuinely
-lost: take a backup, stop the container, `DELETE FROM account`, and restart with
-`GTD_INITIAL_USER`/`GTD_INITIAL_PASSWORD` set. Your items survive — `account` is
-standalone and no sync table references it.
+lost: take a backup, stop the container, `DELETE FROM account` **in
+`/auth/auth.db`** (since 1.22 the account lives there, not in `gtd.db`), and
+restart with `GTD_INITIAL_USER`/`GTD_INITIAL_PASSWORD` set. Your items survive —
+the account is in its own database and nothing references it. The pre-1.22
+copy frozen in `gtd.db` is never imported a second time, so it cannot bring the
+old password back.
 
 **Then revoke every token.** `tokens` has no foreign key to `account` either, so
 replacing the account row does **not** invalidate a single existing device
 session: every device that was already signed in stays signed in with the old
 password's tokens. If you are resetting because the password may have leaked,
-`DELETE FROM tokens` in the same maintenance window, or call
+`DELETE FROM tokens` (also in `auth.db`) in the same maintenance window, or call
 `POST /api/auth/tokens/revoke-all` once you are back in.
 
 ## Devices and tokens
@@ -151,10 +155,14 @@ limiting do nothing.
 ```sh
 docker exec gtdd gtdd backup
 # -> /data/backups/gtd-20260902T041530Z.db   (one line, stdout)
+#    and, beside it, /data/backups/auth-20260902T041530Z.db
 ```
 
 `gtdd backup` runs SQLite `VACUUM INTO` against `GTD_DB` and writes **one
-consistent, compacted, WAL-free file** — no `-wal`/`-shm` sidecars, journal mode
+consistent, compacted, WAL-free file**. Since 1.22 it then does the same for the
+shared credentials database, `GTD_AUTH_DB`, into `auth-<same stamp>.db` (or
+`<name>.auth.db` beside an explicit `<name>.db`). Each file is consistent on its
+own; the two are copies of two databases, not one snapshot. — no `-wal`/`-shm` sidecars, journal mode
 `delete`. It is safe while the server is running: `VACUUM INTO` takes a WAL read
 transaction that neither blocks nor is blocked by the writer, so the output is
 the state as of one instant, not a smear.
@@ -165,9 +173,12 @@ the state as of one instant, not a smear.
   "back up, then upgrade" safe.
 - Run it **as the user that owns the DB file** — `docker exec gtdd gtdd backup`,
   not from the host. A WAL reader needs write access to `-shm`.
-- **stdout is exactly one line: the absolute path of the created file**, so
+- **stdout is exactly one line: the absolute path of the gtd file**, so
   `BACKUP=$(docker exec gtdd gtdd backup)` works. Everything else (a single slog
-  line with path, size and duration; any error) goes to stderr.
+  line with both paths, sizes and the duration; any error) goes to stderr.
+- A missing `auth.db` (a 1.22 image that has not started yet) is a warning and
+  the run still succeeds. A failed auth copy exits 1 and keeps the gtd file,
+  and stderr says so.
 - Exit codes: `0` success · `1` runtime failure (missing DB, unwritable dir,
   SQLite error) · `2` usage error (unknown subcommand, bad flag).
 - Default output: `<GTD_BACKUP_DIR>/gtd-<UTC RFC3339, colons stripped>.db`. Pass
@@ -176,7 +187,8 @@ the state as of one instant, not a smear.
   existing destination is exit 1; a same-second auto-name collision retries
   `-1`…`-9`.
 
-`--keep N` prunes the auto-named directory to the newest `N` by mtime. It only
+`--keep N` prunes the auto-named directory to the newest `N` by mtime — the
+`gtd-…` and `auth-…` files separately, `N` of each. It only
 runs for the default directory with no path argument, never follows a symlink,
 never touches a non-matching name, and **never touches `pre-migration-*.db`**.
 Retention is otherwise the operator's job — restic/backrest holds the real
@@ -189,8 +201,8 @@ history.
 docker exec gtdd gtdd backup --keep 3
 ```
 
-Then back up the Docker volume with **`/data/gtd.db*` excluded** and
-`/data/backups/` included. Backing up `gtd.db` + `-wal` + `-shm` as three loose
+Then back up the Docker volumes with **`/data/gtd.db*` and `/auth/auth.db*`
+excluded** and `/data/backups/` (which holds both copies) included. Backing up `gtd.db` + `-wal` + `-shm` as three loose
 files through a non-atomic volume snapshot is exactly the torn-copy risk
 `gtdd backup` removes; leaving them in the source set gives restic a
 choose-wrong option at restore time.
@@ -210,7 +222,11 @@ pruned by `--keep`.
 1. Stop the container.
 2. Replace `/data/gtd.db` with the backup file; delete any stray
    `/data/gtd.db-wal` and `/data/gtd.db-shm`.
-3. Start the container.
+3. Only if the login itself is lost or damaged: replace `/auth/auth.db` with
+   the matching `auth-*.db` the same way. Otherwise leave it alone — restoring
+   `gtd.db` alone keeps every device signed in, while an older `auth.db` signs
+   out every device created after it (they sign in again).
+4. Start the container.
 
 A restored snapshot rewinds `counters.server_seq` and every row's `server_seq`.
 On its next pull, any client whose sync cursor is now ahead of the restored
@@ -508,6 +524,28 @@ docker compose logs --tail=50 gtdd   # expect: "notes hand-off ready" inbox=/not
 Every reference filed **before** 1.20.0 is sent on the first pass, oldest
 first, into `inbox/`, under the date it was captured. No client relaunch is
 needed: there is no wire change.
+
+## Upgrading to 1.22.0 (M28): the shared credentials database
+
+1.22.0 moves the account and the device tokens out of `gtd.db` into their own
+database, `/auth/auth.db`, on a new `auth` volume, so Strata can share the
+login later without depending on `gtdd`.
+
+1. Pull the new `compose.yml`: it adds the `auth` volume to `gtdd`.
+2. Deploy as usual. On the first start `gtdd` copies the account and every
+   device into `auth.db` and logs `imported the account and devices from
+   gtd.db` with the device count. **No device signs out and no client relaunch
+   is needed**; the endpoints and responses are unchanged.
+
+```sh
+SB_USER='me:...' docker compose pull && SB_USER='me:...' docker compose up -d
+docker compose logs --tail=50 gtdd   # expect: "imported the account and devices from gtd.db"
+```
+
+The copy happens once in `auth.db`'s life. `gtd.db` keeps its old `account` and
+`tokens` tables, unused and frozen, so a rollback to 1.21 still starts and
+signs in — but devices signed in **after** the upgrade must sign in again on
+1.21. A later release drops those tables.
 
 ## Release verification
 

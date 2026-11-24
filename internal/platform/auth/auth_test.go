@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	_ "modernc.org/sqlite"
 )
 
 func TestHashVerifyRoundTrip(t *testing.T) {
@@ -108,37 +106,13 @@ func TestLimiter(t *testing.T) {
 	}
 }
 
-// authSchema is the account and tokens DDL as gtd's migration 00002 creates
-// it. auth is platform code and may not open an app's store, so its tests
-// build the two tables themselves. M28 moves this schema into auth's own
-// migrations, and this copy goes away.
-const authSchema = `
-CREATE TABLE account (
-    id            INTEGER PRIMARY KEY CHECK (id = 1),
-    username      TEXT NOT NULL,
-    password_hash TEXT NOT NULL,
-    created_at    TEXT NOT NULL
-) STRICT;
-CREATE TABLE tokens (
-    id           TEXT PRIMARY KEY,
-    token_hash   TEXT NOT NULL UNIQUE,
-    device_name  TEXT NOT NULL DEFAULT '',
-    created_at   TEXT NOT NULL,
-    last_used_at TEXT,
-    revoked_at   TEXT
-) STRICT;
-CREATE INDEX idx_tokens_token_hash ON tokens (token_hash);`
-
 func testAuthStore(t *testing.T) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "auth.db"))
+	db, err := Open(filepath.Join(t.TempDir(), "auth.db"))
 	if err != nil {
-		t.Fatalf("sql.Open: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { db.Close() })
-	if _, err := db.Exec(authSchema); err != nil {
-		t.Fatalf("schema: %v", err)
-	}
 	return db
 }
 

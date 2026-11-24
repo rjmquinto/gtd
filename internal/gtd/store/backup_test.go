@@ -15,6 +15,7 @@ import (
 	"gitea.internal.joshquinto.com/josh/gtd/internal/gtd/domain"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/hlc"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/ids"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/sqlitex"
 )
 
 // --- helpers ------------------------------------------------------------
@@ -101,7 +102,7 @@ func TestVacuumIntoProducesAnOpenableCopy(t *testing.T) {
 	}
 
 	dst := filepath.Join(dir, "backup.db")
-	if err := VacuumInto(context.Background(), src, dst); err != nil {
+	if err := sqlitex.VacuumInto(context.Background(), src, dst); err != nil {
 		t.Fatalf("VacuumInto: %v", err)
 	}
 
@@ -149,7 +150,7 @@ func TestVacuumIntoIsConsistentUnderConcurrentWrites(t *testing.T) {
 	}()
 
 	dst := filepath.Join(dir, "backup.db")
-	if err := VacuumInto(ctx, src, dst); err != nil {
+	if err := sqlitex.VacuumInto(ctx, src, dst); err != nil {
 		t.Fatalf("VacuumInto during writes: %v", err)
 	}
 	wg.Wait()
@@ -227,7 +228,7 @@ func TestVacuumIntoDoesNotWriteTheSource(t *testing.T) {
 
 	before := snap()
 	dst := filepath.Join(dir, "backup.db")
-	if err := VacuumInto(context.Background(), src, dst); err != nil {
+	if err := sqlitex.VacuumInto(context.Background(), src, dst); err != nil {
 		t.Fatalf("VacuumInto: %v", err)
 	}
 	if after := snap(); after != before {
@@ -258,7 +259,7 @@ func TestVacuumIntoNeverCreatesNodeID(t *testing.T) {
 	raw.Close()
 
 	dst := filepath.Join(dir, "backup.db")
-	if err := VacuumInto(context.Background(), src, dst); err != nil {
+	if err := sqlitex.VacuumInto(context.Background(), src, dst); err != nil {
 		t.Fatalf("VacuumInto: %v", err)
 	}
 
@@ -277,7 +278,7 @@ func TestVacuumIntoRefusesAnExistingDestination(t *testing.T) {
 	if err := os.WriteFile(dst, nil, 0o644); err != nil { // 0 bytes
 		t.Fatal(err)
 	}
-	if err := VacuumInto(context.Background(), src, dst); err == nil {
+	if err := sqlitex.VacuumInto(context.Background(), src, dst); err == nil {
 		t.Fatal("VacuumInto overwrote an existing destination")
 	}
 	fi, err := os.Stat(dst)
@@ -298,7 +299,7 @@ func TestVacuumIntoLeavesAPreExistingDestinationUntouched(t *testing.T) {
 
 	// A prior, valid backup already sitting at the target name.
 	dst := filepath.Join(dir, "gtd-20260902T041530Z.db")
-	if err := VacuumInto(context.Background(), src, dst); err != nil {
+	if err := sqlitex.VacuumInto(context.Background(), src, dst); err != nil {
 		t.Fatalf("seed backup: %v", err)
 	}
 	before, err := os.ReadFile(dst)
@@ -307,7 +308,7 @@ func TestVacuumIntoLeavesAPreExistingDestinationUntouched(t *testing.T) {
 	}
 
 	// A second backup to the same name must fail and touch nothing.
-	if err := VacuumInto(context.Background(), src, dst); err == nil {
+	if err := sqlitex.VacuumInto(context.Background(), src, dst); err == nil {
 		t.Fatal("second VacuumInto to an existing path did not fail")
 	}
 	after, err := os.ReadFile(dst)
@@ -334,7 +335,7 @@ func TestVacuumIntoConcurrentSameNameKeepsTheWinner(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- VacuumInto(context.Background(), src, dst)
+			errs <- sqlitex.VacuumInto(context.Background(), src, dst)
 		}()
 	}
 	wg.Wait()
@@ -362,7 +363,7 @@ func TestVacuumIntoRefusesAMissingSource(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "nope.db")
 	dst := filepath.Join(dir, "backup.db")
-	if err := VacuumInto(context.Background(), src, dst); err == nil {
+	if err := sqlitex.VacuumInto(context.Background(), src, dst); err == nil {
 		t.Fatal("VacuumInto accepted a missing source")
 	}
 	if _, err := os.Stat(src); !os.IsNotExist(err) {
@@ -384,7 +385,7 @@ func TestVacuumIntoOutputHasNoWalSidecars(t *testing.T) {
 	}
 
 	dst := filepath.Join(dir, "backup.db")
-	if err := VacuumInto(context.Background(), src, dst); err != nil {
+	if err := sqlitex.VacuumInto(context.Background(), src, dst); err != nil {
 		t.Fatalf("VacuumInto: %v", err)
 	}
 	for _, side := range []string{"-wal", "-shm"} {
@@ -448,7 +449,7 @@ func TestVacuumIntoCompactsAfterHeavyTombstoning(t *testing.T) {
 	}
 
 	dst := filepath.Join(dir, "backup.db")
-	if err := VacuumInto(ctx, src, dst); err != nil {
+	if err := sqlitex.VacuumInto(ctx, src, dst); err != nil {
 		t.Fatalf("VacuumInto: %v", err)
 	}
 

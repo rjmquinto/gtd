@@ -14,6 +14,7 @@ import (
 	"gitea.internal.joshquinto.com/josh/gtd/internal/gtd/store"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/auth"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/hlc"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/sqlitex"
 	gtdweb "gitea.internal.joshquinto.com/josh/gtd/web/gtd"
 )
 
@@ -535,10 +536,7 @@ func openStoreAt(t *testing.T, path string) *store.DB {
 // as the seeded (or copied-in) account.
 func serverOn(t *testing.T, db *store.DB) *testAPI {
 	t.Helper()
-	authStore := auth.NewStore(db.DB)
-	if err := auth.EnsureAccount(t.Context(), db.DB, "me", "correct horse"); err != nil {
-		t.Fatalf("EnsureAccount: %v", err)
-	}
+	authStore := testAuthStore(t)
 	h := Handler(Config{
 		DB: db, Auth: authStore, Limiter: auth.NewLimiter(), WebFS: gtdweb.FS(), Commit: "test",
 	})
@@ -570,7 +568,7 @@ func TestRestoredBackupServesResetToAnAheadClient(t *testing.T) {
 	}
 
 	copyPath := filepath.Join(dir, "restore.db")
-	if err := store.VacuumInto(context.Background(), srcPath, copyPath); err != nil {
+	if err := sqlitex.VacuumInto(context.Background(), srcPath, copyPath); err != nil {
 		t.Fatalf("VacuumInto: %v", err)
 	}
 
@@ -640,7 +638,7 @@ func TestRestoredBackupKeepsTheServerNodeID(t *testing.T) {
 	}
 
 	copyPath := filepath.Join(dir, "restore.db")
-	if err := store.VacuumInto(context.Background(), srcPath, copyPath); err != nil {
+	if err := sqlitex.VacuumInto(context.Background(), srcPath, copyPath); err != nil {
 		t.Fatal(err)
 	}
 	cp := openStoreAt(t, copyPath)

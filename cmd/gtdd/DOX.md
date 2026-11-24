@@ -10,7 +10,7 @@ small set of non-server subcommands (`backup`, `version`, `help`).
 Owns `main.go` (entrypoint, the `dispatch` command router, `run`, config
 loading, dependency construction, graceful shutdown, build-revision reporting)
 and `backup.go` (the `gtdd backup` subcommand — flag parsing, auto-naming,
-`--keep` pruning; the copy itself is `store.VacuumInto`). Delegates the HTTP
+`--keep` pruning; the copy itself is `sqlitex.VacuumInto`). Delegates the HTTP
 surface to `internal/gtd/api`, persistence to `internal/gtd/store`, credentials to
 `internal/platform/auth`, and the embedded frontend to `web/gtd`. No business logic lives
 here.
@@ -34,21 +34,27 @@ here.
 
 ### `gtdd backup [path] [--keep N]`
 - Never calls `store.Open` — that runs migrations and writes `meta.node_id`. It
-  uses `store.VacuumInto`, which opens the source **read-only**. See
-  `internal/gtd/store/DOX.md`.
-- **stdout is exactly one line: the absolute path of the created file** (so
-  `B=$(gtdd backup)` works). Everything else — one slog JSON line with path,
-  bytes and duration, plus any error — goes to stderr.
+  uses `sqlitex.VacuumInto`, which opens the source **read-only**. See
+  `internal/platform/sqlitex` and `internal/gtd/store/DOX.md`.
+- **Two files (M28):** the gtd copy, then the shared `auth.db` (`GTD_AUTH_DB`)
+  as `auth-<same stamp>.db` (auto-named; a stamp is only taken when *both*
+  names are free) or `<name>.auth.db` beside an explicit `<name>.db`. A missing
+  `auth.db` is a warning and still exit 0; a failed auth copy is exit 1 and the
+  gtd file is kept (stderr says so).
+- **stdout is exactly one line: the absolute path of the gtd file** (so
+  `B=$(gtdd backup)` works). Everything else — one slog JSON line with both
+  paths, both sizes and the duration, plus any error — goes to stderr.
 - Output path: an explicit file arg is used verbatim; an existing-directory arg
   or no arg auto-names `<dir>/gtd-<UTC stamp>.db` where the stamp is
-  `store.BackupTimeFormat` (`20060102T150405Z`). `GTD_BACKUP_DIR` is the default
+  `sqlitex.BackupTimeFormat` (`20060102T150405Z`). `GTD_BACKUP_DIR` is the default
   directory. A same-second name collision retries `-1`…`-9`, then fails (exit 1,
   never an overwrite).
-- `--keep N` prunes auto-named backups (`autoNamePattern` =
-  `^gtd-\d{8}T\d{6}Z(-\d)?\.db$`), keeping the newest N by mtime. It runs
+- `--keep N` prunes auto-named backups — `autoNamePattern` =
+  `^gtd-\d{8}T\d{6}Z(-\d)?\.db$` and, separately, `authAutoNamePattern` =
+  `^auth-…` — keeping the newest N of each by mtime. It runs
   **only** for the configured backup dir with no path arg, never follows a
   symlink or non-regular file, and never matches `pre-migration-*.db`. The
-  `\d{8}T\d{6}Z` body must track `store.BackupTimeFormat` — a comment in
+  `\d{8}T\d{6}Z` body must track `sqlitex.BackupTimeFormat` — a comment in
   `backup.go` says so.
 - The flag must precede the path (`gtdd backup --keep 3`, not
   `gtdd backup /dir --keep 3`) — Go's `flag` stops at the first positional. A
@@ -59,10 +65,15 @@ here.
 - Environment variables only, read once in `loadConfig`:
   - `GTD_ADDR` — listen address (default `:8080`).
   - `GTD_DB` — SQLite file path (default `/data/gtd.db`).
+  - `GTD_AUTH_DB` (M28) — the shared credentials database, the account and
+    every device token (Go default `<dir(GTD_DB)>/auth.db`; the Dockerfile sets
+    `/auth/auth.db` on its own volume, which Strata mounts too).
   - `GTD_INITIAL_USER` / `GTD_INITIAL_PASSWORD` — the first-run account. No
-    default, and no fallback: on a database with no account row, if either is
-    empty `auth.EnsureAccount` returns `ErrNeedInitialCredentials`, `run`
-    propagates it, and the process **exits 1**. Shipping a default password
+    default, and no fallback: on an `auth.db` with no account row (after the
+    legacy import), if either is empty `auth.EnsureAccount` returns
+    `ErrNeedInitialCredentials` and the process **exits 1**. That platform error
+    names no app; `withGtdNames` rewords it to name these two variables while
+    keeping `errors.Is` true. Shipping a default password
     would put a known credential on the public internet, so refusing to start is
     the correct behaviour — do not add a fallback.
   - Both are ignored once an account exists, so it is safe to leave them set in
@@ -84,13 +95,14 @@ here.
     binary embeds `time/tzdata`, so it works in the alpine image.
 - `store` still reads **no** environment variable: `loadConfig` reads these and
   passes them to `store.Open` as functional options.
-- Startup order is fixed: check the notes inbox → open the store (which runs
-  migrations, creating the
-  `account` table) → `auth.EnsureAccount` → build `auth.NewStore` and
+- Startup order is fixed: check the notes inbox → open the store (runs gtd's
+  migrations) → `openAuth`: `auth.Open(GTD_AUTH_DB)` → `auth.ImportLegacy`
+  (copies a pre-1.22 `gtd.db`'s account and devices, at most once in
+  `auth.db`'s life) → `auth.EnsureAccount` → build `auth.NewStore` and
   `auth.NewLimiter` → start the notes exporter goroutine → `api.Handler`
-  (given the exporter's poke channel). The account check must come after
-  migrations and before the listener binds. On shutdown the exporter is
-  stopped and waited for before the store closes.
+  (given the exporter's poke channel). The account check must come after the
+  import and before the listener binds. On shutdown the exporter is stopped
+  and waited for, then `auth.db` and the store close.
 - The `auth.Limiter` is constructed here and is per-process in-memory state; a
   restart clears every login lockout.
 - Logs are JSON on stdout via `log/slog`. Never log a password or a token.
@@ -114,13 +126,15 @@ here.
 
 ## Feature Map
 - **Server bootstrap** — load config, open the store (runs migrations, and by
-  default snapshots first), ensure the single account exists or refuse to start,
+  default snapshots first), open the shared `auth.db` and import a pre-1.22
+  account once, ensure the single account exists or refuse to start,
   build the auth store and login limiter, start the HTTP server, shut down
   cleanly on signal. Start: `main.go`.
 - **`gtdd backup` subcommand** — flag parsing, output-path resolution
   (explicit / existing-dir / auto-named with same-second collision retry),
-  `--keep N` pruning of auto-named files, and the one-line-path stdout contract.
-  The copy is `store.VacuumInto`. Start: `backup.go`.
+  the `auth.db` copy beside it, `--keep N` pruning of both kinds, and the
+  one-line-path stdout contract. The copy is `sqlitex.VacuumInto`. Start:
+  `backup.go`. Files: `auth_test.go`.
 - **Notes hand-off wiring (M26)** — `GTD_NOTES_INBOX`, the startup check, the
   exporter goroutine and its poke channel. Start: `main.go`. Files:
   `notes_test.go`. The hand-off itself is `../../internal/gtd/notes`.

@@ -29,10 +29,7 @@ func newAPI(t *testing.T) *testAPI {
 	}
 	t.Cleanup(func() { db.Close() })
 
-	authStore := auth.NewStore(db.DB)
-	if err := auth.EnsureAccount(t.Context(), db.DB, "me", "correct horse"); err != nil {
-		t.Fatalf("EnsureAccount: %v", err)
-	}
+	authStore := testAuthStore(t)
 	h := Handler(Config{
 		DB:      db,
 		Auth:    authStore,
@@ -545,4 +542,19 @@ func TestServerSeqExposedAndMonotonicOverAPI(t *testing.T) {
 			t.Fatalf("server_seq not strictly increasing over API: %v", seqs)
 		}
 	}
+}
+
+// testAuthStore opens a fresh shared credentials database (M28: auth.db is its
+// own file, never gtd.db) holding the test account "me" / "correct horse".
+func testAuthStore(t *testing.T) *auth.Store {
+	t.Helper()
+	adb, err := auth.Open(filepath.Join(t.TempDir(), "auth.db"))
+	if err != nil {
+		t.Fatalf("auth.Open: %v", err)
+	}
+	t.Cleanup(func() { adb.Close() })
+	if err := auth.EnsureAccount(t.Context(), adb, "me", "correct horse"); err != nil {
+		t.Fatalf("EnsureAccount: %v", err)
+	}
+	return auth.NewStore(adb)
 }
