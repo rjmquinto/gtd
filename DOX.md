@@ -319,7 +319,8 @@ login endpoints and bearer middleware move to `internal/platform/authhttp`)
 and M29 (the Strata walking skeleton: `cmd/stratad`, `internal/strata/`,
 `web/strata/` — an offline daily-notes outliner sharing gtd's login — plus
 `internal/platform/webstatic` and `backupcli`, extracted from gtd unchanged)
-are all in. The server has
+and M30 (Strata's outliner editing: nesting, split/merge, move, collapse,
+zoom, outline paste, undo/redo, and a phone toolbar — client-only) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
