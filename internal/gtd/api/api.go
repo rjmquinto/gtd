@@ -13,6 +13,7 @@ import (
 	"gitea.internal.joshquinto.com/josh/gtd/internal/gtd/store"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/auth"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/authhttp"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/webstatic"
 )
 
 // Config carries the dependencies a Server needs.
@@ -112,7 +113,7 @@ func Handler(cfg Config) http.Handler {
 
 	// The PWA, with a SPA fallback for /capture, /share and any deep link, and
 	// the two static cache rules. GET / also matches HEAD / per ServeMux.
-	mux.Handle("GET /", newStaticHandler(cfg.WebFS))
+	mux.Handle("GET /", webstatic.New(cfg.WebFS))
 
 	return mux
 }

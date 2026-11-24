@@ -1,4 +1,9 @@
-package api
+// Package webstatic serves an app's embedded, Vite-built PWA with the cache
+// rules every app in this repo needs: fingerprinted /assets/ immutable for a
+// year, everything else no-cache with a per-build ETag, a SPA fallback for
+// extension-less paths, and no directory listing or traversal. Moved from
+// gtd's api package in M29, unchanged, so Strata serves its PWA the same way.
+package webstatic
 
 import (
 	"bytes"
@@ -26,7 +31,8 @@ func init() {
 //   - directories                                 -> 404 (no listing);
 //   - path traversal                              -> 404.
 //
-// /api/* never reaches here — api.go has an explicit /api/ 404 in front.
+// /api/* must never reach here: each app registers an explicit /api/ 404 in
+// front of it, so an unknown API path is JSON, never the SPA shell.
 type staticHandler struct {
 	fsys      fs.FS
 	etags     map[string]string // clean path (no leading "/") -> quoted ETag
@@ -34,10 +40,10 @@ type staticHandler struct {
 	indexETag string
 }
 
-// newStaticHandler walks the FS once, hashing every file into an ETag table and
+// New walks the FS once, hashing every file into an ETag table and
 // caching index.html. It never fails; a nil FS yields a handler that 404s
 // everything (keeps the nil-Auth test rig from panicking).
-func newStaticHandler(fsys fs.FS) *staticHandler {
+func New(fsys fs.FS) http.Handler {
 	h := &staticHandler{fsys: fsys, etags: map[string]string{}}
 	if fsys == nil {
 		return h

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"gitea.internal.joshquinto.com/josh/gtd/internal/gtd/store"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/backupcli"
 )
 
 func mkDB(t *testing.T, path string) {
@@ -200,8 +201,8 @@ func TestPruneBackupsKeepsNewestAndSkipsProtectedNames(t *testing.T) {
 	}
 
 	log := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
-	if err := pruneBackups(dir, autoNamePattern, 2, log); err != nil {
-		t.Fatalf("pruneBackups: %v", err)
+	if err := backupcli.Prune(dir, autoNamePattern, 2, log); err != nil {
+		t.Fatalf("Prune: %v", err)
 	}
 
 	left := map[string]bool{}
