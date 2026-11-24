@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- light, not "light dark": there is no dark theme in this app. Claiming
+         one makes the UA paint form controls dark while every color we set is a
+         light-mode color, which renders #111111 text on a near-black input. -->
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#111111" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <title>gtd</title>
+    <!-- The boot shell below is a capture field, so it must not paint on a
+         screen URL: an installed PWA the OS discarded reopens at the last tab
+         it was on, and there Capture never mounts to take the shell over.
+         Runs in <head>, before #boot is parsed, so the shell never paints.
+         Mirrors readRoute in src/routes.ts — bootShellGuardMatchesReadRoute
+         pins the two together. -->
+    <script id="gtd-screen-guard">
+      if (/^\/(?:(?:inbox|clarify|engage|more)$|projects(?:\/|$))/.test(location.pathname))
+        document.documentElement.setAttribute('data-screen', '');
+    </script>
+    <style>
+      /* Critical CSS for the pre-React boot shell only. Tailwind loads as a
+         <link> and must not gate first paint of the capture input. */
+      * { box-sizing: border-box; }
+      html, body { margin: 0; padding: 0; }
+      /* Also on html, not only the meta tag: this is what stops Chrome for
+         Android's "Auto dark theme" from force-darkening the page. */
+      html { color-scheme: light; }
+      body {
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        background: #ffffff;
+        color: #111111;
+      }
+      #boot { display: flex; gap: 8px; max-width: 42rem; margin: 0 auto; padding: 16px; }
+      html[data-screen] #boot { display: none; }
+      #gtd-boot-input {
+        flex: 1;
+        min-width: 0;
+        padding: 8px 12px;
+        font-size: 16px;
+        line-height: 1.5;
+        border: 1px solid #6b7280;
+        border-radius: 6px;
+        background: #ffffff;
+        color: #111111;
+      }
+      #gtd-boot-input::-moz-placeholder { color: #6b7280; opacity: 1; }
+      #gtd-boot-input::placeholder { color: #6b7280; opacity: 1; }
+      #gtd-boot-form { display: contents; }
+      #boot button {
+        padding: 8px 16px;
+        font-size: 16px;
+        border: 0;
+        border-radius: 6px;
+        background: #111111;
+        color: #ffffff;
+      }
+    </style>
+    <script type="module" crossorigin src="/assets/index-lU4mCAh5.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-D7nRjr4x.css">
+  </head>
+  <body>
+    <div id="boot">
+      <form id="gtd-boot-form">
+        <input id="gtd-boot-input" type="text" aria-label="Capture"
+               placeholder="Capture a thought…" autofocus
+               inputmode="text" enterkeyhint="done"
+               autocapitalize="sentences" autocomplete="off" spellcheck="true" />
+        <button type="submit">Add</button>
+      </form>
+    </div>
+    <div id="root"></div>
+    <script>
+      (function () {
+        var i = document.getElementById('gtd-boot-input');
+        if (i) i.focus();
+        var f = document.getElementById('gtd-boot-form');
+        if (f) f.addEventListener('submit', function (e) {
+          e.preventDefault();
+          window.__gtdBootSubmit = true;
+        });
+      })();
+    </script>
+  </body>
+</html>

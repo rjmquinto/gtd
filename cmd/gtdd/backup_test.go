@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"gitea.internal.joshquinto.com/josh/gtd/internal/store"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/gtd/store"
 )
 
 func mkDB(t *testing.T, path string) {

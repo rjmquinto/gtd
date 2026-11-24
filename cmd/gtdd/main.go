@@ -24,11 +24,11 @@ import (
 	"time"
 	_ "time/tzdata" // TZ works in the alpine image without its tzdata package
 
-	"gitea.internal.joshquinto.com/josh/gtd/internal/api"
-	"gitea.internal.joshquinto.com/josh/gtd/internal/auth"
-	"gitea.internal.joshquinto.com/josh/gtd/internal/notes"
-	"gitea.internal.joshquinto.com/josh/gtd/internal/store"
-	"gitea.internal.joshquinto.com/josh/gtd/web"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/gtd/api"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/gtd/notes"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/gtd/store"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/auth"
+	gtdweb "gitea.internal.joshquinto.com/josh/gtd/web/gtd"
 )
 
 func main() {
@@ -146,7 +146,7 @@ func run(log *slog.Logger) error {
 			DB:        db,
 			Auth:      authStore,
 			Limiter:   limiter,
-			WebFS:     web.FS(),
+			WebFS:     gtdweb.FS(),
 			Commit:    commit(),
 			NotesPoke: poke,
 		}),

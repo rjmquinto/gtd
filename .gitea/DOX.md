@@ -18,15 +18,15 @@ are the root `Makefile`'s targets.
   and `make test-go`. `make vet` prints gofmt diffs but **exits 0**, so the
   failing gofmt check is written out explicitly in the workflow; the Makefile
   target stays diff-for-humans. Uses `make test-go` rather than `go test ./...`
-  so the `GO_PKGS` filter keeps the walk out of `web/node_modules`.
+  so the `GO_PKGS` filter keeps the walk out of `web/*/node_modules`.
 - **`web-test`** — `npm ci`, `typecheck` (`tsc -b`), `lint`, `test`. The
   type-check is load-bearing: vitest transpiles without type-checking, so
   without it a type error in a `*.test.ts` file passes CI and breaks
   `make build-web`.
 - **`dist-check`** — runs `make build-web` and fails if `git status --porcelain
-  web/dist` is non-empty. **This check has no counterpart in `tasks`.** It
-  exists because `web/dist` is committed build output that `go build` and the
-  image embed: a `web/src` change merged without `make build-web` ships a shell
+  web/gtd/dist` is non-empty. **This check has no counterpart in `tasks`.** It
+  exists because `web/gtd/dist` is committed build output that `go build` and the
+  image embed: a `web/gtd/src` change merged without `make build-web` ships a shell
   referencing assets that are not in the repository.
 
 ### `workflows/release.yml` (on `push` → main)
@@ -75,9 +75,9 @@ are the root `Makefile`'s targets.
 - YAML parses:
   `python3 -c "import yaml,glob;[yaml.safe_load(open(f)) for f in glob.glob('.gitea/workflows/*.yml')]"`
 - What the PR gate runs, reproduced locally: `make vet`, `make test-go`,
-  `npm --prefix web run typecheck`, `npm --prefix web run lint`,
-  `npm --prefix web test`, and `make build-web` followed by
-  `git status --porcelain web/dist` (must be empty).
+  `npm --prefix web/gtd run typecheck`, `npm --prefix web/gtd run lint`,
+  `npm --prefix web/gtd test`, and `make build-web` followed by
+  `git status --porcelain web/gtd/dist` (must be empty).
 - What the release gate runs: `make test`.
 
 ## Child DOX Index

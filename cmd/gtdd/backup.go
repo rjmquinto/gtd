@@ -13,7 +13,7 @@ import (
 	"sort"
 	"time"
 
-	"gitea.internal.joshquinto.com/josh/gtd/internal/store"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/gtd/store"
 )
 
 // errUsage marks a usage error (bad flag, too many arguments); dispatch turns it
