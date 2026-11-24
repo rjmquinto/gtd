@@ -6,9 +6,11 @@ import (
 	"errors"
 )
 
-// ErrNeedInitialCredentials explains how to seed the first account.
+// ErrNeedInitialCredentials means there is no account and no initial
+// credentials to create one. It names no app's settings: each app's binary
+// wraps it with the variables its operator actually sets.
 var ErrNeedInitialCredentials = errors.New(
-	"no account exists: set GTD_INITIAL_USER and GTD_INITIAL_PASSWORD to create one on first run")
+	"no account exists: set the initial username and password to create one on first run")
 
 // EnsureAccount creates the single account on first run.
 //

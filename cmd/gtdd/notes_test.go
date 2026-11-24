@@ -1,12 +1,15 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/auth"
 )
 
 // runWithInbox runs the server entry point with GTD_NOTES_INBOX set to inbox
@@ -101,5 +104,18 @@ func TestDockerfileDefaultsNotesInboxOnAVolume(t *testing.T) {
 	// the mounted volume, so it lands in the shared space and not the layer.
 	if strings.Contains(df, "/notes/inbox &&") || strings.Contains(df, "mkdir -p /notes/inbox") {
 		t.Error("the image must not create /notes/inbox")
+	}
+}
+
+func TestStartupWithoutAccountOrInitialCredsNamesGtdSettings(t *testing.T) {
+	t.Setenv("GTD_INITIAL_USER", "")
+	t.Setenv("GTD_INITIAL_PASSWORD", "")
+	err, _ := runWithInbox(t, filepath.Join(t.TempDir(), "inbox"))
+	if !errors.Is(err, auth.ErrNeedInitialCredentials) {
+		t.Fatalf("err = %v, want ErrNeedInitialCredentials", err)
+	}
+	const want = "no account exists: set GTD_INITIAL_USER and GTD_INITIAL_PASSWORD to create one on first run"
+	if err.Error() != want {
+		t.Fatalf("message = %q, want %q", err, want)
 	}
 }

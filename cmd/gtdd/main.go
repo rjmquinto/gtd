@@ -120,7 +120,7 @@ func run(log *slog.Logger) error {
 
 	authStore := auth.NewStore(db.DB)
 	if err := auth.EnsureAccount(context.Background(), db.DB, cfg.initialUser, cfg.initialPassword); err != nil {
-		return err
+		return withGtdNames(err)
 	}
 	limiter := auth.NewLimiter()
 
@@ -171,6 +171,24 @@ func run(log *slog.Logger) error {
 		defer cancel()
 		return srv.Shutdown(shutdownCtx)
 	}
+}
+
+// errNeedGtdCredentials is auth.ErrNeedInitialCredentials in gtdd's own words:
+// the platform error names no app, so the operator is told which variables
+// this binary reads. It still satisfies errors.Is(err, auth.ErrNeedInitialCredentials).
+type errNeedGtdCredentials struct{ error }
+
+func (errNeedGtdCredentials) Error() string {
+	return "no account exists: set GTD_INITIAL_USER and GTD_INITIAL_PASSWORD to create one on first run"
+}
+
+func (e errNeedGtdCredentials) Unwrap() error { return e.error }
+
+func withGtdNames(err error) error {
+	if errors.Is(err, auth.ErrNeedInitialCredentials) {
+		return errNeedGtdCredentials{err}
+	}
+	return err
 }
 
 type config struct {
