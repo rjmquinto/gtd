@@ -1,0 +1,403 @@
+// The background sync loop: push -> pull -> clear, in that order, behind a
+// single-flight guard. Copied from web/gtd/src/sync/loop.ts (M29) — the same
+// design and guarantees over Strata's two kinds; keep the two in step.
+//
+//   push first  so the server has merged this device's edits before the pull,
+//               and the pull returns the already-resolved state (one cycle).
+//   compare-and-clear  an outbox entry is cleared only if the mirror row's
+//               current updated_at still equals what was pushed. A row edited
+//               again mid-flight keeps its entry and is pushed next cycle.
+//   a losing local row is adopted, never re-stamped with a fresh HLC.
+//   reset pull  a restored server sends reset:true; the re-pull runs in
+//               re-enqueue mode (meta.reset_pending) so a locally-newer row is
+//               pushed back at its existing updated_at, never re-stamped.
+//
+// Triggers (all funnel through syncOnce's single-flight guard):
+//   window 'online'            -> immediate
+//   after any mutate()         -> 2 s debounce
+//   visibilitychange -> visible -> immediate
+//   setInterval 60 s           -> backstop
+
+import {
+  ALL_TABLES,
+  db,
+  deleteOutboxEntry,
+  type MirrorRow,
+  tableFor,
+  toMirrorRow,
+  toWireRow,
+} from '../db/schema'
+import { deleteMeta, getClock, getMeta, setMeta } from '../db/meta'
+import { applyPage } from '../db/applyRemote'
+import { AuthError, HttpError, pull, push } from './client'
+import { ClockDriftError, MAX_DRIFT_MS, parseHLC } from './hlc'
+import type {
+  ChangeEnvelope,
+  GetSyncResponse,
+  Kind,
+  PostSyncResponse,
+  WireRow,
+} from './types'
+
+export type SyncOutcome =
+  | 'ok'
+  | 'skipped'
+  | 'signed_out'
+  | 'error'
+  | 'clock_blocked'
+
+const BACKOFF_BASE_MS = 2000
+const BACKOFF_CAP_MS = 5 * 60 * 1000
+const DEBOUNCE_MS = 2000
+const BACKSTOP_MS = 60_000
+const PUSH_LIMIT_DEFAULT = 500
+
+let inFlight: Promise<SyncOutcome> | null = null
+let backoffMs = BACKOFF_BASE_MS
+let retryTimer: ReturnType<typeof setTimeout> | undefined
+let debounceTimer: ReturnType<typeof setTimeout> | undefined
+let started = false
+let pushLimit = PUSH_LIMIT_DEFAULT
+
+const allTables = ALL_TABLES
+
+function mapKey(kind: Kind, id: string): string {
+  return `${kind} ${id}`
+}
+
+// syncOnce runs at most one cycle at a time. Concurrent callers get the same
+// in-flight promise.
+export function syncOnce(): Promise<SyncOutcome> {
+  if (inFlight) return inFlight
+  inFlight = doSync().finally(() => {
+    inFlight = null
+  })
+  return inFlight
+}
+
+async function doSync(): Promise<SyncOutcome> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'skipped'
+  }
+  if ((await getMeta('auth_state')) === 'signed_out') {
+    return 'signed_out'
+  }
+  const token = await getMeta<string>('token')
+  if (!token) return 'skipped'
+
+  // Returns a terminal SyncOutcome on failure, or null to carry on.
+  const runPush = async (): Promise<SyncOutcome | null> => {
+    let r: PushOutcome
+    try {
+      r = await pushPhase()
+    } catch (err) {
+      console.error('sync: push phase failed', err)
+      scheduleRetry()
+      return 'error'
+    }
+    if (r === 'signed_out') {
+      await setMeta('auth_state', 'signed_out')
+      return 'signed_out'
+    }
+    if (r === 'retry') {
+      scheduleRetry()
+      return 'error'
+    }
+    return null
+  }
+  const runPull = async (): Promise<SyncOutcome | null> => {
+    let p: PullOutcome
+    try {
+      p = await pullPhase()
+    } catch (err) {
+      console.error('sync: pull phase failed', err)
+      scheduleRetry()
+      return 'error'
+    }
+    if (p === 'signed_out') {
+      await setMeta('auth_state', 'signed_out')
+      return 'signed_out'
+    }
+    if (p === 'retry') {
+      scheduleRetry()
+      return 'error'
+    }
+    return null
+  }
+
+  if ((await getMeta('sync_state')) === 'clock_blocked') {
+    // Push is blocked because this device's clock is fast. Pull first — its
+    // server_hlc may show the server has caught up, which unblocks the push.
+    const le = await runPull()
+    if (le) return le
+    if ((await getMeta('sync_state')) !== 'clock_blocked') {
+      const pe = await runPush()
+      if (pe) return pe
+    }
+  } else {
+    // Normal path: push first so the pull returns the already-merged state.
+    const pe = await runPush()
+    if (pe) return pe
+    const le = await runPull()
+    if (le) return le
+  }
+
+  resetBackoff()
+  await setMeta('last_sync', Date.now())
+  return (await getMeta('sync_state')) === 'clock_blocked' ? 'clock_blocked' : 'ok'
+}
+
+// --- push ---------------------------------------------------------------
+
+type PushOutcome = 'ok' | 'empty' | 'retry' | 'signed_out'
+
+async function pushPhase(): Promise<PushOutcome> {
+  const entries = await db.outbox.orderBy('seq').toArray()
+  if (entries.length === 0) return 'empty'
+
+  const batch: ChangeEnvelope[] = []
+  const pushedAt = new Map<string, string>()
+  for (const e of entries.slice(0, pushLimit)) {
+    const row = (await tableFor(e.kind).get(e.id)) as MirrorRow | undefined
+    if (!row) {
+      // Mirror row vanished (should not happen — tombstones are kept). Drop the
+      // dangling reference.
+      await db.outbox.delete(e.seq as number)
+      continue
+    }
+    batch.push({ kind: e.kind, row: toWireRow(row) })
+    pushedAt.set(mapKey(e.kind, e.id), row.updated_at)
+  }
+  if (batch.length === 0) return 'ok'
+
+  let resp: PostSyncResponse
+  try {
+    resp = await push({ changes: batch })
+  } catch (err) {
+    if (err instanceof AuthError) return 'signed_out'
+    if (err instanceof HttpError && err.status === 413) {
+      pushLimit = Math.max(50, Math.floor(pushLimit / 2))
+      return 'retry'
+    }
+    return 'retry'
+  }
+
+  await absorbServerHlc(resp.server_hlc)
+  await reconcile(resp, pushedAt)
+  return 'ok'
+}
+
+async function reconcile(
+  resp: PostSyncResponse,
+  pushedAt: Map<string, string>,
+): Promise<void> {
+  await db.transaction('rw', allTables(), async () => {
+    for (const env of resp.applied) {
+      await compareAndClear(env.kind, env.row, pushedAt)
+    }
+    for (const rej of resp.rejected) {
+      switch (rej.reason) {
+        case 'stale':
+        case 'duplicate':
+          if (rej.row) {
+            await compareAndClear(rej.kind, rej.row, pushedAt)
+          } else {
+            await deleteOutboxEntry(rej.kind, rej.id)
+          }
+          break
+        case 'clock_drift':
+          await setMeta('sync_state', 'clock_blocked')
+          await bumpAttempts(rej.kind, rej.id, 'clock_drift')
+          break
+        case 'invalid':
+          await bumpAttempts(rej.kind, rej.id, 'invalid')
+          break
+      }
+    }
+  })
+}
+
+// compareAndClear: adopt the authoritative row and clear the entry only if the
+// mirror row was NOT edited while the push was in flight. A newer local row is
+// left untouched and its entry kept for the next cycle. The loser is never
+// re-stamped.
+async function compareAndClear(
+  kind: Kind,
+  serverRow: WireRow,
+  pushedAt: Map<string, string>,
+): Promise<void> {
+  const table = tableFor(kind)
+  const local = (await table.get(serverRow.id)) as MirrorRow | undefined
+  if (!local) {
+    await deleteOutboxEntry(kind, serverRow.id)
+    return
+  }
+  const pushed = pushedAt.get(mapKey(kind, serverRow.id))
+  if (pushed !== undefined && local.updated_at === pushed) {
+    await table.put(toMirrorRow(serverRow))
+    await deleteOutboxEntry(kind, serverRow.id)
+  } else {
+    // Edited again mid-flight: keep the entry, refresh its updated_at, and do
+    // NOT clobber the newer local row.
+    const entry = await db.outbox.where('[kind+id]').equals([kind, serverRow.id]).first()
+    if (entry) {
+      await db.outbox.put({ ...entry, updated_at: local.updated_at })
+    }
+  }
+}
+
+async function bumpAttempts(kind: Kind, id: string, err: string): Promise<void> {
+  const entry = await db.outbox.where('[kind+id]').equals([kind, id]).first()
+  if (entry) {
+    await db.outbox.put({ ...entry, attempts: entry.attempts + 1, last_error: err })
+  }
+}
+
+// --- pull --------------------------------------------------------------
+
+type PullOutcome = 'ok' | 'retry' | 'signed_out'
+
+async function pullPhase(): Promise<PullOutcome> {
+  for (let guard = 0; guard < 10_000; guard++) {
+    const since = Number((await getMeta<number>('cursor')) ?? 0)
+    let resp: GetSyncResponse
+    try {
+      resp = await pull(since)
+    } catch (err) {
+      if (err instanceof AuthError) return 'signed_out'
+      return 'retry'
+    }
+    await absorbServerHlc(resp.server_hlc)
+
+    if (resp.reset) {
+      // A restored server. Drop the cursor AND arm reset-recovery in ONE
+      // transaction: every page pulled while reset_pending is set re-enqueues a
+      // strictly-newer local row (or tombstone) at its existing updated_at, so a
+      // tab death mid-reset still resumes in re-enqueue mode.
+      await db.transaction('rw', db.meta, async () => {
+        await setMeta('cursor', 0)
+        await setMeta('reset_pending', true)
+      })
+      continue
+    }
+
+    const resetPending = (await getMeta<boolean>('reset_pending')) === true
+    const opts = { reenqueueLocalWins: resetPending }
+    if (resetPending && !resp.has_more) {
+      // Clear the flag in the SAME transaction that commits the final page's
+      // cursor write (Dexie nests applyPage's rw tx into this one).
+      await db.transaction('rw', allTables(), async () => {
+        await applyPage(resp.changes, resp.cursor, opts)
+        await deleteMeta('reset_pending')
+      })
+    } else {
+      await applyPage(resp.changes, resp.cursor, opts)
+    }
+    await maybeUnblockClock(resp.server_hlc)
+
+    if (!resp.has_more) return 'ok'
+  }
+  return 'ok'
+}
+
+// maybeUnblockClock lifts a clock_blocked state once the server's real time has
+// advanced to within the drift window of this (fast) device's clock — i.e. once
+// the server would accept the device's next push. This is the server's own
+// admission test (incoming.physical <= server_wall + MAX_DRIFT) rearranged as a
+// gap, compared on physical components only (node ids differ). Self-healing: if
+// the estimate is early, the next push is simply re-rejected and re-blocks.
+async function maybeUnblockClock(serverHlc: string): Promise<void> {
+  if ((await getMeta('sync_state')) !== 'clock_blocked') return
+  try {
+    const remote = parseHLC(serverHlc)
+    if (remote.physical >= getClock().get().physical - MAX_DRIFT_MS) {
+      await setMeta('sync_state', 'ok')
+    }
+  } catch {
+    // clock not ready / server_hlc unparseable — leave the block in place
+  }
+}
+
+// --- clock ------------------------------------------------------------
+
+async function absorbServerHlc(s: string): Promise<void> {
+  let remote
+  try {
+    remote = parseHLC(s)
+  } catch {
+    return
+  }
+  try {
+    getClock().update(remote)
+  } catch (err) {
+    if (err instanceof ClockDriftError) {
+      // Server is >10 min ahead of this device. A slow client only loses LWW
+      // ties — it poisons nothing — so warn and keep syncing. Pushes are NOT
+      // blocked in this direction.
+      console.warn('sync: server clock is far ahead of this device')
+    }
+    return
+  }
+  await setMeta('hlc', getClock().get().toString())
+}
+
+// --- backoff & triggers ----------------------------------------------
+
+function scheduleRetry(): void {
+  if (retryTimer) clearTimeout(retryTimer)
+  const delay = backoffMs
+  retryTimer = setTimeout(() => {
+    retryTimer = undefined
+    void syncOnce()
+  }, delay)
+  backoffMs = Math.min(backoffMs * 2, BACKOFF_CAP_MS)
+}
+
+function resetBackoff(): void {
+  backoffMs = BACKOFF_BASE_MS
+  if (retryTimer) {
+    clearTimeout(retryTimer)
+    retryTimer = undefined
+  }
+}
+
+// scheduleSync debounces a post-mutate sync. No-op until startSync() has wired
+// the loop, so unit tests that never start the loop stay quiet.
+export function scheduleSync(): void {
+  if (!started) return
+  if (debounceTimer) clearTimeout(debounceTimer)
+  debounceTimer = setTimeout(() => {
+    debounceTimer = undefined
+    void syncOnce()
+  }, DEBOUNCE_MS)
+}
+
+export function startSync(): void {
+  if (started) return
+  started = true
+  const trigger = () => {
+    void syncOnce()
+  }
+  window.addEventListener('online', trigger)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') trigger()
+  })
+  window.setInterval(trigger, BACKSTOP_MS)
+  trigger()
+}
+
+// __resetSyncStateForTests clears all module-level loop state between tests.
+export function __resetSyncStateForTests(): void {
+  inFlight = null
+  backoffMs = BACKOFF_BASE_MS
+  pushLimit = PUSH_LIMIT_DEFAULT
+  started = false
+  if (retryTimer) {
+    clearTimeout(retryTimer)
+    retryTimer = undefined
+  }
+  if (debounceTimer) {
+    clearTimeout(debounceTimer)
+    debounceTimer = undefined
+  }
+}
