@@ -1,0 +1,174 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	gtdapi "gitea.internal.joshquinto.com/josh/gtd/internal/gtd/api"
+	gtdstore "gitea.internal.joshquinto.com/josh/gtd/internal/gtd/store"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/auth"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/hlc"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/store"
+)
+
+var shell = fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>Strata</title>")}}
+
+type rig struct {
+	t      *testing.T
+	strata http.Handler
+	gtd    http.Handler
+	db     *store.DB
+}
+
+// newRig: one shared auth.db, a gtd server and a Strata server over it.
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	dir := t.TempDir()
+	adb, err := auth.Open(filepath.Join(dir, "auth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { adb.Close() })
+	if err := auth.EnsureAccount(t.Context(), adb, "me", "correct horse"); err != nil {
+		t.Fatal(err)
+	}
+	sdb, err := store.Open(filepath.Join(dir, "strata.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sdb.Close() })
+	gdb, err := gtdstore.Open(filepath.Join(dir, "gtd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { gdb.Close() })
+	// Each process builds its own Store over the same file, as in production.
+	return &rig{
+		t:      t,
+		strata: Handler(Config{DB: sdb, Auth: auth.NewStore(adb), Limiter: auth.NewLimiter(), WebFS: shell, Commit: "test"}),
+		gtd:    gtdapi.Handler(gtdapi.Config{DB: gdb, Auth: auth.NewStore(adb), Limiter: auth.NewLimiter(), Commit: "test"}),
+		db:     sdb,
+	}
+}
+
+func do(h http.Handler, method, path, token string, body any) *httptest.ResponseRecorder {
+	var buf bytes.Buffer
+	if body != nil {
+		json.NewEncoder(&buf).Encode(body)
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func (r *rig) login(h http.Handler, device string) (token, id string) {
+	r.t.Helper()
+	rec := do(h, http.MethodPost, "/api/auth/login", "", map[string]string{"username": "me", "password": "correct horse", "device_name": device})
+	if rec.Code != http.StatusOK {
+		r.t.Fatalf("login: %d %s", rec.Code, rec.Body)
+	}
+	var out map[string]string
+	json.NewDecoder(rec.Body).Decode(&out)
+	return out["token"], out["id"]
+}
+
+func stamp(offset time.Duration) string {
+	return hlc.HLC{Physical: time.Now().Add(offset).UnixMilli(), Node: "00000000000000C1"}.String()
+}
+
+func blockEnv(id, text, ua string) map[string]any {
+	return map[string]any{"kind": "block", "row": map[string]any{
+		"id": id, "page_id": "daily-2026-11-24", "parent_id": nil, "sort_key": "a0", "text": text,
+		"collapsed": 0, "created_at": ua, "updated_at": ua, "deleted_at": nil, "server_seq": 0}}
+}
+
+func TestSyncRequiresATokenFromTheSharedAuthDb(t *testing.T) {
+	r := newRig(t)
+	for _, m := range []string{http.MethodGet, http.MethodPost} {
+		if rec := do(r.strata, m, "/api/sync", "", map[string]any{"changes": []any{}}); rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s /api/sync without a token: %d", m, rec.Code)
+		}
+	}
+	tok, _ := r.login(r.strata, "Strata · Pixel")
+	if rec := do(r.strata, http.MethodGet, "/api/sync?since=0", tok, nil); rec.Code != http.StatusOK {
+		t.Fatalf("with a token: %d", rec.Code)
+	}
+}
+
+func TestATokenIssuedByGtdWorksInStrata(t *testing.T) {
+	r := newRig(t)
+	tok, _ := r.login(r.gtd, "Laptop")
+	rec := do(r.strata, http.MethodPost, "/api/sync", tok, map[string]any{"changes": []any{blockEnv("b1", "hello", stamp(0))}})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("a gtd token in Strata: %d %s", rec.Code, rec.Body)
+	}
+	var out postSyncResponse
+	json.NewDecoder(rec.Body).Decode(&out)
+	if len(out.Applied) != 1 {
+		t.Fatalf("applied %v rejected %v", out.Applied, out.Rejected)
+	}
+	// And the device a Strata login creates shows in gtd's device list.
+	r.login(r.strata, "Strata · Pixel")
+	list := do(r.gtd, http.MethodGet, "/api/auth/tokens", tok, nil).Body.String()
+	if !strings.Contains(list, "Strata · Pixel") {
+		t.Fatalf("gtd's device list lacks the Strata device: %s", list)
+	}
+}
+
+func TestRevokingInGtdSignsOutStrataImmediately(t *testing.T) {
+	r := newRig(t)
+	gtdTok, _ := r.login(r.gtd, "Laptop")
+	strataTok, strataID := r.login(r.strata, "Strata · Pixel")
+	if rec := do(r.gtd, http.MethodDelete, "/api/auth/tokens/"+strataID, gtdTok, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("revoke in gtd: %d", rec.Code)
+	}
+	if rec := do(r.strata, http.MethodGet, "/api/sync?since=0", strataTok, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("Strata still accepts a token revoked in gtd: %d", rec.Code)
+	}
+}
+
+func TestCursorAheadTriggersReset(t *testing.T) {
+	r := newRig(t)
+	tok, _ := r.login(r.strata, "x")
+	do(r.strata, http.MethodPost, "/api/sync", tok, map[string]any{"changes": []any{blockEnv("b1", "a", stamp(0))}})
+	rec := do(r.strata, http.MethodGet, "/api/sync?since="+strconv.Itoa(99), tok, nil)
+	var out getSyncResponse
+	json.NewDecoder(rec.Body).Decode(&out)
+	if !out.Reset || out.Cursor != 0 || !out.HasMore {
+		t.Fatalf("cursor ahead: %+v", out)
+	}
+}
+
+func TestHealthzPingsBothDatabases(t *testing.T) {
+	r := newRig(t)
+	if rec := do(r.strata, http.MethodGet, "/healthz", "", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok"`) {
+		t.Fatalf("healthz: %d %s", rec.Code, rec.Body)
+	}
+	r.db.Close()
+	if rec := do(r.strata, http.MethodGet, "/healthz", "", nil); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("healthz with a closed db: %d", rec.Code)
+	}
+}
+
+func TestStaticServesTheStrataShellAndAPIMissesAreJSON(t *testing.T) {
+	r := newRig(t)
+	if rec := do(r.strata, http.MethodGet, "/", "", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<title>Strata") {
+		t.Fatalf("shell: %d", rec.Code)
+	}
+	rec := do(r.strata, http.MethodGet, "/api/nope", "", nil)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"error"`) {
+		t.Fatalf("unknown /api path: %d %s", rec.Code, rec.Body)
+	}
+}
