@@ -74,17 +74,19 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: web/gtd/package-lock.json
+          cache-dependency-path: web/*/package-lock.json
       - name: Type-check, lint, test
         # `typecheck` (tsc -b) is load-bearing: vitest transpiles without
         # type-checking, so without it a type error in a *.test.ts file passes
         # here and breaks `make build-web`. See the root DOX.md.
         run: |
           set -eu
-          npm --prefix web/gtd ci
-          npm --prefix web/gtd run typecheck
-          npm --prefix web/gtd run lint
-          npm --prefix web/gtd run test
+          for app in gtd strata; do
+            npm --prefix web/$app ci
+            npm --prefix web/$app run typecheck
+            npm --prefix web/$app run lint
+            npm --prefix web/$app run test
+          done
 
   dist-check:
     runs-on: ubuntu-latest
@@ -94,17 +96,17 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: web/gtd/package-lock.json
-      - name: web/gtd/dist matches web/gtd/src
-        # web/gtd/dist is committed build output — `go build` and the Docker image
-        # embed it. A web/gtd/src change without `make build-web` ships a shell that
+          cache-dependency-path: web/*/package-lock.json
+      - name: web/*/dist matches web/*/src
+        # web/<app>/dist is committed build output — `go build` and the Docker image
+        # embed it. A web/<app>/src change without `make build-web` ships a shell that
         # references assets which are not in the repository.
         run: |
           set -eu
           make build-web
-          if [ -n "$(git status --porcelain web/gtd/dist)" ]; then
-            echo "::error::web/gtd/dist is stale — run 'make build-web' then 'git add web/gtd/dist'"
-            git status --porcelain web/gtd/dist
+          if [ -n "$(git status --porcelain web/gtd/dist web/strata/dist)" ]; then
+            echo "::error::a web dist is stale — run 'make build-web' then 'git add web/*/dist'"
+            git status --porcelain web/gtd/dist web/strata/dist
             exit 1
           fi
-          echo "web/gtd/dist is in sync with web/gtd/src"
+          echo "web/gtd/dist and web/strata/dist are in sync with their sources"

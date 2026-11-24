@@ -73,10 +73,35 @@ services:
     # ports:
     #   - "127.0.0.1:3000:3000"
 
+  # Strata (M29): the outliner, the same image with the stratad entrypoint.
+  # It shares gtdd's login through the auth volume (gtdd must have started
+  # once, to create the account) and never sees gtd.db.
+  strata:
+    image: ${GTD_IMAGE:-gitea.internal.joshquinto.com/josh/gtd}:${TAG:-latest}
+    restart: unless-stopped
+    entrypoint: ["stratad"]
+    depends_on:
+      - gtdd
+    environment:
+      STRATA_ADDR: ":8080"
+      STRATA_DB: /data/strata.db
+      STRATA_AUTH_DB: /auth/auth.db
+    volumes:
+      - strata-data:/data
+      - auth:/auth
+    networks:
+      - default
+      # Tunnel ingress rule:  strata.<domain> -> http://strata:8080
+      # - tunnel
+    # No `ports:`, as for gtdd. For local testing, uncomment:
+    # ports:
+    #   - "127.0.0.1:8081:8080"
+
 volumes:
   gtd-data:
   notes:
   auth:
+  strata-data:
 
 networks:
   default:
