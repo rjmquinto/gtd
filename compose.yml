@@ -34,6 +34,9 @@ services:
       # Shared with silverbullet: gtdd writes each reference as a page into
       # inbox/ of the same folder SilverBullet serves.
       - notes:/notes
+      # The shared credentials database (M28): the account and device tokens,
+      # which Strata will mount too. Never shares gtd.db's volume.
+      - auth:/auth
     networks:
       - default
       # Attach to the existing cloudflared network so the tunnel can reach
@@ -73,6 +76,7 @@ services:
 volumes:
   gtd-data:
   notes:
+  auth:
 
 networks:
   default:

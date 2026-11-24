@@ -95,7 +95,7 @@ func TestDockerfileDefaultsNotesInboxOnAVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	df := string(b)
-	for _, want := range []string{"GTD_NOTES_INBOX=/notes/inbox", "VOLUME /data /notes", "chown gtd:gtd /data /notes"} {
+	for _, want := range []string{"GTD_NOTES_INBOX=/notes/inbox", "VOLUME /data /notes /auth", "chown gtd:gtd /data /notes /auth"} {
 		if !strings.Contains(df, want) {
 			t.Errorf("Dockerfile lacks %q", want)
 		}
