@@ -11,6 +11,9 @@ import { between, compareKeys } from '../domain/sortKey'
 import { validateBlock, validatePage } from '../domain/validate'
 import { dailyId } from '../domain/dates'
 import { scheduleSync } from '../sync/loop'
+import { pushRedo, pushUndo, takeRedo, takeUndo, type Snapshot } from './undo'
+import * as outline from '../domain/outline'
+import type { Focus, OBlock, Result } from '../domain/outline'
 
 // uuidv7 mints a time-ordered id, matching the server's ids.NewID().
 export function uuidv7(): string {
@@ -55,16 +58,74 @@ async function writeOp(clock: Clock, op: LocalOp): Promise<string> {
   return hlc
 }
 
+export interface ApplyOpts {
+  // label names the edit for the undo stack; 'none' records nothing.
+  label?: string
+  record?: 'undo' | 'redo' | 'none'
+  keepRedo?: boolean // a redo re-records an undo entry without clearing redo
+}
+
 // applyLocal runs ops as one transaction. The clock is awaited BEFORE the
-// transaction opens — awaiting inside a Dexie transaction aborts it.
-export async function applyLocal(ops: LocalOp[]): Promise<void> {
+// transaction opens — awaiting inside a Dexie transaction aborts it. The rows
+// the ops touch are read first, in the same transaction, and pushed to the
+// undo (or, while undoing, the redo) stack once the transaction commits.
+export async function applyLocal(ops: LocalOp[], opts: ApplyOpts = {}): Promise<void> {
   const clock = await ensureClock()
+  const before: Snapshot[] = []
   await db.transaction('rw', ALL_TABLES(), async () => {
+    const seen = new Set<string>()
+    for (const op of ops) {
+      const key = `${op.kind} ${op.id}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      const row = (await tableFor(op.kind).get(op.id)) as MirrorRow | undefined
+      before.push({ kind: op.kind, id: op.id, row: row ? { ...row } : null })
+    }
     let last = ''
     for (const op of ops) last = await writeOp(clock, op)
     await db.meta.put({ key: 'hlc', value: last })
   })
+  const record = opts.record ?? 'undo'
+  const entry = { label: opts.label ?? 'edit', before }
+  if (record === 'undo') pushUndo(entry, !opts.keepRedo)
+  else if (record === 'redo') pushRedo(entry)
   scheduleSync()
+}
+
+// restoreOps writes each snapshot back: a row that did not exist is
+// tombstoned; any other row gets every field it had, deleted_at included.
+function restoreOps(before: Snapshot[]): LocalOp[] {
+  return before.map((s) => {
+    if (!s.row) return { kind: s.kind, id: s.id, tombstone: true }
+    const set = { ...s.row } as Record<string, unknown>
+    for (const k of ['id', 'created_at', 'updated_at', 'server_seq', 'live']) delete set[k]
+    return { kind: s.kind, id: s.id, set }
+  })
+}
+
+// undo / redo replay a stack entry as a new edit. They return the block to
+// focus (the first block the edit touched that is still live), or null.
+export async function undo(): Promise<string | null> {
+  const e = takeUndo()
+  if (!e) return null
+  await applyLocal(restoreOps(e.before), { label: e.label, record: 'redo' })
+  return firstLiveBlock(e.before)
+}
+
+export async function redo(): Promise<string | null> {
+  const e = takeRedo()
+  if (!e) return null
+  await applyLocal(restoreOps(e.before), { label: e.label, record: 'undo', keepRedo: true })
+  return firstLiveBlock(e.before)
+}
+
+async function firstLiveBlock(snaps: Snapshot[]): Promise<string | null> {
+  for (const s of snaps) {
+    if (s.kind !== 'block') continue
+    const b = await db.blocks.get(s.id)
+    if (b && b.live === 1) return s.id
+  }
+  return null
 }
 
 // siblingsOf: the live blocks sharing b's page and parent, in display order.
@@ -87,22 +148,45 @@ export async function writeFirstBlock(day: string, text: string, id: string = uu
   const ops: LocalOp[] = []
   if (!page || page.live !== 1) ops.push({ kind: 'page', id: pageId, set: { title: day, deleted_at: null } })
   ops.push({ kind: 'block', id, set: { page_id: pageId, parent_id: null, sort_key: sortKey, text, collapsed: 0 } })
-  await applyLocal(ops)
+  await applyLocal(ops, { label: 'typing' })
   return id
 }
 
-// saveBlock is the editor's one save: it creates the day's first block (and
-// page) when the row does not exist yet, and otherwise saves the text.
-export async function saveBlock(day: string, id: string, text: string): Promise<void> {
-  if (await db.blocks.get(id)) await setBlockText(id, text)
-  else await writeFirstBlock(day, text, id)
+// Scope is where an editor's blocks live: a page, optionally under a zoomed
+// block. A daily page (day set) is created on its first block.
+export interface Scope {
+  pageId: string
+  rootId: string | null
+  day?: string
+}
+
+// saveBlock is the editor's one save: it creates the scope's first block
+// (and, for a day, its page) when the row does not exist yet, and otherwise
+// saves the text.
+export async function saveBlock(scope: Scope, id: string, text: string): Promise<void> {
+  if (await db.blocks.get(id)) {
+    await setBlockText(id, text)
+    return
+  }
+  if (scope.day && scope.rootId === null) {
+    await writeFirstBlock(scope.day, text, id)
+    return
+  }
+  const siblings = (await db.blocks.where('[live+page_id]').equals([1, scope.pageId]).toArray())
+    .filter((x) => x.parent_id === scope.rootId)
+    .sort(compareKeys)
+  const last = siblings[siblings.length - 1]
+  await applyLocal(
+    [{ kind: 'block', id, set: { page_id: scope.pageId, parent_id: scope.rootId, sort_key: between(last?.sort_key ?? null, null), text, collapsed: 0 } }],
+    { label: 'typing' },
+  )
 }
 
 // setBlockText saves an edit. Unchanged text writes nothing.
 export async function setBlockText(id: string, text: string): Promise<void> {
   const b = await db.blocks.get(id)
   if (!b || b.live !== 1 || b.text === text) return
-  await applyLocal([{ kind: 'block', id, set: { text } }])
+  await applyLocal([{ kind: 'block', id, set: { text } }], { label: 'typing' })
 }
 
 // insertBlockAfter adds an empty sibling right after `id` and returns its id.
@@ -143,3 +227,44 @@ export async function deleteBlock(id: string): Promise<void> {
   }
   await applyLocal([...doomed].map((d) => ({ kind: 'block' as const, id: d, tombstone: true })))
 }
+
+// --- outline edits (M30) -------------------------------------------------
+//
+// Each loads the page's live blocks, lets domain/outline.ts compute the
+// patches, and writes them in ONE applyLocal (one transaction, one undo
+// step). They return where the caret goes next, or null for a no-op.
+
+async function runOutline(
+  blockId: string,
+  rootId: string | null,
+  label: string,
+  compute: (ctx: outline.Ctx) => Result,
+): Promise<Focus | null> {
+  const b = await db.blocks.get(blockId)
+  if (!b || b.live !== 1) return null
+  const blocks = await db.blocks.where('[live+page_id]').equals([1, b.page_id]).toArray()
+  const r = compute({ pageId: b.page_id, blocks: blocks as OBlock[], rootId, newId: uuidv7 })
+  if (r.patches.length === 0) return null
+  await applyLocal(
+    r.patches.map((p) => ({ kind: 'block' as const, id: p.id, set: p.set, tombstone: p.tombstone })),
+    { label },
+  )
+  return r.focus
+}
+
+export const indentBlock = (id: string, caret: number, rootId: string | null = null) =>
+  runOutline(id, rootId, 'indent', (c) => outline.indent(c, id, caret))
+export const outdentBlock = (id: string, caret: number, rootId: string | null = null) =>
+  runOutline(id, rootId, 'outdent', (c) => outline.outdent(c, id, caret))
+export const moveBlock = (id: string, dir: -1 | 1, caret: number, rootId: string | null = null) =>
+  runOutline(id, rootId, 'move', (c) => outline.move(c, id, dir, caret))
+export const splitBlock = (id: string, caret: number, rootId: string | null = null) =>
+  runOutline(id, rootId, 'new block', (c) => outline.split(c, id, caret))
+export const mergeUpBlock = (id: string, rootId: string | null = null) =>
+  runOutline(id, rootId, 'merge', (c) => outline.mergeUp(c, id))
+export const mergeDownBlock = (id: string, rootId: string | null = null) =>
+  runOutline(id, rootId, 'merge', (c) => outline.mergeDown(c, id))
+export const setBlockCollapsed = (id: string, collapsed: 0 | 1, caret = 0, rootId: string | null = null) =>
+  runOutline(id, rootId, collapsed ? 'collapse' : 'expand', (c) => outline.setCollapsed(c, id, collapsed, caret))
+export const pasteIntoBlock = (id: string, caret: number, text: string, rootId: string | null = null) =>
+  runOutline(id, rootId, 'paste', (c) => outline.paste(c, id, caret, text))

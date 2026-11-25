@@ -58,8 +58,54 @@ HLC's normative definition (`../../internal/platform/hlc`).
 - **The tree is repaired for display only** (`domain/tree.ts`): a block whose
   parent is missing, tombstoned, on another page or in a cycle is drawn at the
   top level.
+- **Outline edits (M30) are computed, then written.** `domain/outline.ts` is
+  pure: indent, outdent, move, split, mergeUp/mergeDown, setCollapsed and
+  paste each return row patches plus where the caret goes. They work on the
+  display tree, so a repaired orphan behaves as top level and its effective
+  parent is written back when the user touches it. `db/mutate.ts` loads the
+  page's live blocks, computes, and writes in ONE `applyLocal` (one
+  transaction, one undo step). The rules:
+  - `indent` → the last child of the previous sibling (expanding it);
+    `outdent` → the sibling right after the parent, with following siblings
+    staying put (Roam's rule); neither crosses the zoom root;
+  - `move` swaps with a sibling and never crosses into another parent;
+  - `split`: at the end of a block with expanded children → a new first
+    child; at the end → a new next sibling; at caret 0 of a non-empty block → a
+    new block ABOVE (a block never hands its identity to a copy); mid-text →
+    the tail moves to the new block;
+  - `mergeUp` (Backspace at 0): an empty childless block is deleted; otherwise
+    its text joins the previous visible block, its children move to that
+    block's end, and it is tombstoned. `mergeDown` is mergeUp of the next
+    visible block;
+  - paste: tabs or 2-space steps nest, `- `/`* `/`1. ` markers are stripped,
+    blank lines dropped, text over 20 000 characters split; the first line
+    joins at the caret and the text after the caret ends up on the last
+    pasted block.
+- **Undo is a forward write** (`db/undo.ts`). `applyLocal` reads every row
+  it touches inside its transaction and pushes that state; undo writes it
+  back at fresh HLCs (a row that did not exist is tombstoned; a tombstoned row
+  is restored), so undo syncs like any edit. 200 steps, session only, cleared
+  on sign-out. Every structural edit and every typing pause is one step.
 - **The editor saves in order** (`BlockEditor`'s promise chain): 300 ms after
-  typing stops, on blur, and before Enter's insert or Backspace's delete runs.
+  typing stops, on blur, and before any command runs. It takes a stored change
+  (a pull, or a command's own result) unless there is unsaved typing, and
+  re-places a requested caret after that change renders.
+- **Keymap** (all through `BlockEditor` → `Outline`'s one `run`): Enter
+  split · Shift+Enter newline · Tab / Shift+Tab indent / outdent · Backspace at
+  start merge up · Delete at end merge down · ↑ on the first line / ↓ on the
+  last line previous / next visible block at the same column · Alt+Shift+↑/↓
+  move · Ctrl+↑/↓ collapse / expand · Ctrl/Cmd+Z undo · Ctrl/Cmd+Shift+Z or
+  Ctrl+Y redo · a paste with newlines becomes an outline.
+- **The phone toolbar** (`ui/Toolbar.tsx`) shows only while a block is
+  edited, sits above the on-screen keyboard (`visualViewport`), and has six
+  44 px buttons that act on pointer-down with the default prevented, so the
+  textarea keeps focus. It runs the active editor's command (`ui/editing.ts`).
+- **Rows:** a collapse arrow only when the block has children; a bullet that
+  zooms in (a collapsed block's bullet wears a ring). Both have a hit area
+  enlarged past their 24 px box.
+- **Routes** (`src/nav.ts`, no library): `/` daily notes, `/b/<id>` a zoomed
+  block (breadcrumb, editable heading, its children as the outline, a
+  placeholder when it has none; a gone block says so).
 - **`manifest.webmanifest`'s `id: "/"` is permanent** — changing it makes an
   installed Strata a different app.
 
@@ -69,10 +115,16 @@ HLC's normative definition (`../../internal/platform/hlc`).
   `make build-web` leaving `dist/` clean.
 
 ## Feature Map
-- **Daily notes (M29)** — today first, then other days with notes; flat
-  blocks with Enter / Backspace. Start: `src/ui/DailyNotes.tsx`. Files:
-  `src/ui/BlockEditor.tsx`, `src/db/mutate.ts`, `src/db/queries.ts`,
+- **Daily notes (M29)** — today first, then other days with notes, each an
+  outline. Start: `src/ui/DailyNotes.tsx`. Files: `src/db/queries.ts`,
   `src/domain/dates.ts`.
+- **Outliner editing (M30)** — nested outline, keys, collapse, merge/split,
+  move, paste, undo. Start: `src/ui/Outline.tsx`. Files:
+  `src/ui/BlockEditor.tsx`, `src/domain/outline.ts`, `src/db/mutate.ts`,
+  `src/db/undo.ts`, `src/ui/editing.ts`, `src/ui/EditingProvider.tsx`.
+- **Zoom (M30)** — `/b/<id>`. Start: `src/ui/ZoomView.tsx`. Files:
+  `src/nav.ts`.
+- **Phone toolbar (M30)** — Start: `src/ui/Toolbar.tsx`.
 - **Outline data** — sort keys and the display tree. Start:
   `src/domain/sortKey.ts`. Files: `src/domain/tree.ts`.
 - **Offline sync** — mirror, outbox, loop, remote apply. Start:

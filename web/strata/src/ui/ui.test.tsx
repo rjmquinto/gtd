@@ -19,7 +19,7 @@ async function renderSignedIn() {
 describe('daily notes', () => {
   it('todayShowsOneEmptyBlockAndWritesNothing', async () => {
     await renderSignedIn()
-    const first = screen.getByRole('textbox', { name: "Today's first note" })
+    const first = await screen.findByRole('textbox', { name: /^First note of / })
     expect(first).toHaveValue('')
     expect(await db.pages.count()).toBe(0)
     expect(await db.blocks.count()).toBe(0)
@@ -28,7 +28,7 @@ describe('daily notes', () => {
 
   it('typing into the empty day creates its page and block, and keeps typing', async () => {
     await renderSignedIn()
-    await userEvent.type(screen.getByRole('textbox', { name: "Today's first note" }), 'Hello')
+    await userEvent.type(await screen.findByRole('textbox', { name: /^First note of / }), 'Hello')
     const block = await screen.findByRole('textbox', { name: /^Note 1 of / })
     await waitFor(() => expect(block).toHaveFocus())
     await waitFor(async () => {
@@ -41,7 +41,7 @@ describe('daily notes', () => {
 
   it('enterInsertsABlockAfterAndFocusesIt', async () => {
     await renderSignedIn()
-    await userEvent.type(screen.getByRole('textbox', { name: "Today's first note" }), 'one')
+    await userEvent.type(await screen.findByRole('textbox', { name: /^First note of / }), 'one')
     const first = await screen.findByRole('textbox', { name: /^Note 1 of / })
     await userEvent.keyboard('{Enter}')
     const second = await screen.findByRole('textbox', { name: /^Note 2 of / })
@@ -57,7 +57,7 @@ describe('daily notes', () => {
 
   it('backspaceInEmptyBlockDeletesItAndFocusesPrevious', async () => {
     await renderSignedIn()
-    await userEvent.type(screen.getByRole('textbox', { name: "Today's first note" }), 'keep')
+    await userEvent.type(await screen.findByRole('textbox', { name: /^First note of / }), 'keep')
     await screen.findByRole('textbox', { name: /^Note 1 of / })
     await userEvent.keyboard('{Enter}')
     const second = await screen.findByRole('textbox', { name: /^Note 2 of / })
