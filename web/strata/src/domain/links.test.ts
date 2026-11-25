@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest'
+import { linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, titleKey } from './links'
+import { sha256Hex } from './sha256'
+
+const kinds = (s: string) => parseLinks(s).map((t) => (t.type === 'text' ? `text:${t.text}` : `${t.type}:${t.title}`))
+
+describe('links', () => {
+  it('parsesLinksTagsAndBracketedTags', () => {
+    expect(kinds('See [[Deep Learning]] and #papers, #[[prior art]]!')).toEqual([
+      'text:See ',
+      'link:Deep Learning',
+      'text: and ',
+      'tag:papers',
+      'text:, ',
+      'tag:prior art',
+      'text:!',
+    ])
+    expect(kinds('#start (#inner) [#x]')).toEqual(['tag:start', 'text: (', 'tag:inner', 'text:) [', 'tag:x', 'text:]'])
+    expect(linkedTitles('[[ A  b ]] #c-d/e')).toEqual(['A b', 'c-d/e'])
+    // Offsets let an editor map a token back to the text.
+    const t = parseLinks('x [[Y]]')[1]
+    expect([t.start, t.end]).toEqual([2, 7])
+  })
+
+  it('malformedSyntaxStaysPlainText', () => {
+    for (const s of ['[[]]', '[[  ]]', 'open [[never closed', 'a # b', '#', '[[a\nb]]', '[[a [[b]]']) {
+      expect(parseLinks(s).filter((t) => t.type !== 'text').map((t) => (t as { title: string }).title)).toEqual(
+        s === '[[a [[b]]' ? ['b'] : [],
+      )
+    }
+    expect(kinds('[[' + 'x'.repeat(501) + ']]')).toEqual(['text:[[' + 'x'.repeat(501) + ']]'])
+  })
+
+  it('urlFragmentIsNotATag', () => {
+    expect(kinds('https://example.com/page#section')).toEqual(['text:https://example.com/page#section'])
+    expect(kinds('a#b')).toEqual(['text:a#b'])
+  })
+
+  it('normalizeAndTitleKeyIgnoreCaseAndSpacing', () => {
+    expect(normalizeTitle('  Deep \t Learning ')).toBe('Deep Learning')
+    expect(titleKey('Deep  LEARNING')).toBe(titleKey('deep learning'))
+  })
+
+  it('pageIdForIsDeterministicAndCaseInsensitive', () => {
+    const id = pageIdFor('Deep Learning')
+    expect(id).toMatch(/^t-[0-9a-f]{32}$/)
+    expect(pageIdFor(' deep   learning')).toBe(id)
+    expect(pageIdFor('Deep Learnings')).not.toBe(id)
+  })
+
+  it('isoDateTitleMapsToTheDailyPage', () => {
+    expect(pageIdFor('2026-11-24')).toBe('daily-2026-11-24')
+    expect(pageIdFor('2026-02-30')).toMatch(/^t-/) // not a real date: an ordinary page
+  })
+
+  it('sha256MatchesStandardVectors', () => {
+    expect(sha256Hex('')).toBe('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
+    expect(sha256Hex('abc')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+    expect(sha256Hex('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq')).toBe(
+      '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1',
+    )
+    expect(sha256Hex('a'.repeat(1000))).toBe('41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3')
+    expect(sha256Hex('é')).toBe('4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c') // UTF-8, from sha256sum
+  })
+
+  it('openLinkAt finds an unclosed link or a tag being typed', () => {
+    expect(openLinkAt('see [[Dee', 9)).toEqual({ kind: 'link', query: 'Dee', start: 6 })
+    expect(openLinkAt('see [[Dee]]', 9)).toEqual({ kind: 'link', query: 'Dee', start: 6 })
+    expect(openLinkAt('see [[Deep]] now', 16)).toBeNull()
+    expect(openLinkAt('tag #pap', 8)).toEqual({ kind: 'tag', query: 'pap', start: 5 })
+    expect(openLinkAt('#[[two wo', 9)).toEqual({ kind: 'tag', query: 'two wo', start: 3 })
+    expect(openLinkAt('url.com#x', 9)).toBeNull()
+  })
+})
