@@ -181,3 +181,18 @@ describe('outline', () => {
     expect(m.patches[0].set.parent_id).toBeNull() // the repair is written back
   })
 })
+
+describe('review fixes', () => {
+  it('a large paste never builds a block over the bound', () => {
+    // Review finding: head + a 20 000-character first line exceeded the bound,
+    // so the whole paste was rejected.
+    const c = ctx([['a', null, 'V', 'Notes: tail']])
+    const big = 'x'.repeat(20000)
+    const r = paste(c, 'a', 7, `${big}\nsecond`)
+    for (const p of r.patches) expect([...(p.set.text ?? '')].length).toBeLessThanOrEqual(20000)
+    expect(apply(c, r.patches)).toEqual(['0:Notes: ', `0:${big}`, '0:secondtail'])
+    // And the tail gets its own block when it would overflow the last line.
+    const r2 = paste(ctx([['a', null, 'V', 'a' + 'y'.repeat(100)]]), 'a', 1, `one\n${big}`)
+    for (const p of r2.patches) expect([...(p.set.text ?? '')].length).toBeLessThanOrEqual(20000)
+  })
+})
