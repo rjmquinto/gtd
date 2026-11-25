@@ -10,6 +10,7 @@ import { ALL_TABLES, db, emptyRow, type BlockRow, type MirrorRow, tableFor, toWi
 import { between, compareKeys } from '../domain/sortKey'
 import { validateBlock, validatePage } from '../domain/validate'
 import { dailyId } from '../domain/dates'
+import { normalizeTitle } from '../domain/links'
 import { scheduleSync } from '../sync/loop'
 import { pushRedo, pushUndo, takeRedo, takeUndo, type Snapshot } from './undo'
 import * as outline from '../domain/outline'
@@ -153,11 +154,14 @@ export async function writeFirstBlock(day: string, text: string, id: string = uu
 }
 
 // Scope is where an editor's blocks live: a page, optionally under a zoomed
-// block. A daily page (day set) is created on its first block.
+// block. A daily page (day set) or a titled page (title set, M31) is created
+// on its first block, in the same transaction — the one place a page row is
+// written, so a link alone never leaves a page behind.
 export interface Scope {
   pageId: string
   rootId: string | null
   day?: string
+  title?: string
 }
 
 // saveBlock is the editor's one save: it creates the scope's first block
@@ -176,10 +180,19 @@ export async function saveBlock(scope: Scope, id: string, text: string): Promise
     .filter((x) => x.parent_id === scope.rootId)
     .sort(compareKeys)
   const last = siblings[siblings.length - 1]
-  await applyLocal(
-    [{ kind: 'block', id, set: { page_id: scope.pageId, parent_id: scope.rootId, sort_key: between(last?.sort_key ?? null, null), text, collapsed: 0 } }],
-    { label: 'typing' },
-  )
+  const ops: LocalOp[] = []
+  if (scope.title !== undefined) {
+    const page = await db.pages.get(scope.pageId)
+    if (!page || page.live !== 1) {
+      ops.push({ kind: 'page', id: scope.pageId, set: { title: normalizeTitle(scope.title), deleted_at: null } })
+    }
+  }
+  ops.push({
+    kind: 'block',
+    id,
+    set: { page_id: scope.pageId, parent_id: scope.rootId, sort_key: between(last?.sort_key ?? null, null), text, collapsed: 0 },
+  })
+  await applyLocal(ops, { label: 'typing' })
 }
 
 // setBlockText saves an edit. Unchanged text writes nothing.
