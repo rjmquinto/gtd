@@ -34,5 +34,25 @@ wire, migration or Dexie-version change.
   which hid its exit code. It was fixed before the push; from now on the gate
   checks each command's own exit status.
 
+## Review fixes for M30 (PR #43), shipped with M31
+A review of PR #43 found nine issues, all adopted here:
+- **undo** restored whole rows, reverting text another device had changed;
+  it now restores only the fields the edit wrote;
+- **typing into a placeholder** whose block undo had removed was silently
+  dropped; `saveBlock` now re-creates a tombstoned row;
+- **Enter in an empty placeholder** inserted a newline and created a block;
+- **the zoom heading** swallowed undo, redo and paste;
+- **↑/↓ left a wrapped paragraph** from any visual line; a hidden mirror now
+  finds the first and last visual lines;
+- **a large paste into a non-empty block** could exceed the bound and be
+  rejected whole;
+- **a stale focus request** replayed when its block remounted;
+- **a malformed `/b/` escape** blanked the app;
+- **`insertBlockAfter` and `deleteBlock`** had no caller left but tests, and
+  are removed.
+
+Each has a regression test (`ui/review.test.tsx`, plus `db` and `domain`
+cases), and the focus one was checked to fail without its fix.
+
 ## Next
 M32: linked references (backlinks) and unlinked mentions on every page.

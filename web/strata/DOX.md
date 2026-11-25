@@ -80,20 +80,30 @@ HLC's normative definition (`../../internal/platform/hlc`).
   - paste: tabs or 2-space steps nest, `- `/`* `/`1. ` markers are stripped,
     blank lines dropped, text over 20 000 characters split; the first line
     joins at the caret and the text after the caret ends up on the last
-    pasted block.
+    pasted block — unless joining would pass the bound, in which case that
+    part starts its own block.
 - **Undo is a forward write** (`db/undo.ts`). `applyLocal` reads every row
-  it touches inside its transaction and pushes that state; undo writes it
-  back at fresh HLCs (a row that did not exist is tombstoned; a tombstoned row
-  is restored), so undo syncs like any edit. 200 steps, session only, cleared
+  it touches inside its transaction and snapshots **only the fields its ops
+  write** (plus `deleted_at` when it tombstones); undo writes those back at
+  fresh HLCs (a row that did not exist is tombstoned), so undo syncs like any
+  edit and never reverts a field the edit did not touch — such as text another
+  device changed meanwhile. 200 steps, session only, cleared
   on sign-out. Every structural edit and every typing pause is one step.
 - **The editor saves in order** (`BlockEditor`'s promise chain): 300 ms after
   typing stops, on blur, and before any command runs. It takes a stored change
   (a pull, or a command's own result) unless there is unsaved typing, and
-  re-places a requested caret after that change renders.
+  re-places a requested caret after that change renders. A focus request is
+  consumed once acted on (`consumeFocus`), so a remount never replays it. A
+  command that throws is caught.
+- **`saveBlock` (re-)creates** a missing or tombstoned row — an empty scope's
+  placeholder keeps its id, and undo may have tombstoned that block.
 - **Keymap** (all through `BlockEditor` → `Outline`'s one `run`): Enter
-  split · Shift+Enter newline · Tab / Shift+Tab indent / outdent · Backspace at
-  start merge up · Delete at end merge down · ↑ on the first line / ↓ on the
-  last line previous / next visible block at the same column · Alt+Shift+↑/↓
+  split (never a newline; nothing in an empty placeholder) · Shift+Enter
+  newline · Tab / Shift+Tab indent / outdent · Backspace at
+  start merge up · Delete at end merge down · ↑ on the first / ↓ on the last
+  *visual* line (a hidden mirror measures where the caret's line sits, so a
+  wrapped paragraph is navigable; without layout it falls back to newlines)
+  previous / next visible block at the same column · Alt+Shift+↑/↓
   move · Ctrl+↑/↓ collapse / expand · Ctrl/Cmd+Z undo · Ctrl/Cmd+Shift+Z or
   Ctrl+Y redo · a paste with newlines becomes an outline.
 - **The phone toolbar** (`ui/Toolbar.tsx`) shows only while a block is
@@ -104,8 +114,9 @@ HLC's normative definition (`../../internal/platform/hlc`).
   zooms in (a collapsed block's bullet wears a ring). Both have a hit area
   enlarged past their 24 px box.
 - **Routes** (`src/nav.ts`, no library): `/` daily notes, `/b/<id>` a zoomed
-  block (breadcrumb, editable heading, its children as the outline, a
-  placeholder when it has none; a gone block says so), `/p/<title>` a page
+  block (breadcrumb, editable heading — undo and redo work there, and a paste
+  goes in as text — its children as the outline, a placeholder when it has
+  none; a gone block, or a malformed link, says so), `/p/<title>` a page
   (M31) — by title, since a linked page may not be written yet.
 - **Links and tags (M31)** (`domain/links.ts`): `[[Title]]`, `#tag` (letters,
   digits, `_ - /`, at the start or after whitespace or an opening bracket) and
