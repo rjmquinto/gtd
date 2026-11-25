@@ -105,7 +105,34 @@ HLC's normative definition (`../../internal/platform/hlc`).
   enlarged past their 24 px box.
 - **Routes** (`src/nav.ts`, no library): `/` daily notes, `/b/<id>` a zoomed
   block (breadcrumb, editable heading, its children as the outline, a
-  placeholder when it has none; a gone block says so).
+  placeholder when it has none; a gone block says so), `/p/<title>` a page
+  (M31) — by title, since a linked page may not be written yet.
+- **Links and tags (M31)** (`domain/links.ts`): `[[Title]]`, `#tag` (letters,
+  digits, `_ - /`, at the start or after whitespace or an opening bracket) and
+  `#[[Multi word]]`; a tag is a link to a page. Malformed syntax, URL
+  `#fragments` and titles over 500 characters stay plain text. Titles match
+  ignoring case and spacing (`titleKey`); a page keeps the casing it was first
+  written with.
+- **Page ids are deterministic:** `pageIdFor(title)` is `daily-YYYY-MM-DD`
+  for an ISO date (so `[[2026-11-24]]` is that day's note) and otherwise `t-` +
+  the first 32 hex of SHA-256 of the title key (`domain/sha256.ts`, pure —
+  `crypto.subtle` needs a secure context). Two devices writing on one new
+  page write one row. `pageForTitle` falls back to a key match (a renamed
+  page) and then to a **virtual** page.
+- **A page is stored with its first block** (`saveBlock` with a `title`
+  scope writes the page row in the same transaction). A link alone — or a
+  half-typed one — never creates a page.
+- **Display and edit modes:** a block not being edited renders (`BlockView`)
+  its text exactly, links and tags as links, brackets shown faintly; the view
+  is a focusable element named like the editor. A tap outside a link, Enter
+  or Space, or a focus request switches to the textarea; blur switches back.
+  The empty-scope placeholder is always a textarea.
+- **Autocomplete:** `[[` closes itself; while the caret is in an unclosed
+  `[[…` or a `#tag` being typed (`openLinkAt`), up to 8 titles from
+  `linkTitles()` (live pages plus linked-only titles, one per key) show —
+  prefix matches first — plus "New page: …". While open, ↑/↓, Enter/Tab and
+  Esc belong to it. A tag with spaces becomes `#[[…]]`. Rows act on
+  pointer-down so the keyboard stays up.
 - **`manifest.webmanifest`'s `id: "/"` is permanent** — changing it makes an
   installed Strata a different app.
 
@@ -125,6 +152,11 @@ HLC's normative definition (`../../internal/platform/hlc`).
 - **Zoom (M30)** — `/b/<id>`. Start: `src/ui/ZoomView.tsx`. Files:
   `src/nav.ts`.
 - **Phone toolbar (M30)** — Start: `src/ui/Toolbar.tsx`.
+- **Links, tags and pages (M31)** — parsing, deterministic page ids,
+  rendering, autocomplete, the page view. Start: `src/domain/links.ts`. Files:
+  `src/domain/sha256.ts`, `src/ui/BlockView.tsx`, `src/ui/LinkSuggest.tsx`,
+  `src/ui/suggest.ts`, `src/ui/PageView.tsx`, `src/db/queries.ts`
+  (`pageForTitle`, `linkTitles`), `src/db/mutate.ts` (`saveBlock`).
 - **Outline data** — sort keys and the display tree. Start:
   `src/domain/sortKey.ts`. Files: `src/domain/tree.ts`.
 - **Offline sync** — mirror, outbox, loop, remote apply. Start:
