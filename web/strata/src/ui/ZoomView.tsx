@@ -70,8 +70,11 @@ export function ZoomView({ id }: { id: string }) {
         onSave={(text) => saveBlock({ pageId: block.page_id, rootId: null }, block.id, text)}
         onCommand={(cmd) => {
           if (cmd.type !== 'split' && cmd.type !== 'down') return
-          const first = document.querySelector<HTMLTextAreaElement>(`textarea[data-scope="${CSS.escape(block.id)}"]`)
-          first?.focus()
+          // The first child: a textarea when it is the empty placeholder,
+          // otherwise its view, which a click switches to editing.
+          const first = document.querySelector<HTMLElement>(`[data-scope="${CSS.escape(block.id)}"]`)
+          if (first?.tagName === 'TEXTAREA') first.focus()
+          else first?.click()
         }}
       />
       <Outline scope={{ pageId: block.page_id, rootId: block.id }} allowEmpty label={label} />

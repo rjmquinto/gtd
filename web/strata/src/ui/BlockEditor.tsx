@@ -1,5 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { openLinkAt } from '../domain/links'
 import { useEditing, type Command } from './editing'
+import { BlockView } from './BlockView'
+import { LinkSuggest } from './LinkSuggest'
+import { useSuggestions, type Suggestion } from './suggest'
 
 export interface BlockEditorProps {
   id: string
@@ -18,28 +22,41 @@ export interface BlockEditorProps {
 
 const SAVE_DEBOUNCE_MS = 300
 
-// BlockEditor: one block's textarea. Typing saves 300 ms after a pause and on
-// blur; every command first saves what is typed (saves run in order, so a
-// command never acts on stale text), then runs. A stored change (a pull, or
-// the command's own result) replaces the text unless there is unsaved typing.
+// BlockEditor: one block, in one of two modes (M31). Not being edited, it
+// RENDERS its text — links and tags are links to their pages; tapping the text
+// (or Enter on the focused view, or a focus request from a command) switches it
+// to a textarea, and blur switches back. The placeholder of an empty scope is
+// always a textarea.
+//
+// Editing: typing saves 300 ms after a pause and on blur; every command first
+// saves what is typed (saves run in order), then runs. A stored change (a
+// pull, or a command's own result) replaces the text unless there is unsaved
+// typing.
 //
 //   Enter split · Shift+Enter newline · Tab / Shift+Tab indent / outdent
 //   Backspace at start merge up · Delete at end merge down
 //   ↑ on the first line / ↓ on the last line previous / next block
 //   Alt+Shift+↑/↓ move · Ctrl+↑/↓ collapse / expand
 //   Ctrl/Cmd+Z undo · Ctrl/Cmd+Shift+Z or Ctrl+Y redo · multi-line paste
+//
+// Links: typing [[ closes it to [[|]]. While the caret is in an unclosed
+// [[… or a #tag being typed, suggestions open below; ↑/↓, Enter/Tab and Esc
+// belong to them while they are open.
 export function BlockEditor({ id, virtual = false, text, label, className = '', scope, onSave, onCommand }: BlockEditorProps) {
   const { focus, setActive } = useEditing()
+  const [editing, setEditing] = useState(virtual)
   const [value, setValue] = useState(text)
+  const [caret, setCaret] = useState(0)
+  const [dismissed, setDismissed] = useState<number | null>(null) // start of a link Esc closed
+  const [selected, setSelected] = useState(0)
   const ref = useRef<HTMLTextAreaElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const saved = useRef(text)
   const chain = useRef<Promise<unknown>>(Promise.resolve())
   const valueRef = useRef(value)
   valueRef.current = value
-  // The caret a focus request asked for. A command's own text change (a
-  // merge, say) can land just after focus does; re-placing the caret after
-  // that render keeps it where the command meant, until the user types.
+  // The caret to place once the textarea is showing and its text rendered. A
+  // command's own text change (a merge) can land just after focus does.
   const wantCaret = useRef<number | null>(null)
 
   const flush = (v: string): Promise<unknown> => {
@@ -54,36 +71,45 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
 
   const command = (cmd: Command) => {
     const el = ref.current
-    const caret = el ? el.selectionStart : 0
-    void flush(valueRef.current).then(() => onCommand(cmd, caret))
+    const at = el ? el.selectionStart : 0
+    void flush(valueRef.current).then(() => onCommand(cmd, at))
   }
   const commandRef = useRef(command)
   commandRef.current = command
 
+  const startEditing = (at: number) => {
+    wantCaret.current = at
+    setEditing(true)
+  }
+
+  // Size the textarea, and place a wanted caret once it shows.
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
     el.style.height = 'auto'
     el.style.height = `${el.scrollHeight}px`
-    if (wantCaret.current !== null && document.activeElement === el) {
+    if (wantCaret.current !== null) {
       const at = Math.min(wantCaret.current, el.value.length)
+      if (document.activeElement !== el) el.focus()
       el.setSelectionRange(at, at)
+      setCaret(at)
     }
-  }, [value])
+  }, [value, editing])
 
-  // A focus request for this block: focus it and place the caret.
+  // A focus request for this block: edit it, caret where asked.
   useEffect(() => {
-    if (!focus || focus.id !== id || !ref.current) return
-    const el = ref.current
-    const at = Math.min(focus.caret, el.value.length)
-    wantCaret.current = focus.caret === Infinity ? null : focus.caret
-    el.focus()
-    el.setSelectionRange(at, at)
+    if (!focus || focus.id !== id) return
+    wantCaret.current = focus.caret === Infinity ? valueRef.current.length : focus.caret
+    if (!editing) setEditing(true)
+    else if (ref.current) {
+      const at = Math.min(wantCaret.current, ref.current.value.length)
+      ref.current.focus()
+      ref.current.setSelectionRange(at, at)
+      setCaret(at)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus, id])
 
-  // Take a stored change (a pull, or a command such as split or undo) unless
-  // there is unsaved typing in this editor: then what is being typed wins and
-  // is saved over it, last-writer-wins.
   useEffect(() => {
     if (text !== saved.current && valueRef.current === saved.current) {
       saved.current = text
@@ -98,66 +124,157 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
     [],
   )
 
-  return (
-    <textarea
-      ref={ref}
-      rows={1}
+  const open = editing ? openLinkAt(value, caret) : null
+  const query = open && open.start !== dismissed ? open.query : null
+  const items = useSuggestions(query)
+  const listOpen = query !== null && items.length > 0
+
+  const pick = (s: Suggestion) => {
+    if (!open) return
+    const v = valueRef.current
+    let from = open.start
+    let to = caret
+    let insert: string
+    if (open.kind === 'tag' && v[open.start - 1] === '#') {
+      // A plain #tag: a title with spaces becomes #[[Title]].
+      while (to < v.length && /[\p{L}\p{N}_\-/]/u.test(v[to])) to++
+      if (/\s/.test(s.title)) {
+        from = open.start - 1
+        insert = `#[[${s.title}]]`
+      } else insert = s.title
+    } else {
+      // Inside [[…]] (or #[[…]]): replace up to the closing ]], adding it if missing.
+      const close = v.indexOf(']]', caret)
+      const nl = v.indexOf('\n', caret)
+      to = close !== -1 && (nl === -1 || close < nl) ? close + 2 : caret
+      insert = `${s.title}]]`
+    }
+    const next = v.slice(0, from) + insert + v.slice(to)
+    const at = from + insert.length
+    setValue(next)
+    wantCaret.current = at
+    setSelected(0)
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = setTimeout(() => void flush(next), SAVE_DEBOUNCE_MS)
+  }
+
+  const view = (
+    <div
+      tabIndex={0}
       aria-label={label}
+      aria-description="Press Enter to edit"
       data-block-id={id}
       data-scope={scope}
-      className={`block w-full resize-none overflow-hidden bg-transparent py-1 leading-relaxed outline-none placeholder:text-gray-400 ${className}`}
-      placeholder={virtual ? 'Start writing…' : undefined}
-      value={value}
-      onFocus={() => setActive({ id, run: (cmd) => commandRef.current(cmd) })}
-      onBlur={() => {
-        wantCaret.current = null
-        void flush(valueRef.current)
-        setActive(null)
-      }}
-      onChange={(e) => {
-        wantCaret.current = null
-        const v = e.target.value
-        setValue(v)
-        if (virtual && saved.current === '' && v !== '') {
-          void flush(v) // the first keystroke creates the row
-          return
-        }
-        if (timer.current) clearTimeout(timer.current)
-        timer.current = setTimeout(() => void flush(v), SAVE_DEBOUNCE_MS)
-      }}
-      onPaste={(e) => {
-        const pasted = e.clipboardData.getData('text/plain')
-        if (!pasted.includes('\n') || virtual) return // native paste
-        e.preventDefault()
-        command({ type: 'paste', text: pasted })
+      className={`block min-h-[2rem] w-full cursor-text whitespace-pre-wrap break-words py-1 leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-blue-300 ${className}`}
+      onClick={(e) => {
+        if ((e.target as HTMLElement).closest('a')) return
+        startEditing(valueRef.current.length)
       }}
       onKeyDown={(e) => {
-        wantCaret.current = null
-        if (e.nativeEvent.isComposing) return
-        const el = e.currentTarget
-        const start = el.selectionStart
-        const collapsedSel = start === el.selectionEnd
-        const mod = e.ctrlKey || e.metaKey
-        const lineStart = el.value.lastIndexOf('\n', start - 1) + 1
-        let cmd: Command | null = null
-        if (mod && !e.altKey && e.key.toLowerCase() === 'z') cmd = { type: e.shiftKey ? 'redo' : 'undo' }
-        else if (e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'y') cmd = { type: 'redo' }
-        else if (e.key === 'Enter' && !e.shiftKey && !mod && !e.altKey) cmd = virtual && el.value === '' ? null : { type: 'split' }
-        else if (e.key === 'Tab' && !mod && !e.altKey) cmd = { type: e.shiftKey ? 'outdent' : 'indent' }
-        else if (e.key === 'Backspace' && collapsedSel && start === 0 && !virtual) cmd = { type: 'mergeUp' }
-        else if (e.key === 'Delete' && collapsedSel && start === el.value.length && !virtual) cmd = { type: 'mergeDown' }
-        else if (e.altKey && e.shiftKey && e.key === 'ArrowUp') cmd = { type: 'moveUp' }
-        else if (e.altKey && e.shiftKey && e.key === 'ArrowDown') cmd = { type: 'moveDown' }
-        else if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key === 'ArrowUp') cmd = { type: 'collapse' }
-        else if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key === 'ArrowDown') cmd = { type: 'expand' }
-        else if (e.key === 'ArrowUp' && !mod && !e.altKey && !e.shiftKey && collapsedSel && lineStart === 0)
-          cmd = { type: 'up', column: start }
-        else if (e.key === 'ArrowDown' && !mod && !e.altKey && !e.shiftKey && collapsedSel && el.value.indexOf('\n', start) === -1)
-          cmd = { type: 'down', column: start - lineStart }
-        if (!cmd) return
-        e.preventDefault()
-        command(cmd)
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          startEditing(valueRef.current.length)
+        }
       }}
-    />
+    >
+      <BlockView text={value} />
+    </div>
+  )
+
+  if (!editing) return view
+
+  return (
+    <div className="w-full">
+      <textarea
+        ref={ref}
+        rows={1}
+        aria-label={label}
+        data-block-id={id}
+        data-scope={scope}
+        className={`block w-full resize-none overflow-hidden bg-transparent py-1 leading-relaxed outline-none placeholder:text-gray-400 ${className}`}
+        placeholder={virtual ? 'Start writing…' : undefined}
+        value={value}
+        onFocus={() => setActive({ id, run: (cmd) => commandRef.current(cmd) })}
+        onBlur={() => {
+          wantCaret.current = null
+          void flush(valueRef.current)
+          setActive(null)
+          setDismissed(null)
+          if (!virtual) setEditing(false)
+        }}
+        onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+        onChange={(e) => {
+          wantCaret.current = null
+          let v = e.target.value
+          const at = e.target.selectionStart
+          // [[ closes itself: [[|]].
+          if (v.length === valueRef.current.length + 1 && v.slice(at - 2, at) === '[[' && v.slice(at, at + 2) !== ']]') {
+            v = v.slice(0, at) + ']]' + v.slice(at)
+            wantCaret.current = at
+          }
+          setValue(v)
+          setCaret(at)
+          setSelected(0)
+          if (virtual && saved.current === '' && v !== '') {
+            void flush(v) // the first keystroke creates the row
+            return
+          }
+          if (timer.current) clearTimeout(timer.current)
+          timer.current = setTimeout(() => void flush(v), SAVE_DEBOUNCE_MS)
+        }}
+        onPaste={(e) => {
+          const pasted = e.clipboardData.getData('text/plain')
+          if (!pasted.includes('\n') || virtual) return // native paste
+          e.preventDefault()
+          command({ type: 'paste', text: pasted })
+        }}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return
+          if (listOpen) {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+              e.preventDefault()
+              const n = items.length
+              setSelected((s) => (e.key === 'ArrowDown' ? (s + 1) % n : (s - 1 + n) % n))
+              return
+            }
+            if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
+              e.preventDefault()
+              pick(items[Math.min(selected, items.length - 1)])
+              return
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              setDismissed(open!.start)
+              return
+            }
+          }
+          wantCaret.current = null
+          const el = e.currentTarget
+          const start = el.selectionStart
+          const collapsedSel = start === el.selectionEnd
+          const mod = e.ctrlKey || e.metaKey
+          const lineStart = el.value.lastIndexOf('\n', start - 1) + 1
+          let cmd: Command | null = null
+          if (mod && !e.altKey && e.key.toLowerCase() === 'z') cmd = { type: e.shiftKey ? 'redo' : 'undo' }
+          else if (e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'y') cmd = { type: 'redo' }
+          else if (e.key === 'Enter' && !e.shiftKey && !mod && !e.altKey) cmd = virtual && el.value === '' ? null : { type: 'split' }
+          else if (e.key === 'Tab' && !mod && !e.altKey) cmd = { type: e.shiftKey ? 'outdent' : 'indent' }
+          else if (e.key === 'Backspace' && collapsedSel && start === 0 && !virtual) cmd = { type: 'mergeUp' }
+          else if (e.key === 'Delete' && collapsedSel && start === el.value.length && !virtual) cmd = { type: 'mergeDown' }
+          else if (e.altKey && e.shiftKey && e.key === 'ArrowUp') cmd = { type: 'moveUp' }
+          else if (e.altKey && e.shiftKey && e.key === 'ArrowDown') cmd = { type: 'moveDown' }
+          else if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key === 'ArrowUp') cmd = { type: 'collapse' }
+          else if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key === 'ArrowDown') cmd = { type: 'expand' }
+          else if (e.key === 'ArrowUp' && !mod && !e.altKey && !e.shiftKey && collapsedSel && lineStart === 0)
+            cmd = { type: 'up', column: start }
+          else if (e.key === 'ArrowDown' && !mod && !e.altKey && !e.shiftKey && collapsedSel && el.value.indexOf('\n', start) === -1)
+            cmd = { type: 'down', column: start - lineStart }
+          if (!cmd) return
+          e.preventDefault()
+          command(cmd)
+        }}
+      />
+      {listOpen && <LinkSuggest items={items} selected={Math.min(selected, items.length - 1)} onPick={pick} />}
+    </div>
   )
 }
