@@ -15,6 +15,9 @@ export interface BlockEditorProps {
   label: string
   className?: string
   scope?: string // data-scope, so a zoom heading can find its first child
+  // outlinePaste: a multi-line paste becomes an outline (default). The zoom
+  // heading turns it off and pastes the text as it is.
+  outlinePaste?: boolean
   onSave: (text: string) => void | Promise<void>
   // onCommand runs a structural command; caret is where it was pressed.
   onCommand: (cmd: Command, caret: number) => void | Promise<void>
@@ -42,8 +45,8 @@ const SAVE_DEBOUNCE_MS = 300
 // Links: typing [[ closes it to [[|]]. While the caret is in an unclosed
 // [[… or a #tag being typed, suggestions open below; ↑/↓, Enter/Tab and Esc
 // belong to them while they are open.
-export function BlockEditor({ id, virtual = false, text, label, className = '', scope, onSave, onCommand }: BlockEditorProps) {
-  const { focus, setActive } = useEditing()
+export function BlockEditor({ id, virtual = false, text, label, className = '', scope, outlinePaste = true, onSave, onCommand }: BlockEditorProps) {
+  const { focus, consumeFocus, setActive } = useEditing()
   const [editing, setEditing] = useState(virtual)
   const [value, setValue] = useState(text)
   const [caret, setCaret] = useState(0)
@@ -72,7 +75,9 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
   const command = (cmd: Command) => {
     const el = ref.current
     const at = el ? el.selectionStart : 0
-    void flush(valueRef.current).then(() => onCommand(cmd, at))
+    void flush(valueRef.current)
+      .then(() => onCommand(cmd, at))
+      .catch((err) => console.error(`command ${cmd.type} failed`, err))
   }
   const commandRef = useRef(command)
   commandRef.current = command
@@ -99,6 +104,7 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
   // A focus request for this block: edit it, caret where asked.
   useEffect(() => {
     if (!focus || focus.id !== id) return
+    consumeFocus(focus.n)
     wantCaret.current = focus.caret === Infinity ? valueRef.current.length : focus.caret
     if (!editing) setEditing(true)
     else if (ref.current) {
@@ -224,7 +230,7 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
         }}
         onPaste={(e) => {
           const pasted = e.clipboardData.getData('text/plain')
-          if (!pasted.includes('\n') || virtual) return // native paste
+          if (!pasted.includes('\n') || virtual || !outlinePaste) return // native paste
           e.preventDefault()
           command({ type: 'paste', text: pasted })
         }}
@@ -257,7 +263,15 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
           let cmd: Command | null = null
           if (mod && !e.altKey && e.key.toLowerCase() === 'z') cmd = { type: e.shiftKey ? 'redo' : 'undo' }
           else if (e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'y') cmd = { type: 'redo' }
-          else if (e.key === 'Enter' && !e.shiftKey && !mod && !e.altKey) cmd = virtual && el.value === '' ? null : { type: 'split' }
+          else if (e.key === 'Enter' && !e.shiftKey && !mod && !e.altKey) {
+            // Enter never inserts a newline (Shift+Enter does). In an empty
+            // placeholder it does nothing at all.
+            if (virtual && el.value === '') {
+              e.preventDefault()
+              return
+            }
+            cmd = { type: 'split' }
+          }
           else if (e.key === 'Tab' && !mod && !e.altKey) cmd = { type: e.shiftKey ? 'outdent' : 'indent' }
           else if (e.key === 'Backspace' && collapsedSel && start === 0 && !virtual) cmd = { type: 'mergeUp' }
           else if (e.key === 'Delete' && collapsedSel && start === el.value.length && !virtual) cmd = { type: 'mergeDown' }
@@ -265,9 +279,12 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
           else if (e.altKey && e.shiftKey && e.key === 'ArrowDown') cmd = { type: 'moveDown' }
           else if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key === 'ArrowUp') cmd = { type: 'collapse' }
           else if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key === 'ArrowDown') cmd = { type: 'expand' }
-          else if (e.key === 'ArrowUp' && !mod && !e.altKey && !e.shiftKey && collapsedSel && lineStart === 0)
+          else if (e.key === 'ArrowUp' && !mod && !e.altKey && !e.shiftKey && collapsedSel && lineStart === 0 && onFirstVisualLine(el, start))
             cmd = { type: 'up', column: start }
-          else if (e.key === 'ArrowDown' && !mod && !e.altKey && !e.shiftKey && collapsedSel && el.value.indexOf('\n', start) === -1)
+          else if (
+            e.key === 'ArrowDown' && !mod && !e.altKey && !e.shiftKey && collapsedSel &&
+            el.value.indexOf('\n', start) === -1 && onLastVisualLine(el, start)
+          )
             cmd = { type: 'down', column: start - lineStart }
           if (!cmd) return
           e.preventDefault()
@@ -277,4 +294,47 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
       {listOpen && <LinkSuggest items={items} selected={Math.min(selected, items.length - 1)} onPick={pick} />}
     </div>
   )
+}
+
+// --- visual lines -------------------------------------------------------
+//
+// A paragraph that wraps is one logical line but several visual ones; ↑/↓
+// should move within it and leave the block only from its first or last
+// visual line. A hidden mirror with the textarea's box and text styles
+// measures where the caret's line sits. Without layout (as in jsdom) every
+// position measures 0, so the rule falls back to the newline-only check.
+
+const MIRRORED = [
+  'boxSizing', 'width', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+  'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+  'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight',
+  'textTransform', 'wordSpacing', 'tabSize',
+] as const
+
+function caretTop(el: HTMLTextAreaElement, pos: number): number {
+  const mirror = document.createElement('div')
+  const cs = window.getComputedStyle(el)
+  for (const k of MIRRORED) mirror.style[k] = cs[k]
+  mirror.style.position = 'absolute'
+  mirror.style.visibility = 'hidden'
+  mirror.style.whiteSpace = 'pre-wrap'
+  mirror.style.overflowWrap = 'break-word'
+  mirror.style.top = '0'
+  mirror.style.left = '-9999px'
+  mirror.textContent = el.value.slice(0, pos)
+  const marker = document.createElement('span')
+  marker.textContent = '\u200b'
+  mirror.appendChild(marker)
+  document.body.appendChild(mirror)
+  const top = marker.offsetTop
+  document.body.removeChild(mirror)
+  return top
+}
+
+function onFirstVisualLine(el: HTMLTextAreaElement, pos: number): boolean {
+  return caretTop(el, pos) <= caretTop(el, 0)
+}
+
+function onLastVisualLine(el: HTMLTextAreaElement, pos: number): boolean {
+  return caretTop(el, pos) >= caretTop(el, el.value.length)
 }

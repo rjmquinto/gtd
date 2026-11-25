@@ -34,6 +34,9 @@ export interface ActiveEditor {
 export interface Editing {
   focus: FocusRequest | null
   requestFocus: (id: string, caret: number) => void
+  // consumeFocus clears a request once its editor has acted on it, so a later
+  // remount of that block cannot replay it and steal focus.
+  consumeFocus: (n: number) => void
   activeId: string | null
   setActive: (e: ActiveEditor | null) => void
   runActive: (cmd: Command) => void
