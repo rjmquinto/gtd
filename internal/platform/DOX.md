@@ -19,9 +19,11 @@ or more apps need lives here, once.
   `/api/auth/*` routes, `RequireAuth`, `TokenID` and `ClientIP`, with the same
   `{"error": msg}` shape every app uses. Moved from gtd's api with no
   behaviour change.
-- `webstatic/` (M29) — `New(fs)`: an app's embedded PWA with the two cache
-  rules, per-build ETags, the SPA fallback and no listing or traversal. Moved
-  from gtd's api unchanged.
+- `webstatic/` (M29) — `New(fs, opts...)`: an app's embedded PWA with the two
+  cache rules, per-build ETags, the SPA fallback and no listing or traversal.
+  Moved from gtd's api unchanged. `WithRoutes("/p/", …)` (M31) names route
+  prefixes whose misses always get the shell, even with a dot in the path
+  (`/p/Node.js`); without it a missing path with an extension is a 404.
 - `backupcli/` (M29) — the `<app> backup [path] [--keep N]` subcommand,
   driven by a `Spec` of sources (the first is the one stdout line). Moved from
   `cmd/gtdd` unchanged.
