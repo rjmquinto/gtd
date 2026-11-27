@@ -135,14 +135,20 @@ HLC's normative definition (`../../internal/platform/hlc`).
   half-typed one — never creates a page.
 - **Display and edit modes:** a block not being edited renders (`BlockView`)
   its text exactly, links and tags as links, brackets shown faintly; the view
-  is a focusable element named like the editor. A tap outside a link, Enter
-  or Space, or a focus request switches to the textarea; blur switches back.
+  is a focusable element named like the editor. A tap outside a link (caret
+  where the tap landed, via `caretPositionFromPoint`/`caretRangeFromPoint`,
+  else the end), Enter or Space on the view itself (not on a link inside it,
+  so Enter follows a focused link), or a focus request switches to the
+  textarea; blur switches back.
   The empty-scope placeholder is always a textarea.
 - **Autocomplete:** `[[` closes itself; while the caret is in an unclosed
   `[[…` or a `#tag` being typed (`openLinkAt`), up to 8 titles from
   `linkTitles()` (live pages plus linked-only titles, one per key) show —
   prefix matches first — plus "New page: …". While open, ↑/↓, Enter/Tab and
-  Esc belong to it. A tag with spaces becomes `#[[…]]`. Rows act on
+  Esc belong to it. A tag with spaces becomes `#[[…]]`. A pick closes the
+  list; when taking the selection would change nothing (the tag is typed in
+  full), Enter/Tab close it and split or indent instead. A pick inside an
+  unclosed `[[` only consumes a `]]` that comes before any later `[[`. Rows act on
   pointer-down so the keyboard stays up.
 - **`manifest.webmanifest`'s `id: "/"` is permanent** — changing it makes an
   installed Strata a different app.

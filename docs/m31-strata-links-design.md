@@ -54,5 +54,25 @@ A review of PR #43 found nine issues, all adopted here:
 Each has a regression test (`ui/review.test.tsx`, plus `db` and `domain`
 cases), and the focus one was checked to fail without its fix.
 
+## Review fixes for M31 (PR #44)
+A review of PR #44 found six issues, all adopted:
+- **Enter/Tab after a typed `#tag`** re-picked the same title and never
+  split or indented; a pick now closes the list, and a pick that would change
+  nothing lets the key through;
+- **a pick inside an unclosed `[[`** replaced text up to a later link's
+  `]]`; only a `]]` before any further `[[` is now this link's;
+- **`/p/` URLs with a dot** (`Node.js`, `Dr. Smith`, `2301.00001`) were a
+  404 on reload, because `webstatic` treats a dotted miss as a missing file;
+  Strata now passes `webstatic.WithRoutes("/p/", "/b/")`, and gtd is
+  unchanged. Encoding the dot would not help: Go decodes `%2E` before routing;
+- **Enter on a focused link** opened the editor instead of following it;
+- **a one-line paste ending in a newline** could still pass the bound
+  (pre-existing);
+- **a tap** always put the caret at the end; it now lands where the tap did.
+
+Regression tests: `ui/links.test.tsx` ("links review fixes"),
+`domain/outline.test.ts`, `webstatic_test.go` and Strata's api test; each was
+checked to fail without its fix.
+
 ## Next
 M32: linked references (backlinks) and unlinked mentions on every page.
