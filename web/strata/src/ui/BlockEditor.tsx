@@ -135,8 +135,9 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
   const items = useSuggestions(query)
   const listOpen = query !== null && items.length > 0
 
-  const pick = (s: Suggestion) => {
-    if (!open) return
+  // accept: the text and caret that taking suggestion s would give.
+  const accept = (s: Suggestion): { next: string; at: number } | null => {
+    if (!open) return null
     const v = valueRef.current
     let from = open.start
     let to = caret
@@ -149,19 +150,30 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
         insert = `#[[${s.title}]]`
       } else insert = s.title
     } else {
-      // Inside [[…]] (or #[[…]]): replace up to the closing ]], adding it if missing.
+      // Inside [[…]] (or #[[…]]): replace up to this link's closing ]], adding
+      // it if missing. A ]] past a newline or past a later [[ belongs to
+      // another link, so the link is treated as unclosed.
       const close = v.indexOf(']]', caret)
       const nl = v.indexOf('\n', caret)
-      to = close !== -1 && (nl === -1 || close < nl) ? close + 2 : caret
+      const reopen = v.indexOf('[[', caret)
+      const ours = close !== -1 && (nl === -1 || close < nl) && (reopen === -1 || close < reopen)
+      to = ours ? close + 2 : caret
       insert = `${s.title}]]`
     }
-    const next = v.slice(0, from) + insert + v.slice(to)
-    const at = from + insert.length
-    setValue(next)
-    wantCaret.current = at
+    return { next: v.slice(0, from) + insert + v.slice(to), at: from + insert.length }
+  }
+
+  // pick: take a suggestion and close the list, so the next Enter or Tab is an
+  // outline command again.
+  const pick = (s: Suggestion) => {
+    const r = accept(s)
+    if (!r || !open) return
+    setDismissed(open.start)
+    setValue(r.next)
+    wantCaret.current = r.at
     setSelected(0)
     if (timer.current) clearTimeout(timer.current)
-    timer.current = setTimeout(() => void flush(next), SAVE_DEBOUNCE_MS)
+    timer.current = setTimeout(() => void flush(r.next), SAVE_DEBOUNCE_MS)
   }
 
   const view = (
@@ -174,9 +186,11 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
       className={`block min-h-[2rem] w-full cursor-text whitespace-pre-wrap break-words py-1 leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-blue-300 ${className}`}
       onClick={(e) => {
         if ((e.target as HTMLElement).closest('a')) return
-        startEditing(valueRef.current.length)
+        startEditing(offsetAt(e.currentTarget, e.clientX, e.clientY) ?? valueRef.current.length)
       }}
       onKeyDown={(e) => {
+        // Keys on a link inside the view belong to the link (Enter follows it).
+        if (e.target !== e.currentTarget) return
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault()
           startEditing(valueRef.current.length)
@@ -244,9 +258,16 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
               return
             }
             if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
-              e.preventDefault()
-              pick(items[Math.min(selected, items.length - 1)])
-              return
+              const s = items[Math.min(selected, items.length - 1)]
+              const r = accept(s)
+              if (r && (r.next !== valueRef.current || r.at !== caret)) {
+                e.preventDefault()
+                pick(s)
+                return
+              }
+              // Taking it would change nothing (the tag is already typed in
+              // full): close the list and let the key split or indent.
+              setDismissed(open!.start)
             }
             if (e.key === 'Escape') {
               e.preventDefault()
@@ -294,6 +315,33 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
       {listOpen && <LinkSuggest items={items} selected={Math.min(selected, items.length - 1)} onPick={pick} />}
     </div>
   )
+}
+
+// offsetAt: the text offset under a tap, so the caret lands where the user
+// tapped. The view shows the stored text exactly (brackets included), so the
+// length of the text before the hit point is the offset. Null where the
+// browser has no hit-testing API (or outside the text): the caller uses the end.
+function offsetAt(root: HTMLElement, x: number, y: number): number | null {
+  type CaretPos = { offsetNode: Node; offset: number }
+  const d = document as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => CaretPos | null
+    caretRangeFromPoint?: (x: number, y: number) => Range | null
+  }
+  let node: Node | null = null
+  let offset = 0
+  if (typeof d.caretPositionFromPoint === 'function') {
+    const p = d.caretPositionFromPoint(x, y)
+    if (p) ({ offsetNode: node, offset } = p)
+  } else if (typeof d.caretRangeFromPoint === 'function') {
+    const r = d.caretRangeFromPoint(x, y)
+    if (r) ({ startContainer: node, startOffset: offset } = r)
+  }
+  if (!node || !root.contains(node)) return null
+  const range = document.createRange()
+  range.setStart(root, 0)
+  range.setEnd(node, offset)
+  // The empty view shows a zero-width space that is not part of the text.
+  return range.toString().replace(/\u200b/g, '').length
 }
 
 // --- visual lines -------------------------------------------------------

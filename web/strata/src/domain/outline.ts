@@ -301,6 +301,9 @@ export function paste(ctx: Ctx, id: string, caret: number, text: string): Result
   if (runes(head) + runes(lines[0].text) > MAX_TEXT_RUNES) lines.unshift({ depth: 0, text: '' })
   const lastLine = lines[lines.length - 1]
   if (runes(lastLine.text) + runes(tail) > MAX_TEXT_RUNES) lines.push({ depth: lastLine.depth, text: '' })
+  // One line ("text\n" reduces to one): head + line + tail must fit as well.
+  else if (lines.length === 1 && runes(head) + runes(lines[0].text) + runes(tail) > MAX_TEXT_RUNES)
+    lines.push({ depth: 0, text: '' })
   const patches: Patch[] = []
   const first: Patch = { id, set: { text: head + lines[0].text } }
   patches.push(first)

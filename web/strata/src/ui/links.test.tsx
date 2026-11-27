@@ -118,3 +118,73 @@ describe('links and pages', () => {
     window.history.replaceState(null, '', '/')
   })
 })
+
+// Regression tests for the PR #44 review findings.
+describe('links review fixes', () => {
+  it('Enter after a fully typed #tag splits, and after a picked tag too', async () => {
+    await open([['a', 'x']])
+    editAt('a', 1)
+    await userEvent.keyboard(' #papers')
+    await screen.findByRole('listbox')
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().map(blockText)).toEqual(['x #papers', '']))
+    await userEvent.keyboard('#deep')
+    await screen.findByRole('listbox')
+    await userEvent.keyboard('{Tab}')
+    await waitFor(() => expect(blockEls().map(blockText)).toEqual(['x #papers', '#[[Deep Learning]]']))
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().length).toBe(3))
+  })
+
+  it('a picked single-word tag closes the list so the next Enter splits', async () => {
+    await open([['a', 'x']])
+    await applyLocal([{ kind: 'page', id: pageIdFor('papers'), set: { title: 'Papers' } }])
+    editAt('a', 1)
+    await userEvent.keyboard(' #pap')
+    await screen.findByRole('option', { name: 'Papers' })
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(box('a').value).toBe('x #Papers'))
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().length).toBe(2))
+  })
+
+  it('picking in an unclosed [[ never eats a later link', async () => {
+    await open([['a', 'x [[F and [[Bar]] end']])
+    editAt('a', 5)
+    await userEvent.keyboard('o')
+    await screen.findByRole('listbox')
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(box('a').value).toBe('x [[Fo]] and [[Bar]] end'))
+    expect(box('a').selectionStart).toBe('x [[Fo]]'.length)
+  })
+
+  it('Enter on a focused link follows it instead of editing the block', async () => {
+    await open([['a', 'read [[Deep Learning]]']])
+    act(() => within(el('a')).getByRole('link').focus())
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(window.location.pathname).toBe('/p/Deep%20Learning'))
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('tapping a block puts the caret where the tap landed', async () => {
+    await open([['a', 'hello [[Deep Learning]] world']])
+    const view = el('a')
+    // jsdom has no layout: stand in for the browser's hit test with the text
+    // node after the link, 3 characters in ("wor|ld").
+    const after = [...view.querySelectorAll('span')].find((s) => s.textContent === ' world')!.firstChild!
+    const d = document as Document & { caretRangeFromPoint: (x: number, y: number) => Range }
+    d.caretRangeFromPoint = () => {
+      const r = document.createRange()
+      r.setStart(after, 3)
+      return r
+    }
+    try {
+      await userEvent.click(view)
+      await waitFor(() => expect(box('a')).toHaveFocus())
+      expect(box('a').selectionStart).toBe('hello [[Deep Learning]] wo'.length)
+    } finally {
+      Reflect.deleteProperty(d, 'caretRangeFromPoint')
+    }
+  })
+})
