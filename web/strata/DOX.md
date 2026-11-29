@@ -144,7 +144,7 @@ HLC's normative definition (`../../internal/platform/hlc`).
 - **Autocomplete:** `[[` closes itself; while the caret is in an unclosed
   `[[…` or a `#tag` being typed (`openLinkAt`), up to 8 titles from
   `linkTitles()` (live pages plus linked-only titles, one per key) show —
-  prefix matches first — plus "New page: …". While open, ↑/↓, Enter/Tab and
+  an exact key match first, then prefix, then substring matches — plus "New page: …". While open, ↑/↓, Enter/Tab and
   Esc belong to it. A tag with spaces becomes `#[[…]]`. A pick or Esc closes
   the list until the text next changes (moving the caret keeps it closed;
   editing the query reopens it). When taking the selection would change

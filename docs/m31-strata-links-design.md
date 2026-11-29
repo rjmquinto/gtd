@@ -26,7 +26,8 @@ wire, migration or Dexie-version change.
   exactly (brackets shown faintly), with links and tags as links; a tap,
   Enter, or a focus request switches it to the textarea.
 - **Autocomplete** draws on live pages plus titles that are linked but not
-  yet written, one per key, prefix matches first, plus "New page: …".
+  yet written, one per key, an exact match first, then prefix matches, plus
+  "New page: …".
 
 ## Found while building
 - A lint error (an invisible zero-width character typed into a test helper)
@@ -80,6 +81,11 @@ A second review of PR #44 found two issues from those fixes, both adopted:
 - **Enter after a tag typed in another case** (`#Errand` for a page
   `errand`) rewrote the case before a second Enter split; a plain tag that
   matches the title ignoring case now counts as no change.
+
+A third review found that a title typed in full was not offered first: with an
+older "Deep Learning Book", Enter after `[[Deep Learning` took the longer
+title, and `#errand` became `#errands` when that tag was older. An exact key
+match is now ranked before other prefix matches.
 
 ## Next
 M32: linked references (backlinks) and unlinked mentions on every page.
