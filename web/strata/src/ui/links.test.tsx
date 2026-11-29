@@ -187,4 +187,39 @@ describe('links review fixes', () => {
       Reflect.deleteProperty(d, 'caretRangeFromPoint')
     }
   })
+
+  it('editing a picked link reopens suggestions', async () => {
+    await open([['a', 'x']])
+    editAt('a', 1)
+    await userEvent.keyboard(' [[[[dee')
+    await screen.findByRole('listbox')
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(box('a').value).toBe('x [[Deep Learning]]'))
+    expect(screen.queryByRole('listbox')).toBeNull()
+    editAt('a', 'x [[Deep Learning'.length)
+    await userEvent.keyboard('{Backspace>7/}')
+    await waitFor(() => expect(box('a').value).toBe('x [[Deep L]]'))
+    expect(await screen.findByRole('option', { name: 'Deep Learning' })).toBeInTheDocument()
+  })
+
+  it('Esc then typing reopens suggestions', async () => {
+    await open([['a', 'x']])
+    editAt('a', 1)
+    await userEvent.keyboard(' #dee')
+    await screen.findByRole('listbox')
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    await userEvent.keyboard('p')
+    expect(await screen.findByRole('option', { name: 'Deep Learning' })).toBeInTheDocument()
+  })
+
+  it('Enter after a tag typed in another case splits without rewriting it', async () => {
+    await open([['a', 'x']])
+    await applyLocal([{ kind: 'page', id: pageIdFor('errand'), set: { title: 'errand' } }])
+    editAt('a', 1)
+    await userEvent.keyboard(' #Errand')
+    await screen.findByRole('option', { name: 'errand' })
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().map(blockText)).toEqual(['x #Errand', '']))
+  })
 })

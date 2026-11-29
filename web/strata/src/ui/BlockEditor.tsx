@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { openLinkAt } from '../domain/links'
+import { openLinkAt, titleKey } from '../domain/links'
 import { useEditing, type Command } from './editing'
 import { BlockView } from './BlockView'
 import { LinkSuggest } from './LinkSuggest'
@@ -235,6 +235,9 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
           setValue(v)
           setCaret(at)
           setSelected(0)
+          // Editing the text reopens a list that a pick or Esc closed; moving
+          // the caret alone does not.
+          setDismissed(null)
           if (virtual && saved.current === '' && v !== '') {
             void flush(v) // the first keystroke creates the row
             return
@@ -260,13 +263,19 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
             if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
               const s = items[Math.min(selected, items.length - 1)]
               const r = accept(s)
-              if (r && (r.next !== valueRef.current || r.at !== caret)) {
+              // A plain #tag already typed as this title, ignoring case, is
+              // left as typed: it links the same page.
+              const sameTag =
+                open!.kind === 'tag' && valueRef.current[open!.start - 1] === '#' &&
+                !/\s/.test(s.title) && titleKey(s.title) === titleKey(open!.query)
+              if (r && !sameTag && (r.next !== valueRef.current || r.at !== caret)) {
                 e.preventDefault()
                 pick(s)
                 return
               }
               // Taking it would change nothing (the tag is already typed in
-              // full): close the list and let the key split or indent.
+              // full, in any case): close the list and let the key split or
+              // indent.
               setDismissed(open!.start)
             }
             if (e.key === 'Escape') {
