@@ -8,6 +8,7 @@ import { signIn } from '../test/helpers'
 import { blockEls, blockText, box, editAt, el } from '../test/blocks'
 import { dailyId, friendlyDay, localToday } from '../domain/dates'
 import { pageIdFor } from '../domain/links'
+import { suggestionsFor } from './suggest'
 
 async function open(rows: [string, string][], path = '/') {
   window.history.replaceState(null, '', path)
@@ -221,5 +222,32 @@ describe('links review fixes', () => {
     await screen.findByRole('option', { name: 'errand' })
     await userEvent.keyboard('{Enter}')
     await waitFor(() => expect(blockEls().map(blockText)).toEqual(['x #Errand', '']))
+  })
+
+  it('an exact title is offered before older, longer ones', () => {
+    const all = ['Deep Learning Book', 'deep learning', 'Deeper']
+    expect(suggestionsFor(all, 'Deep Learning').map((s) => s.title)).toEqual(['deep learning', 'Deep Learning Book'])
+  })
+
+  it('Enter after a fully typed tag takes it, not an older longer tag', async () => {
+    await open([['a', 'x']])
+    await applyLocal([{ kind: 'page', id: pageIdFor('errands'), set: { title: 'errands' } }])
+    await applyLocal([{ kind: 'page', id: pageIdFor('errand'), set: { title: 'errand' } }])
+    editAt('a', 1)
+    await userEvent.keyboard(' #errand')
+    await screen.findByRole('option', { name: 'errands' })
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().map(blockText)).toEqual(['x #errand', '']))
+  })
+
+  it('Enter after a fully typed link takes that page, not an older longer one', async () => {
+    await open([['a', 'x']])
+    await applyLocal([{ kind: 'page', id: pageIdFor('Deep Learning Book'), set: { title: 'Deep Learning Book' } }])
+    await db.pages.update(pageIdFor('Deep Learning Book'), { created_at: '0' })
+    editAt('a', 1)
+    await userEvent.keyboard(' [[[[Deep Learning')
+    await screen.findByRole('option', { name: 'Deep Learning Book' })
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(box('a').value).toBe('x [[Deep Learning]]'))
   })
 })
