@@ -74,5 +74,12 @@ Regression tests: `ui/links.test.tsx` ("links review fixes"),
 `domain/outline.test.ts`, `webstatic_test.go` and Strata's api test; each was
 checked to fail without its fix.
 
+A second review of PR #44 found two issues from those fixes, both adopted:
+- **after a pick (or Esc) the list stayed closed** for that link until blur,
+  even while editing it; a text edit now reopens it;
+- **Enter after a tag typed in another case** (`#Errand` for a page
+  `errand`) rewrote the case before a second Enter split; a plain tag that
+  matches the title ignoring case now counts as no change.
+
 ## Next
 M32: linked references (backlinks) and unlinked mentions on every page.

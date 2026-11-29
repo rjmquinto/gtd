@@ -145,9 +145,11 @@ HLC's normative definition (`../../internal/platform/hlc`).
   `[[…` or a `#tag` being typed (`openLinkAt`), up to 8 titles from
   `linkTitles()` (live pages plus linked-only titles, one per key) show —
   prefix matches first — plus "New page: …". While open, ↑/↓, Enter/Tab and
-  Esc belong to it. A tag with spaces becomes `#[[…]]`. A pick closes the
-  list; when taking the selection would change nothing (the tag is typed in
-  full), Enter/Tab close it and split or indent instead. A pick inside an
+  Esc belong to it. A tag with spaces becomes `#[[…]]`. A pick or Esc closes
+  the list until the text next changes (moving the caret keeps it closed;
+  editing the query reopens it). When taking the selection would change
+  nothing — the tag is typed in full, case ignored — Enter/Tab close it and
+  split or indent instead. A pick inside an
   unclosed `[[` only consumes a `]]` that comes before any later `[[`. Rows act on
   pointer-down so the keyboard stays up.
 - **`manifest.webmanifest`'s `id: "/"` is permanent** — changing it makes an
