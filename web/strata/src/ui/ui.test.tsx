@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { App } from './App'
 import { __setSchemaStaleForTests, db } from '../db/schema'
 import { setMeta } from '../db/meta'
+import { reloadAfterSaves, trackSave } from './editing'
 import { signIn } from '../test/helpers'
 import { localToday, friendlyDay } from '../domain/dates'
 
@@ -80,6 +81,18 @@ describe('daily notes', () => {
     } finally {
       __setSchemaStaleForTests(false)
     }
+  })
+
+  it('Reload waits for the save the blur starts before reloading', async () => {
+    let finish: () => void = () => {}
+    trackSave(new Promise<void>((r) => (finish = r)))
+    const reload = vi.fn()
+    const done = reloadAfterSaves(reload)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(reload).not.toHaveBeenCalled()
+    finish()
+    await done
+    expect(reload).toHaveBeenCalledOnce()
   })
 
   it('signedOutShowsLogin', async () => {

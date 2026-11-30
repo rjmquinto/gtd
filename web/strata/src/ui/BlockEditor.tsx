@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { openLinkAt, titleKey } from '../domain/links'
-import { useEditing, type Command } from './editing'
+import { trackSave, useEditing, type Command } from './editing'
 import { BlockView } from './BlockView'
 import { LinkSuggest } from './LinkSuggest'
 import { useSuggestions, type Suggestion } from './suggest'
@@ -68,6 +68,7 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
     if (v !== saved.current) {
       saved.current = v
       chain.current = chain.current.then(() => onSave(v)).catch((err) => console.error('save failed', err))
+      trackSave(chain.current)
     }
     return chain.current
   }

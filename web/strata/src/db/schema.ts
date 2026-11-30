@@ -51,7 +51,8 @@ export class StrataDB extends Dexie {
           .table('blocks')
           .toCollection()
           .modify((b: BlockRow) => {
-            b.refs = refsOf(b.text)
+            if (typeof b.text !== 'string') b.text = ''
+            b.refs = refKeys(b.text)
           }),
       )
     // Another tab running newer code upgraded the database: Dexie closes this
@@ -61,31 +62,56 @@ export class StrataDB extends Dexie {
     this.on('versionchange', (ev: IDBVersionChangeEvent) => {
       if (ev.newVersion !== null && ev.newVersion > ev.oldVersion) markSchemaStale()
     })
-    // Every open re-derives `refs` where it is missing or stale: a tab still
-    // running pre-M32 code writes blocks without them (a pull) or keeps old
-    // ones across a text edit, after the upgrade has run.
-    this.on('ready', (vip: Dexie) => healRefs(vip), true)
+    // After every open, in the background, re-derive `refs` where they are
+    // missing or stale: a tab still running pre-M32 code writes blocks without
+    // them (a pull) or keeps old ones across a text edit, after the upgrade
+    // has run. Never on the open path — stale refs only degrade an index.
+    this.on(
+      'ready',
+      () => {
+        setTimeout(() => void healRefsQuietly(this), 0)
+      },
+      true,
+    )
   }
 }
 
-// refsOf: refKeys, tolerating a row whose text is not a string (never sent by
-// the server, but a throw here would abort a pull or the upgrade for good).
-function refsOf(text: unknown): string[] {
-  return refKeys(typeof text === 'string' ? text : '')
-}
+// refsOf: refKeys of a stored row's text ('' if it is somehow not a string).
+const refsOf = (text: unknown): string[] => refKeys(typeof text === 'string' ? text : '')
 
 const sameKeys = (a: unknown, b: string[]) =>
   Array.isArray(a) && a.length === b.length && a.every((k, i) => k === b[i])
 
 // healRefs re-derives `refs` on every block whose stored keys are not what its
-// text links to. It touches nothing else: no HLC, no outbox entry.
-export async function healRefs(d: Dexie = db): Promise<number> {
-  return d
-    .table('blocks')
-    .filter((b: BlockRow) => !sameKeys(b.refs, refsOf(b.text)))
-    .modify((b: BlockRow) => {
-      b.refs = refsOf(b.text)
-    })
+// text links to, and returns how many it fixed. It touches nothing else: no
+// HLC, no outbox entry. The scan is one read outside any write transaction;
+// only the changed rows are written, each only if its text is still the one
+// scanned (a newer write already derived its own refs).
+export async function healRefs(d: StrataDB = db): Promise<number> {
+  const stale = new Map<string, string>()
+  for (const b of await d.blocks.toArray()) {
+    if (!sameKeys(b.refs, refsOf(b.text))) stale.set(b.id, b.text)
+  }
+  if (stale.size === 0) return 0
+  return d.transaction('rw', d.blocks, async () => {
+    const now = (await d.blocks.bulkGet([...stale.keys()])).filter(
+      (b): b is BlockRow => b !== undefined && b.text === stale.get(b.id),
+    )
+    await d.blocks.bulkPut(now.map((b) => ({ ...b, refs: refsOf(b.text) })))
+    return now.length
+  })
+}
+
+// healRefsQuietly: healRefs as a best-effort background job — a failure
+// (quota, a connection closed mid-scan) is caught, never thrown, and the
+// heal runs again on the next open.
+export async function healRefsQuietly(d: StrataDB = db): Promise<void> {
+  try {
+    await healRefs(d)
+  } catch (err) {
+    // A connection closed under it (sign-out, a reset, an upgrade) is no news.
+    if ((err as Error).name !== 'DatabaseClosedError') console.warn('strata: refs heal failed; retrying on the next open', err)
+  }
 }
 
 let schemaStale = false
@@ -133,10 +159,16 @@ export function tableFor(kind: Kind): Table<MirrorRow, string> {
 }
 
 // derive sets a mirror row's client-only fields from its synced ones: `live`,
-// and a block's `refs`. Every write into the mirror goes through it.
+// and a block's `refs`. Every write into the mirror goes through it. A block
+// text that is not a string (the server never sends one) is stored as '', so
+// the mirror only ever holds string text — a throw here would stall a pull.
 export function derive(kind: Kind, row: MirrorRow): MirrorRow {
   row.live = row.deleted_at ? 0 : 1
-  if (kind === 'block') (row as BlockRow).refs = refsOf((row as BlockRow).text)
+  if (kind === 'block') {
+    const b = row as BlockRow
+    if (typeof b.text !== 'string') b.text = ''
+    b.refs = refKeys(b.text)
+  }
   return row
 }
 

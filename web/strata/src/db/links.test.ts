@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { waitFor } from '@testing-library/react'
 import Dexie from 'dexie'
 import { __setSchemaStaleForTests, db, derive, healRefs, schemaStaleStore, StrataDB, type BlockRow } from './schema'
 import { applyPage } from './applyRemote'
@@ -100,7 +101,7 @@ describe('the refs index', () => {
     }
   })
 
-  it('a version 2 database heals refs a pre-M32 tab left missing or stale, on every open', async () => {
+  it('after every open, a background job heals refs a pre-M32 tab left missing or stale', async () => {
     const name = 'strata-heal-test'
     const first = new StrataDB(name)
     const row = { page_id: 'p', parent_id: null, sort_key: 'V', collapsed: 0, created_at: 'a', updated_at: 'a', server_seq: 0, deleted_at: null, live: 1 }
@@ -109,17 +110,53 @@ describe('the refs index', () => {
     await first.blocks.bulkPut([
       { ...row, id: 'b1', text: 'see [[Deep Learning]]' } as unknown as BlockRow,
       { ...row, id: 'b2', text: 'now [[Attention]]', refs: ['deep learning'] } as BlockRow,
+      { ...row, id: 'b3', text: 'fine [[X]]', refs: ['x'] } as BlockRow,
     ])
     first.close()
     const next = new StrataDB(name)
     try {
-      expect((await next.blocks.get('b1'))!.refs).toEqual(['deep learning'])
-      expect((await next.blocks.get('b2'))!.refs).toEqual(['attention'])
+      await waitFor(async () => expect((await next.blocks.get('b1'))!.refs).toEqual(['deep learning']))
+      await waitFor(async () => expect((await next.blocks.get('b2'))!.refs).toEqual(['attention']))
       expect((await next.blocks.get('b2'))!.updated_at).toBe('a')
+      expect(await next.outbox.count()).toBe(0)
       expect(await healRefs(next)).toBe(0)
     } finally {
       next.close()
       await Dexie.delete(name)
+    }
+  })
+
+  it('a failing heal never stops the database from opening', async () => {
+    const name = 'strata-heal-fail-test'
+    const next = new StrataDB(name)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const toArray = vi.spyOn(next.blocks, 'toArray').mockRejectedValue(new DOMException('full', 'QuotaExceededError'))
+    try {
+      await next.blocks.put({ id: 'b', text: 'x', refs: [] } as unknown as BlockRow)
+      expect((await next.blocks.get('b'))!.text).toBe('x')
+      await waitFor(() => expect(warn).toHaveBeenCalled())
+      expect(next.isOpen()).toBe(true)
+    } finally {
+      toArray.mockRestore()
+      warn.mockRestore()
+      next.close()
+      await Dexie.delete(name)
+    }
+  })
+
+  it('a heal skips a row whose text changed after the scan', async () => {
+    await db.blocks.put({ id: 'b', page_id: 'p', parent_id: null, sort_key: 'V', collapsed: 0, created_at: 'a', updated_at: 'a', server_seq: 0, deleted_at: null, live: 1, text: 'old [[A]]', refs: [] })
+    const real = db.blocks.toArray.bind(db.blocks)
+    const toArray = vi.spyOn(db.blocks, 'toArray').mockImplementationOnce((async () => {
+      const rows = await real()
+      await db.blocks.update('b', { text: 'new [[B]]', refs: ['b'] })
+      return rows
+    }) as never)
+    try {
+      expect(await healRefs(db)).toBe(0)
+      expect((await db.blocks.get('b'))!.refs).toEqual(['b'])
+    } finally {
+      toArray.mockRestore()
     }
   })
 
@@ -138,9 +175,10 @@ describe('the refs index', () => {
     }
   })
 
-  it('derive tolerates a block whose text is not a string', () => {
-    const row = { id: 'x', text: null, deleted_at: null } as unknown as BlockRow
-    expect((derive('block', row) as BlockRow).refs).toEqual([])
+  it('derive stores a non-string block text as empty', () => {
+    const row = derive('block', { id: 'x', text: null, deleted_at: null } as unknown as BlockRow) as BlockRow
+    expect(row.text).toBe('')
+    expect(row.refs).toEqual([])
   })
 })
 

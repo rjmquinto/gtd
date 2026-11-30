@@ -49,3 +49,26 @@ export function useEditing(): Editing {
   if (!e) throw new Error('useEditing outside EditingProvider')
   return e
 }
+
+// Saves in flight, across every editor: the reload notice waits for them
+// (settleSaves) so a reload never cuts off the last typing.
+const inFlight = new Set<Promise<unknown>>()
+
+export function trackSave(p: Promise<unknown>): void {
+  inFlight.add(p)
+  void p.finally(() => inFlight.delete(p))
+}
+
+// settleSaves resolves once no save is in flight, including saves chained
+// while it waited.
+export async function settleSaves(): Promise<void> {
+  while (inFlight.size > 0) await Promise.allSettled([...inFlight])
+}
+
+// reloadAfterSaves: blur the editor (it saves on blur), wait for every save
+// in flight to land, then reload — a reload never cuts off the last typing.
+export async function reloadAfterSaves(reload: () => void = () => window.location.reload()): Promise<void> {
+  ;(document.activeElement as HTMLElement | null)?.blur()
+  await settleSaves()
+  reload()
+}

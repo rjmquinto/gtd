@@ -5,6 +5,7 @@ import { getMeta } from '../db/meta'
 import { syncOnce } from '../sync/loop'
 import { APP_VERSION } from '../version'
 import { navigate } from '../nav'
+import { reloadAfterSaves } from './editing'
 
 function useOnline(): boolean {
   const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine)
@@ -69,11 +70,7 @@ export function Header() {
           Strata was updated in another tab. Reload this one to keep editing safely.
           <button
             type="button"
-            onClick={() => {
-              // The editor saves on blur; give that write a moment to land.
-              ;(document.activeElement as HTMLElement | null)?.blur()
-              setTimeout(() => window.location.reload(), 400)
-            }}
+            onClick={() => void reloadAfterSaves()}
             className="rounded border border-amber-300 px-2 py-0.5 hover:bg-amber-50"
           >
             Reload
