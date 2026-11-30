@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App } from './App'
+import { blockEls, blockText } from '../test/blocks'
 import { applyLocal } from '../db/mutate'
 import { signIn } from '../test/helpers'
 import { dailyId, friendlyDay, localToday } from '../domain/dates'
@@ -25,11 +26,11 @@ describe('zoom', () => {
     render(<App />)
     await userEvent.click(await screen.findByRole('button', { name: 'Zoom into US 9,999,999' }))
     await waitFor(() => expect(window.location.pathname).toBe('/b/c'))
-    expect(await screen.findByRole('textbox', { name: 'Zoomed block' })).toHaveValue('US 9,999,999')
+    expect(blockText(await screen.findByLabelText('Zoomed block'))).toBe('US 9,999,999')
     const crumbs = screen.getByRole('navigation', { name: 'Breadcrumb' })
     expect(crumbs).toHaveTextContent(friendlyDay(localToday()))
     expect(crumbs).toHaveTextContent('Prior art')
-    expect(screen.getAllByRole('textbox', { name: /^Note / }).map((t) => (t as HTMLTextAreaElement).value)).toEqual(['claim 1'])
+    expect(blockEls().map(blockText)).toEqual(['claim 1'])
     window.history.back()
     await waitFor(() => expect(window.location.pathname).toBe('/'))
     expect(await screen.findByRole('heading', { name: friendlyDay(localToday()) })).toBeInTheDocument()
@@ -50,7 +51,7 @@ describe('zoom', () => {
     render(<App />)
     const first = await screen.findByRole('textbox', { name: /^First note of claim 1/ })
     await userEvent.type(first, 'detail')
-    await waitFor(() => expect(screen.getByRole('textbox', { name: /^Note 1 of claim 1/ })).toHaveValue('detail'))
+    await waitFor(() => expect(blockText(screen.getByLabelText(/^Note 1 of claim 1/))).toBe('detail'))
     window.history.replaceState(null, '', '/')
   })
 })

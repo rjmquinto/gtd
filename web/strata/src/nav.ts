@@ -5,18 +5,38 @@
 
 import { useEffect, useState } from 'react'
 
-export type Route = { kind: 'daily' } | { kind: 'block'; id: string }
+export type Route = { kind: 'daily' } | { kind: 'block'; id: string } | { kind: 'page'; title: string }
 
 const EVENT = 'strata:navigate'
 
 export function readRoute(path: string = window.location.pathname): Route {
   const m = /^\/b\/([^/]+)\/?$/.exec(path)
-  if (m) return { kind: 'block', id: decodeURIComponent(m[1]) }
+  // A malformed escape (/b/%zz) must not blank the app: keep the raw text,
+  // which matches no block, so the "deleted" notice shows.
+  if (m) return { kind: 'block', id: safeDecode(m[1]) }
+  const p = /^\/p\/(.+?)\/?$/.exec(path)
+  if (p) {
+    return { kind: 'page', title: safeDecode(p[1]) }
+  }
   return { kind: 'daily' }
+}
+
+function safeDecode(s: string): string {
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    return s
+  }
 }
 
 export function blockPath(id: string): string {
   return `/b/${encodeURIComponent(id)}`
+}
+
+// pagePath: the page a title opens (M31). The title, not an id: a linked
+// page may not be written yet.
+export function pagePath(title: string): string {
+  return `/p/${encodeURIComponent(title)}`
 }
 
 export function navigate(path: string): void {

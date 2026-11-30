@@ -380,7 +380,11 @@ describe('EngageStatusMoves — T16-T17 park and a repeat', () => {
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('someday'))
 
     view.rerender(<Engage filters={filters('someday')} />)
-    await screen.findByText('X')
+    // Wait for the Someday list's own row (it carries the "someday" badge):
+    // just after the rerender the Scheduled list's row for X can still be on
+    // screen, and its menu has no "Make it a next action". On a slow single
+    // core that window was long enough to open the stale menu.
+    await waitFor(() => expect(within(screen.getByText('X').closest('li')!).getByText('someday')).toBeInTheDocument())
     menu = await openMenu('X')
     await userEvent.click(menu.getByRole('button', { name: 'Make it a next action' }))
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('next_action'))

@@ -14,7 +14,8 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   `sync.go` (`Changes`, `Apply`).
 - `api/` — the HTTP surface: `/healthz` (pings both databases), the shared
   `/api/auth/*` (mounted from `../platform/authhttp`), `GET`/`POST /api/sync`,
-  the `/api/` JSON 404 and the PWA (`../platform/webstatic`).
+  the `/api/` JSON 404 and the PWA (`../platform/webstatic`, with
+  `WithRoutes("/p/", "/b/")` so a dotted page title is never a 404).
 - Not owned: the binary (`../../cmd/stratad`), the client
   (`../../web/strata`), the login itself (`../platform/auth`).
 

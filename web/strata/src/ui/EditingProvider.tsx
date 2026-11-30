@@ -10,14 +10,17 @@ export function EditingProvider({ children }: { children: ReactNode }) {
     counter.current++
     setFocus({ id, caret, n: counter.current })
   }, [])
+  const consumeFocus = useCallback((n: number) => {
+    setFocus((f) => (f && f.n === n ? null : f))
+  }, [])
   const setActive = useCallback((e: ActiveEditor | null) => {
     active.current = e
     setActiveId(e ? e.id : null)
   }, [])
   const runActive = useCallback((cmd: Command) => active.current?.run(cmd), [])
   const value = useMemo(
-    () => ({ focus, requestFocus, activeId, setActive, runActive }),
-    [focus, requestFocus, activeId, setActive, runActive],
+    () => ({ focus, requestFocus, consumeFocus, activeId, setActive, runActive }),
+    [focus, requestFocus, consumeFocus, activeId, setActive, runActive],
   )
   return <EditingContext.Provider value={value}>{children}</EditingContext.Provider>
 }

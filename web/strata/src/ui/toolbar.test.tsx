@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { App } from './App'
+import { box, editAt } from '../test/blocks'
 import { applyLocal } from '../db/mutate'
 import { signIn } from '../test/helpers'
 import { dailyId, localToday } from '../domain/dates'
@@ -16,21 +17,19 @@ async function setup() {
     { kind: 'block', id: 'b', set: { page_id: page, parent_id: null, sort_key: 'W', text: 'B', collapsed: 0 } },
   ])
   render(<App />)
-  await screen.findAllByRole('textbox', { name: /^Note / })
+  await screen.findAllByLabelText(/^Note /)
 }
-
-const box = (id: string) => document.querySelector<HTMLTextAreaElement>(`textarea[data-block-id="${id}"]`)!
 
 describe('toolbar', () => {
   it('toolbarAppearsOnlyWhileEditingAndKeepsFocus', async () => {
     await setup()
     expect(screen.queryByRole('toolbar', { name: 'Block actions' })).toBeNull()
-    act(() => box('b').focus())
+    editAt('b', 1)
     const bar = await screen.findByRole('toolbar', { name: 'Block actions' })
     const indent = screen.getByRole('button', { name: 'Indent' })
     const down = fireEvent.pointerDown(indent)
     expect(down).toBe(false) // default prevented: the textarea keeps focus
-    await waitFor(() => expect(box('b').closest('ul')?.closest('li')?.querySelector('textarea')).toBe(box('a')))
+    await waitFor(() => expect(box('b').closest('ul')?.closest('li')?.querySelector('[data-block-id]')?.getAttribute('data-block-id')).toBe('a'))
     await waitFor(() => expect(box('b')).toHaveFocus())
     act(() => box('b').blur())
     await waitFor(() => expect(bar).not.toBeInTheDocument())
@@ -38,7 +37,7 @@ describe('toolbar', () => {
 
   it('toolbarButtonsAreNamedAnd44px', async () => {
     await setup()
-    act(() => box('a').focus())
+    editAt('a', 0)
     await screen.findByRole('toolbar', { name: 'Block actions' })
     const names = screen.getAllByRole('button').filter((b) => b.closest('[role="toolbar"]')).map((b) => b.getAttribute('aria-label'))
     expect(names).toEqual(['Outdent', 'Indent', 'Move up', 'Move down', 'Undo', 'Redo'])

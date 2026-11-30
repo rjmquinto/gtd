@@ -1,6 +1,7 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { liveBlock, livePage, pageBlocks } from '../db/queries'
-import { saveBlock } from '../db/mutate'
+import { redo, saveBlock, undo } from '../db/mutate'
+import { useEditing } from './editing'
 import { friendlyDay } from '../domain/dates'
 import { DAILY_PREFIX } from '../domain/validate'
 import { blockPath, navigate } from '../nav'
@@ -11,6 +12,7 @@ import { Outline } from './Outline'
 // children as the outline, and a breadcrumb (the page, then each ancestor)
 // back up. Enter in the heading goes to the first child.
 export function ZoomView({ id }: { id: string }) {
+  const { requestFocus } = useEditing()
   const data = useLiveQuery(async () => {
     const block = await liveBlock(id)
     if (!block) return { block: null }
@@ -67,11 +69,23 @@ export function ZoomView({ id }: { id: string }) {
         text={block.text}
         label="Zoomed block"
         className="text-xl font-semibold"
+        outlinePaste={false}
         onSave={(text) => saveBlock({ pageId: block.page_id, rootId: null }, block.id, text)}
-        onCommand={(cmd) => {
+        onCommand={async (cmd) => {
+          // The heading edits one block's text: undo and redo work as anywhere
+          // (review finding: they were swallowed here), a paste goes in as
+          // text, and Enter or ↓ moves into the outline below.
+          if (cmd.type === 'undo' || cmd.type === 'redo') {
+            const target = cmd.type === 'undo' ? await undo() : await redo()
+            if (target) requestFocus(target, Infinity)
+            return
+          }
           if (cmd.type !== 'split' && cmd.type !== 'down') return
-          const first = document.querySelector<HTMLTextAreaElement>(`textarea[data-scope="${CSS.escape(block.id)}"]`)
-          first?.focus()
+          // The first child: a textarea when it is the empty placeholder,
+          // otherwise its view, which a click switches to editing.
+          const first = document.querySelector<HTMLElement>(`[data-scope="${CSS.escape(block.id)}"]`)
+          if (first?.tagName === 'TEXTAREA') first.focus()
+          else first?.click()
         }}
       />
       <Outline scope={{ pageId: block.page_id, rootId: block.id }} allowEmpty label={label} />

@@ -135,4 +135,28 @@ describe('outline writes', () => {
     await writeFirstBlock('2026-11-25', 'x', 'first')
     expect(await db.pages.get('daily-2026-11-25')).toBeTruthy()
   })
+
+  it('undo of a structural edit leaves fields it never wrote alone', async () => {
+    // Review finding: undo used to restore whole rows, reverting text another
+    // device changed after the indent.
+    const [, b] = await seed('A', 'B')
+    await indentBlock(b, 0)
+    // The laptop's newer text arrives by pull (no undo entry of its own here).
+    await db.blocks.update(b, { text: 'B revised' })
+    await undo()
+    const row = (await db.blocks.get(b))!
+    expect(row.parent_id).toBeNull()
+    expect(row.text).toBe('B revised')
+  })
+
+  it('typing into the placeholder after undoing its block re-creates the block', async () => {
+    // Review finding: saveBlock saw the tombstoned row and silently wrote nothing.
+    await saveBlock(scope, 'first', 'hello')
+    await undo()
+    expect((await db.blocks.get('first'))!.live).toBe(0)
+    await saveBlock(scope, 'first', 'world')
+    const row = (await db.blocks.get('first'))!
+    expect(row).toMatchObject({ live: 1, deleted_at: null, text: 'world' })
+    expect(await db.outbox.where('[kind+id]').equals(['block', 'first']).count()).toBe(1)
+  })
 })

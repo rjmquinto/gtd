@@ -77,3 +77,24 @@ func TestNilFSDoesNotPanic(t *testing.T) {
 		t.Errorf("nil FS: %d, want 404", rec.Code)
 	}
 }
+
+func TestRoutePrefixesServeTheShellForDottedPaths(t *testing.T) {
+	h := New(site, WithRoutes("/p/", "/b/"))
+	for _, p := range []string{"/p/Node.js", "/p/Dr.%20Smith", "/p/2301.00001", "/b/x.y"} {
+		if rec := serve(h, http.MethodGet, p); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<title>app") {
+			t.Errorf("%s: %d, want the shell", p, rec.Code)
+		}
+	}
+	// Outside the prefixes a missing file is still a hard 404, and real files
+	// are still served as files.
+	if rec := serve(h, http.MethodGet, "/missing.js"); rec.Code != http.StatusNotFound {
+		t.Errorf("missing.js: %d, want 404", rec.Code)
+	}
+	if rec := serve(h, http.MethodGet, "/sw.js"); rec.Code != http.StatusOK || rec.Body.String() != "self.x=1" {
+		t.Errorf("sw.js: %d %q", rec.Code, rec.Body)
+	}
+	// Without the option the old rule holds (gtd's behaviour).
+	if rec := serve(New(site), http.MethodGet, "/p/Node.js"); rec.Code != http.StatusNotFound {
+		t.Errorf("no routes: %d, want 404", rec.Code)
+	}
+}

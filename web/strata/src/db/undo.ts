@@ -5,12 +5,14 @@
 // (gtd's rule). In memory only: a reload or a sign-out starts afresh.
 
 import type { Kind } from '../sync/types'
-import type { MirrorRow } from './schema'
 
+// A snapshot holds only the fields the edit wrote (plus deleted_at when it
+// tombstoned or created the row), so undoing it never reverts a field the
+// edit did not touch — such as text changed meanwhile on another device.
 export interface Snapshot {
   kind: Kind
   id: string
-  row: MirrorRow | null // null: the row did not exist before the edit
+  fields: Record<string, unknown> | null // null: the row did not exist before the edit
 }
 
 export interface Entry {

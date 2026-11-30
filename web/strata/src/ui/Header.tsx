@@ -4,6 +4,7 @@ import { db } from '../db/schema'
 import { getMeta } from '../db/meta'
 import { syncOnce } from '../sync/loop'
 import { APP_VERSION } from '../version'
+import { navigate } from '../nav'
 
 function useOnline(): boolean {
   const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine)
@@ -36,7 +37,16 @@ export function Header() {
   return (
     <header className="space-y-1">
       <div className="flex items-center gap-2">
-        <span className="text-base font-semibold tracking-tight">Strata</span>
+        <a
+          href="/"
+          className="text-base font-semibold tracking-tight"
+          onClick={(e) => {
+            e.preventDefault()
+            navigate('/')
+          }}
+        >
+          Strata
+        </a>
         <button
           type="button"
           onClick={() => void syncOnce()}

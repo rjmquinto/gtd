@@ -6,10 +6,11 @@
 import type { Kind, WireBlock, WirePage } from '../sync/types'
 import type { Clock } from '../sync/hlc'
 import { ensureClock } from './meta'
-import { ALL_TABLES, db, emptyRow, type BlockRow, type MirrorRow, tableFor, toWireRow, upsertOutboxEntry } from './schema'
+import { ALL_TABLES, db, emptyRow, type MirrorRow, tableFor, toWireRow, upsertOutboxEntry } from './schema'
 import { between, compareKeys } from '../domain/sortKey'
 import { validateBlock, validatePage } from '../domain/validate'
 import { dailyId } from '../domain/dates'
+import { normalizeTitle } from '../domain/links'
 import { scheduleSync } from '../sync/loop'
 import { pushRedo, pushUndo, takeRedo, takeUndo, type Snapshot } from './undo'
 import * as outline from '../domain/outline'
@@ -73,13 +74,25 @@ export async function applyLocal(ops: LocalOp[], opts: ApplyOpts = {}): Promise<
   const clock = await ensureClock()
   const before: Snapshot[] = []
   await db.transaction('rw', ALL_TABLES(), async () => {
-    const seen = new Set<string>()
+    // Per row: the union of the fields its ops write (deleted_at too when an
+    // op tombstones it). Only those fields are snapshotted for undo.
+    const touched = new Map<string, { op: LocalOp; keys: Set<string> }>()
     for (const op of ops) {
       const key = `${op.kind} ${op.id}`
-      if (seen.has(key)) continue
-      seen.add(key)
+      const t = touched.get(key) ?? { op, keys: new Set<string>() }
+      for (const k of Object.keys(op.set ?? {})) t.keys.add(k)
+      if (op.tombstone) t.keys.add('deleted_at')
+      touched.set(key, t)
+    }
+    for (const { op, keys } of touched.values()) {
       const row = (await tableFor(op.kind).get(op.id)) as MirrorRow | undefined
-      before.push({ kind: op.kind, id: op.id, row: row ? { ...row } : null })
+      if (!row) {
+        before.push({ kind: op.kind, id: op.id, fields: null })
+        continue
+      }
+      const fields: Record<string, unknown> = {}
+      for (const k of keys) fields[k] = (row as unknown as Record<string, unknown>)[k]
+      before.push({ kind: op.kind, id: op.id, fields })
     }
     let last = ''
     for (const op of ops) last = await writeOp(clock, op)
@@ -93,14 +106,11 @@ export async function applyLocal(ops: LocalOp[], opts: ApplyOpts = {}): Promise<
 }
 
 // restoreOps writes each snapshot back: a row that did not exist is
-// tombstoned; any other row gets every field it had, deleted_at included.
+// tombstoned; any other row gets back exactly the fields the edit wrote.
 function restoreOps(before: Snapshot[]): LocalOp[] {
-  return before.map((s) => {
-    if (!s.row) return { kind: s.kind, id: s.id, tombstone: true }
-    const set = { ...s.row } as Record<string, unknown>
-    for (const k of ['id', 'created_at', 'updated_at', 'server_seq', 'live']) delete set[k]
-    return { kind: s.kind, id: s.id, set }
-  })
+  return before.map((s) =>
+    s.fields === null ? { kind: s.kind, id: s.id, tombstone: true } : { kind: s.kind, id: s.id, set: { ...s.fields } },
+  )
 }
 
 // undo / redo replay a stack entry as a new edit. They return the block to
@@ -128,11 +138,6 @@ async function firstLiveBlock(snaps: Snapshot[]): Promise<string | null> {
   return null
 }
 
-// siblingsOf: the live blocks sharing b's page and parent, in display order.
-async function siblingsOf(b: BlockRow): Promise<BlockRow[]> {
-  const all = await db.blocks.where('[live+page_id]').equals([1, b.page_id]).toArray()
-  return all.filter((x) => x.parent_id === b.parent_id).sort(compareKeys)
-}
 
 // writeFirstBlock turns an empty day's placeholder into real rows on the first
 // keystroke: the daily page (only if it does not exist live yet — its id is
@@ -147,24 +152,31 @@ export async function writeFirstBlock(day: string, text: string, id: string = uu
   const sortKey = between(top.length ? top[top.length - 1].sort_key : null, null)
   const ops: LocalOp[] = []
   if (!page || page.live !== 1) ops.push({ kind: 'page', id: pageId, set: { title: day, deleted_at: null } })
-  ops.push({ kind: 'block', id, set: { page_id: pageId, parent_id: null, sort_key: sortKey, text, collapsed: 0 } })
+  ops.push({ kind: 'block', id, set: { page_id: pageId, parent_id: null, sort_key: sortKey, text, collapsed: 0, deleted_at: null } })
   await applyLocal(ops, { label: 'typing' })
   return id
 }
 
 // Scope is where an editor's blocks live: a page, optionally under a zoomed
-// block. A daily page (day set) is created on its first block.
+// block. A daily page (day set) or a titled page (title set, M31) is created
+// on its first block, in the same transaction — the one place a page row is
+// written, so a link alone never leaves a page behind.
 export interface Scope {
   pageId: string
   rootId: string | null
   day?: string
+  title?: string
 }
 
 // saveBlock is the editor's one save: it creates the scope's first block
 // (and, for a day, its page) when the row does not exist yet, and otherwise
 // saves the text.
 export async function saveBlock(scope: Scope, id: string, text: string): Promise<void> {
-  if (await db.blocks.get(id)) {
+  // A live row: save the text. A missing row — or a tombstoned one, as when
+  // undo removed the block the placeholder became — is (re-)created below,
+  // live again with a fresh sort key, so the typing is never dropped.
+  const row = await db.blocks.get(id)
+  if (row && row.live === 1) {
     await setBlockText(id, text)
     return
   }
@@ -176,10 +188,19 @@ export async function saveBlock(scope: Scope, id: string, text: string): Promise
     .filter((x) => x.parent_id === scope.rootId)
     .sort(compareKeys)
   const last = siblings[siblings.length - 1]
-  await applyLocal(
-    [{ kind: 'block', id, set: { page_id: scope.pageId, parent_id: scope.rootId, sort_key: between(last?.sort_key ?? null, null), text, collapsed: 0 } }],
-    { label: 'typing' },
-  )
+  const ops: LocalOp[] = []
+  if (scope.title !== undefined) {
+    const page = await db.pages.get(scope.pageId)
+    if (!page || page.live !== 1) {
+      ops.push({ kind: 'page', id: scope.pageId, set: { title: normalizeTitle(scope.title), deleted_at: null } })
+    }
+  }
+  ops.push({
+    kind: 'block',
+    id,
+    set: { page_id: scope.pageId, parent_id: scope.rootId, sort_key: between(last?.sort_key ?? null, null), text, collapsed: 0, deleted_at: null },
+  })
+  await applyLocal(ops, { label: 'typing' })
 }
 
 // setBlockText saves an edit. Unchanged text writes nothing.
@@ -189,44 +210,6 @@ export async function setBlockText(id: string, text: string): Promise<void> {
   await applyLocal([{ kind: 'block', id, set: { text } }], { label: 'typing' })
 }
 
-// insertBlockAfter adds an empty sibling right after `id` and returns its id.
-export async function insertBlockAfter(id: string): Promise<string> {
-  const b = await db.blocks.get(id)
-  if (!b || b.live !== 1) throw new Error(`insertBlockAfter: block ${id} not found`)
-  const sibs = await siblingsOf(b)
-  const i = sibs.findIndex((x) => x.id === id)
-  const next = sibs[i + 1]
-  // Two siblings minted the same key offline: insert after both, by id order.
-  const lo = b.sort_key
-  const hi = next && next.sort_key > lo ? next.sort_key : null
-  const newId = uuidv7()
-  await applyLocal([
-    {
-      kind: 'block',
-      id: newId,
-      set: { page_id: b.page_id, parent_id: b.parent_id, sort_key: between(lo, hi), text: '', collapsed: 0 },
-    },
-  ])
-  return newId
-}
-
-// deleteBlock tombstones a block and every live descendant, in one transaction.
-export async function deleteBlock(id: string): Promise<void> {
-  const b = await db.blocks.get(id)
-  if (!b || b.live !== 1) return
-  const onPage = await db.blocks.where('[live+page_id]').equals([1, b.page_id]).toArray()
-  const doomed = new Set([id])
-  for (let grew = true; grew; ) {
-    grew = false
-    for (const x of onPage) {
-      if (x.parent_id && doomed.has(x.parent_id) && !doomed.has(x.id)) {
-        doomed.add(x.id)
-        grew = true
-      }
-    }
-  }
-  await applyLocal([...doomed].map((d) => ({ kind: 'block' as const, id: d, tombstone: true })))
-}
 
 // --- outline edits (M30) -------------------------------------------------
 //

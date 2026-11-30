@@ -58,7 +58,8 @@ func Handler(cfg Config) http.Handler {
 	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		mux.Handle(m+" /api/", apiNotFound)
 	}
-	mux.Handle("GET /", webstatic.New(cfg.WebFS))
+	// /p/<title> and /b/<id> carry free text: "/p/Node.js" is a page, not a file.
+	mux.Handle("GET /", webstatic.New(cfg.WebFS, webstatic.WithRoutes("/p/", "/b/")))
 	return mux
 }
 

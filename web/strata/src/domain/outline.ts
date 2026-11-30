@@ -293,6 +293,17 @@ export function paste(ctx: Ctx, id: string, caret: number, text: string): Result
   const at = Math.max(0, Math.min(caret, cur.length))
   const head = cur.slice(0, at)
   const tail = cur.slice(at)
+  // Keep every block within the bound: when the text before the caret plus
+  // the first pasted line would exceed it, the first line starts its own block
+  // (as if the paste began with a newline); likewise the text after the caret
+  // gets its own block when it would overflow the last pasted line.
+  const runes = (x: string) => [...x].length
+  if (runes(head) + runes(lines[0].text) > MAX_TEXT_RUNES) lines.unshift({ depth: 0, text: '' })
+  const lastLine = lines[lines.length - 1]
+  if (runes(lastLine.text) + runes(tail) > MAX_TEXT_RUNES) lines.push({ depth: lastLine.depth, text: '' })
+  // One line ("text\n" reduces to one): head + line + tail must fit as well.
+  else if (lines.length === 1 && runes(head) + runes(lines[0].text) + runes(tail) > MAX_TEXT_RUNES)
+    lines.push({ depth: 0, text: '' })
   const patches: Patch[] = []
   const first: Patch = { id, set: { text: head + lines[0].text } }
   patches.push(first)

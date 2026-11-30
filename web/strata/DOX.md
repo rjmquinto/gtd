@@ -80,20 +80,30 @@ HLC's normative definition (`../../internal/platform/hlc`).
   - paste: tabs or 2-space steps nest, `- `/`* `/`1. ` markers are stripped,
     blank lines dropped, text over 20 000 characters split; the first line
     joins at the caret and the text after the caret ends up on the last
-    pasted block.
+    pasted block — unless joining would pass the bound, in which case that
+    part starts its own block.
 - **Undo is a forward write** (`db/undo.ts`). `applyLocal` reads every row
-  it touches inside its transaction and pushes that state; undo writes it
-  back at fresh HLCs (a row that did not exist is tombstoned; a tombstoned row
-  is restored), so undo syncs like any edit. 200 steps, session only, cleared
+  it touches inside its transaction and snapshots **only the fields its ops
+  write** (plus `deleted_at` when it tombstones); undo writes those back at
+  fresh HLCs (a row that did not exist is tombstoned), so undo syncs like any
+  edit and never reverts a field the edit did not touch — such as text another
+  device changed meanwhile. 200 steps, session only, cleared
   on sign-out. Every structural edit and every typing pause is one step.
 - **The editor saves in order** (`BlockEditor`'s promise chain): 300 ms after
   typing stops, on blur, and before any command runs. It takes a stored change
   (a pull, or a command's own result) unless there is unsaved typing, and
-  re-places a requested caret after that change renders.
+  re-places a requested caret after that change renders. A focus request is
+  consumed once acted on (`consumeFocus`), so a remount never replays it. A
+  command that throws is caught.
+- **`saveBlock` (re-)creates** a missing or tombstoned row — an empty scope's
+  placeholder keeps its id, and undo may have tombstoned that block.
 - **Keymap** (all through `BlockEditor` → `Outline`'s one `run`): Enter
-  split · Shift+Enter newline · Tab / Shift+Tab indent / outdent · Backspace at
-  start merge up · Delete at end merge down · ↑ on the first line / ↓ on the
-  last line previous / next visible block at the same column · Alt+Shift+↑/↓
+  split (never a newline; nothing in an empty placeholder) · Shift+Enter
+  newline · Tab / Shift+Tab indent / outdent · Backspace at
+  start merge up · Delete at end merge down · ↑ on the first / ↓ on the last
+  *visual* line (a hidden mirror measures where the caret's line sits, so a
+  wrapped paragraph is navigable; without layout it falls back to newlines)
+  previous / next visible block at the same column · Alt+Shift+↑/↓
   move · Ctrl+↑/↓ collapse / expand · Ctrl/Cmd+Z undo · Ctrl/Cmd+Shift+Z or
   Ctrl+Y redo · a paste with newlines becomes an outline.
 - **The phone toolbar** (`ui/Toolbar.tsx`) shows only while a block is
@@ -104,8 +114,44 @@ HLC's normative definition (`../../internal/platform/hlc`).
   zooms in (a collapsed block's bullet wears a ring). Both have a hit area
   enlarged past their 24 px box.
 - **Routes** (`src/nav.ts`, no library): `/` daily notes, `/b/<id>` a zoomed
-  block (breadcrumb, editable heading, its children as the outline, a
-  placeholder when it has none; a gone block says so).
+  block (breadcrumb, editable heading — undo and redo work there, and a paste
+  goes in as text — its children as the outline, a placeholder when it has
+  none; a gone block, or a malformed link, says so), `/p/<title>` a page
+  (M31) — by title, since a linked page may not be written yet.
+- **Links and tags (M31)** (`domain/links.ts`): `[[Title]]`, `#tag` (letters,
+  digits, `_ - /`, at the start or after whitespace or an opening bracket) and
+  `#[[Multi word]]`; a tag is a link to a page. Malformed syntax, URL
+  `#fragments` and titles over 500 characters stay plain text. Titles match
+  ignoring case and spacing (`titleKey`); a page keeps the casing it was first
+  written with.
+- **Page ids are deterministic:** `pageIdFor(title)` is `daily-YYYY-MM-DD`
+  for an ISO date (so `[[2026-11-24]]` is that day's note) and otherwise `t-` +
+  the first 32 hex of SHA-256 of the title key (`domain/sha256.ts`, pure —
+  `crypto.subtle` needs a secure context). Two devices writing on one new
+  page write one row. `pageForTitle` falls back to a key match (a renamed
+  page) and then to a **virtual** page.
+- **A page is stored with its first block** (`saveBlock` with a `title`
+  scope writes the page row in the same transaction). A link alone — or a
+  half-typed one — never creates a page.
+- **Display and edit modes:** a block not being edited renders (`BlockView`)
+  its text exactly, links and tags as links, brackets shown faintly; the view
+  is a focusable element named like the editor. A tap outside a link (caret
+  where the tap landed, via `caretPositionFromPoint`/`caretRangeFromPoint`,
+  else the end), Enter or Space on the view itself (not on a link inside it,
+  so Enter follows a focused link), or a focus request switches to the
+  textarea; blur switches back.
+  The empty-scope placeholder is always a textarea.
+- **Autocomplete:** `[[` closes itself; while the caret is in an unclosed
+  `[[…` or a `#tag` being typed (`openLinkAt`), up to 8 titles from
+  `linkTitles()` (live pages plus linked-only titles, one per key) show —
+  an exact key match first, then prefix, then substring matches — plus "New page: …". While open, ↑/↓, Enter/Tab and
+  Esc belong to it. A tag with spaces becomes `#[[…]]`. A pick or Esc closes
+  the list until the text next changes (moving the caret keeps it closed;
+  editing the query reopens it). When taking the selection would change
+  nothing — the tag is typed in full, case ignored — Enter/Tab close it and
+  split or indent instead. A pick inside an
+  unclosed `[[` only consumes a `]]` that comes before any later `[[`. Rows act on
+  pointer-down so the keyboard stays up.
 - **`manifest.webmanifest`'s `id: "/"` is permanent** — changing it makes an
   installed Strata a different app.
 
@@ -125,6 +171,11 @@ HLC's normative definition (`../../internal/platform/hlc`).
 - **Zoom (M30)** — `/b/<id>`. Start: `src/ui/ZoomView.tsx`. Files:
   `src/nav.ts`.
 - **Phone toolbar (M30)** — Start: `src/ui/Toolbar.tsx`.
+- **Links, tags and pages (M31)** — parsing, deterministic page ids,
+  rendering, autocomplete, the page view. Start: `src/domain/links.ts`. Files:
+  `src/domain/sha256.ts`, `src/ui/BlockView.tsx`, `src/ui/LinkSuggest.tsx`,
+  `src/ui/suggest.ts`, `src/ui/PageView.tsx`, `src/db/queries.ts`
+  (`pageForTitle`, `linkTitles`), `src/db/mutate.ts` (`saveBlock`).
 - **Outline data** — sort keys and the display tree. Start:
   `src/domain/sortKey.ts`. Files: `src/domain/tree.ts`.
 - **Offline sync** — mirror, outbox, loop, remote apply. Start:

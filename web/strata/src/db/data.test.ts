@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { db } from './schema'
 import { getMeta } from './meta'
-import { deleteBlock, insertBlockAfter, setBlockText, writeFirstBlock } from './mutate'
-import { dailyDays, pageBlocks } from './queries'
-import { buildTree, flatten } from '../domain/tree'
+import { applyLocal, setBlockText, writeFirstBlock } from './mutate'
+import { dailyDays } from './queries'
 
 describe('mutate', () => {
   it('firstKeystrokeCreatesDailyPageAndBlockInOneWrite', async () => {
@@ -35,20 +34,6 @@ describe('mutate', () => {
     expect((await db.blocks.get(id))!.updated_at).toBe(b.updated_at)
   })
 
-  it('insertBlockAfter keeps order and deleteBlock takes descendants', async () => {
-    const a = await writeFirstBlock('2026-11-24', 'a')
-    const c = await insertBlockAfter(a)
-    const b = await insertBlockAfter(a)
-    const order = flatten(buildTree('daily-2026-11-24', await pageBlocks('daily-2026-11-24'))).map((x) => x.id)
-    expect(order).toEqual([a, b, c])
-    // A child of b (outliner indent arrives in M30; the data model has it now).
-    await db.blocks.update(c, { parent_id: b })
-    await deleteBlock(b)
-    expect((await db.blocks.get(b))!.live).toBe(0)
-    expect((await db.blocks.get(c))!.live).toBe(0)
-    expect((await db.blocks.get(a))!.live).toBe(1)
-  })
-
   it('rejects a write the server would reject, with zero writes', async () => {
     const id = await writeFirstBlock('2026-11-24', 'a')
     const before = await db.outbox.count()
@@ -63,7 +48,7 @@ describe('queries', () => {
     await writeFirstBlock('2026-11-20', 'old')
     await writeFirstBlock('2026-11-22', 'newer')
     const gone = await writeFirstBlock('2026-11-21', 'deleted')
-    await deleteBlock(gone)
+    await applyLocal([{ kind: 'block', id: gone, tombstone: true }])
     expect(await dailyDays('2026-11-24')).toEqual(['2026-11-24', '2026-11-22', '2026-11-20'])
   })
 })

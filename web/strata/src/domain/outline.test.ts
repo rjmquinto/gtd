@@ -181,3 +181,30 @@ describe('outline', () => {
     expect(m.patches[0].set.parent_id).toBeNull() // the repair is written back
   })
 })
+
+describe('review fixes', () => {
+  it('a large paste never builds a block over the bound', () => {
+    // Review finding: head + a 20 000-character first line exceeded the bound,
+    // so the whole paste was rejected.
+    const c = ctx([['a', null, 'V', 'Notes: tail']])
+    const big = 'x'.repeat(20000)
+    const r = paste(c, 'a', 7, `${big}\nsecond`)
+    for (const p of r.patches) expect([...(p.set.text ?? '')].length).toBeLessThanOrEqual(20000)
+    expect(apply(c, r.patches)).toEqual(['0:Notes: ', `0:${big}`, '0:secondtail'])
+    // And the tail gets its own block when it would overflow the last line.
+    const r2 = paste(ctx([['a', null, 'V', 'a' + 'y'.repeat(100)]]), 'a', 1, `one\n${big}`)
+    for (const p of r2.patches) expect([...(p.set.text ?? '')].length).toBeLessThanOrEqual(20000)
+  })
+
+  it('a one-line paste with a trailing newline stays within the bound', () => {
+    // PR #44 review: "text\n" reduces to one line, and head + line + tail
+    // was written as one block unchecked.
+    const half = 'h'.repeat(7500)
+    const c = ctx([['a', null, 'V', half + 't'.repeat(7500)]])
+    const r = paste(c, 'a', 7500, 'p'.repeat(6000) + '\n')
+    for (const p of r.patches) expect([...(p.set.text ?? '')].length).toBeLessThanOrEqual(20000)
+    expect(apply(c, r.patches)).toEqual([`0:${half}${'p'.repeat(6000)}`, `0:${'t'.repeat(7500)}`])
+    // A one-line paste that fits still joins into one block.
+    expect(paste(ctx([['a', null, 'V', 'ab']]), 'a', 1, 'X\n').patches).toHaveLength(1)
+  })
+})

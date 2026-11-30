@@ -167,6 +167,15 @@ func TestStaticServesTheStrataShellAndAPIMissesAreJSON(t *testing.T) {
 	if rec := do(r.strata, http.MethodGet, "/", "", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<title>Strata") {
 		t.Fatalf("shell: %d", rec.Code)
 	}
+	// A page title with a dot is a route, not a missing file.
+	for _, p := range []string{"/p/Node.js", "/p/Dr.%20Smith", "/b/a.b"} {
+		if rec := do(r.strata, http.MethodGet, p, "", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<title>Strata") {
+			t.Fatalf("%s: %d, want the shell", p, rec.Code)
+		}
+	}
+	if rec := do(r.strata, http.MethodGet, "/missing.js", "", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing.js: %d, want 404", rec.Code)
+	}
 	rec := do(r.strata, http.MethodGet, "/api/nope", "", nil)
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"error"`) {
 		t.Fatalf("unknown /api path: %d %s", rec.Code, rec.Body)

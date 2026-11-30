@@ -7,11 +7,12 @@ import { Header } from './Header'
 import { Login } from './Login'
 import { DailyNotes } from './DailyNotes'
 import { ZoomView } from './ZoomView'
+import { PageView } from './PageView'
 import { EditingProvider } from './EditingProvider'
 import { Toolbar } from './Toolbar'
 
 // App: the header, then the screen for the route — daily notes at /, a
-// zoomed-in block at /b/<id> — or the sign-in form when there is no token or
+// zoomed-in block at /b/<id>, a page at /p/<title> — or the sign-in form when there is no token or
 // the server signed this device out. Notes written while signed out stay on
 // the device and sync after sign-in; the undo history does not survive it.
 export function App() {
@@ -33,6 +34,8 @@ export function App() {
           <Login />
         ) : route.kind === 'block' ? (
           <ZoomView key={route.id} id={route.id} />
+        ) : route.kind === 'page' ? (
+          <PageView key={route.title} title={route.title} />
         ) : (
           <DailyNotes />
         )}

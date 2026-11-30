@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { blockEls, blockText, box, editAt } from '../test/blocks'
 import userEvent from '@testing-library/user-event'
 import { App } from './App'
 import { applyLocal } from '../db/mutate'
@@ -28,27 +29,18 @@ async function open(rows: [string, string | null, string, string, (0 | 1)?][]) {
   await seed(rows)
   render(<App />)
   await screen.findByRole('heading', { name: friendlyDay(day()) })
-  await screen.findAllByRole('textbox', { name: /^Note / })
+  await screen.findAllByLabelText(/^Note /)
 }
 
-// outline lists the editors in order as "path:text", path from the label.
+// outline lists the blocks in order as "path:text", path from the label.
 function outline(): string[] {
-  return screen.getAllByRole('textbox', { name: /^Note / }).map((el) => {
+  return blockEls().map((el) => {
     const path = /^Note ([\d.]+) of/.exec(el.getAttribute('aria-label')!)![1]
-    return `${path}:${(el as HTMLTextAreaElement).value}`
+    return `${path}:${blockText(el)}`
   })
 }
 
-const box = (id: string) => document.querySelector<HTMLTextAreaElement>(`textarea[data-block-id="${id}"]`)!
-
-function caretAt(id: string, pos: number) {
-  const el = box(id)
-  act(() => {
-    el.focus()
-    el.setSelectionRange(pos, pos)
-  })
-  return el
-}
+const caretAt = editAt
 
 describe('outline editing', () => {
   it('tabIndentsAndShiftTabOutdentsKeepingFocusAndCaret', async () => {
@@ -68,9 +60,8 @@ describe('outline editing', () => {
     caretAt('a', 5)
     await userEvent.keyboard('{Enter}')
     await waitFor(() => expect(outline()).toEqual(['1:Hello', '2: world']))
-    const tail = screen.getByRole('textbox', { name: /^Note 2 of/ }) as HTMLTextAreaElement
-    await waitFor(() => expect(tail).toHaveFocus())
-    expect(tail.selectionStart).toBe(0)
+    await waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toMatch(/^Note 2 of/))
+    expect((document.activeElement as HTMLTextAreaElement).selectionStart).toBe(0)
   })
 
   it('backspaceAtStartMergesIntoPreviousAtTheJoin', async () => {
@@ -90,7 +81,9 @@ describe('outline editing', () => {
     expect(box('a1').selectionStart).toBe(3)
     await userEvent.keyboard('{ArrowUp}')
     await waitFor(() => expect(box('a')).toHaveFocus())
-    await userEvent.keyboard('{ArrowDown}{ArrowDown}')
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(box('a1')).toHaveFocus())
+    await userEvent.keyboard('{ArrowDown}')
     await waitFor(() => expect(box('b')).toHaveFocus())
   })
 
