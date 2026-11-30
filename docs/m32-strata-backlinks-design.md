@@ -51,5 +51,19 @@ them. It's client-only: no Go, wire or server change.
 - **Each row's bullet is its link** to `/b/<id>`; the text is no longer a
   link wrapping other links (a tap on it still opens the block).
 
+### Round 2
+- **URL spans in linear time:** the URL-skipping pattern was quadratic on a
+  long run with no whitespace (base64, a data URI); now each `://` or `www.`
+  is widened to whitespace once.
+- **An upgrade from another tab:** Strata's first Dexie version bump. Dexie
+  4 closes the old connection and reopens it at the newer version, so the old
+  tab keeps working, but its older code writes blocks without (or with stale)
+  `refs`. Every open now re-derives them, and a tab whose database was
+  upgraded under it shows a reload notice.
+- **Mentions** skip hyphenated words ("deep-sea") and titles with a bracket
+  at either end, and leave out blocks that already link the page.
+- **A drag that selects text** in a reference row no longer opens the block.
+- **`derive`** treats a non-string text as empty instead of throwing.
+
 ## Next
 M33: rename, delete and All pages.

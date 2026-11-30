@@ -156,7 +156,15 @@ HLC's normative definition (`../../internal/platform/hlc`).
   client-only `refs`, the title keys its text links to (`refKeys`), indexed
   multi-entry. `derive()` in `db/schema.ts` sets it with `live` on every write
   into the mirror (local, pull, push echo), and `toWireRow` strips both. Never
-  set either by hand; version 1 is never edited.
+  set either by hand; version 1 is never edited. A text that is not a string
+  derives no refs (a throw would stall a pull for good). Every open re-derives
+  missing or stale `refs` (`healRefs`): a tab still running older code keeps
+  writing after another tab upgrades the database.
+- **Schema upgrades from another tab:** Dexie closes this tab's connection
+  and reopens it, at the newer version, on the next call; the header then
+  shows "Strata was updated in another tab" with a Reload button (blur, a
+  short wait for the editor's save, then reload). The app never reloads by
+  itself.
 - **References (M32, `ui/References.tsx`):** under a page (not a zoom, not the
   daily stream), "Linked references" lists blocks on *other* pages whose
   `refs` hold the asked title's or the stored title's key, grouped by source
@@ -167,10 +175,13 @@ HLC's normative definition (`../../internal/platform/hlc`).
   mentions" is closed by default and scans every block only while open
   (`mentionMatcher`, one pattern per title, a block it misses never parsed:
   the whole phrase, case and spacing ignored, outside links and URL-like runs
-  (`://`, `www.`), not touching a letter, digit or bracket, not joined to a
-  word by `.` `/` `:` `@`; at most 100, newest first). Both are read-only:
+  (the whitespace-free run around `://` or `www.`, found in linear time), not
+  touching a letter, digit or bracket, not joined to a word by `.` `/` `:`
+  `@` `-`; never for a title with `[[`/`]]` or a bracket at either end; a
+  block that already links the page is a linked reference, not a mention; at
+  most 100, newest first). Both are read-only:
   the bullet is the row's one link to `/b/<id>` (a tap on the text outside a
-  link opens it too); the text is plain content whose links are reached on
+  link opens it too, unless it was a drag that selected text); the text is plain content whose links are reached on
   their own. **Link** (`linkMentionsInBlock`) wraps the block's mentions in
   `[[…]]` as typed, one undoable edit, disabled when that would pass the
   20 000 bound, and re-checks the text inside the write's transaction
