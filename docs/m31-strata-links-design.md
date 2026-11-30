@@ -88,4 +88,5 @@ title, and `#errand` became `#errands` when that tag was older. An exact key
 match is now ranked before other prefix matches.
 
 ## Next
-M32: linked references (backlinks) and unlinked mentions on every page.
+M32: linked references (backlinks) and unlinked mentions on every page —
+see `docs/m32-strata-backlinks-design.md`.

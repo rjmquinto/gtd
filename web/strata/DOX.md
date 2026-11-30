@@ -152,6 +152,23 @@ HLC's normative definition (`../../internal/platform/hlc`).
   split or indent instead. A pick inside an
   unclosed `[[` only consumes a `]]` that comes before any later `[[`. Rows act on
   pointer-down so the keyboard stays up.
+- **The `refs` index (M32, Dexie version 2):** a block mirror row carries
+  client-only `refs`, the title keys its text links to (`refKeys`), indexed
+  multi-entry. `derive()` in `db/schema.ts` sets it with `live` on every write
+  into the mirror (local, pull, push echo), and `toWireRow` strips both. Never
+  set either by hand; version 1 is never edited.
+- **References (M32, `ui/References.tsx`):** under a page (not a zoom, not the
+  daily stream), "Linked references" lists blocks on *other* pages whose
+  `refs` hold the asked title's or the stored title's key, grouped by source
+  page (most recently edited first, outline order, a match nested in another
+  shown inside it), each with its ancestor trail and children. "Unlinked
+  mentions" is closed by default and scans every block only while open
+  (`findMentions`: the whole phrase, case and spacing ignored, outside links,
+  not touching a letter, digit or bracket; at most 100, newest first). Both
+  are read-only: a tap or Enter opens `/b/<id>`, a link inside follows the
+  link. **Link** (`linkMentionsInBlock`) wraps the block's mentions in `[[…]]`
+  as typed, one undoable edit, disabled when that would pass the 20 000
+  bound.
 - **`manifest.webmanifest`'s `id: "/"` is permanent** — changing it makes an
   installed Strata a different app.
 
@@ -176,6 +193,11 @@ HLC's normative definition (`../../internal/platform/hlc`).
   `src/domain/sha256.ts`, `src/ui/BlockView.tsx`, `src/ui/LinkSuggest.tsx`,
   `src/ui/suggest.ts`, `src/ui/PageView.tsx`, `src/db/queries.ts`
   (`pageForTitle`, `linkTitles`), `src/db/mutate.ts` (`saveBlock`).
+- **Linked references and unlinked mentions (M32)** — under every page.
+  Start: `src/ui/References.tsx`. Files: `src/db/queries.ts`
+  (`linkedReferences`, `unlinkedMentions`), `src/db/schema.ts` (`refs`,
+  `derive`), `src/domain/links.ts` (`refKeys`, `findMentions`,
+  `linkMentions`), `src/db/mutate.ts` (`linkMentionsInBlock`).
 - **Outline data** — sort keys and the display tree. Start:
   `src/domain/sortKey.ts`. Files: `src/domain/tree.ts`.
 - **Offline sync** — mirror, outbox, loop, remote apply. Start:
