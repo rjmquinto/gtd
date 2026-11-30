@@ -81,6 +81,18 @@ describe('links', () => {
     expect(findMentions('anything', '  ')).toEqual([])
   })
 
+  it('findMentions skips URLs, domains, paths and addresses', () => {
+    const text = 'see https://github.com/foo, www.github.io, github.com, me@github, a/github and github itself'
+    expect(findMentions(text, 'github').map(([s, e]) => text.slice(s, e) + '@' + s)).toEqual([`github@${text.lastIndexOf('github')}`])
+    expect(linkMentions('see https://github.com/foo', 'github')).toBe('see https://github.com/foo')
+    expect(linkMentions('https://x.com/2026-11-24/ and x.com/2026-11-24', '2026-11-24')).toBe(
+      'https://x.com/2026-11-24/ and x.com/2026-11-24',
+    )
+    // Punctuation that only ends the phrase still counts.
+    expect(linkMentions('on 2026-11-24. Then github: done', '2026-11-24')).toBe('on [[2026-11-24]]. Then github: done')
+    expect(linkMentions('github: done (github/)', 'github')).toBe('[[github]]: done ([[github]]/)')
+  })
+
   it('linkMentions wraps each mention as typed', () => {
     expect(linkMentions('deep learning and Deep  Learning, [[deep learning]]', 'Deep Learning')).toBe(
       '[[deep learning]] and [[Deep  Learning]], [[deep learning]]',

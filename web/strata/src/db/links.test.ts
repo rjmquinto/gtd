@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import Dexie from 'dexie'
 import { db, StrataDB } from './schema'
 import { applyPage } from './applyRemote'
@@ -137,6 +137,27 @@ describe('references', () => {
     expect(day[1].children.map((c) => c.block.id)).toEqual(['a2', 'a3'])
   })
 
+  it('a match under a collapsed match is an entry of its own, and every match counts', async () => {
+    await seed([
+      ['a', 'daily-2026-11-24', null, 'V', 'read [[Deep Learning]]'],
+      ['b', 'daily-2026-11-24', 'a', 'V', 'see [[Deep Learning]] ch.3'],
+      ['c', 'daily-2026-11-24', null, 'W', 'open [[Deep Learning]]'],
+      ['h', 'daily-2026-11-24', 'c', 'V', 'collapsed in between'],
+      ['d', 'daily-2026-11-24', 'h', 'V', 'deep [[Deep Learning]]'],
+      ['e', 'daily-2026-11-24', 'c', 'W', 'shown inside [[Deep Learning]]'],
+    ])
+    await applyLocal([
+      { kind: 'block', id: 'a', set: { collapsed: 1 } },
+      { kind: 'block', id: 'h', set: { collapsed: 1 } },
+    ])
+    const [g] = await linkedReferences(dl, 'Deep Learning')
+    expect(g.entries.map((e) => e.block.id)).toEqual(['a', 'b', 'c', 'd'])
+    expect(g.entries[1].trail).toEqual([{ id: 'a', text: 'read [[Deep Learning]]' }])
+    expect(g.entries[3].trail.map((t) => t.id)).toEqual(['c', 'h'])
+    expect(g.entries[2].children.map((n) => n.block.id)).toEqual(['h', 'e'])
+    expect(g.hits).toBe(5)
+  })
+
   it('a day page lists blocks that link its date', async () => {
     await seed([['a1', 'daily-2026-11-25', null, 'V', 'see [[2026-11-24]]']])
     const page = await pageForTitle('2026-11-24')
@@ -162,6 +183,19 @@ describe('references', () => {
     expect((await linkedReferences(dl, 'Deep Learning')).length).toBe(1)
     await undo()
     expect((await db.blocks.get('m1'))!.text).toBe('deep learning is fun')
+  })
+
+  it('linkMentionsInBlock writes nothing when the text changed under it', async () => {
+    await seed([['m1', 'daily-2026-11-24', null, 'V', 'deep learning is fun']])
+    const stale = (await db.blocks.get('m1'))!
+    // A pull lands between the read and the write: the stored text is newer.
+    await db.blocks.update('m1', { text: 'deep learning, edited elsewhere' })
+    vi.spyOn(db.blocks, 'get').mockResolvedValueOnce(stale)
+    await linkMentionsInBlock('m1', ['Deep Learning'])
+    vi.restoreAllMocks()
+    expect((await db.blocks.get('m1'))!.text).toBe('deep learning, edited elsewhere')
+    expect(await applyLocal([{ kind: 'block', id: 'm1', set: { text: 'x' } }], { precondition: async () => false })).toBe(false)
+    expect((await db.blocks.get('m1'))!.text).toBe('deep learning, edited elsewhere')
   })
 
   it('linkMentionsInBlock writes nothing past the text bound', async () => {

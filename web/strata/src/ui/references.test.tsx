@@ -60,6 +60,32 @@ describe('references', () => {
     window.history.replaceState(null, '', '/')
   })
 
+  it('a match under a collapsed match shows on its own, and the count has every match', async () => {
+    await open(
+      [
+        ['a', 'daily-2026-11-24', null, 'V', 'read [[Deep Learning]]'],
+        ['b', 'daily-2026-11-24', 'a', 'V', 'see [[Deep Learning]] ch.3'],
+        ['c', 'daily-2026-11-24', null, 'W', 'also [[Deep Learning]]'],
+        ['d', 'daily-2026-11-24', 'c', 'V', 'nested [[Deep Learning]]'],
+      ],
+      '/p/Deep%20Learning',
+    )
+    await applyLocal([{ kind: 'block', id: 'a', set: { collapsed: 1 } }])
+    const section = await refs()
+    await waitFor(() => expect(within(section).getByRole('heading', { level: 2 })).toHaveTextContent('Linked references (4)'))
+    for (const name of ['read', 'see', 'also', 'nested']) {
+      expect(within(section).getAllByRole('link', { name: new RegExp(`^Open ${name}`) })).toHaveLength(1)
+    }
+  })
+
+  it('the bullet is the link; the text is plain content with its own links', async () => {
+    await open([['a', 'daily-2026-11-24', null, 'V', 'see [[Deep Learning]]']], '/p/Deep%20Learning')
+    const open_ = within(await refs()).getByRole('link', { name: 'Open see [[Deep Learning]]' })
+    expect(open_).toHaveAttribute('href', '/b/a')
+    expect(within(open_).queryByRole('link')).toBeNull()
+    expect(open_.textContent).toBe('')
+  })
+
   it("a day's page lists the blocks that link its date", async () => {
     await open([['a', 'daily-2026-11-25', null, 'V', 'follow up on [[2026-11-24]]']], '/p/2026-11-24')
     const section = await refs()
@@ -80,7 +106,7 @@ describe('references', () => {
     expect(within(mentions).queryByRole('link', { name: /^Open/ })).toBeNull()
     await userEvent.click(toggle)
     const row = await within(mentions).findByRole('link', { name: 'Open deep learning is everywhere' })
-    expect(within(row).getByText('deep learning').tagName).toBe('MARK')
+    expect(within(row.closest('li')!).getByText('deep learning').tagName).toBe('MARK')
     expect(within(mentions).queryByRole('link', { name: 'Open deeper learning' })).toBeNull()
     await userEvent.click(within(mentions).getByRole('button', { name: 'Link mention in deep learning is everywhere' }))
     await waitFor(async () => expect((await db.blocks.get('m'))!.text).toBe('[[deep learning]] is everywhere'))

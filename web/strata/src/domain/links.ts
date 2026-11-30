@@ -96,23 +96,45 @@ export function refKeys(text: string): string[] {
   return [...new Set(linkedTitles(text).map(titleKey))]
 }
 
+// URL-like runs (a scheme's "://" or "www.") are never mentions: linking a
+// word inside one would break the address.
+const URLISH = /\S*(?::\/\/|www\.)\S*/giu
+
+// mentionMatcher (M32): findMentions for one title, with the pattern built
+// once — what a scan over every block uses. A text the pattern misses is
+// rejected before it is parsed for links.
+export function mentionMatcher(title: string): (text: string) => [number, number][] {
+  const words = normalizeTitle(title).split(' ').filter((w) => w !== '')
+  if (words.length === 0 || title.includes('[[') || title.includes(']]')) return () => []
+  const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  // Not touching a letter, digit, "_" or bracket (or a "#" before), and not
+  // joined to a word by ".", "/", ":" or "@" (a domain, a path, an address).
+  const re = new RegExp(
+    `(?<![\\p{L}\\p{N}_\\[#]|[\\p{L}\\p{N}_][./:@])${words.map(esc).join('[^\\S\\n]+')}(?![\\p{L}\\p{N}_\\]]|[./:@][\\p{L}\\p{N}_])`,
+    'giu',
+  )
+  return (text) => {
+    const found = [...text.matchAll(re)]
+    if (found.length === 0) return []
+    const taken: { start: number; end: number }[] = parseLinks(text).filter((t) => t.type !== 'text')
+    for (const u of text.matchAll(URLISH)) taken.push({ start: u.index!, end: u.index! + u[0].length })
+    const out: [number, number][] = []
+    for (const m of found) {
+      const start = m.index!
+      const end = start + m[0].length
+      if (!taken.some((t) => start < t.end && end > t.start)) out.push([start, end])
+    }
+    return out
+  }
+}
+
 // findMentions (M32): where a text mentions a title as plain text — the whole
 // phrase, ignoring case, any run of spaces or tabs between its words, not
-// inside a link or tag, and not touching a letter, digit or bracket (so
-// "Deeper" is no mention of "Deep", and wrapping one never makes "[[[").
+// inside a link, tag or URL, not touching a letter, digit or bracket (so
+// "Deeper" is no mention of "Deep", and wrapping one never makes "[[["), and
+// not joined to a word by ".", "/", ":" or "@" ("github.com", "x.com/2026-11-24").
 export function findMentions(text: string, title: string): [number, number][] {
-  const words = normalizeTitle(title).split(' ').filter((w) => w !== '')
-  if (words.length === 0 || title.includes('[[') || title.includes(']]')) return []
-  const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const re = new RegExp(`(?<![\\p{L}\\p{N}_\\[#])${words.map(esc).join('[^\\S\\n]+')}(?![\\p{L}\\p{N}_\\]])`, 'giu')
-  const linked = parseLinks(text).filter((t) => t.type !== 'text')
-  const out: [number, number][] = []
-  for (const m of text.matchAll(re)) {
-    const start = m.index!
-    const end = start + m[0].length
-    if (!linked.some((t) => start < t.end && end > t.start)) out.push([start, end])
-  }
-  return out
+  return mentionMatcher(title)(text)
 }
 
 // linkMentions wraps each mention of a title in [[…]], keeping the text as

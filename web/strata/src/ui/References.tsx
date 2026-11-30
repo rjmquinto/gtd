@@ -13,11 +13,12 @@ import { BlockView } from './BlockView'
 type Page = { id: string; title: string }
 
 // References (M32): under a page, the blocks elsewhere that link to it, and —
-// once opened — those that only mention its title. Both are read-only: a tap
-// opens the block zoomed in, where it is edited; a link inside follows the link.
+// once opened — those that only mention its title. Both are read-only: the
+// bullet (or a tap on the text) opens the block zoomed in, where it is
+// edited; a link inside follows the link.
 export function References({ page, asked }: { page: Page; asked: string }) {
   const groups = useLiveQuery(() => linkedReferences(page, asked), [page.id, page.title, asked])
-  const count = groups?.reduce((n, g) => n + g.entries.length, 0) ?? 0
+  const count = groups?.reduce((n, g) => n + g.hits, 0) ?? 0
   return (
     <div className="space-y-6 pt-4">
       {count > 0 && (
@@ -142,30 +143,34 @@ function Entry({ entry, linkTitles }: { entry: RefEntry; linkTitles?: string[] }
 const label = (b: BlockRow): string => b.text.trim().slice(0, 40) || 'an empty block'
 
 // RefRow: a block and its children as read — a collapsed block's children
-// stay hidden behind a ringed bullet. A tap (or Enter) opens the block.
+// stay hidden behind a ringed bullet. The bullet is the one link to the block
+// (/b/<id>); the text stays plain content, so the links inside it are reached
+// on their own. A tap on the text outside a link opens the block too.
 function RefRow({ node, marks }: { node: TreeNode<BlockRow>; marks?: [number, number][] }) {
   const b = node.block
   const collapsed = b.collapsed === 1 && node.children.length > 0
   return (
     <li>
       <div className="flex items-start gap-1">
-        <span className="mt-1.5 flex h-6 w-4 shrink-0 items-center justify-center" aria-hidden="true">
-          <span className={`block h-1.5 w-1.5 rounded-full bg-gray-500 ${collapsed ? 'ring-4 ring-gray-300' : ''}`} />
-        </span>
-        <div
-          tabIndex={0}
-          role="link"
+        <a
+          href={blockPath(b.id)}
           aria-label={`Open ${label(b)}`}
           data-ref-id={b.id}
-          className="min-w-0 flex-1 cursor-pointer whitespace-pre-wrap break-words py-1 leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-blue-300"
           onClick={(e) => {
-            if ((e.target as HTMLElement).closest('a')) return
+            e.preventDefault()
             navigate(blockPath(b.id))
           }}
-          onKeyDown={(e) => {
-            // Keys on a link inside belong to the link (Enter follows it).
-            if (e.target !== e.currentTarget || e.key !== 'Enter') return
-            e.preventDefault()
+          className="relative mt-1.5 flex h-6 w-4 shrink-0 items-center justify-center rounded outline-none hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-blue-300 before:absolute before:-inset-2.5 before:content-['']"
+        >
+          <span
+            className={`block h-1.5 w-1.5 rounded-full bg-gray-500 ${collapsed ? 'ring-4 ring-gray-300' : ''}`}
+            aria-hidden="true"
+          />
+        </a>
+        <div
+          className="min-w-0 flex-1 cursor-pointer whitespace-pre-wrap break-words py-1 leading-relaxed"
+          onClick={(e) => {
+            if ((e.target as HTMLElement).closest('a')) return
             navigate(blockPath(b.id))
           }}
         >
