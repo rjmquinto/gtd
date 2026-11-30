@@ -93,6 +93,20 @@ describe('links', () => {
     expect(linkMentions('github: done (github/)', 'github')).toBe('[[github]]: done ([[github]]/)')
   })
 
+  it('findMentions stays linear on a long run with no whitespace', () => {
+    const blob = 'x'.repeat(60000)
+    const t0 = performance.now()
+    expect(findMentions(`deep learning ${blob}`, 'Deep Learning')).toEqual([[0, 13]])
+    expect(findMentions(`deep learning ${'a://'.repeat(15000)} ${blob}www.`, 'Deep Learning')).toEqual([[0, 13]])
+    expect(performance.now() - t0).toBeLessThan(500)
+  })
+
+  it('findMentions skips hyphenated words and titles that would wrap into other brackets', () => {
+    expect(linkMentions('notes on deep-sea vents, sea-deep, deep - sea', 'deep')).toBe('notes on deep-sea vents, sea-deep, [[deep]] - sea')
+    expect(findMentions('see foo] here', 'foo]')).toEqual([])
+    expect(findMentions('see [foo here', '[foo')).toEqual([])
+  })
+
   it('linkMentions wraps each mention as typed', () => {
     expect(linkMentions('deep learning and Deep  Learning, [[deep learning]]', 'Deep Learning')).toBe(
       '[[deep learning]] and [[Deep  Learning]], [[deep learning]]',

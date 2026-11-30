@@ -51,10 +51,66 @@ export class StrataDB extends Dexie {
           .table('blocks')
           .toCollection()
           .modify((b: BlockRow) => {
-            b.refs = refKeys(b.text)
+            b.refs = refsOf(b.text)
           }),
       )
+    // Another tab running newer code upgraded the database: Dexie closes this
+    // connection and reopens it on the next call (at the newer version), but
+    // this tab's code is now older than its data. Say so; never reload
+    // mid-typing (src/pwa/register.ts) — the user reloads.
+    this.on('versionchange', (ev: IDBVersionChangeEvent) => {
+      if (ev.newVersion !== null && ev.newVersion > ev.oldVersion) markSchemaStale()
+    })
+    // Every open re-derives `refs` where it is missing or stale: a tab still
+    // running pre-M32 code writes blocks without them (a pull) or keeps old
+    // ones across a text edit, after the upgrade has run.
+    this.on('ready', (vip: Dexie) => healRefs(vip), true)
   }
+}
+
+// refsOf: refKeys, tolerating a row whose text is not a string (never sent by
+// the server, but a throw here would abort a pull or the upgrade for good).
+function refsOf(text: unknown): string[] {
+  return refKeys(typeof text === 'string' ? text : '')
+}
+
+const sameKeys = (a: unknown, b: string[]) =>
+  Array.isArray(a) && a.length === b.length && a.every((k, i) => k === b[i])
+
+// healRefs re-derives `refs` on every block whose stored keys are not what its
+// text links to. It touches nothing else: no HLC, no outbox entry.
+export async function healRefs(d: Dexie = db): Promise<number> {
+  return d
+    .table('blocks')
+    .filter((b: BlockRow) => !sameKeys(b.refs, refsOf(b.text)))
+    .modify((b: BlockRow) => {
+      b.refs = refsOf(b.text)
+    })
+}
+
+let schemaStale = false
+const staleListeners = new Set<() => void>()
+
+function markSchemaStale(): void {
+  if (schemaStale) return
+  schemaStale = true
+  for (const l of staleListeners) l()
+}
+
+// schemaStale: whether another tab has upgraded the database under this one —
+// a useSyncExternalStore source for the header's reload notice.
+export const schemaStaleStore = {
+  get: (): boolean => schemaStale,
+  subscribe(l: () => void): () => void {
+    staleListeners.add(l)
+    return () => staleListeners.delete(l)
+  },
+}
+
+// __setSchemaStaleForTests flips the flag (true fires the listeners).
+export function __setSchemaStaleForTests(v: boolean): void {
+  if (v) markSchemaStale()
+  else schemaStale = false
 }
 
 export const db = new StrataDB()
@@ -80,7 +136,7 @@ export function tableFor(kind: Kind): Table<MirrorRow, string> {
 // and a block's `refs`. Every write into the mirror goes through it.
 export function derive(kind: Kind, row: MirrorRow): MirrorRow {
   row.live = row.deleted_at ? 0 : 1
-  if (kind === 'block') (row as BlockRow).refs = refKeys((row as BlockRow).text)
+  if (kind === 'block') (row as BlockRow).refs = refsOf((row as BlockRow).text)
   return row
 }
 

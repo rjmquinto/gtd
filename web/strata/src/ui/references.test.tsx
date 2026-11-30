@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App } from './App'
 import { applyLocal } from '../db/mutate'
@@ -84,6 +84,19 @@ describe('references', () => {
     expect(open_).toHaveAttribute('href', '/b/a')
     expect(within(open_).queryByRole('link')).toBeNull()
     expect(open_.textContent).toBe('')
+  })
+
+  it('a drag that selects text in a row does not open the block', async () => {
+    await open([['a', 'daily-2026-11-24', null, 'V', 'see [[Deep Learning]] here']], '/p/Deep%20Learning')
+    const section = await refs()
+    const text = within(section).getByText(/here/)
+    window.getSelection()!.selectAllChildren(text)
+    fireEvent.click(text)
+    expect(window.location.pathname).toBe('/p/Deep%20Learning')
+    window.getSelection()!.removeAllRanges()
+    fireEvent.click(text)
+    await waitFor(() => expect(window.location.pathname).toBe('/b/a'))
+    window.history.replaceState(null, '', '/')
   })
 
   it("a day's page lists the blocks that link its date", async () => {

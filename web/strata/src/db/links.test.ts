@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import Dexie from 'dexie'
-import { db, StrataDB } from './schema'
+import { __setSchemaStaleForTests, db, derive, healRefs, schemaStaleStore, StrataDB, type BlockRow } from './schema'
 import { applyPage } from './applyRemote'
 import { applyLocal, linkMentionsInBlock, saveBlock, setBlockText, undo, writeFirstBlock } from './mutate'
 import { linkedReferences, linkTitles, pageForTitle, unlinkedMentions } from './queries'
@@ -99,6 +99,49 @@ describe('the refs index', () => {
       await Dexie.delete(name)
     }
   })
+
+  it('a version 2 database heals refs a pre-M32 tab left missing or stale, on every open', async () => {
+    const name = 'strata-heal-test'
+    const first = new StrataDB(name)
+    const row = { page_id: 'p', parent_id: null, sort_key: 'V', collapsed: 0, created_at: 'a', updated_at: 'a', server_seq: 0, deleted_at: null, live: 1 }
+    // What v1 code writes after the upgrade: a pull without refs, an edit
+    // that kept the old ones. Written raw, past derive().
+    await first.blocks.bulkPut([
+      { ...row, id: 'b1', text: 'see [[Deep Learning]]' } as unknown as BlockRow,
+      { ...row, id: 'b2', text: 'now [[Attention]]', refs: ['deep learning'] } as BlockRow,
+    ])
+    first.close()
+    const next = new StrataDB(name)
+    try {
+      expect((await next.blocks.get('b1'))!.refs).toEqual(['deep learning'])
+      expect((await next.blocks.get('b2'))!.refs).toEqual(['attention'])
+      expect((await next.blocks.get('b2'))!.updated_at).toBe('a')
+      expect(await healRefs(next)).toBe(0)
+    } finally {
+      next.close()
+      await Dexie.delete(name)
+    }
+  })
+
+  it('an upgrade from another tab flags this one stale, and its database reopens', async () => {
+    await db.blocks.count()
+    const newer = new Dexie(db.name)
+    newer.version(3).stores({ blocks: 'id, live, page_id, parent_id, [live+page_id], *refs' })
+    try {
+      await newer.open()
+      expect(schemaStaleStore.get()).toBe(true)
+      newer.close()
+      expect(await db.blocks.count()).toBe(0)
+    } finally {
+      newer.close()
+      __setSchemaStaleForTests(false)
+    }
+  })
+
+  it('derive tolerates a block whose text is not a string', () => {
+    const row = { id: 'x', text: null, deleted_at: null } as unknown as BlockRow
+    expect((derive('block', row) as BlockRow).refs).toEqual([])
+  })
 })
 
 // Blocks on pages, in one write: [id, page, parent, sort key, text].
@@ -174,6 +217,16 @@ describe('references', () => {
     const { groups, total } = await unlinkedMentions(dl, 'deep learning')
     expect(total).toBe(1)
     expect(groups.flatMap((g) => g.entries.map((e) => e.block.id))).toEqual(['m1'])
+  })
+
+  it('unlinkedMentions leaves out a block that already links the page', async () => {
+    await seed([
+      ['m1', 'daily-2026-11-24', null, 'V', 'read [[Deep Learning]]; deep learning is hard'],
+      ['m2', 'daily-2026-11-24', null, 'W', 'deep learning is fun'],
+    ])
+    const { groups, total } = await unlinkedMentions(dl, 'Deep Learning')
+    expect(total).toBe(1)
+    expect(groups.flatMap((g) => g.entries.map((e) => e.block.id))).toEqual(['m2'])
   })
 
   it('linkMentionsInBlock links the mentions in one undoable edit', async () => {

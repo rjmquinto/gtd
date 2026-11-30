@@ -96,28 +96,47 @@ export function refKeys(text: string): string[] {
   return [...new Set(linkedTitles(text).map(titleKey))]
 }
 
-// URL-like runs (a scheme's "://" or "www.") are never mentions: linking a
-// word inside one would break the address.
-const URLISH = /\S*(?::\/\/|www\.)\S*/giu
+// urlSpans: the URL-like runs in a text — the whitespace-free run around each
+// "://" or "www." — which are never mentions: linking a word inside one would
+// break the address. Linear: each run is widened once, then skipped.
+function urlSpans(text: string): { start: number; end: number }[] {
+  const out: { start: number; end: number }[] = []
+  const mark = /:\/\/|www\./gi
+  for (let m = mark.exec(text); m !== null; m = mark.exec(text)) {
+    let start = m.index
+    while (start > 0 && !/\s/.test(text[start - 1])) start--
+    let end = m.index + m[0].length
+    while (end < text.length && !/\s/.test(text[end])) end++
+    out.push({ start, end })
+    mark.lastIndex = end
+  }
+  return out
+}
 
 // mentionMatcher (M32): findMentions for one title, with the pattern built
 // once — what a scan over every block uses. A text the pattern misses is
 // rejected before it is parsed for links.
 export function mentionMatcher(title: string): (text: string) => [number, number][] {
-  const words = normalizeTitle(title).split(' ').filter((w) => w !== '')
-  if (words.length === 0 || title.includes('[[') || title.includes(']]')) return () => []
+  const norm = normalizeTitle(title)
+  const words = norm.split(' ').filter((w) => w !== '')
+  // A title with "[[", "]]", or a bracket at either end, would wrap into
+  // brackets that read as a different link ("foo]" → "[[foo]]]").
+  if (words.length === 0 || norm.includes('[[') || norm.includes(']]') || norm.startsWith('[') || norm.endsWith(']')) {
+    return () => []
+  }
   const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   // Not touching a letter, digit, "_" or bracket (or a "#" before), and not
-  // joined to a word by ".", "/", ":" or "@" (a domain, a path, an address).
+  // joined to a word by ".", "/", ":", "@" or "-" (a domain, a path, an
+  // address, a hyphenated word).
   const re = new RegExp(
-    `(?<![\\p{L}\\p{N}_\\[#]|[\\p{L}\\p{N}_][./:@])${words.map(esc).join('[^\\S\\n]+')}(?![\\p{L}\\p{N}_\\]]|[./:@][\\p{L}\\p{N}_])`,
+    `(?<![\\p{L}\\p{N}_\\[#]|[\\p{L}\\p{N}_][./:@-])${words.map(esc).join('[^\\S\\n]+')}(?![\\p{L}\\p{N}_\\]]|[./:@-][\\p{L}\\p{N}_])`,
     'giu',
   )
   return (text) => {
     const found = [...text.matchAll(re)]
     if (found.length === 0) return []
     const taken: { start: number; end: number }[] = parseLinks(text).filter((t) => t.type !== 'text')
-    for (const u of text.matchAll(URLISH)) taken.push({ start: u.index!, end: u.index! + u[0].length })
+    taken.push(...urlSpans(text))
     const out: [number, number][] = []
     for (const m of found) {
       const start = m.index!
@@ -132,7 +151,8 @@ export function mentionMatcher(title: string): (text: string) => [number, number
 // phrase, ignoring case, any run of spaces or tabs between its words, not
 // inside a link, tag or URL, not touching a letter, digit or bracket (so
 // "Deeper" is no mention of "Deep", and wrapping one never makes "[[["), and
-// not joined to a word by ".", "/", ":" or "@" ("github.com", "x.com/2026-11-24").
+// not joined to a word by ".", "/", ":", "@" or "-" ("github.com",
+// "x.com/2026-11-24", "deep-sea").
 export function findMentions(text: string, title: string): [number, number][] {
   return mentionMatcher(title)(text)
 }

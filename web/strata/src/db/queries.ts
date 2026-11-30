@@ -155,8 +155,13 @@ export async function unlinkedMentions(
   asked: string,
 ): Promise<{ groups: RefGroup[]; total: number }> {
   const matchers = mentionTitles(page, asked).map(mentionMatcher)
+  const keys = keysOf(page, asked)
+  // A block that already links the page is a linked reference, not a mention.
   const hits = (await db.blocks.where('live').equals(1).toArray())
-    .filter((b) => b.page_id !== page.id && matchers.some((m) => m(b.text).length > 0))
+    .filter(
+      (b) =>
+        b.page_id !== page.id && !(b.refs ?? []).some((k) => keys.includes(k)) && matchers.some((m) => m(b.text).length > 0),
+    )
     .sort((a, b) => (a.updated_at > b.updated_at ? -1 : a.updated_at < b.updated_at ? 1 : 0))
   return { groups: await groupRefs(hits.slice(0, MAX_MENTIONS), false), total: hits.length }
 }

@@ -171,6 +171,8 @@ function RefRow({ node, marks }: { node: TreeNode<BlockRow>; marks?: [number, nu
           className="min-w-0 flex-1 cursor-pointer whitespace-pre-wrap break-words py-1 leading-relaxed"
           onClick={(e) => {
             if ((e.target as HTMLElement).closest('a')) return
+            // A drag that selected text is a copy, not a tap.
+            if (window.getSelection()?.isCollapsed === false) return
             navigate(blockPath(b.id))
           }}
         >
