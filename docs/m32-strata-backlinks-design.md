@@ -58,12 +58,24 @@ them. It's client-only: no Go, wire or server change.
 - **An upgrade from another tab:** Strata's first Dexie version bump. Dexie
   4 closes the old connection and reopens it at the newer version, so the old
   tab keeps working, but its older code writes blocks without (or with stale)
-  `refs`. Every open now re-derives them, and a tab whose database was
-  upgraded under it shows a reload notice.
+  `refs`. A background job after every open re-derives them; for this v1 → v2
+  bump it is the only protection, and blocks a pre-M32 tab writes are missing
+  from linked references (or misjudged as mentions) until the next open —
+  display only, since `refs` never syncs. From the next bump on, an M32 tab
+  whose database is upgraded under it shows a reload notice; Reload waits for
+  every save in flight.
 - **Mentions** skip hyphenated words ("deep-sea") and titles with a bracket
   at either end, and leave out blocks that already link the page.
 - **A drag that selects text** in a reference row no longer opens the block.
-- **`derive`** treats a non-string text as empty instead of throwing.
+- **`derive`** stores a non-string text as empty instead of throwing.
+
+### Round 3
+- **The heal left the open path:** run inside Dexie's `ready` it could fail
+  the open (a quota error), and it held every query back with a full scan.
+  It now runs in the background after open, errors caught, as one read plus
+  a write of only the changed rows.
+- **Reload waits for the saves in flight** instead of a fixed 400 ms.
+- **Non-string text** is stored as `''`, so nothing downstream sees one.
 
 ## Next
 M33: rename, delete and All pages.

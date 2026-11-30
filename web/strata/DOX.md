@@ -156,15 +156,22 @@ HLC's normative definition (`../../internal/platform/hlc`).
   client-only `refs`, the title keys its text links to (`refKeys`), indexed
   multi-entry. `derive()` in `db/schema.ts` sets it with `live` on every write
   into the mirror (local, pull, push echo), and `toWireRow` strips both. Never
-  set either by hand; version 1 is never edited. A text that is not a string
-  derives no refs (a throw would stall a pull for good). Every open re-derives
-  missing or stale `refs` (`healRefs`): a tab still running older code keeps
-  writing after another tab upgrades the database.
+  set either by hand; version 1 is never edited. `derive` (and the version 2
+  upgrade) stores a block text that is not a string as `''`, so the mirror
+  only holds string text (the server never sends another; a throw would stall
+  a pull for good). After every open, a background job (`healRefsQuietly`,
+  never on the open path, errors caught) re-derives missing or stale `refs`:
+  one read, then only the changed rows whose text is unchanged since.
 - **Schema upgrades from another tab:** Dexie closes this tab's connection
-  and reopens it, at the newer version, on the next call; the header then
-  shows "Strata was updated in another tab" with a Reload button (blur, a
-  short wait for the editor's save, then reload). The app never reloads by
-  itself.
+  and reopens it, at the newer version, on the next call. From the next
+  schema bump on, an M32-or-later tab then shows "Strata was updated in
+  another tab" with a Reload button, which blurs the editor and waits for
+  every save in flight (`ui/editing.ts` `trackSave`/`reloadAfterSaves`)
+  before reloading; the app never reloads by itself. For version 1 → 2 the
+  heal is the only protection: a pre-M32 tab has no notice and writes blocks
+  without (or with stale) `refs`, so until the next open they are missing
+  from linked references or misjudged as mentions — display only, since
+  `refs` never syncs.
 - **References (M32, `ui/References.tsx`):** under a page (not a zoom, not the
   daily stream), "Linked references" lists blocks on *other* pages whose
   `refs` hold the asked title's or the stored title's key, grouped by source
