@@ -1,0 +1,184 @@
+import { useState } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
+import { linkedReferences, MAX_MENTIONS, mentionTitles, unlinkedMentions, type RefEntry, type RefGroup } from '../db/queries'
+import { linkMentionsInBlock } from '../db/mutate'
+import type { BlockRow } from '../db/schema'
+import type { TreeNode } from '../domain/tree'
+import { friendlyDay } from '../domain/dates'
+import { findMentions, linkMentions } from '../domain/links'
+import { DAILY_PREFIX, MAX_TEXT_RUNES } from '../domain/validate'
+import { blockPath, navigate, pagePath } from '../nav'
+import { BlockView } from './BlockView'
+
+type Page = { id: string; title: string }
+
+// References (M32): under a page, the blocks elsewhere that link to it, and —
+// once opened — those that only mention its title. Both are read-only: a tap
+// opens the block zoomed in, where it is edited; a link inside follows the link.
+export function References({ page, asked }: { page: Page; asked: string }) {
+  const groups = useLiveQuery(() => linkedReferences(page, asked), [page.id, page.title, asked])
+  const count = groups?.reduce((n, g) => n + g.entries.length, 0) ?? 0
+  return (
+    <div className="space-y-6 pt-4">
+      {count > 0 && (
+        <section aria-label="Linked references" className="space-y-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-500">
+            Linked references <span className="font-normal">({count})</span>
+          </h2>
+          {groups!.map((g) => (
+            <Group key={g.pageId} group={g} />
+          ))}
+        </section>
+      )}
+      <Mentions page={page} asked={asked} />
+    </div>
+  )
+}
+
+function Mentions({ page, asked }: { page: Page; asked: string }) {
+  const [open, setOpen] = useState(false)
+  // The scan reads every block, so it runs only while the section is open.
+  const found = useLiveQuery(
+    () => (open ? unlinkedMentions(page, asked) : Promise.resolve(null)),
+    [open, page.id, page.title, asked],
+  )
+  const titles = mentionTitles(page, asked)
+  return (
+    <section aria-label="Unlinked mentions" className="space-y-3">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex items-center gap-1 text-sm font-semibold uppercase tracking-wide text-gray-500 hover:text-gray-700"
+      >
+        <svg viewBox="0 0 12 12" className={`h-3 w-3 transition-transform ${open ? 'rotate-90' : ''}`} aria-hidden="true">
+          <path d="M4 2 L8 6 L4 10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        Unlinked mentions
+        {found && <span className="font-normal">({found.total})</span>}
+      </button>
+      {found && found.total === 0 && <p className="text-sm text-gray-500">No unlinked mentions.</p>}
+      {found?.groups.map((g) => <Group key={g.pageId} group={g} linkTitles={titles} />)}
+      {found && found.total > MAX_MENTIONS && (
+        <p className="text-sm text-gray-500">
+          Showing the {MAX_MENTIONS} most recently edited of {found.total}.
+        </p>
+      )}
+    </section>
+  )
+}
+
+// Group: one source page's entries under its title, which opens the page.
+function Group({ group, linkTitles }: { group: RefGroup; linkTitles?: string[] }) {
+  const day = group.pageId.startsWith(DAILY_PREFIX) ? group.pageId.slice(DAILY_PREFIX.length) : null
+  const title = group.title || day || ''
+  const heading = day ? friendlyDay(day) : group.title || 'Untitled page'
+  return (
+    <div className="space-y-1 rounded-lg border border-gray-200 p-3">
+      <h3 className="font-semibold">
+        {title ? (
+          <a
+            href={pagePath(title)}
+            className="hover:underline"
+            onClick={(e) => {
+              e.preventDefault()
+              navigate(pagePath(title))
+            }}
+          >
+            {heading}
+          </a>
+        ) : (
+          heading
+        )}
+      </h3>
+      <ul className="space-y-2">
+        {group.entries.map((e) => (
+          <Entry key={e.block.id} entry={e} linkTitles={linkTitles} />
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function Entry({ entry, linkTitles }: { entry: RefEntry; linkTitles?: string[] }) {
+  const { block, children, trail } = entry
+  const linked = linkTitles ? linkTitles.reduce(linkMentions, block.text) : null
+  const tooLong = linked !== null && [...linked].length > MAX_TEXT_RUNES
+  return (
+    <li>
+      {trail.length > 0 && (
+        <nav aria-label="Where it is" className="flex flex-wrap items-center gap-1 text-xs text-gray-500">
+          {trail.map((t, i) => (
+            <span key={t.id} className="flex items-center gap-1">
+              {i > 0 && <span aria-hidden="true">›</span>}
+              <button type="button" className="max-w-[12rem] truncate hover:underline" onClick={() => navigate(blockPath(t.id))}>
+                {t.text.trim() || 'untitled'}
+              </button>
+            </span>
+          ))}
+        </nav>
+      )}
+      <div className="flex items-start gap-2">
+        <ul className="min-w-0 flex-1">
+          <RefRow node={{ block, children }} marks={linkTitles?.flatMap((t) => findMentions(block.text, t))} />
+        </ul>
+        {linkTitles && (
+          <button
+            type="button"
+            disabled={tooLong}
+            title={tooLong ? 'Linking would make this block too long' : undefined}
+            aria-label={`Link mention in ${label(block)}`}
+            onClick={() => void linkMentionsInBlock(block.id, linkTitles)}
+            className="mt-1 shrink-0 rounded border border-gray-300 px-2 py-0.5 text-xs text-gray-700 hover:bg-gray-100 disabled:opacity-40"
+          >
+            Link
+          </button>
+        )}
+      </div>
+    </li>
+  )
+}
+
+const label = (b: BlockRow): string => b.text.trim().slice(0, 40) || 'an empty block'
+
+// RefRow: a block and its children as read — a collapsed block's children
+// stay hidden behind a ringed bullet. A tap (or Enter) opens the block.
+function RefRow({ node, marks }: { node: TreeNode<BlockRow>; marks?: [number, number][] }) {
+  const b = node.block
+  const collapsed = b.collapsed === 1 && node.children.length > 0
+  return (
+    <li>
+      <div className="flex items-start gap-1">
+        <span className="mt-1.5 flex h-6 w-4 shrink-0 items-center justify-center" aria-hidden="true">
+          <span className={`block h-1.5 w-1.5 rounded-full bg-gray-500 ${collapsed ? 'ring-4 ring-gray-300' : ''}`} />
+        </span>
+        <div
+          tabIndex={0}
+          role="link"
+          aria-label={`Open ${label(b)}`}
+          data-ref-id={b.id}
+          className="min-w-0 flex-1 cursor-pointer whitespace-pre-wrap break-words py-1 leading-relaxed outline-none focus-visible:ring-2 focus-visible:ring-blue-300"
+          onClick={(e) => {
+            if ((e.target as HTMLElement).closest('a')) return
+            navigate(blockPath(b.id))
+          }}
+          onKeyDown={(e) => {
+            // Keys on a link inside belong to the link (Enter follows it).
+            if (e.target !== e.currentTarget || e.key !== 'Enter') return
+            e.preventDefault()
+            navigate(blockPath(b.id))
+          }}
+        >
+          <BlockView text={b.text} marks={marks} />
+        </div>
+      </div>
+      {node.children.length > 0 && !collapsed && (
+        <ul className="ml-5 border-l border-gray-200 pl-1">
+          {node.children.map((c) => (
+            <RefRow key={c.block.id} node={c} />
+          ))}
+        </ul>
+      )}
+    </li>
+  )
+}

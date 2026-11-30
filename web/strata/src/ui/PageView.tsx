@@ -3,10 +3,12 @@ import { pageForTitle } from '../db/queries'
 import { friendlyDay } from '../domain/dates'
 import { DAILY_PREFIX } from '../domain/validate'
 import { Outline } from './Outline'
+import { References } from './References'
 
 // PageView (M31): any title's page at /p/<title> — a written page, or a
 // virtual one that is only linked so far (it looks exactly like an empty page,
 // and becomes real on its first keystroke). A daily title is that day's note.
+// Below the outline: its linked references and unlinked mentions (M32).
 export function PageView({ title }: { title: string }) {
   const page = useLiveQuery(() => pageForTitle(title), [title])
   if (page === undefined) return null
@@ -24,6 +26,7 @@ export function PageView({ title }: { title: string }) {
         allowEmpty
         label={heading}
       />
+      <References page={page} asked={title} />
     </main>
   )
 }
