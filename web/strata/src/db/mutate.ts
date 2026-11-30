@@ -8,9 +8,9 @@ import type { Clock } from '../sync/hlc'
 import { ensureClock } from './meta'
 import { ALL_TABLES, db, derive, emptyRow, type MirrorRow, tableFor, toWireRow, upsertOutboxEntry } from './schema'
 import { between, compareKeys } from '../domain/sortKey'
-import { validateBlock, validatePage } from '../domain/validate'
+import { MAX_TEXT_RUNES, validateBlock, validatePage } from '../domain/validate'
 import { dailyId } from '../domain/dates'
-import { normalizeTitle } from '../domain/links'
+import { linkMentions, normalizeTitle } from '../domain/links'
 import { scheduleSync } from '../sync/loop'
 import { pushRedo, pushUndo, takeRedo, takeUndo, type Snapshot } from './undo'
 import * as outline from '../domain/outline'
@@ -210,6 +210,15 @@ export async function setBlockText(id: string, text: string): Promise<void> {
   await applyLocal([{ kind: 'block', id, set: { text } }], { label: 'typing' })
 }
 
+// linkMentionsInBlock (M32) turns a block's plain mentions of a page's titles
+// into [[links]]: one undoable edit. A result over the text bound is not written.
+export async function linkMentionsInBlock(id: string, titles: string[]): Promise<void> {
+  const b = await db.blocks.get(id)
+  if (!b || b.live !== 1) return
+  const text = titles.reduce(linkMentions, b.text)
+  if (text === b.text || [...text].length > MAX_TEXT_RUNES) return
+  await applyLocal([{ kind: 'block', id, set: { text } }], { label: 'link mention' })
+}
 
 // --- outline edits (M30) -------------------------------------------------
 //

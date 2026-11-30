@@ -96,6 +96,35 @@ export function refKeys(text: string): string[] {
   return [...new Set(linkedTitles(text).map(titleKey))]
 }
 
+// findMentions (M32): where a text mentions a title as plain text — the whole
+// phrase, ignoring case, any run of spaces or tabs between its words, not
+// inside a link or tag, and not touching a letter, digit or bracket (so
+// "Deeper" is no mention of "Deep", and wrapping one never makes "[[[").
+export function findMentions(text: string, title: string): [number, number][] {
+  const words = normalizeTitle(title).split(' ').filter((w) => w !== '')
+  if (words.length === 0 || title.includes('[[') || title.includes(']]')) return []
+  const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(`(?<![\\p{L}\\p{N}_\\[#])${words.map(esc).join('[^\\S\\n]+')}(?![\\p{L}\\p{N}_\\]])`, 'giu')
+  const linked = parseLinks(text).filter((t) => t.type !== 'text')
+  const out: [number, number][] = []
+  for (const m of text.matchAll(re)) {
+    const start = m.index!
+    const end = start + m[0].length
+    if (!linked.some((t) => start < t.end && end > t.start)) out.push([start, end])
+  }
+  return out
+}
+
+// linkMentions wraps each mention of a title in [[…]], keeping the text as
+// typed: the link's title matches the page ignoring case and spacing.
+export function linkMentions(text: string, title: string): string {
+  let out = text
+  for (const [start, end] of findMentions(text, title).reverse()) {
+    out = `${out.slice(0, start)}[[${out.slice(start, end)}]]${out.slice(end)}`
+  }
+  return out
+}
+
 // openLinkAt: when the caret sits inside an unclosed "[[…" or a "#tag" being
 // typed, the query typed so far and where it starts — what autocomplete needs.
 export function openLinkAt(text: string, caret: number): { kind: 'link' | 'tag'; query: string; start: number } | null {

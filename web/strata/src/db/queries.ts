@@ -3,7 +3,8 @@
 
 import { db, type BlockRow, type PageRow } from './schema'
 import { DAILY_PREFIX } from '../domain/validate'
-import { linkedTitles, normalizeTitle, pageIdFor, titleKey } from '../domain/links'
+import { findMentions, linkedTitles, normalizeTitle, pageIdFor, titleKey } from '../domain/links'
+import { buildTree, type TreeNode } from '../domain/tree'
 
 // pageBlocks: a page's live blocks (unordered; buildTree orders them).
 export function pageBlocks(pageId: string): Promise<BlockRow[]> {
@@ -72,3 +73,83 @@ export async function linkTitles(): Promise<string[]> {
   for (const b of blocks) for (const t of linkedTitles(b.text)) if (!seen.has(titleKey(t))) seen.set(titleKey(t), t)
   return [...seen.values()]
 }
+
+// --- references (M32) ---------------------------------------------------
+
+export interface RefEntry {
+  block: BlockRow
+  children: TreeNode<BlockRow>[]
+  trail: { id: string; text: string }[] // ancestors, outermost first
+}
+
+export interface RefGroup {
+  pageId: string
+  title: string // the source page's stored title ('' when it has no row)
+  entries: RefEntry[]
+}
+
+// groupRefs turns matching blocks into groups by source page — the page with
+// the most recently edited match first — each in outline order. With nest, a
+// match inside another match is shown only within it (as one of its children).
+async function groupRefs(hits: BlockRow[], nest: boolean): Promise<RefGroup[]> {
+  const byPage = new Map<string, { ids: Set<string>; latest: string }>()
+  for (const b of hits) {
+    const g = byPage.get(b.page_id) ?? { ids: new Set<string>(), latest: '' }
+    g.ids.add(b.id)
+    if (b.updated_at > g.latest) g.latest = b.updated_at
+    byPage.set(b.page_id, g)
+  }
+  const order = [...byPage.entries()].sort((a, b) => (a[1].latest > b[1].latest ? -1 : a[1].latest < b[1].latest ? 1 : a[0] < b[0] ? -1 : 1))
+  const groups: RefGroup[] = []
+  for (const [pageId, { ids }] of order) {
+    const page = await db.pages.get(pageId)
+    const entries: RefEntry[] = []
+    const walk = (nodes: TreeNode<BlockRow>[], trail: { id: string; text: string }[]) => {
+      for (const n of nodes) {
+        if (ids.has(n.block.id)) {
+          entries.push({ block: n.block, children: nest ? n.children : [], trail })
+          if (nest) continue
+        }
+        walk(n.children, [...trail, { id: n.block.id, text: n.block.text }])
+      }
+    }
+    walk(buildTree(pageId, await pageBlocks(pageId)), [])
+    if (entries.length > 0) groups.push({ pageId, title: page && page.live === 1 ? page.title : '', entries })
+  }
+  return groups
+}
+
+const keysOf = (page: { title: string }, asked: string): string[] => [...new Set([titleKey(asked), titleKey(page.title)])]
+
+// linkedReferences: the live blocks on other pages that link to this page —
+// by the title asked for or the page's stored title — grouped by page.
+export async function linkedReferences(page: { id: string; title: string }, asked: string): Promise<RefGroup[]> {
+  const hits = (await db.blocks.where('refs').anyOf(keysOf(page, asked)).distinct().toArray()).filter(
+    (b) => b.live === 1 && b.page_id !== page.id,
+  )
+  return groupRefs(hits, true)
+}
+
+export const MAX_MENTIONS = 100
+
+// mentionTitles: the titles whose plain mentions count — the one asked for
+// and the page's stored one, once per key.
+export function mentionTitles(page: { title: string }, asked: string): string[] {
+  return [...new Map([asked, page.title].map((t) => [titleKey(t), normalizeTitle(t)])).values()]
+}
+
+// unlinkedMentions: live blocks on other pages that mention the page's title
+// as plain text (domain/links findMentions), the most recently edited
+// MAX_MENTIONS of them, grouped by page. It scans every block, so the UI
+// runs it only while its section is open.
+export async function unlinkedMentions(
+  page: { id: string; title: string },
+  asked: string,
+): Promise<{ groups: RefGroup[]; total: number }> {
+  const titles = mentionTitles(page, asked)
+  const hits = (await db.blocks.where('live').equals(1).toArray())
+    .filter((b) => b.page_id !== page.id && titles.some((t) => findMentions(b.text, t).length > 0))
+    .sort((a, b) => (a.updated_at > b.updated_at ? -1 : a.updated_at < b.updated_at ? 1 : 0))
+  return { groups: await groupRefs(hits.slice(0, MAX_MENTIONS), false), total: hits.length }
+}
+

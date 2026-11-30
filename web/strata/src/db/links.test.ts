@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import Dexie from 'dexie'
 import { db, StrataDB } from './schema'
 import { applyPage } from './applyRemote'
-import { applyLocal, saveBlock, setBlockText, writeFirstBlock } from './mutate'
-import { linkTitles, pageForTitle } from './queries'
+import { applyLocal, linkMentionsInBlock, saveBlock, setBlockText, undo, writeFirstBlock } from './mutate'
+import { linkedReferences, linkTitles, pageForTitle, unlinkedMentions } from './queries'
 import { pageIdFor } from '../domain/links'
 
 describe('pages from links', () => {
@@ -100,3 +100,75 @@ describe('the refs index', () => {
     }
   })
 })
+
+// Blocks on pages, in one write: [id, page, parent, sort key, text].
+async function seed(rows: [string, string, string | null, string, string][]) {
+  const pages = [...new Set(rows.map((r) => r[1]))]
+  await applyLocal([
+    ...pages.map((p) => ({ kind: 'page' as const, id: p, set: { title: p.startsWith('daily-') ? p.slice(6) : p } })),
+    ...rows.map(([id, page_id, parent_id, sort_key, text]) => ({
+      kind: 'block' as const,
+      id,
+      set: { page_id, parent_id, sort_key, text, collapsed: 0 as const },
+    })),
+  ])
+}
+
+describe('references', () => {
+  const dl = { id: pageIdFor('Deep Learning'), title: 'Deep Learning' }
+
+  it('linkedReferences groups by page, newest first, in outline order, nesting matches', async () => {
+    await seed([
+      ['a1', 'daily-2026-11-24', null, 'V', 'read [[deep learning]]'],
+      ['a2', 'daily-2026-11-24', 'a1', 'V', 'child #[[Deep Learning]]'],
+      ['a3', 'daily-2026-11-24', 'a1', 'W', 'plain child'],
+      ['a0', 'daily-2026-11-24', null, 'U', 'parent'],
+      ['a4', 'daily-2026-11-24', 'a0', 'V', 'under a parent [[Deep Learning]]'],
+      ['self', dl.id, null, 'V', 'on the page itself [[Deep Learning]]'],
+      ['gone', 'daily-2026-11-24', null, 'Z', '[[Deep Learning]] deleted'],
+    ])
+    await applyLocal([{ kind: 'block', id: 'gone', tombstone: true }])
+    await seed([['b1', 'daily-2026-11-25', null, 'V', 'later [[Deep Learning]]']])
+    const groups = await linkedReferences(dl, 'Deep Learning')
+    expect(groups.map((g) => g.title)).toEqual(['2026-11-25', '2026-11-24'])
+    const day = groups[1].entries
+    expect(day.map((e) => e.block.id)).toEqual(['a4', 'a1'])
+    expect(day[0].trail).toEqual([{ id: 'a0', text: 'parent' }])
+    expect(day[1].children.map((c) => c.block.id)).toEqual(['a2', 'a3'])
+  })
+
+  it('a day page lists blocks that link its date', async () => {
+    await seed([['a1', 'daily-2026-11-25', null, 'V', 'see [[2026-11-24]]']])
+    const page = await pageForTitle('2026-11-24')
+    expect((await linkedReferences(page, '2026-11-24')).map((g) => g.entries.map((e) => e.block.id))).toEqual([['a1']])
+  })
+
+  it('unlinkedMentions finds plain mentions on other pages only', async () => {
+    await seed([
+      ['m1', 'daily-2026-11-24', null, 'V', 'deep learning is fun'],
+      ['m2', 'daily-2026-11-24', null, 'W', 'linked [[Deep Learning]] only'],
+      ['m3', dl.id, null, 'V', 'deep learning on its own page'],
+      ['m4', 'daily-2026-11-24', null, 'X', 'deeper learning'],
+    ])
+    const { groups, total } = await unlinkedMentions(dl, 'deep learning')
+    expect(total).toBe(1)
+    expect(groups.flatMap((g) => g.entries.map((e) => e.block.id))).toEqual(['m1'])
+  })
+
+  it('linkMentionsInBlock links the mentions in one undoable edit', async () => {
+    await seed([['m1', 'daily-2026-11-24', null, 'V', 'deep learning is fun']])
+    await linkMentionsInBlock('m1', ['Deep Learning'])
+    expect((await db.blocks.get('m1'))!.text).toBe('[[deep learning]] is fun')
+    expect((await linkedReferences(dl, 'Deep Learning')).length).toBe(1)
+    await undo()
+    expect((await db.blocks.get('m1'))!.text).toBe('deep learning is fun')
+  })
+
+  it('linkMentionsInBlock writes nothing past the text bound', async () => {
+    const long = 'deep learning '.repeat(1428) // 19992 characters; linking adds 4 each
+    await seed([['m1', 'daily-2026-11-24', null, 'V', long]])
+    await linkMentionsInBlock('m1', ['Deep Learning'])
+    expect((await db.blocks.get('m1'))!.text).toBe(long)
+  })
+})
+

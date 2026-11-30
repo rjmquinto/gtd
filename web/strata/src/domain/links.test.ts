@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, refKeys, titleKey } from './links'
+import { findMentions, linkMentions, linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, refKeys, titleKey } from './links'
 import { sha256Hex } from './sha256'
 
 const kinds = (s: string) => parseLinks(s).map((t) => (t.type === 'text' ? `text:${t.text}` : `${t.type}:${t.title}`))
@@ -70,6 +70,22 @@ describe('links', () => {
       'prior art',
     ])
     expect(refKeys('plain [[ ]] text')).toEqual([])
+  })
+
+  it('findMentions matches the whole phrase, ignoring case and spacing, outside links', () => {
+    const text = 'deep  learning, Deep Learning! [[Deep Learning]] #deep Deeper deep\nlearning (deep learning)'
+    const found = findMentions(text, 'Deep Learning').map(([s, e]) => text.slice(s, e))
+    expect(found).toEqual(['deep  learning', 'Deep Learning', 'deep learning'])
+    expect(findMentions('a #Deep tag and xdeep and deep_x and [deep]', 'deep')).toEqual([])
+    expect(findMentions('Node.js and node.jsx', 'Node.js').length).toBe(1)
+    expect(findMentions('anything', '  ')).toEqual([])
+  })
+
+  it('linkMentions wraps each mention as typed', () => {
+    expect(linkMentions('deep learning and Deep  Learning, [[deep learning]]', 'Deep Learning')).toBe(
+      '[[deep learning]] and [[Deep  Learning]], [[deep learning]]',
+    )
+    expect(linkMentions('nothing here', 'Deep Learning')).toBe('nothing here')
   })
 
   it('openLinkAt finds an unclosed link or a tag being typed', () => {
