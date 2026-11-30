@@ -34,5 +34,22 @@ them. It's client-only: no Go, wire or server change.
   key still resolves to the page — as one undoable edit, and is disabled
   when the result would pass the 20 000-character bound.
 
+## Fixes after review
+- **A match under a collapsed match** was left out as nested, but a
+  collapsed block's children are hidden, so it showed nowhere. Now a match is
+  nested only where it would be drawn; otherwise it is an entry of its own.
+  The "Linked references (n)" count includes nested matches.
+- **Mentions inside URLs** (`https://github.com/foo` for a page "github")
+  were offered for linking, and Link broke the address. URL-like runs
+  (`://`, `www.`) are skipped, and so is a match joined to a word by `.`,
+  `/`, `:` or `@`.
+- **Link** re-checks the block's text inside its write transaction
+  (`applyLocal`'s `precondition`), so a pull that landed meanwhile is not
+  overwritten.
+- **The mention scan** builds each title's pattern once and parses links
+  only in blocks the pattern hits.
+- **Each row's bullet is its link** to `/b/<id>`; the text is no longer a
+  link wrapping other links (a tap on it still opens the block).
+
 ## Next
 M33: rename, delete and All pages.

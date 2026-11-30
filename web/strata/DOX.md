@@ -161,14 +161,21 @@ HLC's normative definition (`../../internal/platform/hlc`).
   daily stream), "Linked references" lists blocks on *other* pages whose
   `refs` hold the asked title's or the stored title's key, grouped by source
   page (most recently edited first, outline order, a match nested in another
-  shown inside it), each with its ancestor trail and children. "Unlinked
+  shown inside it — unless a collapsed block on the way hides it, then it is
+  an entry of its own), each with its ancestor trail and children. The
+  heading counts every matching block, nested ones included. "Unlinked
   mentions" is closed by default and scans every block only while open
-  (`findMentions`: the whole phrase, case and spacing ignored, outside links,
-  not touching a letter, digit or bracket; at most 100, newest first). Both
-  are read-only: a tap or Enter opens `/b/<id>`, a link inside follows the
-  link. **Link** (`linkMentionsInBlock`) wraps the block's mentions in `[[…]]`
-  as typed, one undoable edit, disabled when that would pass the 20 000
-  bound.
+  (`mentionMatcher`, one pattern per title, a block it misses never parsed:
+  the whole phrase, case and spacing ignored, outside links and URL-like runs
+  (`://`, `www.`), not touching a letter, digit or bracket, not joined to a
+  word by `.` `/` `:` `@`; at most 100, newest first). Both are read-only:
+  the bullet is the row's one link to `/b/<id>` (a tap on the text outside a
+  link opens it too); the text is plain content whose links are reached on
+  their own. **Link** (`linkMentionsInBlock`) wraps the block's mentions in
+  `[[…]]` as typed, one undoable edit, disabled when that would pass the
+  20 000 bound, and re-checks the text inside the write's transaction
+  (`applyLocal`'s `precondition`): text a pull changed meanwhile is never
+  overwritten.
 - **`manifest.webmanifest`'s `id: "/"` is permanent** — changing it makes an
   installed Strata a different app.
 
@@ -196,8 +203,8 @@ HLC's normative definition (`../../internal/platform/hlc`).
 - **Linked references and unlinked mentions (M32)** — under every page.
   Start: `src/ui/References.tsx`. Files: `src/db/queries.ts`
   (`linkedReferences`, `unlinkedMentions`), `src/db/schema.ts` (`refs`,
-  `derive`), `src/domain/links.ts` (`refKeys`, `findMentions`,
-  `linkMentions`), `src/db/mutate.ts` (`linkMentionsInBlock`).
+  `derive`), `src/domain/links.ts` (`refKeys`, `mentionMatcher`,
+  `findMentions`, `linkMentions`), `src/db/mutate.ts` (`linkMentionsInBlock`).
 - **Outline data** — sort keys and the display tree. Start:
   `src/domain/sortKey.ts`. Files: `src/domain/tree.ts`.
 - **Offline sync** — mirror, outbox, loop, remote apply. Start:
