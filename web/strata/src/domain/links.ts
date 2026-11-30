@@ -90,6 +90,12 @@ export function linkedTitles(text: string): string[] {
   return parseLinks(text).flatMap((t) => (t.type === 'text' ? [] : [t.title]))
 }
 
+// refKeys: the title keys a text links to (links and tags), once each — the
+// client-only `refs` index on blocks (M32).
+export function refKeys(text: string): string[] {
+  return [...new Set(linkedTitles(text).map(titleKey))]
+}
+
 // openLinkAt: when the caret sits inside an unclosed "[[…" or a "#tag" being
 // typed, the query typed so far and where it starts — what autocomplete needs.
 export function openLinkAt(text: string, caret: number): { kind: 'link' | 'tag'; query: string; start: number } | null {

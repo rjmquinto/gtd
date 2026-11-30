@@ -6,7 +6,7 @@
 import type { Kind, WireBlock, WirePage } from '../sync/types'
 import type { Clock } from '../sync/hlc'
 import { ensureClock } from './meta'
-import { ALL_TABLES, db, emptyRow, type MirrorRow, tableFor, toWireRow, upsertOutboxEntry } from './schema'
+import { ALL_TABLES, db, derive, emptyRow, type MirrorRow, tableFor, toWireRow, upsertOutboxEntry } from './schema'
 import { between, compareKeys } from '../domain/sortKey'
 import { validateBlock, validatePage } from '../domain/validate'
 import { dailyId } from '../domain/dates'
@@ -50,7 +50,7 @@ async function writeOp(clock: Clock, op: LocalOp): Promise<string> {
   const row = { ...(existing ?? emptyRow(op.kind, op.id)), ...(op.set ?? {}), id: op.id, updated_at: hlc } as MirrorRow
   if (!existing) row.created_at = hlc
   if (op.tombstone) row.deleted_at = hlc
-  row.live = row.deleted_at ? 0 : 1
+  derive(op.kind, row)
   const wire = toWireRow(row)
   const why = op.kind === 'page' ? validatePage(wire as WirePage) : validateBlock(wire as WireBlock)
   if (why) throw new Error(`mutate: ${op.kind} ${op.id}: ${why}`)

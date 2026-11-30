@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, titleKey } from './links'
+import { linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, refKeys, titleKey } from './links'
 import { sha256Hex } from './sha256'
 
 const kinds = (s: string) => parseLinks(s).map((t) => (t.type === 'text' ? `text:${t.text}` : `${t.type}:${t.title}`))
@@ -61,6 +61,15 @@ describe('links', () => {
     )
     expect(sha256Hex('a'.repeat(1000))).toBe('41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3')
     expect(sha256Hex('é')).toBe('4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c') // UTF-8, from sha256sum
+  })
+
+  it('refKeys lists each linked title key once', () => {
+    expect(refKeys('[[Deep Learning]] and [[deep  learning]], #Errand #[[Prior Art]] x#no')).toEqual([
+      'deep learning',
+      'errand',
+      'prior art',
+    ])
+    expect(refKeys('plain [[ ]] text')).toEqual([])
   })
 
   it('openLinkAt finds an unclosed link or a tag being typed', () => {

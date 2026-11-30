@@ -23,7 +23,7 @@ describe('sync', () => {
     expect(await syncOnce()).toBe('ok')
     expect(log.map((l) => l.method)).toEqual(['POST', 'GET'])
     expect(log[0].body!.changes.map((c) => c.kind).sort()).toEqual(['block', 'page'])
-    expect(log[0].body!.changes.every((c) => !('live' in c.row))).toBe(true)
+    expect(log[0].body!.changes.every((c) => !('live' in c.row) && !('refs' in c.row))).toBe(true)
     expect(await db.outbox.count()).toBe(0)
     expect((await db.blocks.get(id))!.server_seq).toBeGreaterThan(0)
     expect((await db.blocks.get('remote-1'))!.text).toBe('from the phone')

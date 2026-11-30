@@ -234,7 +234,7 @@ async function compareAndClear(
   }
   const pushed = pushedAt.get(mapKey(kind, serverRow.id))
   if (pushed !== undefined && local.updated_at === pushed) {
-    await table.put(toMirrorRow(serverRow))
+    await table.put(toMirrorRow(kind, serverRow))
     await deleteOutboxEntry(kind, serverRow.id)
   } else {
     // Edited again mid-flight: keep the entry, refresh its updated_at, and do
