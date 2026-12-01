@@ -43,7 +43,9 @@ HLC's normative definition (`../../internal/platform/hlc`).
   the row exactly as the server will (`domain/validate.ts`, the shared fixture
   `../../internal/strata/store/testdata/validate_fixture.json`), and upserts
   one outbox entry, all in one transaction. Screens read through
-  `src/db/queries.ts` inside `useLiveQuery`.
+  `src/db/queries.ts` inside `useLiveQuery`. The one exception is a
+  client-only derived field: `healRefs` (`db/schema.ts`) rewrites only
+  `refs` — no HLC, no validation, no outbox entry — since `refs` never syncs.
 - **Daily notes:** a daily page's id is `daily-YYYY-MM-DD`, its title the ISO
   date; the heading shows `friendlyDay` ("Tuesday, 24 November 2026",
   hand-formatted, no locale data).
@@ -161,7 +163,8 @@ HLC's normative definition (`../../internal/platform/hlc`).
   only holds string text (the server never sends another; a throw would stall
   a pull for good). After every open, a background job (`healRefsQuietly`,
   never on the open path, errors caught) re-derives missing or stale `refs`:
-  one read, then only the changed rows whose text is unchanged since.
+  one read, then only the changed rows whose text is unchanged since. It is
+  skipped when the opened database is newer than this code's schema.
 - **Schema upgrades from another tab:** Dexie closes this tab's connection
   and reopens it, at the newer version, on the next call. From the next
   schema bump on, an M32-or-later tab then shows "Strata was updated in

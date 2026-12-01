@@ -77,5 +77,12 @@ them. It's client-only: no Go, wire or server change.
 - **Reload waits for the saves in flight** instead of a fixed 400 ms.
 - **Non-string text** is stored as `''`, so nothing downstream sees one.
 
+### Round 4
+- Link's click logs a failed write instead of leaving an unhandled rejection.
+- Reload also waits for an outline command (a split) chained after a save.
+- A title over the 500-character bound is never offered as a mention.
+- The heal is skipped when another tab has upgraded the database past this
+  code's schema; DOX lists it as the one write outside `db/mutate.ts`.
+
 ## Next
 M33: rename, delete and All pages.
