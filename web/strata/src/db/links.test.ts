@@ -126,6 +126,29 @@ describe('the refs index', () => {
     }
   })
 
+  it('no heal when another tab has upgraded the database past this code', async () => {
+    const name = 'strata-heal-newer-test'
+    const newer = new Dexie(name)
+    newer.version(3).stores({
+      pages: 'id, live, [live+title]',
+      blocks: 'id, live, page_id, parent_id, [live+page_id], *refs',
+      outbox: '++seq, kind, id, [kind+id]',
+      meta: 'key',
+    })
+    await newer.table('blocks').put({ id: 'b', text: 'see [[A]]', refs: ['derived differently'], live: 1 })
+    newer.close()
+    const next = new StrataDB(name)
+    try {
+      expect((await next.blocks.get('b'))!.refs).toEqual(['derived differently'])
+      expect(next.backendDB().version).toBe(30)
+      await new Promise((r) => setTimeout(r, 50))
+      expect((await next.blocks.get('b'))!.refs).toEqual(['derived differently'])
+    } finally {
+      next.close()
+      await Dexie.delete(name)
+    }
+  })
+
   it('a failing heal never stops the database from opening', async () => {
     const name = 'strata-heal-fail-test'
     const next = new StrataDB(name)

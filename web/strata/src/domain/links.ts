@@ -119,9 +119,10 @@ function urlSpans(text: string): { start: number; end: number }[] {
 export function mentionMatcher(title: string): (text: string) => [number, number][] {
   const norm = normalizeTitle(title)
   const words = norm.split(' ').filter((w) => w !== '')
-  // A title with "[[", "]]", or a bracket at either end, would wrap into
-  // brackets that read as a different link ("foo]" → "[[foo]]]").
-  if (words.length === 0 || norm.includes('[[') || norm.includes(']]') || norm.startsWith('[') || norm.endsWith(']')) {
+  // A title links cannot carry (over the length bound), or one with "[[",
+  // "]]" or a bracket at either end, would wrap into dead or different
+  // brackets ("foo]" → "[[foo]]]").
+  if (!validTitle(norm) || words.length === 0 || norm.includes('[[') || norm.includes(']]') || norm.startsWith('[') || norm.endsWith(']')) {
     return () => []
   }
   const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

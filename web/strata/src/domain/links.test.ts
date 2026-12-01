@@ -105,6 +105,8 @@ describe('links', () => {
     expect(linkMentions('notes on deep-sea vents, sea-deep, deep - sea', 'deep')).toBe('notes on deep-sea vents, sea-deep, [[deep]] - sea')
     expect(findMentions('see foo] here', 'foo]')).toEqual([])
     expect(findMentions('see [foo here', '[foo')).toEqual([])
+    const long = 'w'.repeat(501)
+    expect(findMentions(`see ${long} here`, long)).toEqual([])
   })
 
   it('linkMentions wraps each mention as typed', () => {

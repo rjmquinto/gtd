@@ -28,6 +28,9 @@ export interface MetaRow {
   value: unknown
 }
 
+// The newest schema version this code declares.
+const SCHEMA_VERSION = 2
+
 export class StrataDB extends Dexie {
   pages!: Table<PageRow, string>
   blocks!: Table<BlockRow, string>
@@ -44,7 +47,7 @@ export class StrataDB extends Dexie {
       meta: 'key',
     })
     // Version 2 (M32): the multi-entry `refs` index on blocks.
-    this.version(2)
+    this.version(SCHEMA_VERSION)
       .stores({ blocks: 'id, live, page_id, parent_id, [live+page_id], *refs' })
       .upgrade((tx) =>
         tx
@@ -66,9 +69,13 @@ export class StrataDB extends Dexie {
     // missing or stale: a tab still running pre-M32 code writes blocks without
     // them (a pull) or keeps old ones across a text edit, after the upgrade
     // has run. Never on the open path — stale refs only degrade an index.
+    // Not when the database is newer than this code (another tab upgraded
+    // it): newer code may derive refs differently, and it heals its own.
     this.on(
       'ready',
       () => {
+        // Dexie keeps `verno` at the declared version; IndexedDB's is ×10.
+        if (this.backendDB().version / 10 > SCHEMA_VERSION) return
         setTimeout(() => void healRefsQuietly(this), 0)
       },
       true,

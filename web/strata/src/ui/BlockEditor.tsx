@@ -76,9 +76,12 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
   const command = (cmd: Command) => {
     const el = ref.current
     const at = el ? el.selectionStart : 0
-    void flush(valueRef.current)
-      .then(() => onCommand(cmd, at))
-      .catch((err) => console.error(`command ${cmd.type} failed`, err))
+    // Tracked like a save: a reload waits for the command's write too.
+    trackSave(
+      flush(valueRef.current)
+        .then(() => onCommand(cmd, at))
+        .catch((err) => console.error(`command ${cmd.type} failed`, err)),
+    )
   }
   const commandRef = useRef(command)
   commandRef.current = command

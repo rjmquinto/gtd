@@ -129,7 +129,7 @@ function Entry({ entry, linkTitles }: { entry: RefEntry; linkTitles?: string[] }
             disabled={tooLong}
             title={tooLong ? 'Linking would make this block too long' : undefined}
             aria-label={`Link mention in ${label(block)}`}
-            onClick={() => void linkMentionsInBlock(block.id, linkTitles)}
+            onClick={() => linkMentionsInBlock(block.id, linkTitles).catch((err) => console.error('link mention failed', err))}
             className="mt-1 shrink-0 rounded border border-gray-300 px-2 py-0.5 text-xs text-gray-700 hover:bg-gray-100 disabled:opacity-40"
           >
             Link
