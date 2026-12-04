@@ -20,9 +20,17 @@ export function titleKey(t: string): string {
   return normalizeTitle(t).toLowerCase()
 }
 
-const validTitle = (t: string): boolean => {
+export const validTitle = (t: string): boolean => {
   const n = [...normalizeTitle(t)].length
   return n >= 1 && n <= MAX_TITLE_RUNES
+}
+
+// bracketSafe: a title a link can carry and wrapping cannot break — no "[[" or
+// "]]" inside and no bracket at either end ("foo]" → "[[foo]]]" parses as
+// "foo"). mentionMatcher and a rename (M33) both need it.
+export function bracketSafe(t: string): boolean {
+  const n = normalizeTitle(t)
+  return !n.includes('[[') && !n.includes(']]') && !n.startsWith('[') && !n.endsWith(']')
 }
 
 // pageIdFor: daily-YYYY-MM-DD for an ISO date (so [[2026-11-24]] is that
@@ -122,7 +130,7 @@ export function mentionMatcher(title: string): (text: string) => [number, number
   // A title links cannot carry (over the length bound), or one with "[[",
   // "]]" or a bracket at either end, would wrap into dead or different
   // brackets ("foo]" → "[[foo]]]").
-  if (!validTitle(norm) || words.length === 0 || norm.includes('[[') || norm.includes(']]') || norm.startsWith('[') || norm.endsWith(']')) {
+  if (!validTitle(norm) || words.length === 0 || !bracketSafe(norm)) {
     return () => []
   }
   const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -164,6 +172,23 @@ export function linkMentions(text: string, title: string): string {
   let out = text
   for (const [start, end] of findMentions(text, title).reverse()) {
     out = `${out.slice(0, start)}[[${out.slice(start, end)}]]${out.slice(end)}`
+  }
+  return out
+}
+
+// retitleLinks (M33): the text with every link and tag whose title has the
+// key oldKey pointed at newTitle instead — [[old]] → [[New]], #[[old]] →
+// #[[New]], #old → #New, or #[[New]] when New is not a bare tag word (it has
+// a space, say). Everything else is kept byte for byte.
+export function retitleLinks(text: string, oldKey: string, newTitle: string): string {
+  const title = normalizeTitle(newTitle)
+  const bare = TAG_WORD.exec(title)?.[0] === title
+  let out = ''
+  for (const t of parseLinks(text)) {
+    if (t.type === 'text') out += t.text
+    else if (titleKey(t.title) !== oldKey) out += t.raw
+    else if (t.type === 'link') out += `[[${title}]]`
+    else out += t.raw.startsWith('#[[') || !bare ? `#[[${title}]]` : `#${title}`
   }
   return out
 }

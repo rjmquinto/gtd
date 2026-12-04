@@ -8,9 +8,9 @@ import type { Clock } from '../sync/hlc'
 import { ensureClock } from './meta'
 import { ALL_TABLES, db, derive, emptyRow, type MirrorRow, tableFor, toWireRow, upsertOutboxEntry } from './schema'
 import { between, compareKeys } from '../domain/sortKey'
-import { MAX_TEXT_RUNES, validateBlock, validatePage } from '../domain/validate'
+import { DAILY_PREFIX, isISODate, MAX_TEXT_RUNES, validateBlock, validatePage } from '../domain/validate'
 import { dailyId } from '../domain/dates'
-import { linkMentions, normalizeTitle } from '../domain/links'
+import { bracketSafe, linkMentions, normalizeTitle, pageIdFor, retitleLinks, titleKey, validTitle } from '../domain/links'
 import { scheduleSync } from '../sync/loop'
 import { pushRedo, pushUndo, takeRedo, takeUndo, type Snapshot } from './undo'
 import * as outline from '../domain/outline'
@@ -237,6 +237,125 @@ export async function linkMentionsInBlock(id: string, titles: string[]): Promise
       return now !== undefined && now.live === 1 && now.text === b.text
     },
   })
+}
+
+// --- rename and delete (M33) ---------------------------------------------
+
+// PAGE_CHANGED: what the UI says when a rename or delete re-checked its rows
+// inside the write's transaction and found them changed (a pull, another tab).
+export const PAGE_CHANGED = 'The page changed; try again.'
+
+const excerpt = (text: string) => {
+  const t = text.replace(/\s+/g, ' ').trim()
+  return t.length > 40 ? `${t.slice(0, 40)}…` : t
+}
+
+// blockIdsOf: every block row on a page, live and tombstoned, sorted.
+const blockIdsOf = async (pageId: string): Promise<string[]> =>
+  (await db.blocks.where('page_id').equals(pageId).primaryKeys()).sort()
+
+const sameIds = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i])
+
+// renamePage (M33) gives a written, non-daily page a new title. It returns ''
+// when done (or when there is nothing to do) and otherwise the reason it
+// refused, writing nothing. A new title with the same key (casing, spacing)
+// only sets the title. Any other re-keys the page, so its id stays
+// pageIdFor(title): the row at the new id is written (reviving one
+// tombstoned there), every block of the old page moves to it (tombstoned
+// ones too, so undoing an earlier delete lands on the right page), the old
+// row is tombstoned, and every live link and tag to the old title is
+// rewritten — all in one applyLocal, so one undo step and one sync batch.
+export async function renamePage(pageId: string, newTitle: string): Promise<string> {
+  const page = await db.pages.get(pageId)
+  if (!page || page.live !== 1) return 'This page has no notes yet, so there is nothing to rename.'
+  if (pageId.startsWith(DAILY_PREFIX)) return 'A daily note cannot be renamed.'
+  const title = normalizeTitle(newTitle)
+  if (!validTitle(title)) return 'A title needs 1 to 500 characters.'
+  if (!bracketSafe(title)) return 'A title cannot contain [[ or ]], or start with [ or end with ].'
+  if (isISODate(title)) return 'Dates are daily notes; pick another title.'
+  if (title === page.title) return ''
+  const newKey = titleKey(title)
+  const oldKey = titleKey(page.title)
+  const newId = pageIdFor(title)
+  // Same key: same id, so only the title changes. (A page whose id already is
+  // the new title's — never made by a rename — is treated the same way, so
+  // the re-key below can never tombstone the row it writes.)
+  if (newKey === oldKey || newId === pageId) {
+    const same = await applyLocal([{ kind: 'page', id: pageId, set: { title } }], {
+      label: 'rename page',
+      precondition: async () => {
+        const now = await db.pages.get(pageId)
+        return now !== undefined && now.live === 1 && now.title === page.title
+      },
+    })
+    return same ? '' : PAGE_CHANGED
+  }
+  const taken = async () => {
+    const atId = await db.pages.get(newId)
+    if (atId && atId.live === 1) return true
+    return (await db.pages.where('live').equals(1).toArray()).some((p) => p.id !== pageId && titleKey(p.title) === newKey)
+  }
+  if (await taken()) return `A page called "${title}" already exists.`
+
+  const blockIds = await blockIdsOf(pageId)
+  const linking = await db.blocks.where('refs').equals(oldKey).toArray()
+  const texts = new Map<string, string>() // block id -> the text that was rewritten
+  const sets = new Map<string, Record<string, unknown>>()
+  for (const id of blockIds) sets.set(id, { page_id: newId })
+  for (const b of linking) {
+    if (b.live !== 1) continue
+    const text = retitleLinks(b.text, oldKey, title)
+    if (text === b.text) continue
+    if ([...text].length > MAX_TEXT_RUNES) {
+      return `Renaming would make the block "${excerpt(b.text)}" longer than ${MAX_TEXT_RUNES} characters.`
+    }
+    texts.set(b.id, b.text)
+    sets.set(b.id, { ...(sets.get(b.id) ?? {}), text })
+  }
+  const ops: LocalOp[] = [
+    { kind: 'page', id: newId, set: { title, deleted_at: null } },
+    ...[...sets].map(([id, set]) => ({ kind: 'block' as const, id, set })),
+    { kind: 'page', id: pageId, tombstone: true },
+  ]
+  const ok = await applyLocal(ops, {
+    label: 'rename page',
+    // Inside the transaction: the page is still live and still holds the
+    // same blocks, the new id is still free, and no rewritten text changed.
+    precondition: async () => {
+      const now = await db.pages.get(pageId)
+      if (!now || now.live !== 1 || now.title !== page.title) return false
+      if (!sameIds(await blockIdsOf(pageId), blockIds) || (await taken())) return false
+      for (const [id, text] of texts) {
+        const b = await db.blocks.get(id)
+        if (!b || b.live !== 1 || b.text !== text) return false
+      }
+      return true
+    },
+  })
+  return ok ? '' : PAGE_CHANGED
+}
+
+// deletePage (M33) tombstones a written, non-daily page and every live block
+// on it: one applyLocal, one undo step. Links to it elsewhere stay as text
+// and open an empty (virtual) page. It returns '' when done, or the reason it
+// refused.
+export async function deletePage(pageId: string): Promise<string> {
+  const page = await db.pages.get(pageId)
+  if (!page || page.live !== 1) return 'This page has no notes yet, so there is nothing to delete.'
+  if (pageId.startsWith(DAILY_PREFIX)) return 'A daily note cannot be deleted.'
+  const live = (await db.blocks.where('[live+page_id]').equals([1, pageId]).primaryKeys()).sort()
+  const ok = await applyLocal(
+    [{ kind: 'page', id: pageId, tombstone: true }, ...live.map((id) => ({ kind: 'block' as const, id, tombstone: true }))],
+    {
+      label: 'delete page',
+      precondition: async () => {
+        const now = await db.pages.get(pageId)
+        if (!now || now.live !== 1) return false
+        return sameIds((await db.blocks.where('[live+page_id]').equals([1, pageId]).primaryKeys()).sort(), live)
+      },
+    },
+  )
+  return ok ? '' : PAGE_CHANGED
 }
 
 // --- outline edits (M30) -------------------------------------------------
