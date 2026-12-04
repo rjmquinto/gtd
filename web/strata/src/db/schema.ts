@@ -29,7 +29,13 @@ export interface MetaRow {
 }
 
 // The newest schema version this code declares.
-const SCHEMA_VERSION = 2
+export const SCHEMA_VERSION = 2
+
+// schemaVersionOf: the declared schema version an IndexedDB version stands
+// for. Dexie stores version × 10, and adds 1 for a schema patch it applies
+// on its own (an index the declared schema adds without a version bump), so
+// 21 is still version 2: only the tens count.
+export const schemaVersionOf = (idbVersion: number): number => Math.floor(idbVersion / 10)
 
 export class StrataDB extends Dexie {
   pages!: Table<PageRow, string>
@@ -63,7 +69,7 @@ export class StrataDB extends Dexie {
     // this tab's code is now older than its data. Say so; never reload
     // mid-typing (src/pwa/register.ts) — the user reloads.
     this.on('versionchange', (ev: IDBVersionChangeEvent) => {
-      if (ev.newVersion !== null && ev.newVersion > ev.oldVersion) markSchemaStale()
+      if (ev.newVersion !== null && schemaVersionOf(ev.newVersion) > SCHEMA_VERSION) markSchemaStale()
     })
     // After every open, in the background, re-derive `refs` where they are
     // missing or stale: a tab still running pre-M32 code writes blocks without
@@ -74,8 +80,7 @@ export class StrataDB extends Dexie {
     this.on(
       'ready',
       () => {
-        // Dexie keeps `verno` at the declared version; IndexedDB's is ×10.
-        if (this.backendDB().version / 10 > SCHEMA_VERSION) return
+        if (schemaVersionOf(this.backendDB().version) > SCHEMA_VERSION) return
         setTimeout(() => void healRefsQuietly(this), 0)
       },
       true,
