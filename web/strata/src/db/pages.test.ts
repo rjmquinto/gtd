@@ -187,6 +187,111 @@ describe('renamePage', () => {
     expect(await db.pages.get(NN)).toBeUndefined()
   })
 
+  it('refuses when a block starts linking the old title mid-rename', async () => {
+    await seed(
+      [
+        [DL, 'Deep Learning'],
+        ['daily-2026-11-24', '2026-11-24'],
+      ],
+      [['own', DL, 'x']],
+    )
+    // A pull lands between the read and the write, with a new link.
+    const real = db.blocks.where.bind(db.blocks)
+    let once = true
+    vi.spyOn(db.blocks, 'where').mockImplementation(((idx: string) => {
+      const c = real(idx)
+      if (idx !== 'refs' || !once) return c
+      once = false
+      return {
+        equals: (k: string) => ({
+          toArray: async () => {
+            const rows = await c.equals(k).toArray()
+            await db.blocks.put({ ...(await db.blocks.get('own'))!, id: 'late', page_id: 'daily-2026-11-24', text: 'see [[Deep Learning]]', refs: ['deep learning'] })
+            return rows
+          },
+        }),
+      }
+    }) as never)
+    try {
+      expect(await renamePage(DL, 'Neural Nets')).toBe(PAGE_CHANGED)
+    } finally {
+      vi.restoreAllMocks()
+    }
+    expect(await text('late')).toBe('see [[Deep Learning]]')
+    expect((await db.pages.get(DL))!.live).toBe(1)
+  })
+
+  it('rewrites links in deleted blocks too, so undoing the delete links the new title', async () => {
+    const long = '[[Deep Learning]] '.repeat(1111) // 19998 characters
+    await seed(
+      [
+        [DL, 'Deep Learning'],
+        ['daily-2026-11-24', '2026-11-24'],
+      ],
+      [
+        ['own', DL, 'x'],
+        ['r', 'daily-2026-11-24', 'see [[Deep Learning]]', true],
+        ['big', 'daily-2026-11-24', long, true],
+      ],
+    )
+    const deleted = undoDepth()
+    // A deleted block a rewrite would push past the bound is left as it is.
+    expect(await renamePage(DL, 'Neural Networks')).toBe('')
+    expect(await text('r')).toBe('see [[Neural Networks]]')
+    expect((await db.blocks.get('r'))!.live).toBe(0)
+    expect(await text('big')).toBe(long)
+    expect(undoDepth()).toBe(deleted + 1)
+  })
+
+  it('refuses a title whose deleted page still has live notes', async () => {
+    await seed(
+      [
+        [NN, 'Neural Nets'],
+        [DL, 'Deep Learning'],
+      ],
+      [
+        ['orphan', NN, 'written offline'],
+        ['own', DL, 'x'],
+      ],
+    )
+    await applyLocal([{ kind: 'page', id: NN, tombstone: true }]) // the page alone, as an offline add leaves it
+    expect(await renamePage(DL, 'Neural Nets')).toMatch(/deleted page called "Neural Nets" still has notes/)
+    expect((await db.pages.get(DL))!.live).toBe(1)
+    expect(await pageOf('own')).toBe(DL)
+  })
+
+  it('a page whose id is not its title\'s leaves the links to the page that owns them', async () => {
+    await seed(
+      [
+        [DL, 'Deep Learning'],
+        ['legacy', 'Deep Learning'],
+        ['daily-2026-11-24', '2026-11-24'],
+      ],
+      [
+        ['own', 'legacy', 'x'],
+        ['r', 'daily-2026-11-24', 'see [[Deep Learning]]'],
+      ],
+    )
+    expect(await renamePage('legacy', 'Archive')).toBe('')
+    expect(await pageOf('own')).toBe(pageIdFor('Archive'))
+    expect(await text('r')).toBe('see [[Deep Learning]]')
+    expect((await db.pages.get(DL))!.live).toBe(1)
+  })
+
+  it('finds links whose refs a tab running older code left stale', async () => {
+    await seed(
+      [
+        [DL, 'Deep Learning'],
+        ['daily-2026-11-24', '2026-11-24'],
+      ],
+      [['own', DL, 'x']],
+    )
+    // Written raw, past derive(), as pre-M32 code would.
+    await db.blocks.put({ ...(await db.blocks.get('own'))!, id: 'stale', page_id: 'daily-2026-11-24', text: 'see [[Deep Learning]]', refs: [] })
+    expect(await renamePage(DL, 'Neural Nets')).toBe('')
+    expect(await text('stale')).toBe('see [[Neural Nets]]')
+  })
+
   it('after a rename, the old title opens a fresh virtual page', async () => {
     await seed([[DL, 'Deep Learning']], [['own', DL, 'x']])
     expect(await renamePage(DL, 'Neural Nets')).toBe('')

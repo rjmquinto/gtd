@@ -6,7 +6,7 @@
 import type { Kind, WireBlock, WirePage } from '../sync/types'
 import type { Clock } from '../sync/hlc'
 import { ensureClock } from './meta'
-import { ALL_TABLES, db, derive, emptyRow, type MirrorRow, tableFor, toWireRow, upsertOutboxEntry } from './schema'
+import { ALL_TABLES, db, derive, emptyRow, healRefs, type MirrorRow, tableFor, toWireRow, upsertOutboxEntry } from './schema'
 import { between, compareKeys } from '../domain/sortKey'
 import { DAILY_PREFIX, isISODate, MAX_TEXT_RUNES, validateBlock, validatePage } from '../domain/validate'
 import { dailyId } from '../domain/dates'
@@ -263,8 +263,11 @@ const sameIds = (a: string[], b: string[]) => a.length === b.length && a.every((
 // pageIdFor(title): the row at the new id is written (reviving one
 // tombstoned there), every block of the old page moves to it (tombstoned
 // ones too, so undoing an earlier delete lands on the right page), the old
-// row is tombstoned, and every live link and tag to the old title is
-// rewritten — all in one applyLocal, so one undo step and one sync batch.
+// row is tombstoned, and every link and tag to the old title — in live and
+// tombstoned blocks — is rewritten: all in one applyLocal, so one undo step
+// and one sync batch. Links are rewritten only when they open this page: a
+// page whose id is not its title's, while another live page holds that id,
+// leaves them to that page.
 export async function renamePage(pageId: string, newTitle: string): Promise<string> {
   const page = await db.pages.get(pageId)
   if (!page || page.live !== 1) return 'This page has no notes yet, so there is nothing to rename.'
@@ -296,17 +299,39 @@ export async function renamePage(pageId: string, newTitle: string): Promise<stri
     return (await db.pages.where('live').equals(1).toArray()).some((p) => p.id !== pageId && titleKey(p.title) === newKey)
   }
   if (await taken()) return `A page called "${title}" already exists.`
+  // Live blocks at the new id with no live page row: a deleted page that a
+  // device offline at the time wrote on. Reviving the row would pull them
+  // into the renamed page, so refuse; they show at that title's (virtual)
+  // page, where they can be moved or removed.
+  const orphans = async () => (await db.blocks.where('[live+page_id]').equals([1, newId]).count()) > 0
+  if (await orphans()) return `A deleted page called "${title}" still has notes. Open it to move or remove them first.`
+  // The links open this page unless another live row holds the id their
+  // title maps to.
+  const ownsLinks = async () => {
+    if (pageId === pageIdFor(page.title)) return true
+    const atId = await db.pages.get(pageIdFor(page.title))
+    return !atId || atId.live !== 1
+  }
+  const rewrites = await ownsLinks()
 
+  // The refs index is what finds the links: heal it first, in case a tab
+  // running older code left some stale.
+  await healRefs(db)
   const blockIds = await blockIdsOf(pageId)
-  const linking = await db.blocks.where('refs').equals(oldKey).toArray()
+  const linking = rewrites ? await db.blocks.where('refs').equals(oldKey).toArray() : []
   const texts = new Map<string, string>() // block id -> the text that was rewritten
+  const skipped = new Set<string>() // tombstoned blocks a rewrite would push past the bound
   const sets = new Map<string, Record<string, unknown>>()
   for (const id of blockIds) sets.set(id, { page_id: newId })
   for (const b of linking) {
-    if (b.live !== 1) continue
     const text = retitleLinks(b.text, oldKey, title)
     if (text === b.text) continue
     if ([...text].length > MAX_TEXT_RUNES) {
+      // A deleted block is left as it is rather than refusing the rename.
+      if (b.live !== 1) {
+        skipped.add(b.id)
+        continue
+      }
       return `Renaming would make the block "${excerpt(b.text)}" longer than ${MAX_TEXT_RUNES} characters.`
     }
     texts.set(b.id, b.text)
@@ -320,14 +345,21 @@ export async function renamePage(pageId: string, newTitle: string): Promise<stri
   const ok = await applyLocal(ops, {
     label: 'rename page',
     // Inside the transaction: the page is still live and still holds the
-    // same blocks, the new id is still free, and no rewritten text changed.
+    // same blocks, the new id is still free (no live row, no live blocks),
+    // the links still belong to this page, no rewritten text changed, and no
+    // block has started linking the old title since.
     precondition: async () => {
       const now = await db.pages.get(pageId)
       if (!now || now.live !== 1 || now.title !== page.title) return false
-      if (!sameIds(await blockIdsOf(pageId), blockIds) || (await taken())) return false
+      if (!sameIds(await blockIdsOf(pageId), blockIds) || (await taken()) || (await orphans())) return false
+      if ((await ownsLinks()) !== rewrites) return false
       for (const [id, text] of texts) {
         const b = await db.blocks.get(id)
-        if (!b || b.live !== 1 || b.text !== text) return false
+        if (!b || b.text !== text) return false
+      }
+      if (rewrites) {
+        const linkingNow = await db.blocks.where('refs').equals(oldKey).primaryKeys()
+        if (linkingNow.some((id) => !texts.has(id) && !skipped.has(id))) return false
       }
       return true
     },
