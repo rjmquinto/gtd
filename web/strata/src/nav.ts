@@ -1,11 +1,11 @@
 // A minimal router (M30): no library. navigate() pushes a history entry and
 // tells useRoute() to re-read the location; Back/forward arrive as popstate.
 // The service worker's navigateFallback and the server's SPA fallback both
-// serve the shell for /b/<id>, so a deep link works cold and offline.
+// serve the shell for /b/<id>, /p/<title> and /pages, so a deep link works cold and offline.
 
 import { useEffect, useState } from 'react'
 
-export type Route = { kind: 'daily' } | { kind: 'block'; id: string } | { kind: 'page'; title: string }
+export type Route = { kind: 'daily' } | { kind: 'block'; id: string } | { kind: 'page'; title: string } | { kind: 'pages' }
 
 const EVENT = 'strata:navigate'
 
@@ -18,6 +18,7 @@ export function readRoute(path: string = window.location.pathname): Route {
   if (p) {
     return { kind: 'page', title: safeDecode(p[1]) }
   }
+  if (/^\/pages\/?$/.test(path)) return { kind: 'pages' }
   return { kind: 'daily' }
 }
 
@@ -39,9 +40,17 @@ export function pagePath(title: string): string {
   return `/p/${encodeURIComponent(title)}`
 }
 
-export function navigate(path: string): void {
+// pagesPath: All pages (M33).
+export function pagesPath(): string {
+  return '/pages'
+}
+
+// navigate pushes a history entry; with replace it overwrites the current one
+// (a renamed page's old title should not be one Back away).
+export function navigate(path: string, opts: { replace?: boolean } = {}): void {
   if (path === window.location.pathname) return
-  window.history.pushState(null, '', path)
+  if (opts.replace) window.history.replaceState(null, '', path)
+  else window.history.pushState(null, '', path)
   window.dispatchEvent(new Event(EVENT))
 }
 

@@ -1,0 +1,155 @@
+import { useRef, useState } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
+import { deletePage, renamePage } from '../db/mutate'
+import { pageBlocks } from '../db/queries'
+import { normalizeTitle } from '../domain/links'
+import { navigate, pagePath, pagesPath } from '../nav'
+
+type Page = { id: string; title: string }
+
+// PageMenu (M33): the "⋯" page-actions button beside a written, non-daily
+// page's heading, with Rename and Delete. Delete asks inline first (never
+// window.confirm). Both are one undoable edit.
+export function PageMenu({ page, onRename }: { page: Page; onRename: () => void }) {
+  const [open, setOpen] = useState(false)
+  const [confirming, setConfirming] = useState(false)
+  const [error, setError] = useState('')
+  const wrap = useRef<HTMLDivElement>(null)
+  const count = useLiveQuery(async () => (await pageBlocks(page.id)).length, [page.id])
+
+  const remove = async () => {
+    const why = await deletePage(page.id).catch((err: Error) => err.message)
+    if (why) setError(why)
+    else navigate(pagesPath())
+  }
+
+  return (
+    <div
+      ref={wrap}
+      className="relative"
+      onBlur={(e) => {
+        if (!wrap.current?.contains(e.relatedTarget as Node | null)) setOpen(false)
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && open) {
+          e.preventDefault()
+          setOpen(false)
+        }
+      }}
+    >
+      <button
+        type="button"
+        aria-label="Page actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center rounded text-xl text-gray-500 hover:bg-gray-100"
+      >
+        ⋯
+      </button>
+      {open && (
+        <div role="menu" aria-label="Page actions" className="absolute right-0 z-10 w-36 rounded border border-gray-200 bg-white py-1 shadow">
+          <button
+            type="button"
+            role="menuitem"
+            className="block min-h-[2.75rem] w-full px-3 text-left hover:bg-gray-100"
+            onClick={() => {
+              setOpen(false)
+              onRename()
+            }}
+          >
+            Rename
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="block min-h-[2.75rem] w-full px-3 text-left text-red-700 hover:bg-gray-100"
+            onClick={() => {
+              setOpen(false)
+              setError('')
+              setConfirming(true)
+            }}
+          >
+            Delete
+          </button>
+        </div>
+      )}
+      {confirming && (
+        <div role="alertdialog" aria-label="Delete page" className="absolute right-0 z-10 w-72 space-y-2 rounded border border-red-200 bg-white p-3 shadow">
+          <p className="text-sm">
+            Delete &ldquo;{page.title}&rdquo; and its {count ?? 0} block{count === 1 ? '' : 's'}?
+          </p>
+          {error && (
+            <p role="alert" className="text-sm text-red-700">
+              {error}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <button type="button" className="min-h-[2.75rem] rounded px-3 hover:bg-gray-100" onClick={() => setConfirming(false)}>
+              Cancel
+            </button>
+            <button type="button" className="min-h-[2.75rem] rounded bg-red-600 px-3 text-white hover:bg-red-700" onClick={() => void remove()}>
+              Delete
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// RenameTitle (M33): the heading as an input. Enter saves, Esc or a blur
+// cancels; a refusal shows inline and keeps the input. On success the page
+// opens at its new title, replacing the history entry, so Back does not land
+// on the old one.
+export function RenameTitle({ page, onDone }: { page: Page; onDone: () => void }) {
+  const [value, setValue] = useState(page.title)
+  const [error, setError] = useState('')
+  const busy = useRef(false)
+
+  const save = async () => {
+    if (busy.current) return
+    busy.current = true
+    const why = await renamePage(page.id, value).catch((err: Error) => err.message)
+    busy.current = false
+    if (why) {
+      setError(why)
+      return
+    }
+    onDone()
+    navigate(pagePath(normalizeTitle(value)), { replace: true })
+  }
+
+  return (
+    <div className="flex-1 space-y-1">
+      <input
+        autoFocus
+        aria-label="Page title"
+        value={value}
+        onChange={(e) => {
+          setValue(e.target.value)
+          setError('')
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            void save()
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            onDone()
+          }
+        }}
+        onBlur={() => {
+          if (!busy.current) onDone()
+        }}
+        aria-invalid={error !== ''}
+        className="w-full rounded border border-gray-300 px-2 text-2xl font-semibold"
+      />
+      {error && (
+        <p role="alert" className="text-sm text-red-700">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
