@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App } from './App'
-import { db } from '../db/schema'
+import { __setSchemaStaleForTests, db } from '../db/schema'
 import { setMeta } from '../db/meta'
+import { reloadAfterSaves, trackSave } from './editing'
 import { signIn } from '../test/helpers'
 import { localToday, friendlyDay } from '../domain/dates'
 
@@ -66,6 +67,32 @@ describe('daily notes', () => {
     await waitFor(() => expect(screen.queryByRole('textbox', { name: /^Note 2 of / })).toBeNull())
     await waitFor(() => expect(screen.getByRole('textbox', { name: /^Note 1 of / })).toHaveFocus())
     expect((await db.blocks.where('live').equals(1).toArray()).map((b) => b.text)).toEqual(['keep'])
+  })
+
+  it('an upgrade in another tab shows a reload notice', async () => {
+    await signIn()
+    vi.stubGlobal('fetch', async () => new Response('{}', { status: 503 }))
+    render(<App />)
+    expect(screen.queryByText(/updated in another tab/)).toBeNull()
+    try {
+      act(() => __setSchemaStaleForTests(true))
+      expect((await screen.findByText(/Strata was updated in another tab/)).getAttribute('role')).toBe('alert')
+      expect(screen.getByRole('button', { name: 'Reload' })).toBeInTheDocument()
+    } finally {
+      __setSchemaStaleForTests(false)
+    }
+  })
+
+  it('Reload waits for the save the blur starts before reloading', async () => {
+    let finish: () => void = () => {}
+    trackSave(new Promise<void>((r) => (finish = r)))
+    const reload = vi.fn()
+    const done = reloadAfterSaves(reload)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(reload).not.toHaveBeenCalled()
+    finish()
+    await done
+    expect(reload).toHaveBeenCalledOnce()
   })
 
   it('signedOutShowsLogin', async () => {

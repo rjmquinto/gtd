@@ -43,7 +43,9 @@ HLC's normative definition (`../../internal/platform/hlc`).
   the row exactly as the server will (`domain/validate.ts`, the shared fixture
   `../../internal/strata/store/testdata/validate_fixture.json`), and upserts
   one outbox entry, all in one transaction. Screens read through
-  `src/db/queries.ts` inside `useLiveQuery`.
+  `src/db/queries.ts` inside `useLiveQuery`. The one exception is a
+  client-only derived field: `healRefs` (`db/schema.ts`) rewrites only
+  `refs` — no HLC, no validation, no outbox entry — since `refs` never syncs.
 - **Daily notes:** a daily page's id is `daily-YYYY-MM-DD`, its title the ISO
   date; the heading shows `friendlyDay` ("Tuesday, 24 November 2026",
   hand-formatted, no locale data).
@@ -152,6 +154,49 @@ HLC's normative definition (`../../internal/platform/hlc`).
   split or indent instead. A pick inside an
   unclosed `[[` only consumes a `]]` that comes before any later `[[`. Rows act on
   pointer-down so the keyboard stays up.
+- **The `refs` index (M32, Dexie version 2):** a block mirror row carries
+  client-only `refs`, the title keys its text links to (`refKeys`), indexed
+  multi-entry. `derive()` in `db/schema.ts` sets it with `live` on every write
+  into the mirror (local, pull, push echo), and `toWireRow` strips both. Never
+  set either by hand; version 1 is never edited. `derive` (and the version 2
+  upgrade) stores a block text that is not a string as `''`, so the mirror
+  only holds string text (the server never sends another; a throw would stall
+  a pull for good). After every open, a background job (`healRefsQuietly`,
+  never on the open path, errors caught) re-derives missing or stale `refs`:
+  one read, then only the changed rows whose text is unchanged since. It is
+  skipped when the opened database is newer than this code's schema.
+- **Schema upgrades from another tab:** Dexie closes this tab's connection
+  and reopens it, at the newer version, on the next call. From the next
+  schema bump on, an M32-or-later tab then shows "Strata was updated in
+  another tab" with a Reload button, which blurs the editor and waits for
+  every save in flight (`ui/editing.ts` `trackSave`/`reloadAfterSaves`)
+  before reloading; the app never reloads by itself. For version 1 → 2 the
+  heal is the only protection: a pre-M32 tab has no notice and writes blocks
+  without (or with stale) `refs`, so until the next open they are missing
+  from linked references or misjudged as mentions — display only, since
+  `refs` never syncs.
+- **References (M32, `ui/References.tsx`):** under a page (not a zoom, not the
+  daily stream), "Linked references" lists blocks on *other* pages whose
+  `refs` hold the asked title's or the stored title's key, grouped by source
+  page (most recently edited first, outline order, a match nested in another
+  shown inside it — unless a collapsed block on the way hides it, then it is
+  an entry of its own), each with its ancestor trail and children. The
+  heading counts every matching block, nested ones included. "Unlinked
+  mentions" is closed by default and scans every block only while open
+  (`mentionMatcher`, one pattern per title, a block it misses never parsed:
+  the whole phrase, case and spacing ignored, outside links and URL-like runs
+  (the whitespace-free run around `://` or `www.`, found in linear time), not
+  touching a letter, digit or bracket, not joined to a word by `.` `/` `:`
+  `@` `-`; never for a title with `[[`/`]]` or a bracket at either end; a
+  block that already links the page is a linked reference, not a mention; at
+  most 100, newest first). Both are read-only:
+  the bullet is the row's one link to `/b/<id>` (a tap on the text outside a
+  link opens it too, unless it was a drag that selected text); the text is plain content whose links are reached on
+  their own. **Link** (`linkMentionsInBlock`) wraps the block's mentions in
+  `[[…]]` as typed, one undoable edit, disabled when that would pass the
+  20 000 bound, and re-checks the text inside the write's transaction
+  (`applyLocal`'s `precondition`): text a pull changed meanwhile is never
+  overwritten.
 - **`manifest.webmanifest`'s `id: "/"` is permanent** — changing it makes an
   installed Strata a different app.
 
@@ -176,6 +221,11 @@ HLC's normative definition (`../../internal/platform/hlc`).
   `src/domain/sha256.ts`, `src/ui/BlockView.tsx`, `src/ui/LinkSuggest.tsx`,
   `src/ui/suggest.ts`, `src/ui/PageView.tsx`, `src/db/queries.ts`
   (`pageForTitle`, `linkTitles`), `src/db/mutate.ts` (`saveBlock`).
+- **Linked references and unlinked mentions (M32)** — under every page.
+  Start: `src/ui/References.tsx`. Files: `src/db/queries.ts`
+  (`linkedReferences`, `unlinkedMentions`), `src/db/schema.ts` (`refs`,
+  `derive`), `src/domain/links.ts` (`refKeys`, `mentionMatcher`,
+  `findMentions`, `linkMentions`), `src/db/mutate.ts` (`linkMentionsInBlock`).
 - **Outline data** — sort keys and the display tree. Start:
   `src/domain/sortKey.ts`. Files: `src/domain/tree.ts`.
 - **Offline sync** — mirror, outbox, loop, remote apply. Start:

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, titleKey } from './links'
+import { findMentions, linkMentions, linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, refKeys, titleKey } from './links'
 import { sha256Hex } from './sha256'
 
 const kinds = (s: string) => parseLinks(s).map((t) => (t.type === 'text' ? `text:${t.text}` : `${t.type}:${t.title}`))
@@ -61,6 +61,59 @@ describe('links', () => {
     )
     expect(sha256Hex('a'.repeat(1000))).toBe('41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3')
     expect(sha256Hex('é')).toBe('4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c') // UTF-8, from sha256sum
+  })
+
+  it('refKeys lists each linked title key once', () => {
+    expect(refKeys('[[Deep Learning]] and [[deep  learning]], #Errand #[[Prior Art]] x#no')).toEqual([
+      'deep learning',
+      'errand',
+      'prior art',
+    ])
+    expect(refKeys('plain [[ ]] text')).toEqual([])
+  })
+
+  it('findMentions matches the whole phrase, ignoring case and spacing, outside links', () => {
+    const text = 'deep  learning, Deep Learning! [[Deep Learning]] #deep Deeper deep\nlearning (deep learning)'
+    const found = findMentions(text, 'Deep Learning').map(([s, e]) => text.slice(s, e))
+    expect(found).toEqual(['deep  learning', 'Deep Learning', 'deep learning'])
+    expect(findMentions('a #Deep tag and xdeep and deep_x and [deep]', 'deep')).toEqual([])
+    expect(findMentions('Node.js and node.jsx', 'Node.js').length).toBe(1)
+    expect(findMentions('anything', '  ')).toEqual([])
+  })
+
+  it('findMentions skips URLs, domains, paths and addresses', () => {
+    const text = 'see https://github.com/foo, www.github.io, github.com, me@github, a/github and github itself'
+    expect(findMentions(text, 'github').map(([s, e]) => text.slice(s, e) + '@' + s)).toEqual([`github@${text.lastIndexOf('github')}`])
+    expect(linkMentions('see https://github.com/foo', 'github')).toBe('see https://github.com/foo')
+    expect(linkMentions('https://x.com/2026-11-24/ and x.com/2026-11-24', '2026-11-24')).toBe(
+      'https://x.com/2026-11-24/ and x.com/2026-11-24',
+    )
+    // Punctuation that only ends the phrase still counts.
+    expect(linkMentions('on 2026-11-24. Then github: done', '2026-11-24')).toBe('on [[2026-11-24]]. Then github: done')
+    expect(linkMentions('github: done (github/)', 'github')).toBe('[[github]]: done ([[github]]/)')
+  })
+
+  it('findMentions stays linear on a long run with no whitespace', () => {
+    const blob = 'x'.repeat(60000)
+    const t0 = performance.now()
+    expect(findMentions(`deep learning ${blob}`, 'Deep Learning')).toEqual([[0, 13]])
+    expect(findMentions(`deep learning ${'a://'.repeat(15000)} ${blob}www.`, 'Deep Learning')).toEqual([[0, 13]])
+    expect(performance.now() - t0).toBeLessThan(500)
+  })
+
+  it('findMentions skips hyphenated words and titles that would wrap into other brackets', () => {
+    expect(linkMentions('notes on deep-sea vents, sea-deep, deep - sea', 'deep')).toBe('notes on deep-sea vents, sea-deep, [[deep]] - sea')
+    expect(findMentions('see foo] here', 'foo]')).toEqual([])
+    expect(findMentions('see [foo here', '[foo')).toEqual([])
+    const long = 'w'.repeat(501)
+    expect(findMentions(`see ${long} here`, long)).toEqual([])
+  })
+
+  it('linkMentions wraps each mention as typed', () => {
+    expect(linkMentions('deep learning and Deep  Learning, [[deep learning]]', 'Deep Learning')).toBe(
+      '[[deep learning]] and [[Deep  Learning]], [[deep learning]]',
+    )
+    expect(linkMentions('nothing here', 'Deep Learning')).toBe('nothing here')
   })
 
   it('openLinkAt finds an unclosed link or a tag being typed', () => {

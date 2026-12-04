@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db } from '../db/schema'
+import { db, schemaStaleStore } from '../db/schema'
 import { getMeta } from '../db/meta'
 import { syncOnce } from '../sync/loop'
 import { APP_VERSION } from '../version'
 import { navigate } from '../nav'
+import { reloadAfterSaves } from './editing'
 
 function useOnline(): boolean {
   const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine)
@@ -28,6 +29,7 @@ export function Header() {
   const online = useOnline()
   const pending = useLiveQuery(() => db.outbox.count(), [], 0)
   const syncState = useLiveQuery(() => getMeta<string>('sync_state'), [], undefined)
+  const stale = useSyncExternalStore(schemaStaleStore.subscribe, schemaStaleStore.get)
   const persistGranted = useLiveQuery(() => getMeta<boolean | null>('persist_granted'), [], undefined)
   const [label, color] = !online
     ? ['Offline', 'bg-gray-400']
@@ -63,6 +65,18 @@ export function Header() {
           v{APP_VERSION}
         </span>
       </div>
+      {stale && (
+        <div role="alert" className="flex items-center gap-2 text-xs text-amber-700">
+          Strata was updated in another tab. Reload this one to keep editing safely.
+          <button
+            type="button"
+            onClick={() => void reloadAfterSaves()}
+            className="rounded border border-amber-300 px-2 py-0.5 hover:bg-amber-50"
+          >
+            Reload
+          </button>
+        </div>
+      )}
       {persistGranted === false && (
         <div role="alert" className="text-xs text-amber-700">
           Storage is not persistent — the browser may evict local notes that have not synced.

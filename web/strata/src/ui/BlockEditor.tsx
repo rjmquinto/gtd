@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { openLinkAt, titleKey } from '../domain/links'
-import { useEditing, type Command } from './editing'
+import { trackSave, useEditing, type Command } from './editing'
 import { BlockView } from './BlockView'
 import { LinkSuggest } from './LinkSuggest'
 import { useSuggestions, type Suggestion } from './suggest'
@@ -68,6 +68,7 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
     if (v !== saved.current) {
       saved.current = v
       chain.current = chain.current.then(() => onSave(v)).catch((err) => console.error('save failed', err))
+      trackSave(chain.current)
     }
     return chain.current
   }
@@ -75,9 +76,12 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
   const command = (cmd: Command) => {
     const el = ref.current
     const at = el ? el.selectionStart : 0
-    void flush(valueRef.current)
-      .then(() => onCommand(cmd, at))
-      .catch((err) => console.error(`command ${cmd.type} failed`, err))
+    // Tracked like a save: a reload waits for the command's write too.
+    trackSave(
+      flush(valueRef.current)
+        .then(() => onCommand(cmd, at))
+        .catch((err) => console.error(`command ${cmd.type} failed`, err)),
+    )
   }
   const commandRef = useRef(command)
   commandRef.current = command

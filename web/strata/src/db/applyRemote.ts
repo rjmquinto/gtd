@@ -38,7 +38,7 @@ export async function applyRemoteRow(env: ChangeEnvelope, opts?: ApplyOpts): Pro
     }
     return
   }
-  await table.put(toMirrorRow(env.row))
+  await table.put(toMirrorRow(env.kind, env.row))
   await deleteOutboxEntry(env.kind, env.row.id)
 }
 

@@ -90,6 +90,84 @@ export function linkedTitles(text: string): string[] {
   return parseLinks(text).flatMap((t) => (t.type === 'text' ? [] : [t.title]))
 }
 
+// refKeys: the title keys a text links to (links and tags), once each — the
+// client-only `refs` index on blocks (M32).
+export function refKeys(text: string): string[] {
+  return [...new Set(linkedTitles(text).map(titleKey))]
+}
+
+// urlSpans: the URL-like runs in a text — the whitespace-free run around each
+// "://" or "www." — which are never mentions: linking a word inside one would
+// break the address. Linear: each run is widened once, then skipped.
+function urlSpans(text: string): { start: number; end: number }[] {
+  const out: { start: number; end: number }[] = []
+  const mark = /:\/\/|www\./gi
+  for (let m = mark.exec(text); m !== null; m = mark.exec(text)) {
+    let start = m.index
+    while (start > 0 && !/\s/.test(text[start - 1])) start--
+    let end = m.index + m[0].length
+    while (end < text.length && !/\s/.test(text[end])) end++
+    out.push({ start, end })
+    mark.lastIndex = end
+  }
+  return out
+}
+
+// mentionMatcher (M32): findMentions for one title, with the pattern built
+// once — what a scan over every block uses. A text the pattern misses is
+// rejected before it is parsed for links.
+export function mentionMatcher(title: string): (text: string) => [number, number][] {
+  const norm = normalizeTitle(title)
+  const words = norm.split(' ').filter((w) => w !== '')
+  // A title links cannot carry (over the length bound), or one with "[[",
+  // "]]" or a bracket at either end, would wrap into dead or different
+  // brackets ("foo]" → "[[foo]]]").
+  if (!validTitle(norm) || words.length === 0 || norm.includes('[[') || norm.includes(']]') || norm.startsWith('[') || norm.endsWith(']')) {
+    return () => []
+  }
+  const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  // Not touching a letter, digit, "_" or bracket (or a "#" before), and not
+  // joined to a word by ".", "/", ":", "@" or "-" (a domain, a path, an
+  // address, a hyphenated word).
+  const re = new RegExp(
+    `(?<![\\p{L}\\p{N}_\\[#]|[\\p{L}\\p{N}_][./:@-])${words.map(esc).join('[^\\S\\n]+')}(?![\\p{L}\\p{N}_\\]]|[./:@-][\\p{L}\\p{N}_])`,
+    'giu',
+  )
+  return (text) => {
+    const found = [...text.matchAll(re)]
+    if (found.length === 0) return []
+    const taken: { start: number; end: number }[] = parseLinks(text).filter((t) => t.type !== 'text')
+    taken.push(...urlSpans(text))
+    const out: [number, number][] = []
+    for (const m of found) {
+      const start = m.index!
+      const end = start + m[0].length
+      if (!taken.some((t) => start < t.end && end > t.start)) out.push([start, end])
+    }
+    return out
+  }
+}
+
+// findMentions (M32): where a text mentions a title as plain text — the whole
+// phrase, ignoring case, any run of spaces or tabs between its words, not
+// inside a link, tag or URL, not touching a letter, digit or bracket (so
+// "Deeper" is no mention of "Deep", and wrapping one never makes "[[["), and
+// not joined to a word by ".", "/", ":", "@" or "-" ("github.com",
+// "x.com/2026-11-24", "deep-sea").
+export function findMentions(text: string, title: string): [number, number][] {
+  return mentionMatcher(title)(text)
+}
+
+// linkMentions wraps each mention of a title in [[…]], keeping the text as
+// typed: the link's title matches the page ignoring case and spacing.
+export function linkMentions(text: string, title: string): string {
+  let out = text
+  for (const [start, end] of findMentions(text, title).reverse()) {
+    out = `${out.slice(0, start)}[[${out.slice(start, end)}]]${out.slice(end)}`
+  }
+  return out
+}
+
 // openLinkAt: when the caret sits inside an unclosed "[[…" or a "#tag" being
 // typed, the query typed so far and where it starts — what autocomplete needs.
 export function openLinkAt(text: string, caret: number): { kind: 'link' | 'tag'; query: string; start: number } | null {

@@ -6,11 +6,11 @@
 import type { Kind, WireBlock, WirePage } from '../sync/types'
 import type { Clock } from '../sync/hlc'
 import { ensureClock } from './meta'
-import { ALL_TABLES, db, emptyRow, type MirrorRow, tableFor, toWireRow, upsertOutboxEntry } from './schema'
+import { ALL_TABLES, db, derive, emptyRow, type MirrorRow, tableFor, toWireRow, upsertOutboxEntry } from './schema'
 import { between, compareKeys } from '../domain/sortKey'
-import { validateBlock, validatePage } from '../domain/validate'
+import { MAX_TEXT_RUNES, validateBlock, validatePage } from '../domain/validate'
 import { dailyId } from '../domain/dates'
-import { normalizeTitle } from '../domain/links'
+import { linkMentions, normalizeTitle } from '../domain/links'
 import { scheduleSync } from '../sync/loop'
 import { pushRedo, pushUndo, takeRedo, takeUndo, type Snapshot } from './undo'
 import * as outline from '../domain/outline'
@@ -50,7 +50,7 @@ async function writeOp(clock: Clock, op: LocalOp): Promise<string> {
   const row = { ...(existing ?? emptyRow(op.kind, op.id)), ...(op.set ?? {}), id: op.id, updated_at: hlc } as MirrorRow
   if (!existing) row.created_at = hlc
   if (op.tombstone) row.deleted_at = hlc
-  row.live = row.deleted_at ? 0 : 1
+  derive(op.kind, row)
   const wire = toWireRow(row)
   const why = op.kind === 'page' ? validatePage(wire as WirePage) : validateBlock(wire as WireBlock)
   if (why) throw new Error(`mutate: ${op.kind} ${op.id}: ${why}`)
@@ -64,16 +64,25 @@ export interface ApplyOpts {
   label?: string
   record?: 'undo' | 'redo' | 'none'
   keepRedo?: boolean // a redo re-records an undo entry without clearing redo
+  // precondition runs inside the transaction, before anything is read or
+  // written; false writes and records nothing. It may only touch Dexie.
+  precondition?: () => Promise<boolean>
 }
 
 // applyLocal runs ops as one transaction. The clock is awaited BEFORE the
 // transaction opens — awaiting inside a Dexie transaction aborts it. The rows
 // the ops touch are read first, in the same transaction, and pushed to the
 // undo (or, while undoing, the redo) stack once the transaction commits.
-export async function applyLocal(ops: LocalOp[], opts: ApplyOpts = {}): Promise<void> {
+// It returns false when opts.precondition refused the edit.
+export async function applyLocal(ops: LocalOp[], opts: ApplyOpts = {}): Promise<boolean> {
   const clock = await ensureClock()
   const before: Snapshot[] = []
+  let refused = false
   await db.transaction('rw', ALL_TABLES(), async () => {
+    if (opts.precondition && !(await opts.precondition())) {
+      refused = true
+      return
+    }
     // Per row: the union of the fields its ops write (deleted_at too when an
     // op tombstones it). Only those fields are snapshotted for undo.
     const touched = new Map<string, { op: LocalOp; keys: Set<string> }>()
@@ -98,11 +107,13 @@ export async function applyLocal(ops: LocalOp[], opts: ApplyOpts = {}): Promise<
     for (const op of ops) last = await writeOp(clock, op)
     await db.meta.put({ key: 'hlc', value: last })
   })
+  if (refused) return false
   const record = opts.record ?? 'undo'
   const entry = { label: opts.label ?? 'edit', before }
   if (record === 'undo') pushUndo(entry, !opts.keepRedo)
   else if (record === 'redo') pushRedo(entry)
   scheduleSync()
+  return true
 }
 
 // restoreOps writes each snapshot back: a row that did not exist is
@@ -210,6 +221,23 @@ export async function setBlockText(id: string, text: string): Promise<void> {
   await applyLocal([{ kind: 'block', id, set: { text } }], { label: 'typing' })
 }
 
+// linkMentionsInBlock (M32) turns a block's plain mentions of a page's titles
+// into [[links]]: one undoable edit. A result over the text bound is not written.
+// The text is checked again inside the write's transaction: if a pull changed
+// it meanwhile, nothing is written (the newer text is never overwritten).
+export async function linkMentionsInBlock(id: string, titles: string[]): Promise<void> {
+  const b = await db.blocks.get(id)
+  if (!b || b.live !== 1) return
+  const text = titles.reduce(linkMentions, b.text)
+  if (text === b.text || [...text].length > MAX_TEXT_RUNES) return
+  await applyLocal([{ kind: 'block', id, set: { text } }], {
+    label: 'link mention',
+    precondition: async () => {
+      const now = await db.blocks.get(id)
+      return now !== undefined && now.live === 1 && now.text === b.text
+    },
+  })
+}
 
 // --- outline edits (M30) -------------------------------------------------
 //
