@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App } from './App'
 import { applyLocal } from '../db/mutate'
@@ -140,13 +140,42 @@ describe('the page menu', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Page actions' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
+    const before = window.history.length
     await userEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(window.location.pathname).toBe('/pages'))
+    expect(window.history.length).toBe(before) // Back does not reopen the deleted page
     await waitFor(async () => expect(await rows()).toEqual(['Attention']))
     expect((await db.blocks.get('a'))!.live).toBe(0)
 
     await userEvent.keyboard('{Control>}z{/Control}')
     await waitFor(async () => expect(await rows()).toEqual(['Deep Learning', 'Attention']))
     expect((await db.blocks.get('a'))!.live).toBe(1)
+    // Cmd+Y is the browser's (macOS History); Ctrl+Y redoes, as in the editor.
+    await userEvent.keyboard('{Meta>}y{/Meta}')
+    expect((await db.blocks.get('a'))!.live).toBe(1)
+    await userEvent.keyboard('{Control>}y{/Control}')
+    await waitFor(async () => expect((await db.blocks.get('a'))!.live).toBe(0))
+  })
+
+  it('Enter or Esc while an IME is composing belongs to the IME', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'x']])
+    await userEvent.click(await screen.findByRole('button', { name: 'Page actions' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    const input = screen.getByRole('textbox', { name: 'Page title' })
+    fireEvent.change(input, { target: { value: '日本' } })
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
+    expect(screen.getByRole('textbox', { name: 'Page title' })).toBeInTheDocument()
+    expect((await db.pages.get(DL))!.title).toBe('Deep Learning')
+  })
+
+  it('the menu closes on a pointer-down outside it', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'x']])
+    await userEvent.click(await screen.findByRole('button', { name: 'Page actions' }))
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    fireEvent.pointerDown(screen.getByRole('menuitem', { name: 'Rename' }))
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    fireEvent.pointerDown(document.body)
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
   })
 })

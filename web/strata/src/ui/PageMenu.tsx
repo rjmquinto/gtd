@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { deletePage, renamePage } from '../db/mutate'
 import { pageBlocks } from '../db/queries'
@@ -19,16 +19,31 @@ export function PageMenu({ page, onRename }: { page: Page; onRename: () => void 
 
   const remove = async () => {
     const why = await deletePage(page.id).catch((err: Error) => err.message)
+    // Replace: Back should not open the deleted page as an empty one.
     if (why) setError(why)
-    else navigate(pagesPath())
+    else navigate(pagesPath(), { replace: true })
   }
+
+  // Close on a pointer-down outside. (A blur alone is not enough: Safari does
+  // not focus a clicked button, so a blur's relatedTarget can be null even
+  // for a click on a menu item.)
+  useEffect(() => {
+    if (!open) return
+    const down = (e: PointerEvent) => {
+      if (!wrap.current?.contains(e.target as Node)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', down)
+    return () => document.removeEventListener('pointerdown', down)
+  }, [open])
 
   return (
     <div
       ref={wrap}
       className="relative"
       onBlur={(e) => {
-        if (!wrap.current?.contains(e.relatedTarget as Node | null)) setOpen(false)
+        // Keyboard focus moving out (Tab) closes it; a null relatedTarget
+        // (a click in Safari) is left to the pointer-down handler.
+        if (e.relatedTarget && !wrap.current?.contains(e.relatedTarget as Node)) setOpen(false)
       }}
       onKeyDown={(e) => {
         if (e.key === 'Escape' && open) {
@@ -131,6 +146,8 @@ export function RenameTitle({ page, onDone }: { page: Page; onDone: () => void }
           setError('')
         }}
         onKeyDown={(e) => {
+          // Enter or Esc that ends an IME composition belongs to the IME.
+          if (e.nativeEvent.isComposing) return
           if (e.key === 'Enter') {
             e.preventDefault()
             void save()

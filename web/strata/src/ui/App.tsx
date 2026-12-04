@@ -38,7 +38,8 @@ export function App() {
       if (t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.isContentEditable)) return
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return
       const k = e.key.toLowerCase()
-      const action = k === 'z' ? (e.shiftKey ? redo : undo) : k === 'y' && !e.shiftKey ? redo : null
+      // As in BlockEditor: Ctrl+Y (not Cmd+Y, the macOS History shortcut) redoes.
+      const action = k === 'z' ? (e.shiftKey ? redo : undo) : k === 'y' && e.ctrlKey && !e.metaKey ? redo : null
       if (!action) return
       e.preventDefault()
       void action().catch((err) => console.warn('strata: undo failed', err))
