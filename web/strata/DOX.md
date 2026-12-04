@@ -176,8 +176,8 @@ HLC's normative definition (`../../internal/platform/hlc`).
   before reloading; the app never reloads by itself. For version 1 → 2 the
   heal is the only protection: a pre-M32 tab has no notice and writes blocks
   without (or with stale) `refs`, so until the next open they are missing
-  from linked references or misjudged as mentions — display only, since
-  `refs` never syncs. Versions compare by `schemaVersionOf` (IndexedDB's
+  from linked references or misjudged as mentions, since `refs` never
+  syncs. A rename finds links through `refs`, so it heals them first. Versions compare by `schemaVersionOf` (IndexedDB's
   version ÷ 10, floored) against `SCHEMA_VERSION`, so a Dexie schema patch
   (×10 + 1) is no upgrade.
 - **References (M32, `ui/References.tsx`):** under a page (not a zoom, not the
@@ -206,27 +206,38 @@ HLC's normative definition (`../../internal/platform/hlc`).
   with the same key only sets `title`. Any other is ONE `applyLocal` (one
   undo step): the row at the new id written live (reviving a tombstoned
   one), every block of the old page — tombstoned ones too — moved to it, the
-  old row tombstoned, and every live block whose `refs` hold the old key
-  rewritten by `retitleLinks` (`#old` → `#New`, or `#[[New]]` when New is no
-  tag word). It returns a refusal reason and writes nothing for a virtual or
-  daily page, an invalid title, one with `[[`/`]]` or a bracket at either end
-  (`bracketSafe`), an ISO date, a title another live page has (no merge), or
-  a rewrite past 20 000 characters. Its `precondition` re-checks the old row,
-  its block rows, the free title and every rewritten text inside the
-  transaction; a change refuses with "The page changed; try again."
+  old row tombstoned, and every block — live or tombstoned — whose `refs`
+  hold the old key rewritten by `retitleLinks` (`#old` → `#New`, or
+  `#[[New]]` when New is no tag word; a tombstoned one past the bound is left
+  as it is). Links are rewritten only if they open this page: a key-matched
+  page (id not its title's) leaves them to a live page at that id. It runs
+  `healRefs` first, since `refs` is how it finds links. It returns a refusal
+  reason and writes nothing for a virtual or daily page, an invalid title,
+  one with `[[`/`]]` or a bracket at either end (`bracketSafe`), an ISO date,
+  a title another live page has (no merge), a title whose deleted page still
+  has live blocks, or a live rewrite past 20 000 characters. Its
+  `precondition` re-checks the old row, its block rows, the free title, link
+  ownership, every rewritten text and that no new block links the old title,
+  inside the transaction; a change refuses with "The page changed; try
+  again."
 - **Delete (M33, `deletePage`)** tombstones a written, non-daily page and its
   live blocks in one `applyLocal`; links to it stay text and open a virtual
-  page. The UI asks inline first, never `window.confirm`.
-- **Known gap (M33):** a device offline during a rename or delete may add a
-  block to the old page id; after sync it is live on a tombstoned page, and
-  no view shows it.
+  page. The UI asks inline first, never `window.confirm`, then replaces the
+  history entry with `/pages`.
+- **Known gaps (M33):**
+  - a device offline during a rename or delete may add a block to the old
+    page id; after sync it is live on a tombstoned page, reached only by
+    opening the old title again;
+  - a rename writes every block of the page and every linking block at a
+    fresh HLC, so under whole-row LWW an earlier offline edit to one of them
+    that syncs later is lost.
 - **All pages (M33, `/pages`):** `allPages()` reads every live block once,
   only while the screen is open, and counts per live non-daily page its live
   blocks, its linked references (live blocks on other pages whose `refs`
   hold its key) and its last edit; `pageList` filters (title substring, case
   ignored) and sorts (last edited, title, references).
 - **Undo outside an editor (M33):** `App` runs Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z
-  and Ctrl+Y when focus is not in a text field, select or contenteditable
+  and Ctrl+Y (not Cmd+Y) when focus is not in a text field, select or contenteditable
   (inside a textarea `BlockEditor` runs them itself).
 - **`manifest.webmanifest`'s `id: "/"` is permanent** — changing it makes an
   installed Strata a different app.

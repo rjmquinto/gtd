@@ -25,6 +25,9 @@ The server keeps last-writer-wins per row and has no title uniqueness.
   - an ISO date ("Dates are daily notes");
   - a title another live page has: the row at `pageIdFor(new)`, or a key
     match at another id, as in `pageForTitle`;
+  - a title whose deleted page still has live blocks (the offline-add gap
+    below): reviving its row would pull them into the renamed page. They
+    show at that title's virtual page, where they can be moved or removed;
   - a rewrite that would pass the 20 000-character bound. The message quotes
     the start of the block.
 - **The same key** ("deep learning" → "Deep Learning") keeps the id, so only
@@ -35,14 +38,24 @@ The server keeps last-writer-wins per row and has no title uniqueness.
   - every block of the old page, live and tombstoned, gets the new
     `page_id`, so undoing an earlier block delete still lands on the page;
   - the old page row is tombstoned;
-  - every live block whose `refs` hold the old key is rewritten with
+  - every block whose `refs` hold the old key, live or tombstoned, is
+    rewritten with
     `retitleLinks` (`domain/links.ts`, on `parseLinks` tokens): `[[old]]` →
     `[[New]]`, `#[[old]]` → `#[[New]]`, `#old` → `#New`, or `#[[New]]` when
-    the new title is not a bare tag word.
+    the new title is not a bare tag word. A tombstoned block is rewritten so
+    that undoing its delete brings back a link to the new title; one the
+    rewrite would push past the bound is left as it is instead of refusing.
+  - Links are rewritten only when they open this page. A page whose id is not
+    its title's (a key match), while a live page holds that id, leaves them
+    to that page and only moves itself.
+  - `healRefs` runs first: the `refs` index is how links are found, and a
+    tab running pre-M32 code can leave it stale.
   - Its `precondition` re-checks inside the transaction: the old page is
     still live with the same title and the same block rows, the new title is
-    still free, and every rewritten text is unchanged. Otherwise nothing is
-    written and the UI says "The page changed; try again."
+    still free (no live row, no live blocks), the links still belong to the
+    page, every rewritten text is unchanged, and no other block has started
+    linking the old title. Otherwise nothing is written and the UI says "The
+    page changed; try again."
 - **Undo** needs nothing new: `applyLocal` snapshots only the fields it
   writes, so undo puts back the `page_id`s, the old row, the old texts, and
   tombstones the new row (or restores the tombstone it revived).
@@ -67,16 +80,28 @@ The server keeps last-writer-wins per row and has no title uniqueness.
     opens at its new title, replacing the history entry, so Back does not
     land on the old title.
   - Delete asks inline ("Delete "Title" and its N blocks?"), never with
-    `window.confirm`, then opens All pages.
-- **Undo outside an editor:** Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z or Ctrl+Y now
+    `window.confirm`, then opens All pages, replacing the history entry so
+    Back does not reopen the deleted page as an empty one.
+  - The menu closes on a pointer-down outside it (Safari does not focus a
+    clicked button, so a blur can't tell), or when Tab moves focus out.
+  - The title input ignores Enter and Esc while an IME is composing.
+- **Undo outside an editor:** Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z or Ctrl+Y (not
+  Cmd+Y, as in the editor) now
   also work when no text field has focus (`ui/App.tsx`), so a delete can be
   undone from All pages, which has no editor.
 
-## Known gap
-A device that is offline during a rename or a delete may add a block to the
-old page id. After sync, that block is live on a tombstoned page, and no view
-shows it. It is rare for one user on two devices; a later milestone can
-surface such blocks.
+## Known gaps
+Both are rare for one user on two devices; a later milestone can address them.
+- **A block added offline to a renamed or deleted page.** A device that is
+  offline during a rename or a delete may add a block to the old page id.
+  After sync, that block is live on a tombstoned page: no list or link leads
+  to it, and it shows only if the old title is opened again.
+- **An offline edit lost to a rename.** Sync is whole-row last-writer-wins,
+  and a rename writes every block of the page (its `page_id`) and every block
+  that links to it (its text) at a fresh HLC. An edit another device made
+  offline to one of those blocks before the rename, and syncs after it, loses
+  to the rename's row. Any rename that rewrites rows has this under whole-row
+  LWW; it comes with the chosen design (re-key and rewrite links).
 
 ## M32 leftovers
 - **Schema patch versions:** the `versionchange` notice and the `ready`
@@ -93,7 +118,10 @@ surface such blocks.
   undoes in one step; a same-key rename only sets the title; a tombstoned row
   at the new id is revived; each refusal (an existing title or key match, a
   date, a daily or virtual page, an empty, long or bracketed title, the text
-  bound); the precondition when a text changed mid-rename; the old title then
+  bound, a deleted target with live blocks); the precondition when a text
+  changed or a new link appeared mid-rename; tombstoned links rewritten (and
+  one past the bound skipped); a key-matched page leaving the links to the
+  page that owns them; stale `refs` healed first; the old title then
   opens a fresh virtual page; delete and its undo; `allPages` counts and the
   last edit; `pageList` sorting and filtering.
 - `domain/links.test.ts`: `retitleLinks`.
@@ -102,7 +130,20 @@ surface such blocks.
 - `ui/pages.test.tsx`: a cold `/pages` deep link, filter, sort, a row opening
   its page, the header link and the empty state; no menu on a daily or
   virtual page; rename by Enter (history replaced, links follow), a refusal
-  inline and Esc; delete's confirmation, Cancel, and Ctrl+Z on All pages.
+  inline and Esc; Enter and Esc ignored mid-IME-composition; the menu closing
+  on a pointer-down outside; delete's confirmation, Cancel, the replaced
+  history entry, and Ctrl+Z / Ctrl+Y (not Cmd+Y) on All pages.
+
+## Fixes after review
+- Rewrites tombstoned linking blocks too (undoing their delete linked the
+  old title).
+- Re-checks for blocks newly linking the old title inside the transaction.
+- Refuses a title whose deleted page still has live blocks.
+- A key-matched page no longer takes another page's links.
+- Heals `refs` before finding links.
+- The IME guard, delete's history replace, Ctrl+Y only, and closing the menu
+  on a pointer-down outside.
+- The offline-edit-lost gap is documented (above).
 
 ## Next
 Search, then the GTD hand-off, SilverBullet import and Markdown export.
