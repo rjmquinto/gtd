@@ -98,7 +98,9 @@ describe('links', () => {
     const t0 = performance.now()
     expect(findMentions(`deep learning ${blob}`, 'Deep Learning')).toEqual([[0, 13]])
     expect(findMentions(`deep learning ${'a://'.repeat(15000)} ${blob}www.`, 'Deep Learning')).toEqual([[0, 13]])
-    expect(performance.now() - t0).toBeLessThan(500)
+    // A loose bound, so a slow or shared core never flakes it: the linear scan
+    // takes milliseconds, the quadratic one (~10^9 steps here) many seconds.
+    expect(performance.now() - t0).toBeLessThan(2000)
   })
 
   it('findMentions skips hyphenated words and titles that would wrap into other brackets', () => {
