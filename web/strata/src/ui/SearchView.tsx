@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { MAX_RESULTS, search, type PageHit, type SearchResult } from '../db/queries'
 import { friendlyDay } from '../domain/dates'
-import { bracketSafe, normalizeTitle, validTitle } from '../domain/links'
+import { bracketSafe, validTitle } from '../domain/links'
 import { parseQuery } from '../domain/search'
 import { isISODate } from '../domain/validate'
 import { FOCUS_SEARCH, navigate, pagePath, searchPath } from '../nav'
@@ -79,17 +79,19 @@ export function SearchView({ q }: { q: string }) {
       <div ref={results} className="space-y-6">
         {!active ? (
           <p className="text-sm text-gray-500">Type to search pages and notes</p>
-        ) : result ? (
-          <Results q={debounced} result={result} />
+        ) : result && result.q === debounced ? (
+          // Until the new query's scan is done, show nothing rather than the
+          // last query's results (a stale "Nothing matches" or "New page").
+          <Results result={result} />
         ) : null}
       </div>
     </main>
   )
 }
 
-function Results({ q, result }: { q: string; result: SearchResult }) {
-  const title = normalizeTitle(q)
-  const offerNew = !result.exact && validTitle(q) && bracketSafe(q) && !isISODate(title)
+function Results({ result }: { result: SearchResult }) {
+  const { q, title } = result
+  const offerNew = !result.exact && validTitle(title) && bracketSafe(title) && !isISODate(title)
   const none = result.pages.length === 0 && result.total === 0
   return (
     <>

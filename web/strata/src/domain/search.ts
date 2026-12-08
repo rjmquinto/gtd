@@ -97,6 +97,10 @@ export function parseQuery(q: string): Term[] {
 
 const WORDISH = /[\p{L}\p{N}]$/u
 const STARTS_WORDISH = /^[\p{L}\p{N}]/u
+// Scripts written without spaces between words: a term in one may start
+// anywhere ("深度" in "我喜欢深度学习").
+const NO_SPACES =
+  /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u
 
 // atWordStart: nothing letter- or digit-like directly before pos.
 function atWordStart(s: string, pos: number): boolean {
@@ -116,8 +120,9 @@ export function compile(terms: Term[]): Matcher {
     // A phrase's space matches any run of whitespace; a word is literal.
     re: new RegExp(t.phrase ? t.text.split(' ').map(escape).join('\\s+') : escape(t.text), 'gu'),
     // A term that starts with a letter or digit must start a word; one that
-    // starts with punctuation ("#deep", "[[deep") may start anywhere.
-    wordStart: STARTS_WORDISH.test(t.text),
+    // starts with punctuation ("#deep", "[[deep") or in a script written
+    // without spaces may start anywhere.
+    wordStart: STARTS_WORDISH.test(t.text) && !NO_SPACES.test(t.text),
     // The cheap pre-test: a word must appear as-is; a phrase's first word must.
     probe: t.phrase ? t.text.split(' ')[0] : t.text,
   }))

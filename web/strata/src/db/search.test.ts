@@ -29,7 +29,20 @@ async function touch(...ids: string[]) {
 describe('search', () => {
   it('an empty query finds nothing and reads nothing', async () => {
     await seed([[DL, 'Deep Learning']], [['a', DL, 'deep']])
-    expect(await search('  "" ')).toEqual({ pages: [], groups: [], marks: {}, total: 0, exact: false })
+    expect(await search('  "" ')).toEqual({ q: '  "" ', title: '', pages: [], groups: [], marks: {}, total: 0, exact: false })
+  })
+
+  it('the offered title drops quotes and a leading #; a daily friendly name is exact', async () => {
+    await seed(
+      [
+        [DL, 'Deep Learning'],
+        [DAY, '2026-11-24'],
+      ],
+      [],
+    )
+    expect(await search('"Deep  Learning"')).toMatchObject({ title: 'Deep Learning', exact: true })
+    expect(await search('#zebra')).toMatchObject({ title: 'zebra', exact: false })
+    expect(await search('tuesday, 24 november 2026')).toMatchObject({ exact: true })
   })
 
   it('pages: an exact title first, then the most recently edited', async () => {

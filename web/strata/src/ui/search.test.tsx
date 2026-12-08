@@ -6,6 +6,9 @@ import { applyLocal } from '../db/mutate'
 import { signIn } from '../test/helpers'
 import { editAt } from '../test/blocks'
 import { pageIdFor } from '../domain/links'
+import { friendlyDay } from '../domain/dates'
+import { db } from '../db/schema'
+import { BlockView } from './BlockView'
 
 const DL = pageIdFor('Deep Learning')
 const DAY = 'daily-2026-11-24'
@@ -49,7 +52,7 @@ describe('opening search', () => {
     expect(input).toHaveFocus()
     await userEvent.type(input, 'deep')
     act(() => input.blur())
-    await userEvent.keyboard('{Meta>}k{/Meta}')
+    await userEvent.keyboard('{Control>}k{/Control}')
     expect(input).toHaveFocus()
     expect([input.selectionStart, input.selectionEnd]).toEqual([0, 4])
   })
@@ -144,3 +147,94 @@ describe('the search screen', () => {
     expect(screen.getByRole('link', { name: 'New page: deep' })).toHaveFocus()
   })
 })
+
+describe('review round 1', () => {
+  it('Ctrl+K while typing in a block saves the typing and puts the toolbar away', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'hello']])
+    await screen.findByText('hello')
+    editAt('a', 5)
+    await userEvent.keyboard(' world')
+    expect(screen.getByRole('toolbar', { name: 'Block actions' })).toBeInTheDocument()
+    await userEvent.keyboard('{Control>}k{/Control}')
+    await waitFor(() => expect(here()).toBe('/search'))
+    await waitFor(async () => expect((await db.blocks.get('a'))!.text).toBe('hello world'))
+    expect(screen.queryByRole('toolbar', { name: 'Block actions' })).toBeNull()
+  })
+
+  it('a block editor unmounted while focused (no blur) saves its typing and releases the toolbar', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'hello']])
+    await screen.findByText('hello')
+    const t = editAt('a', 5)
+    await userEvent.keyboard('!')
+    // Firefox fires no blur when a focused element is removed: make sure
+    // nothing here does either, then change the route under the editor.
+    t.blur = () => {}
+    t.addEventListener('blur', (e) => e.stopImmediatePropagation(), true)
+    t.addEventListener('focusout', (e) => e.stopImmediatePropagation(), true)
+    act(() => {
+      window.history.pushState(null, '', '/pages')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(await screen.findByRole('heading', { name: 'All pages' })).toBeInTheDocument()
+    await waitFor(async () => expect((await db.blocks.get('a'))!.text).toBe('hello!'))
+    expect(screen.queryByRole('toolbar', { name: 'Block actions' })).toBeNull()
+  })
+
+  it('a quoted title or a daily page\'s friendly name is an exact match: no "New page"', async () => {
+    await open('/search')
+    await userEvent.type(await box(), '"Deep Learning"')
+    await screen.findByRole('link', { name: 'Deep Learning' })
+    expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
+    await userEvent.clear(await box())
+    await userEvent.type(await box(), friendlyDay('2026-11-24'))
+    await screen.findByRole('link', { name: `${friendlyDay('2026-11-24')} 2026-11-24` })
+    expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
+    await userEvent.clear(await box())
+    await userEvent.type(await box(), '"Project X"')
+    expect(await screen.findByRole('link', { name: 'New page: Project X' })).toHaveAttribute('href', '/p/Project%20X')
+  })
+
+  it('on a Mac, Cmd+K opens search and Ctrl+K stays the text field\'s own key', async () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    await open('/p/Deep%20Learning', [['a', DL, 'hello']])
+    await screen.findByText('hello')
+    editAt('a', 2)
+    await userEvent.keyboard('{Control>}k{/Control}')
+    expect(here()).toBe('/p/Deep%20Learning')
+    await userEvent.keyboard('{Meta>}k{/Meta}')
+    await waitFor(() => expect(here()).toBe('/search'))
+  })
+
+  it('a #tag query asks for the page without the #', async () => {
+    await open('/search')
+    // "#deep" finds the tag, not the title, but the page exists: no offer.
+    await userEvent.type(await box(), '#deep learning')
+    await screen.findByText('Nothing matches “#deep learning”.')
+    expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
+    await userEvent.clear(await box())
+    await userEvent.type(await box(), '#zebra')
+    expect(await screen.findByRole('link', { name: 'New page: zebra' })).toHaveAttribute('href', '/p/zebra')
+  })
+
+  it('overlapping marks draw the text once', () => {
+    const { container } = render(<BlockView text="see Foo Bar now" marks={[[4, 7], [4, 11], [11, 12]]} />)
+    expect(container.textContent).toBe('see Foo Bar now')
+    expect([...container.querySelectorAll('mark')].map((m) => m.textContent)).toEqual(['Foo Bar '])
+  })
+
+  it("never shows a new query with the last query's results", async () => {
+    await open('/search?q=zebra', [['a', DAY, 'deep thoughts']])
+    await screen.findByText('Nothing matches “zebra”.')
+    const seen: string[] = []
+    const obs = new MutationObserver(() => {
+      if (document.body.textContent?.includes('Nothing matches “deep”')) seen.push('stale')
+    })
+    obs.observe(document.body, { childList: true, subtree: true, characterData: true })
+    // From one query straight to another, as a paste would.
+    fireEvent.change(await box(), { target: { value: 'deep' } })
+    await blocksSection()
+    obs.disconnect()
+    expect(seen).toEqual([])
+  })
+})
+

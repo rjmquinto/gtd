@@ -237,11 +237,13 @@ export interface PageHit {
 }
 
 export interface SearchResult {
+  q: string // the query these results are for
+  title: string // the query as a page title: quotes and a leading # dropped, spacing normalized
   pages: PageHit[]
   groups: RefGroup[]
   marks: Record<string, [number, number][]> // block id → ranges in its text
   total: number // every matching block; groups hold the newest MAX_RESULTS
-  exact: boolean // a live page's title has the query's key
+  exact: boolean // a live page's title (or a daily page's friendly name) has title's key
 }
 
 const newestFirst = (a: string, b: string) => (a > b ? -1 : a < b ? 1 : 0)
@@ -254,12 +256,17 @@ const newestFirst = (a: string, b: string) => (a > b ? -1 : a < b ? 1 : 0)
 // search screen runs it only while open with a non-empty query.
 export async function search(q: string): Promise<SearchResult> {
   const terms = parseQuery(q)
-  const empty: SearchResult = { pages: [], groups: [], marks: {}, total: 0, exact: false }
+  // The query as a title: quotes dropped, and a tag's # ("#deep" asks for
+  // the page "deep").
+  const title = normalizeTitle(normalizeTitle(q.replace(/"/g, '')).replace(/^#(?!\[\[)/, ''))
+  const empty: SearchResult = { q, title, pages: [], groups: [], marks: {}, total: 0, exact: false }
   if (terms.length === 0) return empty
   const { match } = compile(terms)
-  const key = titleKey(q)
+  const key = titleKey(title)
   const pages = await db.pages.where('live').equals(1).toArray()
-  const exact = pages.some((p) => titleKey(p.title) === key)
+  const isKey = (p: PageRow) =>
+    titleKey(p.title) === key || (p.id.startsWith(DAILY_PREFIX) && titleKey(friendlyDay(p.id.slice(DAILY_PREFIX.length))) === key)
+  const exact = pages.some(isKey)
   const edited = new Map(pages.map((p) => [p.id, p.updated_at]))
   const hits: BlockRow[] = []
   const marks: Record<string, [number, number][]> = {}
@@ -284,7 +291,7 @@ export async function search(q: string): Promise<SearchResult> {
       day,
       titleMarks: titleMarks ?? [],
       dayMarks: dayMarks ?? [],
-      exact: titleKey(p.title) === key,
+      exact: isKey(p),
       edited: edited.get(p.id)!,
     })
   }
@@ -292,6 +299,8 @@ export async function search(q: string): Promise<SearchResult> {
   hits.sort((a, b) => newestFirst(a.updated_at, b.updated_at) || (a.id < b.id ? -1 : 1))
   const shown = hits.slice(0, MAX_RESULTS)
   return {
+    q,
+    title,
     pages: pageHits.slice(0, MAX_PAGE_RESULTS).map(({ id, title, day, titleMarks, dayMarks }) => ({ id, title, day, titleMarks, dayMarks })),
     groups: await groupRefs(shown, false),
     marks: Object.fromEntries(shown.map((b) => [b.id, marks[b.id]])),

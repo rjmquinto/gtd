@@ -80,6 +80,12 @@ describe('matchText', () => {
     expect(matchText('unneural nets', q('"neural nets"'))).toBeNull()
   })
 
+  it('a term in a script written without spaces may start anywhere', () => {
+    expect(hl('我喜欢深度学习', '深度')).toEqual(['深度'])
+    expect(hl('きょうはカタカナ', 'カタカナ')).toEqual(['カタカナ'])
+    expect(matchText('relearn', q('learn'))).toBeNull()
+  })
+
   it('finds text inside links and tags', () => {
     expect(hl('see [[Deep Learning]]', 'deep')).toEqual(['Deep'])
     expect(hl('a #deep tag', 'deep')).toEqual(['deep'])

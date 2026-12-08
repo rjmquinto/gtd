@@ -49,6 +49,14 @@ function marked(text: string, offset: number, marks: [number, number][]) {
     .filter(([s, e]) => s < end && e > offset)
     .map(([s, e]): [number, number] => [Math.max(s, offset), Math.min(e, end)])
     .sort((a, b) => a[0] - b[0])
+    // Overlapping or touching marks ("Foo" and "Foo Bar") become one, so no
+    // text is drawn twice.
+    .reduce<[number, number][]>((acc, [s, e]) => {
+      const last = acc[acc.length - 1]
+      if (last && s <= last[1]) last[1] = Math.max(last[1], e)
+      else acc.push([s, e])
+      return acc
+    }, [])
   if (inside.length === 0) return text
   const out: (string | JSX.Element)[] = []
   let at = 0
