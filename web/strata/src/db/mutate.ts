@@ -214,11 +214,16 @@ export async function saveBlock(scope: Scope, id: string, text: string): Promise
   await applyLocal(ops, { label: 'typing' })
 }
 
-// setBlockText saves an edit. Unchanged text writes nothing.
+// setBlockText saves an edit into a live block, and never (re-)creates one:
+// a block gone (deleted elsewhere, merged away) stays gone. The check is
+// repeated inside the write's transaction. Unchanged text writes nothing.
 export async function setBlockText(id: string, text: string): Promise<void> {
   const b = await db.blocks.get(id)
   if (!b || b.live !== 1 || b.text === text) return
-  await applyLocal([{ kind: 'block', id, set: { text } }], { label: 'typing' })
+  await applyLocal([{ kind: 'block', id, set: { text } }], {
+    label: 'typing',
+    precondition: async () => (await db.blocks.get(id))?.live === 1,
+  })
 }
 
 // linkMentionsInBlock (M32) turns a block's plain mentions of a page's titles

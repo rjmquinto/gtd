@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { openLinkAt, titleKey } from '../domain/links'
+import { setBlockText } from '../db/mutate'
 import { trackSave, useEditing, type ActiveEditor, type Command } from './editing'
 import { BlockView } from './BlockView'
 import { LinkSuggest } from './LinkSuggest'
@@ -85,8 +86,6 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
   }
   const commandRef = useRef(command)
   commandRef.current = command
-  const flushRef = useRef(flush)
-  flushRef.current = flush
   // The ActiveEditor this editor registered on focus, released on blur or
   // unmount.
   const activeRef = useRef<ActiveEditor | null>(null)
@@ -134,12 +133,21 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
 
   // Unmounting while focused (a route change; Firefox fires no blur when a
   // focused element is removed): save the pending typing instead of dropping
-  // it, and stop being the toolbar's target.
+  // it, and stop being the toolbar's target. Only into a block that is still
+  // live — an editor also unmounts because its block was deleted (a pull) or
+  // merged away, and saveBlock would bring that block back.
   useEffect(
     () => () => {
-      void flushRef.current(valueRef.current)
+      if (timer.current) clearTimeout(timer.current)
+      const v = valueRef.current
+      if (v !== saved.current) {
+        saved.current = v
+        chain.current = chain.current.then(() => setBlockText(id, v)).catch((err) => console.error('save failed', err))
+        trackSave(chain.current)
+      }
       if (activeRef.current) releaseActive(activeRef.current)
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [releaseActive],
   )
 
