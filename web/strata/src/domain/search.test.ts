@@ -1,0 +1,106 @@
+import { describe, expect, it } from 'vitest'
+import { fold, matchText, MAX_TERMS, parseQuery } from './search'
+
+const q = (s: string) => parseQuery(s)
+// hl: the highlighted pieces of text, for readable assertions.
+const hl = (text: string, query: string) => matchText(text, q(query))?.map(([s, e]) => text.slice(s, e)) ?? null
+
+describe('fold', () => {
+  it('maps an accented letter back to itself', () => {
+    const f = fold('Café!')
+    expect(f.folded).toBe('cafe!')
+    expect(f.map).toEqual([0, 1, 2, 3, 4])
+    expect(f.ends).toEqual([1, 2, 3, 4, 5])
+  })
+
+  it('drops a combining mark and widens the letter before it', () => {
+    const f = fold('café x')
+    expect(f.folded).toBe('cafe x')
+    expect(f.map).toEqual([0, 1, 2, 3, 5, 6])
+    expect(f.ends).toEqual([1, 2, 3, 5, 6, 7])
+  })
+
+  it('folds ß to ss, both units pointing at the one ß', () => {
+    const f = fold('Straße')
+    expect(f.folded).toBe('strasse')
+    expect(f.map).toEqual([0, 1, 2, 3, 4, 4, 5])
+    expect(f.ends).toEqual([1, 2, 3, 4, 5, 5, 6])
+  })
+
+  it('folds İ to i, and keeps astral characters whole', () => {
+    const f = fold('İz😀a')
+    expect(f.folded).toBe('iz😀a')
+    expect(f.map).toEqual([0, 1, 2, 2, 4])
+    expect(f.ends).toEqual([1, 2, 4, 4, 5])
+  })
+})
+
+describe('parseQuery', () => {
+  it('splits words, groups a quoted phrase and folds', () => {
+    expect(q('  Deep  "Neural   Nets" café ')).toEqual([
+      { text: 'deep', phrase: false },
+      { text: 'neural nets', phrase: true },
+      { text: 'cafe', phrase: false },
+    ])
+  })
+
+  it('an unclosed quote runs to the end; empty terms are dropped', () => {
+    expect(q('a "" "b c')).toEqual([
+      { text: 'a', phrase: false },
+      { text: 'b c', phrase: true },
+    ])
+    expect(q('x"y z"')).toEqual([
+      { text: 'x', phrase: false },
+      { text: 'y z', phrase: true },
+    ])
+    expect(q('   ')).toEqual([])
+  })
+
+  it(`keeps at most ${MAX_TERMS} terms`, () => {
+    expect(q('a b c d e f g h i j k l')).toHaveLength(MAX_TERMS)
+  })
+})
+
+describe('matchText', () => {
+  it('a word matches at a word start, as a prefix', () => {
+    expect(hl('Learning is fun', 'learn')).toEqual(['Learn'])
+    expect(matchText('relearn it', q('learn'))).toBeNull()
+    expect(hl('re-learn it', 'learn')).toEqual(['learn'])
+  })
+
+  it('needs every term, in any order', () => {
+    expect(hl('fun with deep nets', 'nets deep')).toEqual(['deep', 'nets'])
+    expect(matchText('fun with deep nets', q('nets deep cats'))).toBeNull()
+    expect(matchText('anything', [])).toBeNull()
+  })
+
+  it('a phrase matches as typed, any run of whitespace standing for a space', () => {
+    expect(hl('read neural  \n nets today', '"neural nets"')).toEqual(['neural  \n nets'])
+    expect(matchText('nets neural', q('"neural nets"'))).toBeNull()
+    expect(matchText('unneural nets', q('"neural nets"'))).toBeNull()
+  })
+
+  it('finds text inside links and tags', () => {
+    expect(hl('see [[Deep Learning]]', 'deep')).toEqual(['Deep'])
+    expect(hl('a #deep tag', 'deep')).toEqual(['deep'])
+    expect(hl('a #deep tag', '#deep')).toEqual(['#deep'])
+  })
+
+  it('ignores case and accents, highlighting the original text', () => {
+    expect(hl('Ünïcode CAFÉ', 'unicode cafe')).toEqual(['Ünïcode', 'CAFÉ'])
+    expect(hl('die Straße hier', 'strasse')).toEqual(['Straße'])
+    expect(hl('café au lait', 'cafe')).toEqual(['café'])
+  })
+
+  it('highlights every occurrence, merged and sorted', () => {
+    expect(matchText('deep deeper deepest', q('deep deeper'))).toEqual([
+      [0, 4],
+      [5, 11],
+      [12, 16],
+    ])
+    expect(matchText('ab abc', q('ab abc'))).toEqual([
+      [0, 2],
+      [3, 6],
+    ])
+  })
+})
