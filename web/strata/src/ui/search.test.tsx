@@ -368,3 +368,47 @@ describe('review round 3', () => {
   })
 })
 
+describe('review round 4', () => {
+  it('Ctrl+K by key code only when the key is no Latin letter (Colemak Ctrl+E stays)', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'hello']])
+    await screen.findByText('hello')
+    const t = editAt('a', 5)
+    // Colemak: the K position types "e"; Ctrl+E is not search.
+    expect(fireEvent.keyDown(t, { key: 'e', code: 'KeyK', ctrlKey: true })).toBe(true)
+    expect(here()).toBe('/p/Deep%20Learning')
+    expect(t).toHaveFocus()
+    fireEvent.keyDown(t, { key: 'л', code: 'KeyK', ctrlKey: true })
+    await waitFor(() => expect(here()).toBe('/search'))
+  })
+
+  it('opening a result within the debounce keeps the typed query for Back', async () => {
+    await open('/search?q=deep', [['a', DAY, 'deep thoughts']])
+    const row = await screen.findByRole('link', { name: 'Deep Learning' })
+    fireEvent.change(await box(), { target: { value: 'deep le' } })
+    await userEvent.click(row)
+    await waitFor(() => expect(here()).toBe('/p/Deep%20Learning'))
+    act(() => window.history.back())
+    await waitFor(() => expect(here()).toBe('/search?q=deep%20le'))
+    expect(await box()).toHaveValue('deep le')
+  })
+
+  it('a modified click on the search icon or a result is left to the browser', async () => {
+    await open('/search?q=deep')
+    const prevented: boolean[] = []
+    // After React's handler: note whether it took the click, then stop
+    // jsdom's own navigation.
+    const note = (e: Event) => {
+      prevented.push(e.defaultPrevented)
+      e.preventDefault()
+    }
+    window.addEventListener('click', note)
+    const row = await screen.findByRole('link', { name: 'Deep Learning' })
+    fireEvent.click(row, { ctrlKey: true })
+    fireEvent.click(row, { metaKey: true })
+    fireEvent.click(screen.getByRole('link', { name: 'Search' }), { shiftKey: true })
+    window.removeEventListener('click', note)
+    expect(prevented).toEqual([false, false, false])
+    expect(here()).toBe('/search?q=deep')
+  })
+})
+

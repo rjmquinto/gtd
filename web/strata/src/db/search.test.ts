@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { applyLocal } from './mutate'
+import { describe, expect, it, vi } from 'vitest'
+import { applyLocal, saveBlock, setBlockText } from './mutate'
 import { MAX_PAGE_RESULTS, MAX_RESULTS, search } from './queries'
 import { db } from './schema'
 import { pageIdFor } from '../domain/links'
@@ -134,3 +134,29 @@ describe('search', () => {
     expect(r.pages[0].title).toBe('Deep Learning') // b0, the newest edit, is on it
   })
 })
+
+describe('saving typing (review round 4)', () => {
+  it('setBlockText writes only into a live block and says so', async () => {
+    await seed([[DL, 'Deep Learning']], [['a', DL, 'x']])
+    expect(await setBlockText('a', 'y')).toBe(true)
+    await applyLocal([{ kind: 'block', id: 'a', tombstone: true }])
+    expect(await setBlockText('a', 'z')).toBe(false)
+    expect((await db.blocks.get('a'))!).toMatchObject({ live: 0, text: 'y' })
+  })
+
+  it('saveBlock re-creates a block tombstoned between its read and the write', async () => {
+    await seed([[DL, 'Deep Learning']], [['a', DL, 'x']])
+    const stale = (await db.blocks.get('a'))!
+    await applyLocal([{ kind: 'block', id: 'a', tombstone: true }])
+    // saveBlock's read and setBlockText's read both still see the live row;
+    // the check inside the write's transaction sees the tombstone.
+    const get = db.blocks.get.bind(db.blocks)
+    vi.spyOn(db.blocks, 'get')
+      .mockImplementationOnce((async () => stale) as never)
+      .mockImplementationOnce((async () => stale) as never)
+      .mockImplementation(get as never)
+    await saveBlock({ pageId: DL, rootId: null }, 'a', 'typed')
+    expect((await db.blocks.get('a'))!).toMatchObject({ live: 1, text: 'typed' })
+  })
+})
+

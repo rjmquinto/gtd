@@ -97,6 +97,17 @@ describe('matchText', () => {
     expect(hl('किताब', 'कि')).toEqual(['कि'])
   })
 
+  it('letters with a stroke or a ligature fold by table, offsets kept', () => {
+    expect(hl('in Łódź today', 'lodz')).toEqual(['Łódź'])
+    expect(hl('Øresund, Đakovo, Ħamrun, Iıi', 'oresund dakovo hamrun iii')).toEqual(['Øresund', 'Đakovo', 'Ħamrun', 'Iıi'])
+    expect(hl('the Æsir', 'aesir')).toEqual(['Æsir'])
+    expect(hl('an Œuvre', 'oeuvre')).toEqual(['Œuvre'])
+    const f = fold('æb')
+    expect(f.folded).toBe('aeb')
+    expect(f.map).toEqual([0, 0, 1])
+    expect(f.ends).toEqual([1, 1, 2])
+  })
+
   it('final sigma folds like sigma', () => {
     expect(hl('ο λόγος', 'ΛΌΓΟΣ')).toEqual(['λόγος'])
     expect(fold('ς').folded).toBe('σ')

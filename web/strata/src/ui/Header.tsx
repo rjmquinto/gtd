@@ -66,6 +66,8 @@ export function Header() {
           title={`Search (${isMac() ? '⌘K' : 'Ctrl+K'} or /)`}
           className="flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center text-gray-600 hover:text-gray-900"
           onClick={(e) => {
+            // A modified click (new tab or window) is the browser's.
+            if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
             e.preventDefault()
             openSearch()
           }}

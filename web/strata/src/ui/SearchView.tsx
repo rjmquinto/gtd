@@ -85,7 +85,17 @@ export function SearchView({ q }: { q: string }) {
         autoComplete="off"
         className="min-h-[2.75rem] w-full rounded border border-gray-300 px-3"
       />
-      <div ref={results} className="space-y-6">
+      <div
+        ref={results}
+        className="space-y-6"
+        // Opening a result within the debounce: first put the box's query in
+        // ?q=, so Back returns to what was typed, not an older query.
+        onClickCapture={() => {
+          if (value === written.current) return
+          written.current = value
+          navigate(searchPath(value), { replace: true })
+        }}
+      >
         {!active ? (
           <p className="text-sm text-gray-500">Type to search pages and notes</p>
         ) : result && result.q === debounced ? (
@@ -160,6 +170,8 @@ function RowLink({ to, children }: { to: string; children: ReactNode }) {
     <a
       href={to}
       onClick={(e) => {
+        // A modified click (new tab or window) is the browser's.
+        if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
         e.preventDefault()
         navigate(to)
       }}

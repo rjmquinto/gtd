@@ -36,12 +36,26 @@ const dropAccent = (m: string): string => {
 }
 const ASCII = /^\p{ASCII}*$/u
 
-// foldChar: one code point lowercased, accents stripped. ß (and ẞ) fold to
-// "ss", the way full case folding does, so "strasse" finds "Straße".
+// Letters with a stroke or a ligature have no decomposition to strip, so
+// they fold by table ("lodz" finds "Łódź"); ß (and ẞ) fold to "ss", the way
+// full case folding does, so "strasse" finds "Straße". Keys are lowercase.
+const LETTERS: Record<string, string> = {
+  ß: 'ss',
+  ł: 'l',
+  ŀ: 'l',
+  ø: 'o',
+  đ: 'd',
+  ħ: 'h',
+  ı: 'i',
+  æ: 'ae',
+  œ: 'oe',
+}
+
+// foldChar: one code point lowercased, accents stripped.
 function foldChar(c: string): string {
   if (c < '\x80') return c.toLowerCase()
   const l = c.toLowerCase()
-  if (l === 'ß') return 'ss'
+  if (LETTERS[l] !== undefined) return LETTERS[l]
   // Final sigma: per code point, Σ lowercases to σ, so ς must fold to it too.
   if (l === 'ς') return 'σ'
   return l.normalize('NFD').replace(MARK, dropAccent).normalize('NFC')

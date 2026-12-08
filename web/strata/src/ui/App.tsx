@@ -48,8 +48,9 @@ export function App() {
       // line"), Ctrl+K elsewhere.
       const kMod = isMac() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
       const searchKey =
-        // e.code too: on a non-Latin layout the K key's e.key is another letter.
-        ((k === 'k' || e.code === 'KeyK') && kMod && !e.altKey && !e.shiftKey) ||
+        // e.code too, but only when e.key is no Latin letter (a Cyrillic
+        // layout): on Colemak or Dvorak the K position is another command.
+        ((k === 'k' || (!/^[a-z]$/.test(k) && e.code === 'KeyK')) && kMod && !e.altKey && !e.shiftKey) ||
         (e.key === '/' && !inField && !e.ctrlKey && !e.metaKey && !e.altKey)
       // Not mid-IME-composition, and not from a plain text input (a page
       // rename in progress would be dropped); the search boxes are fine.
