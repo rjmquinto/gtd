@@ -5,7 +5,7 @@ import { friendlyDay } from '../domain/dates'
 import { bracketSafe, validTitle } from '../domain/links'
 import { parseQuery } from '../domain/search'
 import { isISODate } from '../domain/validate'
-import { FOCUS_SEARCH, navigate, pagePath, searchPath } from '../nav'
+import { cameFromHistory, FOCUS_SEARCH, navigate, pagePath, searchPath } from '../nav'
 import { Group } from './References'
 
 const DEBOUNCE_MS = 150
@@ -39,7 +39,9 @@ export function SearchView({ q }: { q: string }) {
   }, [value])
 
   useEffect(() => {
-    box.current?.focus()
+    // Not when Back (or forward) returned here: on a phone the keyboard would
+    // cover the results the user came back to.
+    if (!cameFromHistory()) box.current?.focus()
     const focus = () => {
       box.current?.focus()
       box.current?.select()
@@ -112,6 +114,11 @@ function Results({ result }: { result: SearchResult }) {
               <PageRow key={p.id} page={p} />
             ))}
           </ul>
+          {result.pageTotal > result.pages.length && (
+            <p className="text-sm text-gray-500">
+              Showing the first {result.pages.length} of {result.pageTotal} pages.
+            </p>
+          )}
         </section>
       )}
       {result.total > 0 && (

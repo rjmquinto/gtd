@@ -68,15 +68,31 @@ export function navigate(path: string, opts: { replace?: boolean } = {}): void {
   window.dispatchEvent(new Event(EVENT))
 }
 
+// fromHistory: the current route came from Back or forward (popstate), not
+// from navigate() or a load.
+let fromHistory = false
+
+export function cameFromHistory(): boolean {
+  return fromHistory
+}
+
 export function useRoute(): Route {
   const [route, setRoute] = useState(() => readRoute())
   useEffect(() => {
-    const update = () => setRoute(readRoute())
+    fromHistory = false
+    const update = () => {
+      fromHistory = false
+      setRoute(readRoute())
+    }
+    const pop = () => {
+      fromHistory = true
+      setRoute(readRoute())
+    }
     window.addEventListener(EVENT, update)
-    window.addEventListener('popstate', update)
+    window.addEventListener('popstate', pop)
     return () => {
       window.removeEventListener(EVENT, update)
-      window.removeEventListener('popstate', update)
+      window.removeEventListener('popstate', pop)
     }
   }, [])
   return route

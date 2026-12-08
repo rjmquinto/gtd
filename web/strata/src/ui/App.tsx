@@ -11,10 +11,9 @@ import { ZoomView } from './ZoomView'
 import { PageView } from './PageView'
 import { AllPages } from './AllPages'
 import { SearchView } from './SearchView'
+import { isMac } from './platform'
 import { EditingProvider } from './EditingProvider'
 import { Toolbar } from './Toolbar'
-
-const isMac = () => /Mac|iPhone|iPad|iPod/.test(navigator.platform)
 
 // App: the header, then the screen for the route — daily notes at /, a
 // zoomed-in block at /b/<id>, a page at /p/<title>, All pages at /pages,
@@ -51,7 +50,10 @@ export function App() {
       const searchKey =
         (k === 'k' && kMod && !e.altKey && !e.shiftKey) ||
         (e.key === '/' && !inField && !e.ctrlKey && !e.metaKey && !e.altKey)
-      if (searchKey && !e.defaultPrevented) {
+      // Not mid-IME-composition, and not from a plain text input (a page
+      // rename in progress would be dropped); the search boxes are fine.
+      const busy = e.isComposing || (t?.tagName === 'INPUT' && (t as HTMLInputElement).type !== 'search')
+      if (searchKey && !e.defaultPrevented && !busy) {
         e.preventDefault()
         // Leave a block editor through its own blur (save, toolbar off)
         // before its screen goes.

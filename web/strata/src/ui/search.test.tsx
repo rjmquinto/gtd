@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup as cleanupApp, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App } from './App'
 import { applyLocal } from '../db/mutate'
@@ -9,6 +9,7 @@ import { pageIdFor } from '../domain/links'
 import { friendlyDay } from '../domain/dates'
 import { db } from '../db/schema'
 import { BlockView } from './BlockView'
+import { applyPage } from '../db/applyRemote'
 
 const DL = pageIdFor('Deep Learning')
 const DAY = 'daily-2026-11-24'
@@ -106,6 +107,8 @@ describe('the search screen', () => {
     act(() => window.history.back())
     await waitFor(() => expect(here()).toBe('/search?q=nets'))
     expect(await box()).toHaveValue('nets')
+    // Back does not refocus the box (a phone's keyboard would hide the results).
+    expect(await box()).not.toHaveFocus()
     expect(within(await blocksSection()).getByText('nets')).toBeInTheDocument()
   })
 
@@ -235,6 +238,78 @@ describe('review round 1', () => {
     await blocksSection()
     obs.disconnect()
     expect(seen).toEqual([])
+  })
+})
+
+describe('review round 2', () => {
+  // dirtyEditor: block "a" being edited with a keystroke not yet saved.
+  async function dirtyEditor() {
+    await open('/p/Deep%20Learning', [
+      ['a', DL, 'hello'],
+      ['b', DL, 'other'],
+    ])
+    await screen.findByText('hello')
+    const t = editAt('a', 5)
+    await userEvent.keyboard('!')
+    // As in Firefox: removing the focused textarea fires no blur.
+    t.addEventListener('blur', (e) => e.stopImmediatePropagation(), true)
+    t.addEventListener('focusout', (e) => e.stopImmediatePropagation(), true)
+  }
+  const settle = () => act(async () => new Promise((r) => setTimeout(r, 400)))
+
+  it('a block deleted by a pull while typing in it stays deleted', async () => {
+    await dirtyEditor()
+    const local = (await db.blocks.get('a'))!
+    const later = '0FFFFFFFFFFF-0000-00000000000000BB'
+    await act(() =>
+      applyPage([{ kind: 'block', row: { ...local, refs: undefined, live: undefined, updated_at: later, deleted_at: later, server_seq: 9 } as never }], 9),
+    )
+    await waitFor(() => expect(document.querySelector('[data-block-id="a"]')).toBeNull())
+    await settle()
+    expect((await db.blocks.get('a'))!.live).toBe(0)
+    expect((await db.outbox.toArray()).some((o) => o.id === 'a')).toBe(false)
+  })
+
+  it('a block merged away (tombstoned) while its typing is unsaved is not brought back', async () => {
+    await dirtyEditor()
+    await act(() => applyLocal([{ kind: 'block', id: 'a', tombstone: true }]))
+    await waitFor(() => expect(document.querySelector('[data-block-id="a"]')).toBeNull())
+    await settle()
+    expect((await db.blocks.get('a'))!.live).toBe(0)
+  })
+
+  it('Ctrl+K is ignored mid-IME-composition and in the page rename input', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'hello']])
+    await screen.findByText('hello')
+    const t = editAt('a', 5)
+    fireEvent.keyDown(t, { key: 'k', ctrlKey: true, isComposing: true })
+    expect(here()).toBe('/p/Deep%20Learning')
+    act(() => t.blur())
+    await userEvent.click(screen.getByRole('button', { name: 'Page actions' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    const input = screen.getByRole('textbox', { name: 'Page title' })
+    await userEvent.type(input, ' 2')
+    await userEvent.keyboard('{Control>}k{/Control}')
+    expect(here()).toBe('/p/Deep%20Learning')
+    expect(input).toHaveValue('Deep Learning 2')
+  })
+
+  it('the header tooltip names the platform shortcut', async () => {
+    await open('/')
+    expect(await screen.findByRole('link', { name: 'Search' })).toHaveAttribute('title', 'Search (Ctrl+K or /)')
+    cleanupApp()
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    render(<App />)
+    expect(await screen.findByRole('link', { name: 'Search' })).toHaveAttribute('title', 'Search (⌘K or /)')
+  })
+
+  it('more matching pages than shown says how many', async () => {
+    window.history.replaceState(null, '', '/search?q=deep')
+    await signIn()
+    vi.stubGlobal('fetch', async () => new Response('{}', { status: 503 }))
+    await applyLocal(Array.from({ length: 23 }, (_, i) => ({ kind: 'page' as const, id: `t-${i}`, set: { title: `deep ${i}` } })))
+    render(<App />)
+    expect(await screen.findByText('Showing the first 20 of 23 pages.')).toBeInTheDocument()
   })
 })
 

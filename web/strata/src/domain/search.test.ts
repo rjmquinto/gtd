@@ -86,6 +86,19 @@ describe('matchText', () => {
     expect(matchText('relearn', q('learn'))).toBeNull()
   })
 
+  it('a word right after such a script starts a word', () => {
+    expect(hl('新しいPythonで書く', 'python')).toEqual(['Python'])
+    expect(hl('第3章', '3')).toEqual(['3'])
+    expect(matchText('abcPython', q('python'))).toBeNull()
+  })
+
+  it('keeps vowel signs: only accents are folded away', () => {
+    expect(matchText('किताब', q('कताब'))).toBeNull()
+    expect(hl('किताब पढ़ो', 'किताब')).toEqual(['किताब'])
+    expect(matchText('ภาษาไทย', q('ภาษา'))).not.toBeNull()
+    expect(hl('שָׁלוֹם', 'שלום')).toEqual(['שָׁלוֹם'])
+  })
+
   it('finds text inside links and tags', () => {
     expect(hl('see [[Deep Learning]]', 'deep')).toEqual(['Deep'])
     expect(hl('a #deep tag', 'deep')).toEqual(['deep'])

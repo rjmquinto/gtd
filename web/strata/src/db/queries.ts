@@ -238,11 +238,12 @@ export interface PageHit {
 
 export interface SearchResult {
   q: string // the query these results are for
-  title: string // the query as a page title: quotes and a leading # dropped, spacing normalized
+  title: string // the query as a page title: quotes, a leading # and a surrounding [[ ]] / #[[ ]] dropped
   pages: PageHit[]
   groups: RefGroup[]
   marks: Record<string, [number, number][]> // block id → ranges in its text
   total: number // every matching block; groups hold the newest MAX_RESULTS
+  pageTotal: number // every matching page; pages holds the first MAX_PAGE_RESULTS
   exact: boolean // a live page's title (or a daily page's friendly name) has title's key
 }
 
@@ -258,8 +259,10 @@ export async function search(q: string): Promise<SearchResult> {
   const terms = parseQuery(q)
   // The query as a title: quotes dropped, and a tag's # ("#deep" asks for
   // the page "deep").
-  const title = normalizeTitle(normalizeTitle(q.replace(/"/g, '')).replace(/^#(?!\[\[)/, ''))
-  const empty: SearchResult = { q, title, pages: [], groups: [], marks: {}, total: 0, exact: false }
+  const bare = normalizeTitle(q.replace(/"/g, ''))
+  const wrapped = /^#?\[\[(.*)\]\]$/.exec(bare) // [[Title]] or #[[Title]]
+  const title = normalizeTitle(wrapped ? wrapped[1] : bare.replace(/^#/, ''))
+  const empty: SearchResult = { q, title, pages: [], groups: [], marks: {}, total: 0, pageTotal: 0, exact: false }
   if (terms.length === 0) return empty
   const { match } = compile(terms)
   const key = titleKey(title)
@@ -305,6 +308,7 @@ export async function search(q: string): Promise<SearchResult> {
     groups: await groupRefs(shown, false),
     marks: Object.fromEntries(shown.map((b) => [b.id, marks[b.id]])),
     total: hits.length,
+    pageTotal: pageHits.length,
     exact,
   }
 }

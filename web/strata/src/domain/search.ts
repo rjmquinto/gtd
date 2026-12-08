@@ -16,7 +16,24 @@ export interface Folded {
 
 export const MAX_TERMS = 10
 
+// The accents folding drops: combining diacritics (Latin, Greek, Cyrillic
+// …), Hebrew points and Arabic harakat. Other marks — Indic and Thai vowel
+// signs — are part of the word ("कताब" is not "किताब") and stay.
 const MARK = /\p{M}/gu
+const ACCENTS: [number, number][] = [
+  [0x0300, 0x036f],
+  [0x1ab0, 0x1aff],
+  [0x1dc0, 0x1dff],
+  [0x20d0, 0x20ff],
+  [0xfe20, 0xfe2f],
+  [0x0591, 0x05c7],
+  [0x064b, 0x065f],
+  [0x0670, 0x0670],
+]
+const dropAccent = (m: string): string => {
+  const c = m.codePointAt(0)!
+  return ACCENTS.some(([lo, hi]) => c >= lo && c <= hi) ? '' : m
+}
 const ASCII = /^\p{ASCII}*$/u
 
 // foldChar: one code point lowercased, accents stripped. ß (and ẞ) fold to
@@ -25,7 +42,7 @@ function foldChar(c: string): string {
   if (c < '\x80') return c.toLowerCase()
   const l = c.toLowerCase()
   if (l === 'ß') return 'ss'
-  return l.normalize('NFD').replace(MARK, '').normalize('NFC')
+  return l.normalize('NFD').replace(MARK, dropAccent).normalize('NFC')
 }
 
 // foldString: fold without the offset map — the cheap test every block gets.
@@ -102,9 +119,16 @@ const STARTS_WORDISH = /^[\p{L}\p{N}]/u
 const NO_SPACES =
   /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u
 
-// atWordStart: nothing letter- or digit-like directly before pos.
+// atWordStart: nothing letter- or digit-like directly before pos — or a
+// character of a script written without spaces, which ends a word of its own
+// ("Python" in "新しいPythonで", "3" in "第3章").
 function atWordStart(s: string, pos: number): boolean {
-  return pos === 0 || !WORDISH.test(s.slice(Math.max(0, pos - 2), pos))
+  if (pos === 0) return true
+  const before = s.slice(Math.max(0, pos - 2), pos)
+  if (!WORDISH.test(before)) return true
+  // The last code point of before (one astral character, or one BMP one).
+  const last = before.length === 2 && before.codePointAt(0)! > 0xffff ? before : before.slice(-1)
+  return NO_SPACES.test(last)
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

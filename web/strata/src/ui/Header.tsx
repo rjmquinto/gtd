@@ -6,6 +6,7 @@ import { syncOnce } from '../sync/loop'
 import { APP_VERSION } from '../version'
 import { navigate, openSearch, pagesPath, searchPath } from '../nav'
 import { reloadAfterSaves } from './editing'
+import { isMac } from './platform'
 
 function useOnline(): boolean {
   const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine)
@@ -62,7 +63,7 @@ export function Header() {
         <a
           href={searchPath('')}
           aria-label="Search"
-          title="Search (Ctrl+K or /)"
+          title={`Search (${isMac() ? '⌘K' : 'Ctrl+K'} or /)`}
           className="flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center text-gray-600 hover:text-gray-900"
           onClick={(e) => {
             e.preventDefault()
