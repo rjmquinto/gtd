@@ -69,8 +69,12 @@ function Mentions({ page, asked }: { page: Page; asked: string }) {
   )
 }
 
+type Marks = Record<string, [number, number][]>
+
 // Group: one source page's entries under its title, which opens the page.
-function Group({ group, linkTitles }: { group: RefGroup; linkTitles?: string[] }) {
+// Search (M34) shows its matches the same way, with `marks` (block id →
+// ranges) highlighted.
+export function Group({ group, linkTitles, marks }: { group: RefGroup; linkTitles?: string[]; marks?: Marks }) {
   const day = group.pageId.startsWith(DAILY_PREFIX) ? group.pageId.slice(DAILY_PREFIX.length) : null
   const title = group.title || day || ''
   const heading = day ? friendlyDay(day) : group.title || 'Untitled page'
@@ -94,14 +98,14 @@ function Group({ group, linkTitles }: { group: RefGroup; linkTitles?: string[] }
       </h3>
       <ul className="space-y-2">
         {group.entries.map((e) => (
-          <Entry key={e.block.id} entry={e} linkTitles={linkTitles} />
+          <Entry key={e.block.id} entry={e} linkTitles={linkTitles} marks={marks} />
         ))}
       </ul>
     </div>
   )
 }
 
-function Entry({ entry, linkTitles }: { entry: RefEntry; linkTitles?: string[] }) {
+export function Entry({ entry, linkTitles, marks }: { entry: RefEntry; linkTitles?: string[]; marks?: Marks }) {
   const { block, children, trail } = entry
   const linked = linkTitles ? linkTitles.reduce(linkMentions, block.text) : null
   const tooLong = linked !== null && [...linked].length > MAX_TEXT_RUNES
@@ -121,7 +125,10 @@ function Entry({ entry, linkTitles }: { entry: RefEntry; linkTitles?: string[] }
       )}
       <div className="flex items-start gap-2">
         <ul className="min-w-0 flex-1">
-          <RefRow node={{ block, children }} marks={linkTitles?.flatMap((t) => findMentions(block.text, t))} />
+          <RefRow
+            node={{ block, children }}
+            marks={linkTitles ? linkTitles.flatMap((t) => findMentions(block.text, t)) : marks?.[block.id]}
+          />
         </ul>
         {linkTitles && (
           <button
@@ -146,7 +153,7 @@ const label = (b: BlockRow): string => b.text.trim().slice(0, 40) || 'an empty b
 // stay hidden behind a ringed bullet. The bullet is the one link to the block
 // (/b/<id>); the text stays plain content, so the links inside it are reached
 // on their own. A tap on the text outside a link opens the block too.
-function RefRow({ node, marks }: { node: TreeNode<BlockRow>; marks?: [number, number][] }) {
+export function RefRow({ node, marks }: { node: TreeNode<BlockRow>; marks?: [number, number][] }) {
   const b = node.block
   const collapsed = b.collapsed === 1 && node.children.length > 0
   return (

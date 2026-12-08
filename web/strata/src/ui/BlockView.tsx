@@ -3,8 +3,9 @@ import { navigate, pagePath } from '../nav'
 
 // BlockView: a block's text as read, not edited — each [[link]] and #tag is a
 // link to its page. The brackets stay in the text (shown faintly), so what is
-// displayed is exactly what is stored. `marks` (M32) highlights ranges of plain
-// text, such as unlinked mentions.
+// displayed is exactly what is stored. `marks` (M32) highlights ranges of the
+// text, such as unlinked mentions; a range may cover a link's text and
+// brackets too (M34, search matches).
 export function BlockView({ text, marks = [] }: { text: string; marks?: [number, number][] }) {
   if (text === '') return <span className="text-gray-300">&#8203;</span>
   return (
@@ -14,9 +15,12 @@ export function BlockView({ text, marks = [] }: { text: string; marks?: [number,
         const open = t.type === 'link' ? '[[' : t.raw.startsWith('#[[') ? '#[[' : '#'
         const close = t.raw.endsWith(']]') ? ']]' : ''
         const inner = t.raw.slice(open.length, t.raw.length - close.length)
+        // A tag's # is part of the link; [[ and ]] sit outside it.
+        const shown = open === '#' ? t.raw.slice(0, t.raw.length - close.length) : inner
+        const shownAt = open === '#' ? t.start : t.start + open.length
         return (
           <span key={t.start}>
-            {open !== '#' && <span className="text-gray-300">{open}</span>}
+            {open !== '#' && <span className="text-gray-300">{marked(open, t.start, marks)}</span>}
             <a
               href={pagePath(t.title)}
               data-link-title={t.title}
@@ -27,10 +31,9 @@ export function BlockView({ text, marks = [] }: { text: string; marks?: [number,
                 navigate(pagePath(t.title))
               }}
             >
-              {open === '#' ? '#' : ''}
-              {inner}
+              {marked(shown, shownAt, marks)}
             </a>
-            {close && <span className="text-gray-300">{close}</span>}
+            {close && <span className="text-gray-300">{marked(close, t.end - close.length, marks)}</span>}
           </span>
         )
       })}
@@ -38,9 +41,14 @@ export function BlockView({ text, marks = [] }: { text: string; marks?: [number,
   )
 }
 
-// marked splits a plain-text token at the marks that fall inside it.
+// marked splits a piece of the text, which starts at offset, at the marks
+// that overlap it, each clipped to the piece.
 function marked(text: string, offset: number, marks: [number, number][]) {
-  const inside = marks.filter(([s, e]) => s >= offset && e <= offset + text.length).sort((a, b) => a[0] - b[0])
+  const end = offset + text.length
+  const inside = marks
+    .filter(([s, e]) => s < end && e > offset)
+    .map(([s, e]): [number, number] => [Math.max(s, offset), Math.min(e, end)])
+    .sort((a, b) => a[0] - b[0])
   if (inside.length === 0) return text
   const out: (string | JSX.Element)[] = []
   let at = 0
