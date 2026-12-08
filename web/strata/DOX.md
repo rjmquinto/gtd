@@ -97,9 +97,11 @@ HLC's normative definition (`../../internal/platform/hlc`).
   re-places a requested caret after that change renders. A focus request is
   consumed once acted on (`consumeFocus`), so a remount never replays it. A
   command that throws is caught. An editor unmounted while focused (a route
-  change; Firefox fires no blur on removal) flushes its typing and releases
-  the active editor (`releaseActive`, only if it is still this one), so the
-  toolbar never targets a gone editor.
+  change; Firefox fires no blur on removal) saves its typing with
+  `setBlockText` — into a live block only, re-checked in the transaction, so
+  a block deleted by a pull or merged away is never brought back — and
+  releases the active editor (`releaseActive`, only if it is still this
+  one), so the toolbar never targets a gone editor.
 - **`saveBlock` (re-)creates** a missing or tombstoned row — an empty scope's
   placeholder keeps its id, and undo may have tombstoned that block.
 - **Keymap** (all through `BlockEditor` → `Outline`'s one `run`): Enter
@@ -245,11 +247,14 @@ HLC's normative definition (`../../internal/platform/hlc`).
   - Matching (`domain/search.ts`, pure): a query is words and `"phrases"`
     (an unclosed quote runs to the end), at most 10 terms; a text matches
     when every term is found, in any order, case and accents ignored
-    (`fold`: per code point lowercase, NFD minus `\p{M}`, `ß` → `ss`, with
+    (`fold`: per code point lowercase, NFD minus accents — combining
+    diacritics, Hebrew points, Arabic harakat; Indic/Thai vowel signs stay —
+    `ß` → `ss`, with
     an offset map so highlights land on the original text). A term starting
     with a letter or digit must start a word (`learn` finds "Learning", not
     "relearn") — unless it is in a script written without spaces (Han, kana,
-    Thai, Lao, Khmer, Myanmar); a phrase's space matches any whitespace run. Link and tag
+    Thai, Lao, Khmer, Myanmar), and a character of such a script before it
+    counts as a boundary ("3" in "第3章"); a phrase's space matches any whitespace run. Link and tag
     syntax is plain text to it.
   - Cost model (`search` in `db/queries.ts`): one scan of every live block,
     as `allPages`/`unlinkedMentions`, only while the screen is open with a
@@ -259,16 +264,20 @@ HLC's normative definition (`../../internal/platform/hlc`).
     (`MAX_RESULTS`, with the total) grouped by `groupRefs` (`nest = false`)
     and shown with References' `Group`, read-only, matches marked
     (`BlockView` marks clip to link pieces and merge when they overlap).
-    "New page: …" offers the query as a title — quotes and a leading `#`
-    dropped — when no live title (nor a daily page's friendly name) has its
+    Over 20 pages: "Showing the first 20 of N pages".
+    "New page: …" offers the query as a title — quotes, a leading `#` and a
+    surrounding `[[ ]]`/`#[[ ]]` dropped — when no live title (nor a daily page's friendly name) has its
     key and it is a valid, bracket-safe, non-date title. Results show only
     for the query they were computed for.
   - The query lives in `?q=`: typing replaces the history entry; opening a
     result pushes, so Back returns to the results.
   - Shortcuts (`App`, through `openSearch` in `nav.ts`): Ctrl+K — Cmd+K on a
     Mac, where Ctrl+K is a text field's "delete to end of line" — anywhere
-    (even in a block's textarea, which is blurred first), `/` outside a text field, select or
-    contenteditable; on `/search` they focus and select the box. The header
+    (even in a block's textarea, which is blurred first; not mid-IME
+    composition, nor in a plain text input such as a page rename), `/` outside a text field, select or
+    contenteditable; on `/search` they focus and select the box. The box
+    focuses on mount unless Back/forward brought the screen back
+    (`cameFromHistory`). The header tooltip names ⌘K on a Mac. The header
     has a 44 px "Search" icon. ↓ from the box focuses the first result.
 - **Undo outside an editor (M33):** `App` runs Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z
   and Ctrl+Y (not Cmd+Y) when focus is not in a text field, select or contenteditable

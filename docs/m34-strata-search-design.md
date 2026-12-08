@@ -17,7 +17,7 @@ wire, server or Dexie-version change.
 
 ## Design
 - **Matching** (`domain/search.ts`, pure):
-  - `fold(text)` lowercases and strips accents (NFD, `\p{M}` removed, NFC
+  - `fold(text)` lowercases and strips accents (NFD, accent marks removed — not vowel signs — then NFC
     again so Hangul stays composed) code point by code point; `ß`/`ẞ` fold to
     `ss`. It records, for every folded UTF-16 unit, where its source
     character starts (`map`) and ends (`ends`). A character that folds to
@@ -119,6 +119,37 @@ wire, server or Dexie-version change.
   editor unmounted with no blur saves and releases the toolbar; quoted and
   friendly-name queries; a `#tag` query; Mac keys; overlapping marks; no
   stale results), `domain/search.test.ts` (no-space scripts).
+
+## Review round 2
+- **The unmount save revived gone blocks.** Round 1's unmount flush went
+  through `saveBlock`, which re-creates a missing or tombstoned row, so a
+  block deleted by a pull, or merged away, while its typing was unsaved came
+  back. The unmount now uses `setBlockText`, which writes only into a live
+  block and re-checks that inside the transaction (`precondition`);
+  `saveBlock` keeps re-creating for the placeholder and undo.
+- **Words after CJK text:** a character of a script written without spaces
+  now ends a word, so "Python" in "新しいPythonで" and "3" in "第3章" are
+  found.
+- **Only accents fold away:** combining diacritics (U+0300–036F and the
+  extended blocks), Hebrew points and Arabic harakat. Indic and Thai vowel
+  signs stay, so "कताब" no longer finds "किताब".
+- **The offered title** also drops a surrounding `[[ ]]` or `#[[ ]]`.
+- **Page cap:** `pageTotal`, and "Showing the first 20 of N pages".
+- **Ctrl/Cmd+K** is ignored mid-IME-composition and in a plain text input
+  (a page rename in progress would be lost); search boxes still take it.
+- **Back to search** does not refocus the box (`cameFromHistory` in
+  `nav.ts`), so a phone's keyboard does not cover the results.
+- **Tooltip:** ⌘K on a Mac (`ui/platform.ts`, shared with `App`).
+- **Dismissed:** "the ASCII fast path is all-or-nothing, so one smart quote
+  sends the whole block through normalize". `foldChar` returns
+  `c.toLowerCase()` for an ASCII character before any `normalize`, so only
+  the non-ASCII characters are normalized; what remains is a per-character
+  loop, linear in the text.
+- Tests: `ui/search.test.tsx` "review round 2" (a pull deleting the block
+  being typed in; a merged-away block; IME and the rename input; the
+  tooltip; the page count) and Back not refocusing; `domain/search.test.ts`
+  (after CJK, vowel signs, Hebrew points); `db/search.test.ts` (`[[ ]]`
+  titles, `pageTotal`).
 
 ## Next
 The GTD hand-off, SilverBullet import and Markdown export.
