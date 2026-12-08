@@ -92,6 +92,16 @@ describe('matchText', () => {
     expect(matchText('abcPython', q('python'))).toBeNull()
   })
 
+  it('a mark is part of a word: no word starts after a vowel sign', () => {
+    expect(matchText('किताब', q('ताब'))).toBeNull()
+    expect(hl('किताब', 'कि')).toEqual(['कि'])
+  })
+
+  it('final sigma folds like sigma', () => {
+    expect(hl('ο λόγος', 'ΛΌΓΟΣ')).toEqual(['λόγος'])
+    expect(fold('ς').folded).toBe('σ')
+  })
+
   it('keeps vowel signs: only accents are folded away', () => {
     expect(matchText('किताब', q('कताब'))).toBeNull()
     expect(hl('किताब पढ़ो', 'किताब')).toEqual(['किताब'])

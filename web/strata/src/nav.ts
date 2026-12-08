@@ -63,8 +63,15 @@ export function searchPath(q: string): string {
 // as it is typed). The path may carry a query string.
 export function navigate(path: string, opts: { replace?: boolean } = {}): void {
   if (path === window.location.pathname + window.location.search) return
-  if (opts.replace) window.history.replaceState(null, '', path)
-  else window.history.pushState(null, '', path)
+  try {
+    if (opts.replace) window.history.replaceState(null, '', path)
+    else window.history.pushState(null, '', path)
+  } catch (err) {
+    // WebKit throws a SecurityError past 100 history calls in 30 s. The URL
+    // stays as it was; the app must not break over it.
+    console.warn('strata: history update refused', err)
+    return
+  }
   window.dispatchEvent(new Event(EVENT))
 }
 

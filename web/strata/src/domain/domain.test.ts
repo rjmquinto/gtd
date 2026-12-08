@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { between, compareKeys, DIGITS, MAX_SORT_KEY_LEN } from './sortKey'
 import { buildTree, flatten } from './tree'
 import { validateBlock, validatePage } from './validate'
-import { dailyId, friendlyDay, localToday } from './dates'
+import { dailyId, friendlyDay, localToday, parseFriendlyDay } from './dates'
 import type { WireBlock, WirePage } from '../sync/types'
 
 describe('hlc', () => {
@@ -94,5 +94,9 @@ describe('dates', () => {
     expect(dailyId('2026-11-24')).toBe('daily-2026-11-24')
     expect(friendlyDay('2026-11-24')).toBe('Tuesday, 24 November 2026')
     expect(friendlyDay('2027-01-01')).toBe('Friday, 1 January 2027')
+    expect(parseFriendlyDay('tuesday,  24 november 2026')).toBe('2026-11-24')
+    expect(parseFriendlyDay('Wednesday, 24 November 2026')).toBeNull() // wrong weekday
+    expect(parseFriendlyDay('Monday, 31 February 2026')).toBeNull()
+    expect(parseFriendlyDay('Deep Learning')).toBeNull()
   })
 })

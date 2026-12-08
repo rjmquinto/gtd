@@ -77,7 +77,7 @@ describe('the search screen', () => {
     await open('/search')
     const before = window.history.length
     await userEvent.type(await box(), 'deep "x y"')
-    expect(here()).toBe('/search?q=deep%20%22x%20y%22')
+    await waitFor(() => expect(here()).toBe('/search?q=deep%20%22x%20y%22'))
     expect(window.history.length).toBe(before)
   })
 
@@ -210,10 +210,15 @@ describe('review round 1', () => {
 
   it('a #tag query asks for the page without the #', async () => {
     await open('/search')
-    // "#deep" finds the tag, not the title, but the page exists: no offer.
+    // "#deep" is a term for the tag, but the query names the page: it is
+    // listed (unmarked), and not offered as new.
     await userEvent.type(await box(), '#deep learning')
-    await screen.findByText('Nothing matches “#deep learning”.')
+    expect(await screen.findByRole('link', { name: 'Deep Learning' })).toHaveAttribute('href', '/p/Deep%20Learning')
     expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
+    await userEvent.clear(await box())
+    await userEvent.type(await box(), '[[Deep Learning]]')
+    expect(await screen.findByRole('link', { name: 'Deep Learning' })).toBeInTheDocument()
+    expect(screen.queryByText(/Nothing matches/)).toBeNull()
     await userEvent.clear(await box())
     await userEvent.type(await box(), '#zebra')
     expect(await screen.findByRole('link', { name: 'New page: zebra' })).toHaveAttribute('href', '/p/zebra')
@@ -310,6 +315,56 @@ describe('review round 2', () => {
     await applyLocal(Array.from({ length: 23 }, (_, i) => ({ kind: 'page' as const, id: `t-${i}`, set: { title: `deep ${i}` } })))
     render(<App />)
     expect(await screen.findByText('Showing the first 20 of 23 pages.')).toBeInTheDocument()
+  })
+})
+
+describe('review round 3', () => {
+  it('the URL follows the debounced query, not every keystroke', async () => {
+    await open('/search')
+    const spy = vi.spyOn(window.history, 'replaceState')
+    await userEvent.type(await box(), 'abcdefghij')
+    await waitFor(() => expect(here()).toBe('/search?q=abcdefghij'))
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(2)
+  })
+
+  it('a refused history call does not break navigation', async () => {
+    await open('/search')
+    vi.spyOn(window.history, 'replaceState').mockImplementation(() => {
+      throw new DOMException('too many calls', 'SecurityError')
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await userEvent.type(await box(), 'deep')
+    expect(await screen.findByRole('link', { name: 'Deep Learning' })).toBeInTheDocument()
+    expect(here()).toBe('/search')
+  })
+
+  it('↓ while an IME is composing stays in the box', async () => {
+    await open('/search?q=deep')
+    const input = await box()
+    await screen.findByRole('link', { name: 'Deep Learning' })
+    fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true })
+    expect(input).toHaveFocus()
+  })
+
+  it('no "New page" for a daily friendly name or a title with an inner quote', async () => {
+    await open('/search')
+    await userEvent.type(await box(), 'Tuesday, 8 December 2026')
+    await screen.findByText(/Nothing matches/)
+    expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
+    await userEvent.clear(await box())
+    await userEvent.type(await box(), 'foo"bar')
+    await screen.findByText(/Nothing matches/)
+    expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
+    await userEvent.clear(await box())
+    await userEvent.type(await box(), '"foo bar"')
+    expect(await screen.findByRole('link', { name: 'New page: foo bar' })).toBeInTheDocument()
+  })
+
+  it('Ctrl+K works on a non-Latin layout (by the key code)', async () => {
+    await open('/')
+    await screen.findByRole('link', { name: 'Search' })
+    fireEvent.keyDown(document.body, { key: 'л', code: 'KeyK', ctrlKey: true })
+    await waitFor(() => expect(here()).toBe('/search'))
   })
 })
 

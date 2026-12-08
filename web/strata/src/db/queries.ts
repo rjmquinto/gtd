@@ -257,9 +257,10 @@ const newestFirst = (a: string, b: string) => (a > b ? -1 : a < b ? 1 : 0)
 // search screen runs it only while open with a non-empty query.
 export async function search(q: string): Promise<SearchResult> {
   const terms = parseQuery(q)
-  // The query as a title: quotes dropped, and a tag's # ("#deep" asks for
-  // the page "deep").
-  const bare = normalizeTitle(q.replace(/"/g, ''))
+  // The query as a title: the quotes at its ends dropped (an inner one
+  // stays, and the screen offers no such title), a surrounding [[ ]] or
+  // #[[ ]] dropped, and a tag's # ("#deep" asks for the page "deep").
+  const bare = normalizeTitle(normalizeTitle(q).replace(/^"/, '').replace(/"$/, ''))
   const wrapped = /^#?\[\[(.*)\]\]$/.exec(bare) // [[Title]] or #[[Title]]
   const title = normalizeTitle(wrapped ? wrapped[1] : bare.replace(/^#/, ''))
   const empty: SearchResult = { q, title, pages: [], groups: [], marks: {}, total: 0, pageTotal: 0, exact: false }
@@ -287,7 +288,9 @@ export async function search(q: string): Promise<SearchResult> {
     const day = p.id.startsWith(DAILY_PREFIX) ? p.id.slice(DAILY_PREFIX.length) : null
     const titleMarks = match(p.title)
     const dayMarks = day ? match(friendlyDay(day)) : null
-    if (!titleMarks && !dayMarks) continue
+    // A page the query names exactly ("[[Deep Learning]]", "#deep") is listed
+    // even when its raw terms do not match the title.
+    if (!titleMarks && !dayMarks && !isKey(p)) continue
     pageHits.push({
       id: p.id,
       title: p.title,

@@ -42,6 +42,8 @@ function foldChar(c: string): string {
   if (c < '\x80') return c.toLowerCase()
   const l = c.toLowerCase()
   if (l === 'ß') return 'ss'
+  // Final sigma: per code point, Σ lowercases to σ, so ς must fold to it too.
+  if (l === 'ς') return 'σ'
   return l.normalize('NFD').replace(MARK, dropAccent).normalize('NFC')
 }
 
@@ -112,8 +114,9 @@ export function parseQuery(q: string): Term[] {
   return out.slice(0, MAX_TERMS)
 }
 
-const WORDISH = /[\p{L}\p{N}]$/u
-const STARTS_WORDISH = /^[\p{L}\p{N}]/u
+// Marks count as part of a word: after a kept vowel sign ("कि") no word starts.
+const WORDISH = /[\p{L}\p{M}\p{N}]$/u
+const STARTS_WORDISH = /^[\p{L}\p{M}\p{N}]/u
 // Scripts written without spaces between words: a term in one may start
 // anywhere ("深度" in "我喜欢深度学习").
 const NO_SPACES =

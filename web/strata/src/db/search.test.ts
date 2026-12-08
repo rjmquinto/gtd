@@ -46,6 +46,12 @@ describe('search', () => {
     expect(await search('[[deep learning]]')).toMatchObject({ title: 'deep learning', exact: true })
     expect(await search('#[[Deep Learning]]')).toMatchObject({ title: 'Deep Learning', exact: true })
     expect(await search('[[Zebra]]')).toMatchObject({ title: 'Zebra', exact: false })
+    // Only the quotes at the ends go: an inner one stays in the title.
+    expect(await search('foo"bar')).toMatchObject({ title: 'foo"bar' })
+    expect(await search('"foo bar"')).toMatchObject({ title: 'foo bar' })
+    // A page the query names is listed even when its raw terms miss the title.
+    expect((await search('[[Deep Learning]]')).pages.map((p) => p.title)).toEqual(['Deep Learning'])
+    expect((await search('#deep learning')).pages[0]).toMatchObject({ title: 'Deep Learning', titleMarks: [] })
   })
 
   it('pages: an exact title first, then the most recently edited', async () => {

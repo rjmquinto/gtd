@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { MAX_RESULTS, search, type PageHit, type SearchResult } from '../db/queries'
-import { friendlyDay } from '../domain/dates'
+import { friendlyDay, parseFriendlyDay } from '../domain/dates'
 import { bracketSafe, validTitle } from '../domain/links'
 import { parseQuery } from '../domain/search'
 import { isISODate } from '../domain/validate'
@@ -38,6 +38,14 @@ export function SearchView({ q }: { q: string }) {
     return () => clearTimeout(t)
   }, [value])
 
+  // The URL follows the debounced query, not every keystroke: WebKit refuses
+  // more than 100 history calls in 30 s (holding Backspace).
+  useEffect(() => {
+    if (debounced === written.current) return
+    written.current = debounced
+    navigate(searchPath(debounced), { replace: true })
+  }, [debounced])
+
   useEffect(() => {
     // Not when Back (or forward) returned here: on a phone the keyboard would
     // cover the results the user came back to.
@@ -63,11 +71,10 @@ export function SearchView({ q }: { q: string }) {
         onChange={(e) => {
           const v = e.target.value
           setValue(v)
-          written.current = v
-          navigate(searchPath(v), { replace: true })
         }}
         onKeyDown={(e) => {
-          if (e.key !== 'ArrowDown') return
+          // While an IME is composing, ↓ picks among its candidates.
+          if (e.key !== 'ArrowDown' || e.nativeEvent.isComposing) return
           const first = results.current?.querySelector<HTMLElement>('a[href], button')
           if (!first) return
           e.preventDefault()
@@ -93,7 +100,15 @@ export function SearchView({ q }: { q: string }) {
 
 function Results({ result }: { result: SearchResult }) {
   const { q, title } = result
-  const offerNew = !result.exact && validTitle(title) && bracketSafe(title) && !isISODate(title)
+  // Not a title with an inner quote (the query had a phrase in it), nor a
+  // date — ISO or a daily heading's friendly name: that day is a daily note.
+  const offerNew =
+    !result.exact &&
+    validTitle(title) &&
+    bracketSafe(title) &&
+    !title.includes('"') &&
+    !isISODate(title) &&
+    parseFriendlyDay(title) === null
   const none = result.pages.length === 0 && result.total === 0
   return (
     <>
