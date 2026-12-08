@@ -119,10 +119,12 @@ HLC's normative definition (`../../internal/platform/hlc`).
   block (breadcrumb, editable heading — undo and redo work there, and a paste
   goes in as text — its children as the outline, a placeholder when it has
   none; a gone block, or a malformed link, says so), `/p/<title>` a page
-  (M31) — by title, since a linked page may not be written yet — and
-  `/pages` All pages (M33). `navigate(path, { replace })` replaces the
-  history entry (a rename). Every route is extension-less or under
-  `WithRoutes`, so it opens cold and offline.
+  (M31) — by title, since a linked page may not be written yet —
+  `/pages` All pages (M33) and `/search?q=` search (M34). `readRoute` reads
+  the path and the query string; `navigate(path, { replace })` replaces the
+  history entry (a rename, a search query as it is typed) and is a no-op
+  only when path and query are unchanged. Every route is extension-less or
+  under `WithRoutes`, so it opens cold and offline.
 - **Links and tags (M31)** (`domain/links.ts`): `[[Title]]`, `#tag` (letters,
   digits, `_ - /`, at the start or after whitespace or an opening bracket) and
   `#[[Multi word]]`; a tag is a link to a page. Malformed syntax, URL
@@ -236,6 +238,30 @@ HLC's normative definition (`../../internal/platform/hlc`).
   blocks, its linked references (live blocks on other pages whose `refs`
   hold its key) and its last edit; `pageList` filters (title substring, case
   ignored) and sorts (last edited, title, references).
+- **Search (M34, `/search`):**
+  - Matching (`domain/search.ts`, pure): a query is words and `"phrases"`
+    (an unclosed quote runs to the end), at most 10 terms; a text matches
+    when every term is found, in any order, case and accents ignored
+    (`fold`: per code point lowercase, NFD minus `\p{M}`, `ß` → `ss`, with
+    an offset map so highlights land on the original text). A term starting
+    with a letter or digit must start a word (`learn` finds "Learning", not
+    "relearn"); a phrase's space matches any whitespace run. Link and tag
+    syntax is plain text to it.
+  - Cost model (`search` in `db/queries.ts`): one scan of every live block,
+    as `allPages`/`unlinkedMentions`, only while the screen is open with a
+    query that has terms (150 ms debounce). No index. Results: live pages
+    whose title (a daily one also by `friendlyDay`) matches, an exact key
+    first, then last edit, at most 20; then the newest 100 matching blocks
+    (`MAX_RESULTS`, with the total) grouped by `groupRefs` (`nest = false`)
+    and shown with References' `Group`, read-only, matches marked
+    (`BlockView` marks clip to link pieces too). "New page: …" when no live
+    title is the query and it is a valid, bracket-safe, non-date title.
+  - The query lives in `?q=`: typing replaces the history entry; opening a
+    result pushes, so Back returns to the results.
+  - Shortcuts (`App`, through `openSearch` in `nav.ts`): Ctrl/Cmd+K anywhere
+    (even in a block's textarea), `/` outside a text field, select or
+    contenteditable; on `/search` they focus and select the box. The header
+    has a 44 px "Search" icon. ↓ from the box focuses the first result.
 - **Undo outside an editor (M33):** `App` runs Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z
   and Ctrl+Y (not Cmd+Y) when focus is not in a text field, select or contenteditable
   (inside a textarea `BlockEditor` runs them itself).
@@ -274,6 +300,11 @@ HLC's normative definition (`../../internal/platform/hlc`).
   `src/nav.ts`, `src/db/mutate.ts` (`renamePage`, `deletePage`),
   `src/db/queries.ts` (`allPages`, `pageList`), `src/domain/links.ts`
   (`retitleLinks`, `bracketSafe`).
+- **Search (M34)** — `/search`, the header icon and Ctrl/Cmd+K / `/`.
+  Start: `src/ui/SearchView.tsx`. Files: `src/domain/search.ts`,
+  `src/db/queries.ts` (`search`, `groupRefs`), `src/ui/References.tsx`
+  (`Group`), `src/ui/BlockView.tsx` (marks), `src/ui/Header.tsx`,
+  `src/ui/App.tsx` (keys), `src/nav.ts` (`searchPath`, `openSearch`).
 - **Outline data** — sort keys and the display tree. Start:
   `src/domain/sortKey.ts`. Files: `src/domain/tree.ts`.
 - **Offline sync** — mirror, outbox, loop, remote apply. Start:

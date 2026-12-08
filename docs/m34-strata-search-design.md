@@ -1,0 +1,97 @@
+# M34: Strata search (v1.28.0)
+
+## Why
+After M33 a note could be reached by date, by link, by its references or
+from All pages, but not by what it says. M34 adds offline full-text search
+over page titles and block text. Like M31–M33 it is client-only: no Go,
+wire, server or Dexie-version change.
+
+## User decisions (2026-12-08)
+- **Where:** a `/search` screen, opened from a header icon, Ctrl/Cmd+K or
+  `/`. The query lives in the URL.
+- **Matching:** every word must match, in any order, as a word prefix,
+  ignoring case and accents. A `"quoted phrase"` must match as typed.
+- **Results:** matching pages first, with "New page: …" when no title is the
+  query, then matching blocks grouped by page in the References look. Blocks
+  are read-only; a tap opens `/b/<id>`.
+
+## Design
+- **Matching** (`domain/search.ts`, pure):
+  - `fold(text)` lowercases and strips accents (NFD, `\p{M}` removed, NFC
+    again so Hangul stays composed) code point by code point; `ß`/`ẞ` fold to
+    `ss`. It records, for every folded UTF-16 unit, where its source
+    character starts (`map`) and ends (`ends`). A character that folds to
+    nothing (a combining mark) widens the one before it, so a highlight
+    covers the mark too.
+  - `parseQuery(q)`: words split on whitespace; `"…"` is a phrase, an
+    unclosed quote runs to the end. Terms are folded, a phrase's whitespace
+    collapsed; empty ones are dropped; at most 10.
+  - `compile(terms).match(text)` / `matchText(text, terms)` return the
+    highlight ranges in the original text, or `null` when any term is
+    missing. A term that starts with a letter or digit must start a word (no
+    `\p{L}\p{N}` directly before it): `learn` finds "Learning", not
+    "relearn". A term starting with punctuation (`#deep`, `[[deep`) may start
+    anywhere. A phrase's space matches any run of whitespace. Every
+    occurrence of every term is highlighted, mapped back, merged and sorted.
+  - Link and tag syntax is plain text to the matcher, so `deep` finds
+    `[[Deep Learning]]` and `#deep`.
+  - Cost: a block is folded without the offset map (ASCII text is just
+    lowercased) and each term is pre-tested with `includes`; only a block
+    that matches every term is folded again with the map.
+- **Query** (`search(q)`, `db/queries.ts`) → `{ pages, groups, marks, total,
+  exact }`:
+  - pages: live pages whose title matches, a daily page also by
+    `friendlyDay` (the row shows the friendly name with the ISO date beside
+    it, each with its own marks); an exact key match first, then the newest
+    edit of the page or its blocks; at most 20;
+  - blocks: one scan of the live blocks (`where('live').equals(1)`), the
+    newest edited 100 (`MAX_RESULTS`) grouped by the exported `groupRefs`
+    with `nest = false` (ancestor trail, no children); `total` counts all;
+  - `exact`: a live page's `titleKey` is the query's.
+  - No index. A token index would need Dexie version 3 and a `derive()`
+    change; it can come later if the scan gets slow. The scan runs only while
+    the search screen is open with a query that has terms.
+- **Route** (`nav.ts`): `{ kind: 'search', q }` from `/search` and `?q=`;
+  `searchPath(q)`; `readRoute` reads `location.search` too, and `navigate`
+  compares path and query. Typing replaces the history entry, so Back leaves
+  search in one step; opening a result pushes, so Back returns to the
+  results with the query. `/search` is extension-less, so the SPA fallback
+  and the service worker's `navigateFallback` serve it cold.
+- **Entry points:** a 44 px search icon ("Search") in the header beside All
+  pages; in `App`, Ctrl/Cmd+K anywhere (even while editing a block) and `/`
+  outside a text field, select or contenteditable. Both go through
+  `openSearch()`: elsewhere it opens `/search`, whose box focuses on mount;
+  on `/search` it focuses and selects the box.
+- **Screen** (`ui/SearchView.tsx`): `<input type="search">` "Search notes",
+  focused on mount, a 150 ms debounce before `search` runs in
+  `useLiveQuery`. "Type to search pages and notes" with no terms; "Nothing
+  matches “…”" when nothing does. "New page: <title>" shows when no live
+  title is the query and it is a valid, bracket-safe title that is not an
+  ISO date; it opens `pagePath(normalizeTitle(q))`. Blocks render with
+  References' exported `Group`/`Entry`/`RefRow`, given `marks`; `BlockView`
+  now clips marks to every piece of a link (brackets, `#`, inner text), so a
+  match inside a link is highlighted. Over the cap: "Showing the 100 most
+  recently edited of N". ↓ from the box focuses the first result; rows are
+  ordinary links (no custom roving focus).
+
+## Tests
+- `domain/search.test.ts`: fold offsets for `é`, a combining mark, `ß`,
+  `İ` and an astral character; quotes, an unclosed quote and the 10-term
+  cap; `learn` matching "Learning" but not "relearn"; every term required in
+  any order; a phrase across a run of whitespace; `deep` inside
+  `[[Deep Learning]]` and `#deep`; accents and case; ranges merged.
+- `db/search.test.ts`: an empty query; an exact title first, then the last
+  edit; a daily page by friendly name and by ISO date; blocks grouped by
+  page with breadcrumbs, newest first, tombstones excluded; a tombstoned
+  page; both caps and the total.
+- `ui/search.test.tsx`: the header icon, Ctrl+K (from inside a block being
+  edited, and Cmd+K selecting the box on `/search`) and `/` opening search
+  focused; `/` typed inside a block stays text; typing replacing `?q=`
+  without new history entries; pages before blocks, with marks; a tap on a
+  block opening `/b/<id>` and Back returning to the results; a link inside a
+  result followed (and highlighted); "New page" opening the page and hidden
+  on an exact match; the no-match message; a cold `/search?q=deep` and ↓
+  into the results.
+
+## Next
+The GTD hand-off, SilverBullet import and Markdown export.
