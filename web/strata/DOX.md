@@ -246,39 +246,46 @@ HLC's normative definition (`../../internal/platform/hlc`).
 - **Search (M34, `/search`):**
   - Matching (`domain/search.ts`, pure): a query is words and `"phrases"`
     (an unclosed quote runs to the end), at most 10 terms; a text matches
-    when every term is found, in any order, case and accents ignored
-    (`fold`: per code point lowercase, NFD minus accents — combining
-    diacritics, Hebrew points, Arabic harakat; Indic/Thai vowel signs stay —
-    `ß` → `ss`, with
-    an offset map so highlights land on the original text). A term starting
-    with a letter or digit must start a word (`learn` finds "Learning", not
-    "relearn") — unless it is in a script written without spaces (Han, kana,
-    Thai, Lao, Khmer, Myanmar), and a character of such a script before it
-    counts as a boundary ("3" in "第3章"); a phrase's space matches any whitespace run. Link and tag
-    syntax is plain text to it.
+    when every term is found, in any order, case and accents ignored.
+    `fold` works per code point: lowercase, NFD minus accents (combining
+    diacritics, Hebrew points, Arabic harakat; Indic/Thai vowel signs stay),
+    `ß` → `ss`, `ς` → `σ`, with an offset map so highlights land on the
+    original text. A term starting with a letter, mark or digit must start a
+    word (nothing in `\p{L}\p{M}\p{N}` before it: `learn` finds "Learning",
+    not "relearn") — unless it is in a script written without spaces (Han,
+    kana, Thai, Lao, Khmer, Myanmar); a character of such a script before it
+    is a boundary ("3" in "第3章"). A phrase's space matches any whitespace
+    run. Link and tag syntax is plain text to it.
   - Cost model (`search` in `db/queries.ts`): one scan of every live block,
     as `allPages`/`unlinkedMentions`, only while the screen is open with a
-    query that has terms (150 ms debounce). No index. Results: live pages
-    whose title (a daily one also by `friendlyDay`) matches, an exact key
-    first, then last edit, at most 20; then the newest 100 matching blocks
-    (`MAX_RESULTS`, with the total) grouped by `groupRefs` (`nest = false`)
-    and shown with References' `Group`, read-only, matches marked
-    (`BlockView` marks clip to link pieces and merge when they overlap).
-    Over 20 pages: "Showing the first 20 of N pages".
-    "New page: …" offers the query as a title — quotes, a leading `#` and a
-    surrounding `[[ ]]`/`#[[ ]]` dropped — when no live title (nor a daily page's friendly name) has its
-    key and it is a valid, bracket-safe, non-date title. Results show only
-    for the query they were computed for.
-  - The query lives in `?q=`: typing replaces the history entry; opening a
-    result pushes, so Back returns to the results.
+    query that has terms (150 ms debounce). No index.
+  - Results: live pages whose title (a daily one also by `friendlyDay`)
+    matches, or whose key the query names (below) — that one first, then
+    last edit, at most 20 ("Showing the first 20 of N pages"); then the
+    newest 100 matching blocks (`MAX_RESULTS`, with the total) grouped by
+    `groupRefs` (`nest = false`) and shown with References' `Group`,
+    read-only, matches marked (`BlockView` marks clip to link pieces and
+    merge when they overlap). Results show only for the query they were
+    computed for.
+  - The query as a title: the quotes at its ends, a surrounding
+    `[[ ]]`/`#[[ ]]` and a leading `#` dropped. "New page: …" offers it when
+    no live title (nor a daily page's friendly name) has its key and it is a
+    valid, bracket-safe title with no inner quote that is not a date (ISO,
+    or a friendly name, `parseFriendlyDay`).
+  - The query lives in `?q=`, written from the debounced value with
+    `replaceState` (WebKit refuses over 100 history calls in 30 s; `navigate`
+    catches a refusal); opening a result pushes, so Back returns to the
+    results.
   - Shortcuts (`App`, through `openSearch` in `nav.ts`): Ctrl+K — Cmd+K on a
-    Mac, where Ctrl+K is a text field's "delete to end of line" — anywhere
-    (even in a block's textarea, which is blurred first; not mid-IME
-    composition, nor in a plain text input such as a page rename), `/` outside a text field, select or
-    contenteditable; on `/search` they focus and select the box. The box
-    focuses on mount unless Back/forward brought the screen back
-    (`cameFromHistory`). The header tooltip names ⌘K on a Mac. The header
-    has a 44 px "Search" icon. ↓ from the box focuses the first result.
+    Mac, where Ctrl+K is a text field's "delete to end of line"; by `e.key`
+    or `e.code === 'KeyK'` (non-Latin layouts) — anywhere (even in a block's
+    textarea, which is blurred first; not mid-IME composition, nor in a
+    plain text input such as a page rename), and `/` outside a text field,
+    select or contenteditable; on `/search` they focus and select the box.
+    The box focuses on mount unless Back/forward brought the screen back
+    (`cameFromHistory`). The header has a 44 px "Search" icon whose tooltip
+    names ⌘K on a Mac. ↓ from the box (not while an IME composes) focuses
+    the first result.
 - **Undo outside an editor (M33):** `App` runs Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z
   and Ctrl+Y (not Cmd+Y) when focus is not in a text field, select or contenteditable
   (inside a textarea `BlockEditor` runs them itself).

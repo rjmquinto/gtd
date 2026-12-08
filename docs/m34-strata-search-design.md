@@ -54,7 +54,7 @@ wire, server or Dexie-version change.
     the search screen is open with a query that has terms.
 - **Route** (`nav.ts`): `{ kind: 'search', q }` from `/search` and `?q=`;
   `searchPath(q)`; `readRoute` reads `location.search` too, and `navigate`
-  compares path and query. Typing replaces the history entry, so Back leaves
+  compares path and query. The debounced query replaces the history entry, so Back leaves
   search in one step; opening a result pushes, so Back returns to the
   results with the query. `/search` is extension-less, so the SPA fallback
   and the service worker's `navigateFallback` serve it cold.
@@ -150,6 +150,33 @@ wire, server or Dexie-version change.
   tooltip; the page count) and Back not refocusing; `domain/search.test.ts`
   (after CJK, vowel signs, Hebrew points); `db/search.test.ts` (`[[ ]]`
   titles, `pageTotal`).
+
+## Review round 3
+- **A page the query names was missing.** `[[Deep Learning]]`,
+  `#[[Deep Learning]]` or `#deep learning` set `exact` (no offer) but the
+  raw terms (`[[deep`, `#deep`) missed the title, so "Nothing matches". A
+  page whose key the query names is now always listed (unmarked if the
+  terms miss).
+- **History rate limit.** `replaceState` ran on every keystroke; WebKit
+  throws after 100 calls in 30 s. The URL now follows the debounced query,
+  and `navigate` catches a refused history call (the URL stays, nothing
+  breaks).
+- **Marks are word characters.** With vowel signs kept, a letter after one
+  counted as a word start ("ताब" inside "किताब"); `\p{M}` now joins
+  `\p{L}\p{N}`.
+- **Final sigma** `ς` folds to `σ`, so "ΛΌΓΟΣ" finds "λόγος".
+- **↓ while an IME composes** is left to the IME.
+- **A friendly day name** ("Tuesday, 8 December 2026") is never offered as
+  a new page (`parseFriendlyDay`, `domain/dates.ts`): that day is a daily
+  note.
+- **Ctrl/Cmd+K by key code** too (`e.code === 'KeyK'`), for non-Latin
+  layouts.
+- **Inner quotes:** only the quotes at the query's ends are dropped from the
+  offered title; a title with an inner quote (`foo"bar`, searched as `foo`
+  and the phrase `bar`) is not offered.
+- Tests: `ui/search.test.tsx` "review round 3" and the updated `#tag` test;
+  `domain/search.test.ts` (marks, final sigma); `domain/domain.test.ts`
+  (`parseFriendlyDay`); `db/search.test.ts` (inner quotes, named pages).
 
 ## Next
 The GTD hand-off, SilverBullet import and Markdown export.
