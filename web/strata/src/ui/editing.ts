@@ -39,6 +39,9 @@ export interface Editing {
   consumeFocus: (n: number) => void
   activeId: string | null
   setActive: (e: ActiveEditor | null) => void
+  // releaseActive clears the active editor only if it is still e: an editor
+  // unmounting after another one took focus must not clear that one.
+  releaseActive: (e: ActiveEditor) => void
   runActive: (cmd: Command) => void
 }
 

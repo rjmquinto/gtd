@@ -14,6 +14,8 @@ import { SearchView } from './SearchView'
 import { EditingProvider } from './EditingProvider'
 import { Toolbar } from './Toolbar'
 
+const isMac = () => /Mac|iPhone|iPad|iPod/.test(navigator.platform)
+
 // App: the header, then the screen for the route — daily notes at /, a
 // zoomed-in block at /b/<id>, a page at /p/<title>, All pages at /pages,
 // search at /search?q=… — or the sign-in form when there is no token or
@@ -34,7 +36,7 @@ export function App() {
   // undone from wherever it left you — All pages has no editor. Inside a
   // text field the field's own keys win (BlockEditor runs undo itself).
   //
-  // Search (M34): Ctrl/Cmd+K anywhere, even while editing, and "/" outside a
+  // Search (M34): Ctrl+K (Cmd+K on a Mac) anywhere, even while editing, and "/" outside a
   // text field open /search with its box focused (on /search they focus and
   // select the box).
   useEffect(() => {
@@ -43,11 +45,17 @@ export function App() {
       const t = e.target as HTMLElement | null
       const inField = !!t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.isContentEditable)
       const k = e.key.toLowerCase()
+      // Cmd+K on a Mac (Ctrl+K is its text fields' "delete to end of
+      // line"), Ctrl+K elsewhere.
+      const kMod = isMac() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
       const searchKey =
-        (k === 'k' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) ||
+        (k === 'k' && kMod && !e.altKey && !e.shiftKey) ||
         (e.key === '/' && !inField && !e.ctrlKey && !e.metaKey && !e.altKey)
       if (searchKey && !e.defaultPrevented) {
         e.preventDefault()
+        // Leave a block editor through its own blur (save, toolbar off)
+        // before its screen goes.
+        if (inField && t.tagName === 'TEXTAREA') t.blur()
         openSearch()
         return
       }
