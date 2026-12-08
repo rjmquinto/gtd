@@ -4,7 +4,7 @@ import { db, schemaStaleStore } from '../db/schema'
 import { getMeta } from '../db/meta'
 import { syncOnce } from '../sync/loop'
 import { APP_VERSION } from '../version'
-import { navigate, pagesPath } from '../nav'
+import { navigate, openSearch, pagesPath, searchPath } from '../nav'
 import { reloadAfterSaves } from './editing'
 
 function useOnline(): boolean {
@@ -22,7 +22,7 @@ function useOnline(): boolean {
   return online
 }
 
-// Header: the name, the All pages link (M33) and one quiet sync dot. Grey offline, amber while changes
+// Header: the name, the All pages link (M33), the search icon (M34) and one quiet sync dot. Grey offline, amber while changes
 // wait to sync, green when everything is up. The words are for screen readers
 // and the tooltip; the dot is the at-a-glance signal.
 export function Header() {
@@ -58,6 +58,21 @@ export function Header() {
           }}
         >
           All pages
+        </a>
+        <a
+          href={searchPath('')}
+          aria-label="Search"
+          title="Search (Ctrl+K or /)"
+          className="flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center text-gray-600 hover:text-gray-900"
+          onClick={(e) => {
+            e.preventDefault()
+            openSearch()
+          }}
+        >
+          <svg viewBox="0 0 20 20" className="h-5 w-5" aria-hidden="true">
+            <circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
+            <path d="M13 13 L17.5 17.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          </svg>
         </a>
         <button
           type="button"

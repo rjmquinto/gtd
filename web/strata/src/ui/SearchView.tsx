@@ -1,0 +1,188 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
+import { MAX_RESULTS, search, type PageHit, type SearchResult } from '../db/queries'
+import { friendlyDay } from '../domain/dates'
+import { bracketSafe, normalizeTitle, validTitle } from '../domain/links'
+import { parseQuery } from '../domain/search'
+import { isISODate } from '../domain/validate'
+import { FOCUS_SEARCH, navigate, pagePath, searchPath } from '../nav'
+import { Group } from './References'
+
+const DEBOUNCE_MS = 150
+
+// SearchView (M34): /search?q=… — every word must start a word in a page
+// title or a block, in any order, case and accents ignored; a "quoted phrase"
+// must appear as typed. Matching pages first ("New page: …" when no title is
+// the query), then the matching blocks grouped by page, read-only as under
+// References: a tap opens the block at /b/<id>. The query lives in the URL;
+// typing replaces the history entry, so Back leaves search in one step and
+// returns to it, with the query, from a result.
+export function SearchView({ q }: { q: string }) {
+  const [value, setValue] = useState(q)
+  const [debounced, setDebounced] = useState(q)
+  // written: the query this screen last put in the URL, so a change it did
+  // not make (Back between two searches) is told apart and shown.
+  const written = useRef(q)
+  const box = useRef<HTMLInputElement>(null)
+  const results = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (q === written.current) return
+    written.current = q
+    setValue(q)
+    setDebounced(q)
+  }, [q])
+
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(value), DEBOUNCE_MS)
+    return () => clearTimeout(t)
+  }, [value])
+
+  useEffect(() => {
+    box.current?.focus()
+    const focus = () => {
+      box.current?.focus()
+      box.current?.select()
+    }
+    window.addEventListener(FOCUS_SEARCH, focus)
+    return () => window.removeEventListener(FOCUS_SEARCH, focus)
+  }, [])
+
+  // The scan reads every block, so it runs only for a query with terms.
+  const active = parseQuery(debounced).length > 0
+  const result = useLiveQuery(() => (active ? search(debounced) : Promise.resolve(null)), [debounced, active])
+
+  return (
+    <main className="space-y-4">
+      <input
+        ref={box}
+        type="search"
+        value={value}
+        onChange={(e) => {
+          const v = e.target.value
+          setValue(v)
+          written.current = v
+          navigate(searchPath(v), { replace: true })
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowDown') return
+          const first = results.current?.querySelector<HTMLElement>('a[href], button')
+          if (!first) return
+          e.preventDefault()
+          first.focus()
+        }}
+        placeholder="Search pages and notes"
+        aria-label="Search notes"
+        autoComplete="off"
+        className="min-h-[2.75rem] w-full rounded border border-gray-300 px-3"
+      />
+      <div ref={results} className="space-y-6">
+        {!active ? (
+          <p className="text-sm text-gray-500">Type to search pages and notes</p>
+        ) : result ? (
+          <Results q={debounced} result={result} />
+        ) : null}
+      </div>
+    </main>
+  )
+}
+
+function Results({ q, result }: { q: string; result: SearchResult }) {
+  const title = normalizeTitle(q)
+  const offerNew = !result.exact && validTitle(q) && bracketSafe(q) && !isISODate(title)
+  const none = result.pages.length === 0 && result.total === 0
+  return (
+    <>
+      {none && <p className="text-sm text-gray-500">Nothing matches &ldquo;{q.trim()}&rdquo;.</p>}
+      {(result.pages.length > 0 || offerNew) && (
+        <section aria-label="Pages" className="space-y-2">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-500">Pages</h2>
+          <ul className="divide-y divide-gray-100">
+            {offerNew && (
+              <li>
+                <RowLink to={pagePath(title)}>
+                  <span className="text-gray-600">New page: </span>
+                  <span className="font-medium text-blue-700">{title}</span>
+                </RowLink>
+              </li>
+            )}
+            {result.pages.map((p) => (
+              <PageRow key={p.id} page={p} />
+            ))}
+          </ul>
+        </section>
+      )}
+      {result.total > 0 && (
+        <section aria-label="Blocks" className="space-y-3">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-500">
+            Blocks <span className="font-normal">({result.total})</span>
+          </h2>
+          {result.groups.map((g) => (
+            <Group key={g.pageId} group={g} marks={result.marks} />
+          ))}
+          {result.total > MAX_RESULTS && (
+            <p className="text-sm text-gray-500">
+              Showing the {MAX_RESULTS} most recently edited of {result.total}.
+            </p>
+          )}
+        </section>
+      )}
+    </>
+  )
+}
+
+function RowLink({ to, children }: { to: string; children: ReactNode }) {
+  return (
+    <a
+      href={to}
+      onClick={(e) => {
+        e.preventDefault()
+        navigate(to)
+      }}
+      className="flex min-h-[2.75rem] flex-col justify-center py-2 hover:bg-gray-50"
+    >
+      {children}
+    </a>
+  )
+}
+
+// PageRow: a matching page; a daily note by its friendly name, its ISO date
+// beside it (either may be what matched).
+function PageRow({ page }: { page: PageHit }) {
+  return (
+    <li>
+      <RowLink to={pagePath(page.title)}>
+        {page.day ? (
+          <span>
+            <span className="font-medium text-blue-700">
+              <Highlighted text={friendlyDay(page.day)} marks={page.dayMarks} />
+            </span>{' '}
+            <span className="text-xs text-gray-500">
+              <Highlighted text={page.title} marks={page.titleMarks} />
+            </span>
+          </span>
+        ) : (
+          <span className="font-medium text-blue-700">
+            <Highlighted text={page.title} marks={page.titleMarks} />
+          </span>
+        )}
+      </RowLink>
+    </li>
+  )
+}
+
+function Highlighted({ text, marks }: { text: string; marks: [number, number][] }) {
+  const out: (string | JSX.Element)[] = []
+  let at = 0
+  for (const [s, e] of marks) {
+    out.push(text.slice(at, s))
+    out.push(
+      <mark key={s} className="rounded bg-yellow-100 px-0.5 text-inherit">
+        {text.slice(s, e)}
+      </mark>,
+    )
+    at = e
+  }
+  out.push(text.slice(at))
+  return <>{out}</>
+}

@@ -1,0 +1,146 @@
+import { describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { App } from './App'
+import { applyLocal } from '../db/mutate'
+import { signIn } from '../test/helpers'
+import { editAt } from '../test/blocks'
+import { pageIdFor } from '../domain/links'
+
+const DL = pageIdFor('Deep Learning')
+const DAY = 'daily-2026-11-24'
+
+async function open(path: string, blocks: [string, string, string][] = []) {
+  window.history.replaceState(null, '', path)
+  await signIn()
+  vi.stubGlobal('fetch', async () => new Response('{}', { status: 503 }))
+  await applyLocal([
+    { kind: 'page', id: DL, set: { title: 'Deep Learning' } },
+    { kind: 'page', id: DAY, set: { title: '2026-11-24' } },
+    ...blocks.map(([id, page_id, text], i) => ({
+      kind: 'block' as const,
+      id,
+      set: { page_id, parent_id: null, sort_key: 'VWXYZ'[i], text, collapsed: 0 as const },
+    })),
+  ])
+  render(<App />)
+}
+
+const box = () => screen.findByRole('searchbox', { name: 'Search notes' })
+const blocksSection = () => screen.findByRole('region', { name: 'Blocks' })
+const here = () => window.location.pathname + window.location.search
+
+describe('opening search', () => {
+  it('the header icon opens /search with the box focused', async () => {
+    await open('/')
+    await userEvent.click(await screen.findByRole('link', { name: 'Search' }))
+    await waitFor(() => expect(here()).toBe('/search'))
+    expect(await box()).toHaveFocus()
+    expect(screen.getByText('Type to search pages and notes')).toBeInTheDocument()
+  })
+
+  it('Ctrl+K opens it from anywhere, even a block being edited; on /search it focuses and selects the box', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'hello']])
+    await screen.findByText('hello')
+    editAt('a', 2)
+    await userEvent.keyboard('{Control>}k{/Control}')
+    await waitFor(() => expect(here()).toBe('/search'))
+    const input = (await box()) as HTMLInputElement
+    expect(input).toHaveFocus()
+    await userEvent.type(input, 'deep')
+    act(() => input.blur())
+    await userEvent.keyboard('{Meta>}k{/Meta}')
+    expect(input).toHaveFocus()
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 4])
+  })
+
+  it('"/" opens it outside a text field, but is typed inside a block', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'hello']])
+    await screen.findByText('hello')
+    const t = editAt('a', 5)
+    await userEvent.keyboard('/')
+    expect(t.value).toBe('hello/')
+    expect(here()).toBe('/p/Deep%20Learning')
+    act(() => t.blur())
+    await userEvent.keyboard('/')
+    await waitFor(() => expect(here()).toBe('/search'))
+    expect(await box()).toHaveFocus()
+  })
+})
+
+describe('the search screen', () => {
+  it('typing updates ?q= without adding history entries', async () => {
+    await open('/search')
+    const before = window.history.length
+    await userEvent.type(await box(), 'deep "x y"')
+    expect(here()).toBe('/search?q=deep%20%22x%20y%22')
+    expect(window.history.length).toBe(before)
+  })
+
+  it('shows pages, then blocks grouped by page with the matches marked', async () => {
+    await open('/search', [
+      ['a', DAY, 'notes on deep nets'],
+      ['b', DL, 'nothing'],
+    ])
+    await userEvent.type(await box(), 'deep')
+    const blocks = await blocksSection()
+    expect(within(blocks).getByRole('heading', { name: /Blocks/ })).toHaveTextContent('Blocks (1)')
+    expect([...blocks.querySelectorAll('mark')].map((m) => m.textContent)).toEqual(['deep'])
+    const pages = screen.getByRole('region', { name: 'Pages' })
+    expect(within(pages).getByRole('link', { name: 'Deep Learning' })).toHaveAttribute('href', '/p/Deep%20Learning')
+    expect(pages.querySelector('mark')).toHaveTextContent('Deep')
+    // Pages come before blocks.
+    expect(pages.compareDocumentPosition(blocks) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByText('nothing')).toBeNull()
+  })
+
+  it('a tap on a block opens /b/<id>, and Back returns to the results with the query', async () => {
+    await open('/search', [['a', DAY, 'notes on deep nets']])
+    await userEvent.type(await box(), 'nets')
+    // jsdom splits the text at the <mark>; a tap on it is a tap on the text.
+    await userEvent.click(within(await blocksSection()).getByText('nets'))
+    await waitFor(() => expect(here()).toBe('/b/a'))
+    act(() => window.history.back())
+    await waitFor(() => expect(here()).toBe('/search?q=nets'))
+    expect(await box()).toHaveValue('nets')
+    expect(within(await blocksSection()).getByText('nets')).toBeInTheDocument()
+  })
+
+  it('a link inside a result follows the link', async () => {
+    await open('/search', [['a', DAY, 'see [[Attention]] for deep']])
+    await userEvent.type(await box(), 'atten')
+    // (jsdom names it "Atten tion": it treats <mark> as a block.)
+    const link = (await blocksSection()).querySelector<HTMLElement>('a[data-link-title="Attention"]')!
+    expect(link.querySelector('mark')).toHaveTextContent('Atten')
+    await userEvent.click(link)
+    await waitFor(() => expect(here()).toBe('/p/Attention'))
+    expect(await screen.findByRole('heading', { name: 'Attention' })).toBeInTheDocument()
+  })
+
+  it('"New page" opens the page, and is hidden when a title matches exactly', async () => {
+    await open('/search')
+    await userEvent.type(await box(), 'deep learning')
+    await screen.findByRole('link', { name: 'Deep Learning' })
+    expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
+    await userEvent.type(await box(), ' 2')
+    await userEvent.click(await screen.findByRole('link', { name: 'New page: deep learning 2' }))
+    await waitFor(() => expect(here()).toBe('/p/deep%20learning%202'))
+    expect(await screen.findByRole('heading', { name: 'deep learning 2' })).toBeInTheDocument()
+  })
+
+  it('with no matches it says so and offers the new page', async () => {
+    await open('/search')
+    await userEvent.type(await box(), 'zebra')
+    expect(await screen.findByText('Nothing matches “zebra”.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'New page: zebra' })).toBeInTheDocument()
+  })
+
+  it('a cold load of /search?q=deep shows results; ↓ moves into them', async () => {
+    await open('/search?q=deep', [['a', DAY, 'deep thoughts']])
+    expect(within(await blocksSection()).getByText('deep')).toBeInTheDocument()
+    const input = (await box()) as HTMLInputElement
+    expect(input).toHaveValue('deep')
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(screen.getByRole('link', { name: 'New page: deep' })).toHaveFocus()
+  })
+})
