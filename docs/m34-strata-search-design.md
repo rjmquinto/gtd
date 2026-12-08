@@ -19,7 +19,7 @@ wire, server or Dexie-version change.
 - **Matching** (`domain/search.ts`, pure):
   - `fold(text)` lowercases and strips accents (NFD, accent marks removed — not vowel signs — then NFC
     again so Hangul stays composed) code point by code point; `ß`/`ẞ` fold to
-    `ss`. It records, for every folded UTF-16 unit, where its source
+    `ss`, `ς` to `σ`, and `ł ŀ ø đ ħ ı æ œ` by table. It records, for every folded UTF-16 unit, where its source
     character starts (`map`) and ends (`ends`). A character that folds to
     nothing (a combining mark) widens the one before it, so a highlight
     covers the mark too.
@@ -177,6 +177,28 @@ wire, server or Dexie-version change.
 - Tests: `ui/search.test.tsx` "review round 3" and the updated `#tag` test;
   `domain/search.test.ts` (marks, final sigma); `domain/domain.test.ts`
   (`parseFriendlyDay`); `db/search.test.ts` (inner quotes, named pages).
+
+## Review round 4
+- **Ctrl/Cmd+K by key code** fired on Colemak Ctrl+E and Dvorak Ctrl+T
+  (their K position). `e.code === 'KeyK'` now counts only when `e.key` is
+  not a Latin letter (a Cyrillic layout).
+- **A save racing a tombstone.** Round 2's in-transaction live check in
+  `setBlockText` also applied under `saveBlock`, which ignored the refusal:
+  typing into a block tombstoned between the read and the write was lost.
+  `setBlockText` now returns whether it wrote; on a refusal `saveBlock`
+  takes its re-create path, as it does for a tombstone it reads. The
+  unmount save stays live-only.
+- **Back after a quick click.** A result opened within the 150 ms debounce
+  left the older `?q=` in history. A click inside the results now first
+  writes the box's query (`onClickCapture`).
+- **Modified clicks** (Ctrl/Cmd/Shift/Alt, or not the main button) on the
+  header's search icon and the result rows are left to the browser.
+- **Letters with no decomposition** fold by table: `ł ŀ ø đ ħ ı` → `l l o d
+  h i`, `æ œ` → `ae oe` (two units, both mapped to the one source letter),
+  beside `ß` → `ss`.
+- Tests: `ui/search.test.tsx` "review round 4"; `db/search.test.ts`
+  (`setBlockText`'s result, `saveBlock` after a mid-save tombstone);
+  `domain/search.test.ts` (the table and its offsets).
 
 ## Next
 The GTD hand-off, SilverBullet import and Markdown export.

@@ -99,7 +99,8 @@ HLC's normative definition (`../../internal/platform/hlc`).
   command that throws is caught. An editor unmounted while focused (a route
   change; Firefox fires no blur on removal) saves its typing with
   `setBlockText` — into a live block only, re-checked in the transaction, so
-  a block deleted by a pull or merged away is never brought back — and
+  a block deleted by a pull or merged away is never brought back (it returns
+  false then; `saveBlock` instead re-creates, as for a tombstone it read) — and
   releases the active editor (`releaseActive`, only if it is still this
   one), so the toolbar never targets a gone editor.
 - **`saveBlock` (re-)creates** a missing or tombstoned row — an empty scope's
@@ -249,7 +250,8 @@ HLC's normative definition (`../../internal/platform/hlc`).
     when every term is found, in any order, case and accents ignored.
     `fold` works per code point: lowercase, NFD minus accents (combining
     diacritics, Hebrew points, Arabic harakat; Indic/Thai vowel signs stay),
-    `ß` → `ss`, `ς` → `σ`, with an offset map so highlights land on the
+    `ς` → `σ`, and by table `ß` → `ss`, `ł ŀ ø đ ħ ı` → `l l o d h i`,
+    `æ œ` → `ae oe`, with an offset map so highlights land on the
     original text. A term starting with a letter, mark or digit must start a
     word (nothing in `\p{L}\p{M}\p{N}` before it: `learn` finds "Learning",
     not "relearn") — unless it is in a script written without spaces (Han,
@@ -274,11 +276,14 @@ HLC's normative definition (`../../internal/platform/hlc`).
     or a friendly name, `parseFriendlyDay`).
   - The query lives in `?q=`, written from the debounced value with
     `replaceState` (WebKit refuses over 100 history calls in 30 s; `navigate`
-    catches a refusal); opening a result pushes, so Back returns to the
-    results.
+    catches a refusal), and from the box's current value when a click lands
+    in the results; opening a result pushes, so Back returns to the results.
+    A modified click (Ctrl/Cmd/Shift/Alt) on a result row or the header's
+    search icon is left to the browser (new tab).
   - Shortcuts (`App`, through `openSearch` in `nav.ts`): Ctrl+K — Cmd+K on a
-    Mac, where Ctrl+K is a text field's "delete to end of line"; by `e.key`
-    or `e.code === 'KeyK'` (non-Latin layouts) — anywhere (even in a block's
+    Mac, where Ctrl+K is a text field's "delete to end of line"; by `e.key`,
+    or by `e.code === 'KeyK'` when `e.key` is no Latin letter (a Cyrillic
+    layout; Colemak's Ctrl+E stays Ctrl+E) — anywhere (even in a block's
     textarea, which is blurred first; not mid-IME composition, nor in a
     plain text input such as a page rename), and `/` outside a text field,
     select or contenteditable; on `/search` they focus and select the box.
