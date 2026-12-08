@@ -166,3 +166,56 @@ export async function unlinkedMentions(
   return { groups: await groupRefs(hits.slice(0, MAX_MENTIONS), false), total: hits.length }
 }
 
+
+// --- All pages (M33) ----------------------------------------------------
+
+export interface PageSummary {
+  id: string
+  title: string
+  blocks: number // its live blocks
+  refs: number // live blocks on other pages that link to it
+  edited: string // the newest updated_at (an HLC) of the page and its blocks
+}
+
+// allPages: every live page that is not a daily note, unsorted. It reads
+// every live block once and counts in memory, so a screen runs it only while
+// it is open (the cost model of unlinkedMentions).
+export async function allPages(): Promise<PageSummary[]> {
+  const pages = (await db.pages.where('live').equals(1).toArray()).filter((p) => !p.id.startsWith(DAILY_PREFIX))
+  const out = new Map<string, PageSummary>(
+    pages.map((p) => [p.id, { id: p.id, title: p.title, blocks: 0, refs: 0, edited: p.updated_at }]),
+  )
+  const byKey = new Map<string, PageSummary[]>()
+  for (const s of out.values()) byKey.set(titleKey(s.title), [...(byKey.get(titleKey(s.title)) ?? []), s])
+  for (const b of await db.blocks.where('live').equals(1).toArray()) {
+    const own = out.get(b.page_id)
+    if (own) {
+      own.blocks++
+      if (b.updated_at > own.edited) own.edited = b.updated_at
+    }
+    const linked = new Set<PageSummary>()
+    for (const k of b.refs ?? []) for (const s of byKey.get(k) ?? []) if (s.id !== b.page_id) linked.add(s)
+    for (const s of linked) s.refs++
+  }
+  return [...out.values()]
+}
+
+export type PageSort = 'edited' | 'title' | 'refs'
+
+// pageList: the summaries whose title holds filter (case ignored), sorted —
+// last edited first, by title A–Z, or most referenced first. Ties go by title.
+export function pageList(pages: PageSummary[], filter: string, sort: PageSort): PageSummary[] {
+  const q = normalizeTitle(filter).toLowerCase()
+  const byTitle = (a: PageSummary, b: PageSummary) => {
+    const x = a.title.toLowerCase()
+    const y = b.title.toLowerCase()
+    return x < y ? -1 : x > y ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+  }
+  const cmp =
+    sort === 'title'
+      ? byTitle
+      : sort === 'refs'
+        ? (a: PageSummary, b: PageSummary) => b.refs - a.refs || byTitle(a, b)
+        : (a: PageSummary, b: PageSummary) => (a.edited > b.edited ? -1 : a.edited < b.edited ? 1 : byTitle(a, b))
+  return pages.filter((p) => p.title.toLowerCase().includes(q)).sort(cmp)
+}

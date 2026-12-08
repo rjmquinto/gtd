@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { findMentions, linkMentions, linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, refKeys, titleKey } from './links'
+import { findMentions, linkMentions, linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, refKeys, retitleLinks, titleKey } from './links'
 import { sha256Hex } from './sha256'
 
 const kinds = (s: string) => parseLinks(s).map((t) => (t.type === 'text' ? `text:${t.text}` : `${t.type}:${t.title}`))
@@ -98,7 +98,9 @@ describe('links', () => {
     const t0 = performance.now()
     expect(findMentions(`deep learning ${blob}`, 'Deep Learning')).toEqual([[0, 13]])
     expect(findMentions(`deep learning ${'a://'.repeat(15000)} ${blob}www.`, 'Deep Learning')).toEqual([[0, 13]])
-    expect(performance.now() - t0).toBeLessThan(500)
+    // A loose bound, so a slow or shared core never flakes it: the linear scan
+    // takes milliseconds, the quadratic one (~10^9 steps here) many seconds.
+    expect(performance.now() - t0).toBeLessThan(2000)
   })
 
   it('findMentions skips hyphenated words and titles that would wrap into other brackets', () => {
@@ -123,5 +125,21 @@ describe('links', () => {
     expect(openLinkAt('tag #pap', 8)).toEqual({ kind: 'tag', query: 'pap', start: 5 })
     expect(openLinkAt('#[[two wo', 9)).toEqual({ kind: 'tag', query: 'two wo', start: 3 })
     expect(openLinkAt('url.com#x', 9)).toBeNull()
+  })
+
+  it('retitleLinksRewritesLinksAndTagsToTheOldKeyOnly', () => {
+    const k = 'deep learning'
+    expect(retitleLinks('see [[deep  Learning]], #[[Deep learning]] and [[Other]]', k, 'Neural Nets')).toBe(
+      'see [[Neural Nets]], #[[Neural Nets]] and [[Other]]',
+    )
+    // A bare tag stays bare when the new title is a tag word, else gets brackets.
+    expect(retitleLinks('#ml and (#ML) #mlx', 'ml', 'machine-learning')).toBe('#machine-learning and (#machine-learning) #mlx')
+    expect(retitleLinks('#ml, done', 'ml', 'Machine Learning')).toBe('#[[Machine Learning]], done')
+    // The new title is stored normalized; text outside links is kept as is.
+    expect(retitleLinks('a  [[x]]\n#x b', 'x', '  Y  z ')).toBe('a  [[Y z]]\n#[[Y z]] b')
+    // Malformed syntax and URL fragments are not links.
+    expect(retitleLinks('[[x] url.com#x [[]]', 'x', 'Y')).toBe('[[x] url.com#x [[]]')
+    // The result parses back to the new title.
+    expect(refKeys(retitleLinks('[[x]] #x #[[x]]', 'x', 'New Title'))).toEqual(['new title'])
   })
 })

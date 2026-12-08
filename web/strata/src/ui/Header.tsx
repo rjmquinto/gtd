@@ -4,7 +4,7 @@ import { db, schemaStaleStore } from '../db/schema'
 import { getMeta } from '../db/meta'
 import { syncOnce } from '../sync/loop'
 import { APP_VERSION } from '../version'
-import { navigate } from '../nav'
+import { navigate, pagesPath } from '../nav'
 import { reloadAfterSaves } from './editing'
 
 function useOnline(): boolean {
@@ -22,7 +22,7 @@ function useOnline(): boolean {
   return online
 }
 
-// Header: the name and one quiet sync dot. Grey offline, amber while changes
+// Header: the name, the All pages link (M33) and one quiet sync dot. Grey offline, amber while changes
 // wait to sync, green when everything is up. The words are for screen readers
 // and the tooltip; the dot is the at-a-glance signal.
 export function Header() {
@@ -48,6 +48,16 @@ export function Header() {
           }}
         >
           Strata
+        </a>
+        <a
+          href={pagesPath()}
+          className="flex min-h-[2.75rem] items-center px-2 text-sm text-gray-600 hover:text-gray-900 hover:underline"
+          onClick={(e) => {
+            e.preventDefault()
+            navigate(pagesPath())
+          }}
+        >
+          All pages
         </a>
         <button
           type="button"

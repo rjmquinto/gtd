@@ -85,4 +85,4 @@ them. It's client-only: no Go, wire or server change.
   code's schema; DOX lists it as the one write outside `db/mutate.ts`.
 
 ## Next
-M33: rename, delete and All pages.
+M33: rename, delete and All pages — done (`docs/m33-strata-pages-design.md`).

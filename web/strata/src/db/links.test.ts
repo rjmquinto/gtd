@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { waitFor } from '@testing-library/react'
 import Dexie from 'dexie'
-import { __setSchemaStaleForTests, db, derive, healRefs, schemaStaleStore, StrataDB, type BlockRow } from './schema'
+import { __setSchemaStaleForTests, db, derive, healRefs, schemaStaleStore, schemaVersionOf, StrataDB, type BlockRow } from './schema'
 import { applyPage } from './applyRemote'
 import { applyLocal, linkMentionsInBlock, saveBlock, setBlockText, undo, writeFirstBlock } from './mutate'
 import { linkedReferences, linkTitles, pageForTitle, unlinkedMentions } from './queries'
@@ -320,3 +320,50 @@ describe('references', () => {
   })
 })
 
+describe('schema versions', () => {
+  it('reads a Dexie schema patch (×10 + 1) as the same version', () => {
+    expect(schemaVersionOf(20)).toBe(2)
+    expect(schemaVersionOf(21)).toBe(2)
+    expect(schemaVersionOf(30)).toBe(3)
+  })
+
+  it('a schema patch from another tab is no upgrade notice', async () => {
+    await db.blocks.count()
+    const patched = new Dexie(db.name)
+    patched.version(2.1).stores({
+      pages: 'id, live, [live+title]',
+      blocks: 'id, live, page_id, parent_id, [live+page_id], *refs',
+      outbox: '++seq, kind, id, [kind+id]',
+      meta: 'key',
+    })
+    try {
+      await patched.open()
+      expect(patched.backendDB().version).toBe(21)
+      expect(schemaStaleStore.get()).toBe(false)
+    } finally {
+      patched.close()
+      __setSchemaStaleForTests(false)
+    }
+  })
+
+  it('the refs heal still runs on a schema-patched database', async () => {
+    const name = 'strata-heal-patch-test'
+    const patched = new Dexie(name)
+    patched.version(2.1).stores({
+      pages: 'id, live, [live+title]',
+      blocks: 'id, live, page_id, parent_id, [live+page_id], *refs',
+      outbox: '++seq, kind, id, [kind+id]',
+      meta: 'key',
+    })
+    await patched.table('blocks').put({ id: 'b', text: 'see [[A]]', refs: [], live: 1 } as Partial<BlockRow>)
+    patched.close()
+    const next = new StrataDB(name)
+    try {
+      await waitFor(async () => expect((await next.blocks.get('b'))!.refs).toEqual(['a']))
+      expect(next.backendDB().version).toBe(21)
+    } finally {
+      next.close()
+      await Dexie.delete(name)
+    }
+  })
+})

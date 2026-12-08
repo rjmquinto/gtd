@@ -1,0 +1,181 @@
+import { describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { App } from './App'
+import { applyLocal } from '../db/mutate'
+import { db } from '../db/schema'
+import { signIn } from '../test/helpers'
+import { friendlyDay } from '../domain/dates'
+import { pageIdFor } from '../domain/links'
+
+const DL = pageIdFor('Deep Learning')
+const DAY = 'daily-2026-11-24'
+
+// Two titled pages and a day, with blocks: [id, page, text].
+async function open(path: string, blocks: [string, string, string][] = []) {
+  window.history.replaceState(null, '', path)
+  await signIn()
+  vi.stubGlobal('fetch', async () => new Response('{}', { status: 503 }))
+  await applyLocal([
+    { kind: 'page', id: DL, set: { title: 'Deep Learning' } },
+    { kind: 'page', id: pageIdFor('Attention'), set: { title: 'Attention' } },
+    { kind: 'page', id: DAY, set: { title: '2026-11-24' } },
+    ...blocks.map(([id, page_id, text], i) => ({
+      kind: 'block' as const,
+      id,
+      set: { page_id, parent_id: null, sort_key: 'VWXYZ'[i], text, collapsed: 0 as const },
+    })),
+  ])
+  render(<App />)
+}
+
+const rows = async () =>
+  within(await screen.findByRole('list', { name: 'Pages' }))
+    .getAllByRole('link')
+    .map((a) => a.querySelector('span')!.textContent)
+
+describe('All pages', () => {
+  it('a cold /pages deep link lists the written pages, not daily notes, with counts', async () => {
+    await open('/pages', [
+      ['a', DL, 'one'],
+      ['b', DL, 'two'],
+      ['r', DAY, 'see [[Deep Learning]]'],
+    ])
+    expect(await screen.findByRole('heading', { name: 'All pages' })).toBeInTheDocument()
+    await waitFor(async () => expect(await rows()).toEqual(['Deep Learning', 'Attention']))
+    const dl = screen.getByRole('link', { name: /^Deep Learning/ })
+    expect(dl).toHaveAttribute('href', '/p/Deep%20Learning')
+    expect(dl).toHaveTextContent('2 blocks · 1 reference · edited')
+    expect(screen.queryByText('2026-11-24')).toBeNull()
+  })
+
+  it('filters and sorts, and a row opens its page', async () => {
+    await open('/pages', [['r', DAY, '[[Attention]]']])
+    await screen.findByRole('list', { name: 'Pages' })
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Sort by' }), 'title')
+    expect(await rows()).toEqual(['Attention', 'Deep Learning'])
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Sort by' }), 'refs')
+    expect(await rows()).toEqual(['Attention', 'Deep Learning'])
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Filter pages' }), 'DEEP')
+    expect(await rows()).toEqual(['Deep Learning'])
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Filter pages' }), 'zz')
+    expect(await screen.findByText(/No pages match/)).toBeInTheDocument()
+    await userEvent.clear(screen.getByRole('searchbox', { name: 'Filter pages' }))
+    await userEvent.click(await screen.findByRole('link', { name: /^Deep Learning/ }))
+    await waitFor(() => expect(window.location.pathname).toBe('/p/Deep%20Learning'))
+    expect(await screen.findByRole('heading', { name: 'Deep Learning' })).toBeInTheDocument()
+  })
+
+  it('the header links to it, and with no pages it says how to make one', async () => {
+    window.history.replaceState(null, '', '/')
+    await signIn()
+    vi.stubGlobal('fetch', async () => new Response('{}', { status: 503 }))
+    render(<App />)
+    await userEvent.click(await screen.findByRole('link', { name: 'All pages' }))
+    await waitFor(() => expect(window.location.pathname).toBe('/pages'))
+    expect(await screen.findByText(/No pages yet/)).toBeInTheDocument()
+  })
+})
+
+describe('the page menu', () => {
+  it('shows only on a written page that is not a daily note', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'x']])
+    expect(await screen.findByRole('button', { name: 'Page actions' })).toBeInTheDocument()
+    window.history.pushState(null, '', '/p/2026-11-24')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect(await screen.findByRole('heading', { name: friendlyDay('2026-11-24') })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Page actions' })).toBeNull()
+    window.history.pushState(null, '', '/p/Never%20Written')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect(await screen.findByRole('heading', { name: 'Never Written' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Page actions' })).toBeNull()
+  })
+
+  it('rename: Enter saves and replaces the history entry; links follow', async () => {
+    await open('/p/Deep%20Learning', [
+      ['a', DL, 'x'],
+      ['r', DAY, 'see [[Deep Learning]]'],
+    ])
+    const before = window.history.length
+    await userEvent.click(await screen.findByRole('button', { name: 'Page actions' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    const input = screen.getByRole('textbox', { name: 'Page title' })
+    expect(input).toHaveFocus()
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Neural Nets{Enter}')
+    await waitFor(() => expect(window.location.pathname).toBe('/p/Neural%20Nets'))
+    expect(window.history.length).toBe(before)
+    expect(await screen.findByRole('heading', { name: 'Neural Nets' })).toBeInTheDocument()
+    expect((await db.blocks.get('r'))!.text).toBe('see [[Neural Nets]]')
+    expect(await screen.findByRole('region', { name: 'Linked references' })).toBeInTheDocument()
+  })
+
+  it('rename: a refusal shows inline, and Esc cancels', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'x']])
+    await userEvent.click(await screen.findByRole('button', { name: 'Page actions' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    const input = screen.getByRole('textbox', { name: 'Page title' })
+    await userEvent.clear(input)
+    await userEvent.type(input, 'attention{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('A page called "attention" already exists.')
+    expect(input).toHaveFocus()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('textbox', { name: 'Page title' })).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Deep Learning' })).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/p/Deep%20Learning')
+    expect((await db.pages.get(DL))!.live).toBe(1)
+  })
+
+  it('delete asks first, then opens All pages; Ctrl+Z there brings it back', async () => {
+    await open('/p/Deep%20Learning', [
+      ['a', DL, 'one'],
+      ['b', DL, 'two'],
+    ])
+    await userEvent.click(await screen.findByRole('button', { name: 'Page actions' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
+    const dialog = screen.getByRole('alertdialog', { name: 'Delete page' })
+    await waitFor(() => expect(dialog).toHaveTextContent('Delete “Deep Learning” and its 2 blocks?'))
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect((await db.pages.get(DL))!.live).toBe(1)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Page actions' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
+    const before = window.history.length
+    await userEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(window.location.pathname).toBe('/pages'))
+    expect(window.history.length).toBe(before) // Back does not reopen the deleted page
+    await waitFor(async () => expect(await rows()).toEqual(['Attention']))
+    expect((await db.blocks.get('a'))!.live).toBe(0)
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(async () => expect(await rows()).toEqual(['Deep Learning', 'Attention']))
+    expect((await db.blocks.get('a'))!.live).toBe(1)
+    // Cmd+Y is the browser's (macOS History); Ctrl+Y redoes, as in the editor.
+    await userEvent.keyboard('{Meta>}y{/Meta}')
+    expect((await db.blocks.get('a'))!.live).toBe(1)
+    await userEvent.keyboard('{Control>}y{/Control}')
+    await waitFor(async () => expect((await db.blocks.get('a'))!.live).toBe(0))
+  })
+
+  it('Enter or Esc while an IME is composing belongs to the IME', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'x']])
+    await userEvent.click(await screen.findByRole('button', { name: 'Page actions' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    const input = screen.getByRole('textbox', { name: 'Page title' })
+    fireEvent.change(input, { target: { value: '日本' } })
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
+    expect(screen.getByRole('textbox', { name: 'Page title' })).toBeInTheDocument()
+    expect((await db.pages.get(DL))!.title).toBe('Deep Learning')
+  })
+
+  it('the menu closes on a pointer-down outside it', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'x']])
+    await userEvent.click(await screen.findByRole('button', { name: 'Page actions' }))
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    fireEvent.pointerDown(screen.getByRole('menuitem', { name: 'Rename' }))
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    fireEvent.pointerDown(document.body)
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  })
+})
