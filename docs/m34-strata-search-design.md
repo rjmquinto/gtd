@@ -30,8 +30,9 @@ wire, server or Dexie-version change.
     highlight ranges in the original text, or `null` when any term is
     missing. A term that starts with a letter or digit must start a word (no
     `\p{L}\p{N}` directly before it): `learn` finds "Learning", not
-    "relearn". A term starting with punctuation (`#deep`, `[[deep`) may start
-    anywhere. A phrase's space matches any run of whitespace. Every
+    "relearn". A term starting with punctuation (`#deep`, `[[deep`), or in a
+    script written without spaces (Han, Hiragana, Katakana, Thai, Lao,
+    Khmer, Myanmar: "深度" in "我喜欢深度学习"), may start anywhere. A phrase's space matches any run of whitespace. Every
     occurrence of every term is highlighted, mapped back, merged and sorted.
   - Link and tag syntax is plain text to the matcher, so `deep` finds
     `[[Deep Learning]]` and `#deep`.
@@ -58,16 +59,20 @@ wire, server or Dexie-version change.
   results with the query. `/search` is extension-less, so the SPA fallback
   and the service worker's `navigateFallback` serve it cold.
 - **Entry points:** a 44 px search icon ("Search") in the header beside All
-  pages; in `App`, Ctrl/Cmd+K anywhere (even while editing a block) and `/`
+  pages; in `App`, Ctrl+K (Cmd+K on a Mac) anywhere (even while editing a
+  block, whose textarea is blurred first) and `/`
   outside a text field, select or contenteditable. Both go through
   `openSearch()`: elsewhere it opens `/search`, whose box focuses on mount;
   on `/search` it focuses and selects the box.
 - **Screen** (`ui/SearchView.tsx`): `<input type="search">` "Search notes",
   focused on mount, a 150 ms debounce before `search` runs in
   `useLiveQuery`. "Type to search pages and notes" with no terms; "Nothing
-  matches “…”" when nothing does. "New page: <title>" shows when no live
-  title is the query and it is a valid, bracket-safe title that is not an
-  ISO date; it opens `pagePath(normalizeTitle(q))`. Blocks render with
+  matches “…”" when nothing does. The offered title is the query with
+  quotes and a leading `#` dropped, normalized; "New page: <title>" shows
+  when no live title — nor a daily page's friendly name — has its key and it
+  is a valid, bracket-safe title that is not an ISO date. Results carry
+  their query and render only when it is the current one, so a new query
+  never shows the last one's results. Blocks render with
   References' exported `Group`/`Entry`/`RefRow`, given `marks`; `BlockView`
   now clips marks to every piece of a link (brackets, `#`, inner text), so a
   match inside a link is highlighted. Over the cap: "Showing the 100 most
@@ -92,6 +97,28 @@ wire, server or Dexie-version change.
   result followed (and highlighted); "New page" opening the page and hidden
   on an exact match; the no-match message; a cold `/search?q=deep` and ↓
   into the results.
+
+## Review round 1
+- **Typing lost to Ctrl/Cmd+K.** `BlockEditor`'s unmount only cleared the
+  300 ms save timer, so keys typed just before a route change were dropped,
+  and with no blur (Firefox, on removal) the toolbar kept targeting the gone
+  editor. The unmount now flushes and calls `releaseActive` (a no-op if
+  another editor took focus meanwhile); Ctrl/Cmd+K also blurs the textarea.
+- **Ctrl+K on a Mac** is a text field's "delete to end of line": there only
+  Cmd+K opens search.
+- **"New page" from a quoted or tag query** (`"Project X"`, `#deep`)
+  offered a title with the quotes or `#`; a daily page's friendly name was
+  offered as a new page. Both fixed in `search()` (`title`, `exact`).
+- **Stale results** for a new query while its scan ran: results now carry
+  `q` and render only when it matches.
+- **CJK:** the word-start rule is skipped for scripts written without
+  spaces.
+- **Overlapping marks** (pre-existing in `BlockView`): merged, so no text is
+  drawn twice.
+- Tests: `ui/search.test.tsx` "review round 1" (Ctrl+K saves the typing; an
+  editor unmounted with no blur saves and releases the toolbar; quoted and
+  friendly-name queries; a `#tag` query; Mac keys; overlapping marks; no
+  stale results), `domain/search.test.ts` (no-space scripts).
 
 ## Next
 The GTD hand-off, SilverBullet import and Markdown export.
