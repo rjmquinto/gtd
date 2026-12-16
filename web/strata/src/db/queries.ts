@@ -5,6 +5,8 @@ import { db, type BlockRow, type PageRow } from './schema'
 import { DAILY_PREFIX } from '../domain/validate'
 import { linkedTitles, mentionMatcher, normalizeTitle, pageIdFor, titleKey } from '../domain/links'
 import { buildTree, type TreeNode } from '../domain/tree'
+import { friendlyDay } from '../domain/dates'
+import { compile, parseQuery } from '../domain/search'
 
 // pageBlocks: a page's live blocks (unordered; buildTree orders them).
 export function pageBlocks(pageId: string): Promise<BlockRow[]> {
@@ -94,7 +96,7 @@ export interface RefGroup {
 // match inside another match is shown only within it (as one of its
 // children) — unless a collapsed block on the way hides it there, in which
 // case it is an entry of its own.
-async function groupRefs(hits: BlockRow[], nest: boolean): Promise<RefGroup[]> {
+export async function groupRefs(hits: BlockRow[], nest: boolean): Promise<RefGroup[]> {
   const byPage = new Map<string, { ids: Set<string>; latest: string }>()
   for (const b of hits) {
     const g = byPage.get(b.page_id) ?? { ids: new Set<string>(), latest: '' }
@@ -218,4 +220,98 @@ export function pageList(pages: PageSummary[], filter: string, sort: PageSort): 
         ? (a: PageSummary, b: PageSummary) => b.refs - a.refs || byTitle(a, b)
         : (a: PageSummary, b: PageSummary) => (a.edited > b.edited ? -1 : a.edited < b.edited ? 1 : byTitle(a, b))
   return pages.filter((p) => p.title.toLowerCase().includes(q)).sort(cmp)
+}
+
+
+// --- search (M34) -------------------------------------------------------
+
+export const MAX_RESULTS = 100
+export const MAX_PAGE_RESULTS = 20
+
+export interface PageHit {
+  id: string
+  title: string
+  day: string | null // a daily page's ISO date
+  titleMarks: [number, number][] // in title
+  dayMarks: [number, number][] // in friendlyDay(day)
+}
+
+export interface SearchResult {
+  q: string // the query these results are for
+  title: string // the query as a page title: quotes, a leading # and a surrounding [[ ]] / #[[ ]] dropped
+  pages: PageHit[]
+  groups: RefGroup[]
+  marks: Record<string, [number, number][]> // block id → ranges in its text
+  total: number // every matching block; groups hold the newest MAX_RESULTS
+  pageTotal: number // every matching page; pages holds the first MAX_PAGE_RESULTS
+  exact: boolean // a live page's title (or a daily page's friendly name) has title's key
+}
+
+const newestFirst = (a: string, b: string) => (a > b ? -1 : a < b ? 1 : 0)
+
+// search (M34): live pages whose title matches q (a daily page by its ISO
+// date or its friendly name) — an exact key match first, then the most
+// recently edited, at most MAX_PAGE_RESULTS — and live blocks whose text
+// matches, the newest edited MAX_RESULTS of them grouped by page. It reads
+// every live block (the allPages / unlinkedMentions cost model), so the
+// search screen runs it only while open with a non-empty query.
+export async function search(q: string): Promise<SearchResult> {
+  const terms = parseQuery(q)
+  // The query as a title: the quotes at its ends dropped (an inner one
+  // stays, and the screen offers no such title), a surrounding [[ ]] or
+  // #[[ ]] dropped, and a tag's # ("#deep" asks for the page "deep").
+  const bare = normalizeTitle(normalizeTitle(q).replace(/^"/, '').replace(/"$/, ''))
+  const wrapped = /^#?\[\[(.*)\]\]$/.exec(bare) // [[Title]] or #[[Title]]
+  const title = normalizeTitle(wrapped ? wrapped[1] : bare.replace(/^#/, ''))
+  const empty: SearchResult = { q, title, pages: [], groups: [], marks: {}, total: 0, pageTotal: 0, exact: false }
+  if (terms.length === 0) return empty
+  const { match } = compile(terms)
+  const key = titleKey(title)
+  const pages = await db.pages.where('live').equals(1).toArray()
+  const isKey = (p: PageRow) =>
+    titleKey(p.title) === key || (p.id.startsWith(DAILY_PREFIX) && titleKey(friendlyDay(p.id.slice(DAILY_PREFIX.length))) === key)
+  const exact = pages.some(isKey)
+  const edited = new Map(pages.map((p) => [p.id, p.updated_at]))
+  const hits: BlockRow[] = []
+  const marks: Record<string, [number, number][]> = {}
+  for (const b of await db.blocks.where('live').equals(1).toArray()) {
+    const e = edited.get(b.page_id)
+    if (e !== undefined && b.updated_at > e) edited.set(b.page_id, b.updated_at)
+    const m = match(b.text)
+    if (m) {
+      hits.push(b)
+      marks[b.id] = m
+    }
+  }
+  const pageHits: (PageHit & { exact: boolean; edited: string })[] = []
+  for (const p of pages) {
+    const day = p.id.startsWith(DAILY_PREFIX) ? p.id.slice(DAILY_PREFIX.length) : null
+    const titleMarks = match(p.title)
+    const dayMarks = day ? match(friendlyDay(day)) : null
+    // A page the query names exactly ("[[Deep Learning]]", "#deep") is listed
+    // even when its raw terms do not match the title.
+    if (!titleMarks && !dayMarks && !isKey(p)) continue
+    pageHits.push({
+      id: p.id,
+      title: p.title,
+      day,
+      titleMarks: titleMarks ?? [],
+      dayMarks: dayMarks ?? [],
+      exact: isKey(p),
+      edited: edited.get(p.id)!,
+    })
+  }
+  pageHits.sort((a, b) => Number(b.exact) - Number(a.exact) || newestFirst(a.edited, b.edited) || (a.id < b.id ? -1 : 1))
+  hits.sort((a, b) => newestFirst(a.updated_at, b.updated_at) || (a.id < b.id ? -1 : 1))
+  const shown = hits.slice(0, MAX_RESULTS)
+  return {
+    q,
+    title,
+    pages: pageHits.slice(0, MAX_PAGE_RESULTS).map(({ id, title, day, titleMarks, dayMarks }) => ({ id, title, day, titleMarks, dayMarks })),
+    groups: await groupRefs(shown, false),
+    marks: Object.fromEntries(shown.map((b) => [b.id, marks[b.id]])),
+    total: hits.length,
+    pageTotal: pageHits.length,
+    exact,
+  }
 }

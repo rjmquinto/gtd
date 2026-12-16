@@ -1,15 +1,20 @@
 // A minimal router (M30): no library. navigate() pushes a history entry and
 // tells useRoute() to re-read the location; Back/forward arrive as popstate.
 // The service worker's navigateFallback and the server's SPA fallback both
-// serve the shell for /b/<id>, /p/<title> and /pages, so a deep link works cold and offline.
+// serve the shell for /b/<id>, /p/<title>, /pages and /search, so a deep link works cold and offline.
 
 import { useEffect, useState } from 'react'
 
-export type Route = { kind: 'daily' } | { kind: 'block'; id: string } | { kind: 'page'; title: string } | { kind: 'pages' }
+export type Route =
+  | { kind: 'daily' }
+  | { kind: 'block'; id: string }
+  | { kind: 'page'; title: string }
+  | { kind: 'pages' }
+  | { kind: 'search'; q: string }
 
 const EVENT = 'strata:navigate'
 
-export function readRoute(path: string = window.location.pathname): Route {
+export function readRoute(path: string = window.location.pathname, search: string = window.location.search): Route {
   const m = /^\/b\/([^/]+)\/?$/.exec(path)
   // A malformed escape (/b/%zz) must not blank the app: keep the raw text,
   // which matches no block, so the "deleted" notice shows.
@@ -19,6 +24,8 @@ export function readRoute(path: string = window.location.pathname): Route {
     return { kind: 'page', title: safeDecode(p[1]) }
   }
   if (/^\/pages\/?$/.test(path)) return { kind: 'pages' }
+  // URLSearchParams never throws on a malformed escape; it keeps the text.
+  if (/^\/search\/?$/.test(path)) return { kind: 'search', q: new URLSearchParams(search).get('q') ?? '' }
   return { kind: 'daily' }
 }
 
@@ -45,25 +52,65 @@ export function pagesPath(): string {
   return '/pages'
 }
 
+// searchPath: the search screen (M34), the query in ?q= so Back and a reload
+// keep it.
+export function searchPath(q: string): string {
+  return q === '' ? '/search' : `/search?q=${encodeURIComponent(q)}`
+}
+
 // navigate pushes a history entry; with replace it overwrites the current one
-// (a renamed page's old title should not be one Back away).
+// (a renamed page's old title should not be one Back away; a search's query
+// as it is typed). The path may carry a query string.
 export function navigate(path: string, opts: { replace?: boolean } = {}): void {
-  if (path === window.location.pathname) return
-  if (opts.replace) window.history.replaceState(null, '', path)
-  else window.history.pushState(null, '', path)
+  if (path === window.location.pathname + window.location.search) return
+  try {
+    if (opts.replace) window.history.replaceState(null, '', path)
+    else window.history.pushState(null, '', path)
+  } catch (err) {
+    // WebKit throws a SecurityError past 100 history calls in 30 s. The URL
+    // stays as it was; the app must not break over it.
+    console.warn('strata: history update refused', err)
+    return
+  }
   window.dispatchEvent(new Event(EVENT))
+}
+
+// fromHistory: the current route came from Back or forward (popstate), not
+// from navigate() or a load.
+let fromHistory = false
+
+export function cameFromHistory(): boolean {
+  return fromHistory
 }
 
 export function useRoute(): Route {
   const [route, setRoute] = useState(() => readRoute())
   useEffect(() => {
-    const update = () => setRoute(readRoute())
+    fromHistory = false
+    const update = () => {
+      fromHistory = false
+      setRoute(readRoute())
+    }
+    const pop = () => {
+      fromHistory = true
+      setRoute(readRoute())
+    }
     window.addEventListener(EVENT, update)
-    window.addEventListener('popstate', update)
+    window.addEventListener('popstate', pop)
     return () => {
       window.removeEventListener(EVENT, update)
-      window.removeEventListener('popstate', update)
+      window.removeEventListener('popstate', pop)
     }
   }, [])
   return route
+}
+
+export const FOCUS_SEARCH = 'strata:focus-search'
+
+// openSearch (M34): the header's search icon, Ctrl/Cmd+K and "/". On the
+// search screen it focuses and selects the box; elsewhere it opens /search
+// (whose box focuses on mount).
+export function openSearch(): void {
+  if (readRoute().kind === 'search') window.dispatchEvent(new Event(FOCUS_SEARCH))
+  else navigate(searchPath(''))
 }

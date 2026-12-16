@@ -146,4 +146,5 @@ Both are rare for one user on two devices; a later milestone can address them.
 - The offline-edit-lost gap is documented (above).
 
 ## Next
-Search, then the GTD hand-off, SilverBullet import and Markdown export.
+M34: search — done (`docs/m34-strata-search-design.md`). Then the GTD
+hand-off, SilverBullet import and Markdown export.

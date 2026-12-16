@@ -96,7 +96,13 @@ HLC's normative definition (`../../internal/platform/hlc`).
   (a pull, or a command's own result) unless there is unsaved typing, and
   re-places a requested caret after that change renders. A focus request is
   consumed once acted on (`consumeFocus`), so a remount never replays it. A
-  command that throws is caught.
+  command that throws is caught. An editor unmounted while focused (a route
+  change; Firefox fires no blur on removal) saves its typing with
+  `setBlockText` — into a live block only, re-checked in the transaction, so
+  a block deleted by a pull or merged away is never brought back (it returns
+  false then; `saveBlock` instead re-creates, as for a tombstone it read) — and
+  releases the active editor (`releaseActive`, only if it is still this
+  one), so the toolbar never targets a gone editor.
 - **`saveBlock` (re-)creates** a missing or tombstoned row — an empty scope's
   placeholder keeps its id, and undo may have tombstoned that block.
 - **Keymap** (all through `BlockEditor` → `Outline`'s one `run`): Enter
@@ -119,10 +125,12 @@ HLC's normative definition (`../../internal/platform/hlc`).
   block (breadcrumb, editable heading — undo and redo work there, and a paste
   goes in as text — its children as the outline, a placeholder when it has
   none; a gone block, or a malformed link, says so), `/p/<title>` a page
-  (M31) — by title, since a linked page may not be written yet — and
-  `/pages` All pages (M33). `navigate(path, { replace })` replaces the
-  history entry (a rename). Every route is extension-less or under
-  `WithRoutes`, so it opens cold and offline.
+  (M31) — by title, since a linked page may not be written yet —
+  `/pages` All pages (M33) and `/search?q=` search (M34). `readRoute` reads
+  the path and the query string; `navigate(path, { replace })` replaces the
+  history entry (a rename, a search query as it is typed) and is a no-op
+  only when path and query are unchanged. Every route is extension-less or
+  under `WithRoutes`, so it opens cold and offline.
 - **Links and tags (M31)** (`domain/links.ts`): `[[Title]]`, `#tag` (letters,
   digits, `_ - /`, at the start or after whitespace or an opening bracket) and
   `#[[Multi word]]`; a tag is a link to a page. Malformed syntax, URL
@@ -236,6 +244,53 @@ HLC's normative definition (`../../internal/platform/hlc`).
   blocks, its linked references (live blocks on other pages whose `refs`
   hold its key) and its last edit; `pageList` filters (title substring, case
   ignored) and sorts (last edited, title, references).
+- **Search (M34, `/search`):**
+  - Matching (`domain/search.ts`, pure): a query is words and `"phrases"`
+    (an unclosed quote runs to the end), at most 10 terms; a text matches
+    when every term is found, in any order, case and accents ignored.
+    `fold` works per code point: lowercase, NFD minus accents (combining
+    diacritics, Hebrew points, Arabic harakat; Indic/Thai vowel signs stay),
+    `ς` → `σ`, and by table `ß` → `ss`, `ł ŀ ø đ ħ ı` → `l l o d h i`,
+    `æ œ` → `ae oe`, with an offset map so highlights land on the
+    original text. A term starting with a letter, mark or digit must start a
+    word (nothing in `\p{L}\p{M}\p{N}` before it: `learn` finds "Learning",
+    not "relearn") — unless it is in a script written without spaces (Han,
+    kana, Thai, Lao, Khmer, Myanmar); a character of such a script before it
+    is a boundary ("3" in "第3章"). A phrase's space matches any whitespace
+    run. Link and tag syntax is plain text to it.
+  - Cost model (`search` in `db/queries.ts`): one scan of every live block,
+    as `allPages`/`unlinkedMentions`, only while the screen is open with a
+    query that has terms (150 ms debounce). No index.
+  - Results: live pages whose title (a daily one also by `friendlyDay`)
+    matches, or whose key the query names (below) — that one first, then
+    last edit, at most 20 ("Showing the first 20 of N pages"); then the
+    newest 100 matching blocks (`MAX_RESULTS`, with the total) grouped by
+    `groupRefs` (`nest = false`) and shown with References' `Group`,
+    read-only, matches marked (`BlockView` marks clip to link pieces and
+    merge when they overlap). Results show only for the query they were
+    computed for.
+  - The query as a title: the quotes at its ends, a surrounding
+    `[[ ]]`/`#[[ ]]` and a leading `#` dropped. "New page: …" offers it when
+    no live title (nor a daily page's friendly name) has its key and it is a
+    valid, bracket-safe title with no inner quote that is not a date (ISO,
+    or a friendly name, `parseFriendlyDay`).
+  - The query lives in `?q=`, written from the debounced value with
+    `replaceState` (WebKit refuses over 100 history calls in 30 s; `navigate`
+    catches a refusal), and from the box's current value when a click lands
+    in the results; opening a result pushes, so Back returns to the results.
+    A modified click (Ctrl/Cmd/Shift/Alt) on a result row or the header's
+    search icon is left to the browser (new tab).
+  - Shortcuts (`App`, through `openSearch` in `nav.ts`): Ctrl+K — Cmd+K on a
+    Mac, where Ctrl+K is a text field's "delete to end of line"; by `e.key`,
+    or by `e.code === 'KeyK'` when `e.key` is no Latin letter (a Cyrillic
+    layout; Colemak's Ctrl+E stays Ctrl+E) — anywhere (even in a block's
+    textarea, which is blurred first; not mid-IME composition, nor in a
+    plain text input such as a page rename), and `/` outside a text field,
+    select or contenteditable; on `/search` they focus and select the box.
+    The box focuses on mount unless Back/forward brought the screen back
+    (`cameFromHistory`). The header has a 44 px "Search" icon whose tooltip
+    names ⌘K on a Mac. ↓ from the box (not while an IME composes) focuses
+    the first result.
 - **Undo outside an editor (M33):** `App` runs Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z
   and Ctrl+Y (not Cmd+Y) when focus is not in a text field, select or contenteditable
   (inside a textarea `BlockEditor` runs them itself).
@@ -274,6 +329,11 @@ HLC's normative definition (`../../internal/platform/hlc`).
   `src/nav.ts`, `src/db/mutate.ts` (`renamePage`, `deletePage`),
   `src/db/queries.ts` (`allPages`, `pageList`), `src/domain/links.ts`
   (`retitleLinks`, `bracketSafe`).
+- **Search (M34)** — `/search`, the header icon and Ctrl/Cmd+K / `/`.
+  Start: `src/ui/SearchView.tsx`. Files: `src/domain/search.ts`,
+  `src/db/queries.ts` (`search`, `groupRefs`), `src/ui/References.tsx`
+  (`Group`), `src/ui/BlockView.tsx` (marks), `src/ui/Header.tsx`,
+  `src/ui/App.tsx` (keys), `src/nav.ts` (`searchPath`, `openSearch`).
 - **Outline data** — sort keys and the display tree. Start:
   `src/domain/sortKey.ts`. Files: `src/domain/tree.ts`.
 - **Offline sync** — mirror, outbox, loop, remote apply. Start:

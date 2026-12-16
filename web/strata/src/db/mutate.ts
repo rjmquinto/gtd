@@ -187,10 +187,9 @@ export async function saveBlock(scope: Scope, id: string, text: string): Promise
   // undo removed the block the placeholder became — is (re-)created below,
   // live again with a fresh sort key, so the typing is never dropped.
   const row = await db.blocks.get(id)
-  if (row && row.live === 1) {
-    await setBlockText(id, text)
-    return
-  }
+  // If it was tombstoned between that read and the write, setBlockText
+  // refuses, and the typing goes to the re-create path below instead.
+  if (row && row.live === 1 && (await setBlockText(id, text))) return
   if (scope.day && scope.rootId === null) {
     await writeFirstBlock(scope.day, text, id)
     return
@@ -214,11 +213,18 @@ export async function saveBlock(scope: Scope, id: string, text: string): Promise
   await applyLocal(ops, { label: 'typing' })
 }
 
-// setBlockText saves an edit. Unchanged text writes nothing.
-export async function setBlockText(id: string, text: string): Promise<void> {
+// setBlockText saves an edit into a live block, and never (re-)creates one:
+// a block gone (deleted elsewhere, merged away) stays gone. The check is
+// repeated inside the write's transaction. Unchanged text writes nothing.
+// It returns false when the block is not live (nothing written).
+export async function setBlockText(id: string, text: string): Promise<boolean> {
   const b = await db.blocks.get(id)
-  if (!b || b.live !== 1 || b.text === text) return
-  await applyLocal([{ kind: 'block', id, set: { text } }], { label: 'typing' })
+  if (!b || b.live !== 1) return false
+  if (b.text === text) return true
+  return applyLocal([{ kind: 'block', id, set: { text } }], {
+    label: 'typing',
+    precondition: async () => (await db.blocks.get(id))?.live === 1,
+  })
 }
 
 // linkMentionsInBlock (M32) turns a block's plain mentions of a page's titles

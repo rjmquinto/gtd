@@ -326,7 +326,9 @@ rendered links, autocomplete and the page view — client-only) and M32
 (Strata's linked references and unlinked mentions under every page, from a
 client-only `refs` index — client-only) and M33 (Strata's page rename, which
 re-keys the page and rewrites every link to it, page delete, and an All pages
-list — client-only) are all in. The server has
+list — client-only) and M34 (Strata's offline search over page titles and
+block text at `/search`, from a header icon, Ctrl/Cmd+K or `/` —
+client-only) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical

@@ -1,0 +1,414 @@
+import { describe, expect, it, vi } from 'vitest'
+import { act, cleanup as cleanupApp, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { App } from './App'
+import { applyLocal } from '../db/mutate'
+import { signIn } from '../test/helpers'
+import { editAt } from '../test/blocks'
+import { pageIdFor } from '../domain/links'
+import { friendlyDay } from '../domain/dates'
+import { db } from '../db/schema'
+import { BlockView } from './BlockView'
+import { applyPage } from '../db/applyRemote'
+
+const DL = pageIdFor('Deep Learning')
+const DAY = 'daily-2026-11-24'
+
+async function open(path: string, blocks: [string, string, string][] = []) {
+  window.history.replaceState(null, '', path)
+  await signIn()
+  vi.stubGlobal('fetch', async () => new Response('{}', { status: 503 }))
+  await applyLocal([
+    { kind: 'page', id: DL, set: { title: 'Deep Learning' } },
+    { kind: 'page', id: DAY, set: { title: '2026-11-24' } },
+    ...blocks.map(([id, page_id, text], i) => ({
+      kind: 'block' as const,
+      id,
+      set: { page_id, parent_id: null, sort_key: 'VWXYZ'[i], text, collapsed: 0 as const },
+    })),
+  ])
+  render(<App />)
+}
+
+const box = () => screen.findByRole('searchbox', { name: 'Search notes' })
+const blocksSection = () => screen.findByRole('region', { name: 'Blocks' })
+const here = () => window.location.pathname + window.location.search
+
+describe('opening search', () => {
+  it('the header icon opens /search with the box focused', async () => {
+    await open('/')
+    await userEvent.click(await screen.findByRole('link', { name: 'Search' }))
+    await waitFor(() => expect(here()).toBe('/search'))
+    expect(await box()).toHaveFocus()
+    expect(screen.getByText('Type to search pages and notes')).toBeInTheDocument()
+  })
+
+  it('Ctrl+K opens it from anywhere, even a block being edited; on /search it focuses and selects the box', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'hello']])
+    await screen.findByText('hello')
+    editAt('a', 2)
+    await userEvent.keyboard('{Control>}k{/Control}')
+    await waitFor(() => expect(here()).toBe('/search'))
+    const input = (await box()) as HTMLInputElement
+    expect(input).toHaveFocus()
+    await userEvent.type(input, 'deep')
+    act(() => input.blur())
+    await userEvent.keyboard('{Control>}k{/Control}')
+    expect(input).toHaveFocus()
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, 4])
+  })
+
+  it('"/" opens it outside a text field, but is typed inside a block', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'hello']])
+    await screen.findByText('hello')
+    const t = editAt('a', 5)
+    await userEvent.keyboard('/')
+    expect(t.value).toBe('hello/')
+    expect(here()).toBe('/p/Deep%20Learning')
+    act(() => t.blur())
+    await userEvent.keyboard('/')
+    await waitFor(() => expect(here()).toBe('/search'))
+    expect(await box()).toHaveFocus()
+  })
+})
+
+describe('the search screen', () => {
+  it('typing updates ?q= without adding history entries', async () => {
+    await open('/search')
+    const before = window.history.length
+    await userEvent.type(await box(), 'deep "x y"')
+    await waitFor(() => expect(here()).toBe('/search?q=deep%20%22x%20y%22'))
+    expect(window.history.length).toBe(before)
+  })
+
+  it('shows pages, then blocks grouped by page with the matches marked', async () => {
+    await open('/search', [
+      ['a', DAY, 'notes on deep nets'],
+      ['b', DL, 'nothing'],
+    ])
+    await userEvent.type(await box(), 'deep')
+    const blocks = await blocksSection()
+    expect(within(blocks).getByRole('heading', { name: /Blocks/ })).toHaveTextContent('Blocks (1)')
+    expect([...blocks.querySelectorAll('mark')].map((m) => m.textContent)).toEqual(['deep'])
+    const pages = screen.getByRole('region', { name: 'Pages' })
+    expect(within(pages).getByRole('link', { name: 'Deep Learning' })).toHaveAttribute('href', '/p/Deep%20Learning')
+    expect(pages.querySelector('mark')).toHaveTextContent('Deep')
+    // Pages come before blocks.
+    expect(pages.compareDocumentPosition(blocks) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.queryByText('nothing')).toBeNull()
+  })
+
+  it('a tap on a block opens /b/<id>, and Back returns to the results with the query', async () => {
+    await open('/search', [['a', DAY, 'notes on deep nets']])
+    await userEvent.type(await box(), 'nets')
+    // jsdom splits the text at the <mark>; a tap on it is a tap on the text.
+    await userEvent.click(within(await blocksSection()).getByText('nets'))
+    await waitFor(() => expect(here()).toBe('/b/a'))
+    act(() => window.history.back())
+    await waitFor(() => expect(here()).toBe('/search?q=nets'))
+    expect(await box()).toHaveValue('nets')
+    // Back does not refocus the box (a phone's keyboard would hide the results).
+    expect(await box()).not.toHaveFocus()
+    expect(within(await blocksSection()).getByText('nets')).toBeInTheDocument()
+  })
+
+  it('a link inside a result follows the link', async () => {
+    await open('/search', [['a', DAY, 'see [[Attention]] for deep']])
+    await userEvent.type(await box(), 'atten')
+    // (jsdom names it "Atten tion": it treats <mark> as a block.)
+    const link = (await blocksSection()).querySelector<HTMLElement>('a[data-link-title="Attention"]')!
+    expect(link.querySelector('mark')).toHaveTextContent('Atten')
+    await userEvent.click(link)
+    await waitFor(() => expect(here()).toBe('/p/Attention'))
+    expect(await screen.findByRole('heading', { name: 'Attention' })).toBeInTheDocument()
+  })
+
+  it('"New page" opens the page, and is hidden when a title matches exactly', async () => {
+    await open('/search')
+    await userEvent.type(await box(), 'deep learning')
+    await screen.findByRole('link', { name: 'Deep Learning' })
+    expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
+    await userEvent.type(await box(), ' 2')
+    await userEvent.click(await screen.findByRole('link', { name: 'New page: deep learning 2' }))
+    await waitFor(() => expect(here()).toBe('/p/deep%20learning%202'))
+    expect(await screen.findByRole('heading', { name: 'deep learning 2' })).toBeInTheDocument()
+  })
+
+  it('with no matches it says so and offers the new page', async () => {
+    await open('/search')
+    await userEvent.type(await box(), 'zebra')
+    expect(await screen.findByText('Nothing matches “zebra”.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'New page: zebra' })).toBeInTheDocument()
+  })
+
+  it('a cold load of /search?q=deep shows results; ↓ moves into them', async () => {
+    await open('/search?q=deep', [['a', DAY, 'deep thoughts']])
+    expect(within(await blocksSection()).getByText('deep')).toBeInTheDocument()
+    const input = (await box()) as HTMLInputElement
+    expect(input).toHaveValue('deep')
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(screen.getByRole('link', { name: 'New page: deep' })).toHaveFocus()
+  })
+})
+
+describe('review round 1', () => {
+  it('Ctrl+K while typing in a block saves the typing and puts the toolbar away', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'hello']])
+    await screen.findByText('hello')
+    editAt('a', 5)
+    await userEvent.keyboard(' world')
+    expect(screen.getByRole('toolbar', { name: 'Block actions' })).toBeInTheDocument()
+    await userEvent.keyboard('{Control>}k{/Control}')
+    await waitFor(() => expect(here()).toBe('/search'))
+    await waitFor(async () => expect((await db.blocks.get('a'))!.text).toBe('hello world'))
+    expect(screen.queryByRole('toolbar', { name: 'Block actions' })).toBeNull()
+  })
+
+  it('a block editor unmounted while focused (no blur) saves its typing and releases the toolbar', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'hello']])
+    await screen.findByText('hello')
+    const t = editAt('a', 5)
+    await userEvent.keyboard('!')
+    // Firefox fires no blur when a focused element is removed: make sure
+    // nothing here does either, then change the route under the editor.
+    t.blur = () => {}
+    t.addEventListener('blur', (e) => e.stopImmediatePropagation(), true)
+    t.addEventListener('focusout', (e) => e.stopImmediatePropagation(), true)
+    act(() => {
+      window.history.pushState(null, '', '/pages')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    expect(await screen.findByRole('heading', { name: 'All pages' })).toBeInTheDocument()
+    await waitFor(async () => expect((await db.blocks.get('a'))!.text).toBe('hello!'))
+    expect(screen.queryByRole('toolbar', { name: 'Block actions' })).toBeNull()
+  })
+
+  it('a quoted title or a daily page\'s friendly name is an exact match: no "New page"', async () => {
+    await open('/search')
+    await userEvent.type(await box(), '"Deep Learning"')
+    await screen.findByRole('link', { name: 'Deep Learning' })
+    expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
+    await userEvent.clear(await box())
+    await userEvent.type(await box(), friendlyDay('2026-11-24'))
+    await screen.findByRole('link', { name: `${friendlyDay('2026-11-24')} 2026-11-24` })
+    expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
+    await userEvent.clear(await box())
+    await userEvent.type(await box(), '"Project X"')
+    expect(await screen.findByRole('link', { name: 'New page: Project X' })).toHaveAttribute('href', '/p/Project%20X')
+  })
+
+  it('on a Mac, Cmd+K opens search and Ctrl+K stays the text field\'s own key', async () => {
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    await open('/p/Deep%20Learning', [['a', DL, 'hello']])
+    await screen.findByText('hello')
+    editAt('a', 2)
+    await userEvent.keyboard('{Control>}k{/Control}')
+    expect(here()).toBe('/p/Deep%20Learning')
+    await userEvent.keyboard('{Meta>}k{/Meta}')
+    await waitFor(() => expect(here()).toBe('/search'))
+  })
+
+  it('a #tag query asks for the page without the #', async () => {
+    await open('/search')
+    // "#deep" is a term for the tag, but the query names the page: it is
+    // listed (unmarked), and not offered as new.
+    await userEvent.type(await box(), '#deep learning')
+    expect(await screen.findByRole('link', { name: 'Deep Learning' })).toHaveAttribute('href', '/p/Deep%20Learning')
+    expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
+    await userEvent.clear(await box())
+    await userEvent.type(await box(), '[[Deep Learning]]')
+    expect(await screen.findByRole('link', { name: 'Deep Learning' })).toBeInTheDocument()
+    expect(screen.queryByText(/Nothing matches/)).toBeNull()
+    await userEvent.clear(await box())
+    await userEvent.type(await box(), '#zebra')
+    expect(await screen.findByRole('link', { name: 'New page: zebra' })).toHaveAttribute('href', '/p/zebra')
+  })
+
+  it('overlapping marks draw the text once', () => {
+    const { container } = render(<BlockView text="see Foo Bar now" marks={[[4, 7], [4, 11], [11, 12]]} />)
+    expect(container.textContent).toBe('see Foo Bar now')
+    expect([...container.querySelectorAll('mark')].map((m) => m.textContent)).toEqual(['Foo Bar '])
+  })
+
+  it("never shows a new query with the last query's results", async () => {
+    await open('/search?q=zebra', [['a', DAY, 'deep thoughts']])
+    await screen.findByText('Nothing matches “zebra”.')
+    const seen: string[] = []
+    const obs = new MutationObserver(() => {
+      if (document.body.textContent?.includes('Nothing matches “deep”')) seen.push('stale')
+    })
+    obs.observe(document.body, { childList: true, subtree: true, characterData: true })
+    // From one query straight to another, as a paste would.
+    fireEvent.change(await box(), { target: { value: 'deep' } })
+    await blocksSection()
+    obs.disconnect()
+    expect(seen).toEqual([])
+  })
+})
+
+describe('review round 2', () => {
+  // dirtyEditor: block "a" being edited with a keystroke not yet saved.
+  async function dirtyEditor() {
+    await open('/p/Deep%20Learning', [
+      ['a', DL, 'hello'],
+      ['b', DL, 'other'],
+    ])
+    await screen.findByText('hello')
+    const t = editAt('a', 5)
+    await userEvent.keyboard('!')
+    // As in Firefox: removing the focused textarea fires no blur.
+    t.addEventListener('blur', (e) => e.stopImmediatePropagation(), true)
+    t.addEventListener('focusout', (e) => e.stopImmediatePropagation(), true)
+  }
+  const settle = () => act(async () => new Promise((r) => setTimeout(r, 400)))
+
+  it('a block deleted by a pull while typing in it stays deleted', async () => {
+    await dirtyEditor()
+    const local = (await db.blocks.get('a'))!
+    const later = '0FFFFFFFFFFF-0000-00000000000000BB'
+    await act(() =>
+      applyPage([{ kind: 'block', row: { ...local, refs: undefined, live: undefined, updated_at: later, deleted_at: later, server_seq: 9 } as never }], 9),
+    )
+    await waitFor(() => expect(document.querySelector('[data-block-id="a"]')).toBeNull())
+    await settle()
+    expect((await db.blocks.get('a'))!.live).toBe(0)
+    expect((await db.outbox.toArray()).some((o) => o.id === 'a')).toBe(false)
+  })
+
+  it('a block merged away (tombstoned) while its typing is unsaved is not brought back', async () => {
+    await dirtyEditor()
+    await act(() => applyLocal([{ kind: 'block', id: 'a', tombstone: true }]))
+    await waitFor(() => expect(document.querySelector('[data-block-id="a"]')).toBeNull())
+    await settle()
+    expect((await db.blocks.get('a'))!.live).toBe(0)
+  })
+
+  it('Ctrl+K is ignored mid-IME-composition and in the page rename input', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'hello']])
+    await screen.findByText('hello')
+    const t = editAt('a', 5)
+    fireEvent.keyDown(t, { key: 'k', ctrlKey: true, isComposing: true })
+    expect(here()).toBe('/p/Deep%20Learning')
+    act(() => t.blur())
+    await userEvent.click(screen.getByRole('button', { name: 'Page actions' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    const input = screen.getByRole('textbox', { name: 'Page title' })
+    await userEvent.type(input, ' 2')
+    await userEvent.keyboard('{Control>}k{/Control}')
+    expect(here()).toBe('/p/Deep%20Learning')
+    expect(input).toHaveValue('Deep Learning 2')
+  })
+
+  it('the header tooltip names the platform shortcut', async () => {
+    await open('/')
+    expect(await screen.findByRole('link', { name: 'Search' })).toHaveAttribute('title', 'Search (Ctrl+K or /)')
+    cleanupApp()
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    render(<App />)
+    expect(await screen.findByRole('link', { name: 'Search' })).toHaveAttribute('title', 'Search (⌘K or /)')
+  })
+
+  it('more matching pages than shown says how many', async () => {
+    window.history.replaceState(null, '', '/search?q=deep')
+    await signIn()
+    vi.stubGlobal('fetch', async () => new Response('{}', { status: 503 }))
+    await applyLocal(Array.from({ length: 23 }, (_, i) => ({ kind: 'page' as const, id: `t-${i}`, set: { title: `deep ${i}` } })))
+    render(<App />)
+    expect(await screen.findByText('Showing the first 20 of 23 pages.')).toBeInTheDocument()
+  })
+})
+
+describe('review round 3', () => {
+  it('the URL follows the debounced query, not every keystroke', async () => {
+    await open('/search')
+    const spy = vi.spyOn(window.history, 'replaceState')
+    await userEvent.type(await box(), 'abcdefghij')
+    await waitFor(() => expect(here()).toBe('/search?q=abcdefghij'))
+    expect(spy.mock.calls.length).toBeLessThanOrEqual(2)
+  })
+
+  it('a refused history call does not break navigation', async () => {
+    await open('/search')
+    vi.spyOn(window.history, 'replaceState').mockImplementation(() => {
+      throw new DOMException('too many calls', 'SecurityError')
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await userEvent.type(await box(), 'deep')
+    expect(await screen.findByRole('link', { name: 'Deep Learning' })).toBeInTheDocument()
+    expect(here()).toBe('/search')
+  })
+
+  it('↓ while an IME is composing stays in the box', async () => {
+    await open('/search?q=deep')
+    const input = await box()
+    await screen.findByRole('link', { name: 'Deep Learning' })
+    fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true })
+    expect(input).toHaveFocus()
+  })
+
+  it('no "New page" for a daily friendly name or a title with an inner quote', async () => {
+    await open('/search')
+    await userEvent.type(await box(), 'Tuesday, 8 December 2026')
+    await screen.findByText(/Nothing matches/)
+    expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
+    await userEvent.clear(await box())
+    await userEvent.type(await box(), 'foo"bar')
+    await screen.findByText(/Nothing matches/)
+    expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
+    await userEvent.clear(await box())
+    await userEvent.type(await box(), '"foo bar"')
+    expect(await screen.findByRole('link', { name: 'New page: foo bar' })).toBeInTheDocument()
+  })
+
+  it('Ctrl+K works on a non-Latin layout (by the key code)', async () => {
+    await open('/')
+    await screen.findByRole('link', { name: 'Search' })
+    fireEvent.keyDown(document.body, { key: 'л', code: 'KeyK', ctrlKey: true })
+    await waitFor(() => expect(here()).toBe('/search'))
+  })
+})
+
+describe('review round 4', () => {
+  it('Ctrl+K by key code only when the key is no Latin letter (Colemak Ctrl+E stays)', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'hello']])
+    await screen.findByText('hello')
+    const t = editAt('a', 5)
+    // Colemak: the K position types "e"; Ctrl+E is not search.
+    expect(fireEvent.keyDown(t, { key: 'e', code: 'KeyK', ctrlKey: true })).toBe(true)
+    expect(here()).toBe('/p/Deep%20Learning')
+    expect(t).toHaveFocus()
+    fireEvent.keyDown(t, { key: 'л', code: 'KeyK', ctrlKey: true })
+    await waitFor(() => expect(here()).toBe('/search'))
+  })
+
+  it('opening a result within the debounce keeps the typed query for Back', async () => {
+    await open('/search?q=deep', [['a', DAY, 'deep thoughts']])
+    const row = await screen.findByRole('link', { name: 'Deep Learning' })
+    fireEvent.change(await box(), { target: { value: 'deep le' } })
+    await userEvent.click(row)
+    await waitFor(() => expect(here()).toBe('/p/Deep%20Learning'))
+    act(() => window.history.back())
+    await waitFor(() => expect(here()).toBe('/search?q=deep%20le'))
+    expect(await box()).toHaveValue('deep le')
+  })
+
+  it('a modified click on the search icon or a result is left to the browser', async () => {
+    await open('/search?q=deep')
+    const prevented: boolean[] = []
+    // After React's handler: note whether it took the click, then stop
+    // jsdom's own navigation.
+    const note = (e: Event) => {
+      prevented.push(e.defaultPrevented)
+      e.preventDefault()
+    }
+    window.addEventListener('click', note)
+    const row = await screen.findByRole('link', { name: 'Deep Learning' })
+    fireEvent.click(row, { ctrlKey: true })
+    fireEvent.click(row, { metaKey: true })
+    fireEvent.click(screen.getByRole('link', { name: 'Search' }), { shiftKey: true })
+    window.removeEventListener('click', note)
+    expect(prevented).toEqual([false, false, false])
+    expect(here()).toBe('/search?q=deep')
+  })
+})
+

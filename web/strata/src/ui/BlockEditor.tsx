@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { openLinkAt, titleKey } from '../domain/links'
-import { trackSave, useEditing, type Command } from './editing'
+import { setBlockText } from '../db/mutate'
+import { trackSave, useEditing, type ActiveEditor, type Command } from './editing'
 import { BlockView } from './BlockView'
 import { LinkSuggest } from './LinkSuggest'
 import { useSuggestions, type Suggestion } from './suggest'
@@ -46,7 +47,7 @@ const SAVE_DEBOUNCE_MS = 300
 // [[… or a #tag being typed, suggestions open below; ↑/↓, Enter/Tab and Esc
 // belong to them while they are open.
 export function BlockEditor({ id, virtual = false, text, label, className = '', scope, outlinePaste = true, onSave, onCommand }: BlockEditorProps) {
-  const { focus, consumeFocus, setActive } = useEditing()
+  const { focus, consumeFocus, setActive, releaseActive } = useEditing()
   const [editing, setEditing] = useState(virtual)
   const [value, setValue] = useState(text)
   const [caret, setCaret] = useState(0)
@@ -85,6 +86,9 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
   }
   const commandRef = useRef(command)
   commandRef.current = command
+  // The ActiveEditor this editor registered on focus, released on blur or
+  // unmount.
+  const activeRef = useRef<ActiveEditor | null>(null)
 
   const startEditing = (at: number) => {
     wantCaret.current = at
@@ -127,11 +131,24 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
     }
   }, [text])
 
+  // Unmounting while focused (a route change; Firefox fires no blur when a
+  // focused element is removed): save the pending typing instead of dropping
+  // it, and stop being the toolbar's target. Only into a block that is still
+  // live — an editor also unmounts because its block was deleted (a pull) or
+  // merged away, and saveBlock would bring that block back.
   useEffect(
     () => () => {
       if (timer.current) clearTimeout(timer.current)
+      const v = valueRef.current
+      if (v !== saved.current) {
+        saved.current = v
+        chain.current = chain.current.then(() => setBlockText(id, v)).catch((err) => console.error('save failed', err))
+        trackSave(chain.current)
+      }
+      if (activeRef.current) releaseActive(activeRef.current)
     },
-    [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [releaseActive],
   )
 
   const open = editing ? openLinkAt(value, caret) : null
@@ -218,11 +235,15 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
         className={`block w-full resize-none overflow-hidden bg-transparent py-1 leading-relaxed outline-none placeholder:text-gray-400 ${className}`}
         placeholder={virtual ? 'Start writing…' : undefined}
         value={value}
-        onFocus={() => setActive({ id, run: (cmd) => commandRef.current(cmd) })}
+        onFocus={() => {
+          activeRef.current = { id, run: (cmd) => commandRef.current(cmd) }
+          setActive(activeRef.current)
+        }}
         onBlur={() => {
           wantCaret.current = null
           void flush(valueRef.current)
           setActive(null)
+          activeRef.current = null
           setDismissed(null)
           if (!virtual) setEditing(false)
         }}
