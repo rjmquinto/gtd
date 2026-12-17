@@ -28,7 +28,8 @@ the export mapping to `internal/strata/export` and the frontend to `web/strata` 
 - **`stratad export <out.zip>`** (M35) writes the Markdown export
   (`internal/strata/export`) of `STRATA_DB`, opened with
   `store.OpenReadOnly` (never `store.Open`: no migration, no write). `-`
-  writes to stdout. It refuses an existing file, writes a temp file in the
+  writes to stdout; any other argument starting with `-` (`--help`) is a
+  usage error, never a file name. It refuses an existing file, writes a temp file in the
   target's folder and hard-links it into place (a rename after one more
   check where links are unsupported), so it never overwrites and never
   leaves a partial zip; the file is `0644`. On success stdout is empty

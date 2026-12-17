@@ -29,8 +29,10 @@ or more apps need lives here, once.
   `cmd/gtdd` unchanged.
 - `sqlitex/` (M28) — SQLite plumbing: `Open` (DSN, one connection, the
   pragmas), `Migrate` (embedded goose migrations through a Provider, never
-  goose's globals), `VacuumInto`/`VacuumIntoDB` (the read-only backup copy)
-  and `BackupTimeFormat`.
+  goose's globals), `VacuumInto`/`VacuumIntoDB` (the read-only backup copy),
+  `ReadOnlyDSN` and `BackupTimeFormat`. Every DSN escapes `%`, `?` and `#`
+  in the path (an SQLite URI would read them as an escape, the query or a
+  fragment).
 - `layout_test.go` — the guard for this whole subtree.
 - Not owned: anything app-specific. An app's own constructs (a store, a
   schema, an endpoint) stay in that app; only the library they share is here.

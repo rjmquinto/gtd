@@ -145,6 +145,38 @@ M35 also ships the five nits M34's last review left open.
   leaf kept under long folders, collisions after the cap, the newest edit
   in `time.Local`), `main_test.go` (a failing `export -`), the UI wording.
 
+## Review round 3
+- **Thematic breaks and setext underlines.** A block `---`, `***`, `- - -`
+  or `--` became a rule (`- ---`), and `Title\n---` a heading. `escapeLine`
+  now also escapes a thematic break (three or more of one of `-` `*` `_`)
+  and a setext underline (only `=` or only `-`), on every line, by the same
+  counted-backslash rule; an exhaustive test over all lines of up to five
+  characters from the marker alphabet checks it is a bijection.
+- **Links to renamed files.** A page whose file name is not its title
+  (cleaned characters, the cap, ` (2)`, `CON_`, `.md_`) left its links
+  opening empty pages in SilverBullet (`[[Meeting: Q1]]` vs `Meeting
+  Q1.md`). Links are now rewritten before escaping: `[[old]]` →
+  `[[Name|old]]`, `#[[old]]`/`#old` → `#[[Name]]`, when the resolved live
+  page's name differs from what the link says; links to a page of that
+  exact name, or to no live page, stay. Resolution is the client's
+  (`pageIdFor`, then the oldest page with the key). `export/links.go` is a Go
+  copy of `parseLinks`, `titleKey` (with JavaScript's `İ` and final-`Σ`
+  lowercasing) and `pageIdFor`; `testdata/links_fixture.json` (generated
+  from Go, asserted in `domain/links.test.ts`) pins both. M36 takes the
+  export's names as titles and does not undo the rewrite.
+- **Smaller:** the object URL is revoked after 40 s (FileSaver.js's wait);
+  two units per folder are held back for its `_`s (`con.md` →
+  `con_.md_`); `sqlitex` escapes `%`, `?`, `#` in every DSN path
+  (`ReadOnlyDSN`, used by `OpenReadOnly` and `VacuumInto`; `Open` too, as it
+  wrote to a different file for such a path); `stratad export --help` is a
+  usage error.
+- Tests: `export_test.go` (rules and breaks, the bijection, two suffixes
+  under the cap), `links_test.go` (the fixture, the rewrite with renamed,
+  cleaned, device-name, case-differing, missing and key-matched pages, the
+  rewrite before escaping), `domain/links.test.ts` (the fixture),
+  `snapshot_test.go` and `sqlitex_test.go` (paths with `#?%`),
+  `main_test.go` (`--help`, `-h`), `ui/export.test.tsx` (the 40 s revoke).
+
 ## Tests
 - Go `internal/strata/export`: nested and multi-line blocks, an empty block,
   an empty page; paths (daily at the top, `A/B` folders, unsafe characters

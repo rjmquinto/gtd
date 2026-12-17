@@ -63,7 +63,8 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     UTF-16 units (Windows' MAX_PATH) by `fitPath`, which always keeps the
     page's own name (at least 40 units of it) and shortens the folders
     first, each to an equal share (cut segments re-trimmed, an emptied folder
-    dropped); a folder whose name ends in `.md` (any case) gets a `_`, so no
+    dropped; two units per folder and one for the name are held back for
+    the `_`s below); a folder whose name ends in `.md` (any case) gets a `_`, so no
     folder has a page file's path (`Notes.md/Ideas` → `Notes.md_/Ideas.md`
     beside `Notes.md`); a
     Windows device name (`CON PRN AUX NUL COM1-9 LPT1-9`, any case, with or
@@ -76,14 +77,32 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   - body: a nested list, two spaces a level, `- ` and the first line,
     continuation lines two spaces deeper (an empty one is an empty line), an
     empty block `-`; text verbatim, `\r\n` → `\n`, `collapsed` dropped, no
-    frontmatter or heading — except list markers: a line of block text
-    (first or continuation) that starts, after spaces and tabs, with `-`,
-    `*`, `+` or 1–9 digits and `.`/`)`, followed by a space, a tab or the
-    line's end, gets one backslash before the bullet (`\- x`) or before the
-    `.`/`)` (`1\. x`) — also when backslashes are already there (`\- x` →
-    `\\- x`), so the import undoes it by removing one (`unescapeLine`). A
-    line's other leading whitespace is kept as typed (SilverBullet may show a
-    deeply indented line after an empty one as code);
+    frontmatter or heading — except two rewrites, in this order:
+    - **links** (`linkRewriter`): a `[[link]]`, `#[[tag]]` or `#tag` is
+      resolved as the client's `pageForTitle` does (the live page at
+      `pageIdFor(title)`, else the oldest live page with the title's key).
+      When that page's exported name (its path without `.md`) is not what
+      the link says, `[[old]]` becomes `[[Name|old]]` (the shown text stays)
+      and `#[[old]]`/`#old` become `#[[Name]]`. A link to a page with that
+      exact name, or to no live page, is left as typed. Links are read by
+      `export/links.go`, a Go copy of `web/strata/src/domain/links.ts`
+      (`parseLinks`, `titleKey`, `pageIdFor`; `export/testdata/links_fixture.json`
+      is asserted by both, so a change to one goes into both). The names are
+      the export's, so the import takes them as titles and must not undo
+      this;
+    - **escaping** (`escapeLine`, after the rewrite): a line of block text
+      (first or continuation) that, after spaces and tabs, is a bullet (`-`,
+      `*`, `+` then a space, a tab or the end), a thematic break (three or
+      more of one of `-` `*` `_`, spaces and tabs between), a setext
+      underline (only `=` or only `-`, then spaces), or an ordered marker
+      (1–9 digits, `.`/`)`, then a space, a tab or the end) gets one
+      backslash: before its first character (`\- x`, `\---`, `\===`) or
+      before the `.`/`)` (`1\. x`). Backslashes already at that spot count:
+      a line that is dangerous once they are skipped gets one more (`\- x`
+      → `\\- x`), and the import removes one from any such line
+      (`unescapeLine`; a bijection, tested over every short line). A line's
+      other leading whitespace is kept as typed (SilverBullet may show a
+      deeply indented line after an empty one as code);
   - the import reads the structure back by lines: after its indent, `-` or
     `- …` is a block (depth = indent ÷ 2); any other line continues the block
     above, minus that block's indent and two spaces;

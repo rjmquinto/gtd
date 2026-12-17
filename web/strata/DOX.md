@@ -134,7 +134,10 @@ HLC's normative definition (`../../internal/platform/hlc`).
   history entry (a rename, a search query as it is typed) and is a no-op
   only when path and query are unchanged. Every route is extension-less or
   under `WithRoutes`, so it opens cold and offline.
-- **Links and tags (M31)** (`domain/links.ts`): `[[Title]]`, `#tag` (letters,
+- **Links and tags (M31)** (`domain/links.ts`; `parseLinks`, `titleKey`
+  and `pageIdFor` have a Go copy in `../../internal/strata/export/links.go`
+  for the export's link rewrite, both asserting
+  `../../internal/strata/export/testdata/links_fixture.json` — change both): `[[Title]]`, `#tag` (letters,
   digits, `_ - /`, at the start or after whitespace or an opening bracket) and
   `#[[Multi word]]`; a tag is a link to a page. Malformed syntax, URL
   `#fragments` and titles over 500 characters stay plain text. Titles match
@@ -312,7 +315,7 @@ HLC's normative definition (`../../internal/platform/hlc`).
 - **Export (M35, All pages):** an "Export" button (44 px) fetches
   `GET /api/export` with the bearer token (`ui/exportDownload.ts` —
   `sync/client.ts` stays gtd's verbatim copy) and saves the zip through an
-  object URL and `<a download>`, revoked 100 ms later. The server builds the
+  object URL and `<a download>`, revoked 40 s later (as FileSaver.js). The server builds the
   zip from what it has: with outbox entries the screen says "N edits on this
   device haven't synced yet and won't be in the export." and still allows
   it. Offline (`useOnline`, shared with the header) the button is disabled
