@@ -31,7 +31,9 @@ the export mapping to `internal/strata/export` and the frontend to `web/strata` 
   writes to stdout. It refuses an existing file, writes a temp file in the
   target's folder and hard-links it into place (a rename after one more
   check where links are unsupported), so it never overwrites and never
-  leaves a partial zip. Nothing is printed on success.
+  leaves a partial zip; the file is `0644`. On success stdout is empty
+  (unless it is `-`); stderr says how many blocks on deleted or missing
+  pages were left out, when any were.
 - Exit codes: `0` ok · `1` runtime failure · `2` usage error. An unknown first
   argument is a usage error and never starts the server.
 - Each process keeps its own login limiter (`auth.NewLimiter`), as documented in

@@ -27,7 +27,9 @@ M35 also ships the five nits M34's last review left open.
   - path: the title split on `/`, each segment cleaned (control and format
     characters and `\ : * ? " < > | #` dropped, whitespace collapsed,
     leading and trailing dots and spaces trimmed, at most 80 runes), empty
-    segments dropped, `Untitled` when nothing is left, plus `.md`. A daily
+    segments dropped, a Windows device name suffixed with `_`, the path cut
+    to 150 UTF-16 units, `Untitled` when nothing is left, plus `.md`
+    (review round 1). A daily
     page (`daily-` id) is `YYYY-MM-DD.md`. The cleaning is a copy of gtd's
     `notes.SafeTitle` (Strata never imports gtd);
   - `#` is dropped: SilverBullet's reference grammar (`plug-api/lib/ref.ts`)
@@ -39,7 +41,8 @@ M35 also ships the five nits M34's last review left open.
   - body: the outline as a nested list, two spaces a level: `- ` plus the
     first line, continuation lines two spaces deeper, an empty block `-`.
     Text verbatim (`[[links]]`, `#tags`, `#[[tags]]` are SilverBullet
-    syntax); `\r\n` → `\n`; `collapsed` dropped; no frontmatter, no
+    syntax) but for one backslash on a line starting with a list marker
+    (review round 1); `\r\n` → `\n`; `collapsed` dropped; no frontmatter, no
     heading;
   - tree: a Go copy of `web/strata/src/domain/tree.ts` (missing, tombstoned,
     other-page or cyclic parents go to the top level; siblings by
@@ -91,6 +94,36 @@ M35 also ships the five nits M34's last review left open.
    "Untitled page" in search, linked references or unlinked mentions:
    `db/queries.ts` drops them before counting and grouping (`onLivePages`),
    and `groupRefs` skips such a page.
+
+## Review round 1
+- **All pages counted references from dead pages.** `allPages` now skips a
+  block whose page row is not live (daily pages included in the live set),
+  as Linked references does.
+- **List markers in block text.** A line (first or continuation) starting,
+  after spaces and tabs, with `-`/`*`/`+` or `1.`/`1)` and then a space, a
+  tab or the end read back as a nested item. It now gets one backslash
+  before the bullet or the `.`/`)`; a line already holding backslashes
+  there gets one more, so removing one (`unescapeLine`) restores the text
+  exactly. The import parses by lines: after the indent, `-` or `- …` is a
+  block, anything else continues the block above. Other leading whitespace
+  is kept (SilverBullet may draw a deep indent after an empty line as code).
+- **Windows names and lengths.** A device name segment (`CON PRN AUX NUL
+  COM1-9 LPT1-9`, any case, also with an extension, also a folder) gets a
+  `_` (`CON_`, `aux_.txt`); the joined path is cut from the end to 150
+  UTF-16 units. Collisions are decided after both.
+- **Skipped blocks are counted:** `SkippedBlocks`; `stratad export` says so
+  on stderr, `/api/export` sends `X-Strata-Skipped-Blocks`, and All pages
+  shows "N blocks on deleted pages were not exported."
+- **Modified clicks** on the remaining in-app links (header, All pages
+  rows, daily headings, links in a block) go to the browser (`plainClick`).
+- **Smaller:** the export's date is the server's (`Config.Now` pins it in
+  the API test); the CLI's file is `0644`; a body cut off mid-download or a
+  failing save shows a friendly alert, never a raw error.
+- Tests: `export_test.go` (escaping and its inverse, device names, long and
+  astral paths, collisions after the cap, `SkippedBlocks`), `api_test.go`
+  (the header, a pinned date), `main_test.go` (stderr count, mode),
+  `ui/pages.test.tsx` "M35 review" (references from dead pages, modified
+  clicks), `ui/export.test.tsx` (the skipped note, the two error paths).
 
 ## Tests
 - Go `internal/strata/export`: nested and multi-line blocks, an empty block,

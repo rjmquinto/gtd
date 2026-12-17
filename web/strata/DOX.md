@@ -246,7 +246,8 @@ HLC's normative definition (`../../internal/platform/hlc`).
   only while the screen is open, and counts per live non-daily page its live
   blocks, its linked references (live blocks on other pages whose `refs`
   hold its key) and its last edit; `pageList` filters (title substring, case
-  ignored) and sorts (last edited, title, references).
+  ignored) and sorts (last edited, title, references). A block on a deleted
+  or never-written page counts as no reference (M35).
 - **Search (M34, `/search`):**
   - Matching (`domain/search.ts`, pure): a query is words and `"phrases"`
     (an unclosed quote runs to the end), at most 10 terms; a text matches
@@ -304,7 +305,8 @@ HLC's normative definition (`../../internal/platform/hlc`).
   and unlinked mentions leave out blocks whose page row is missing or
   tombstoned (`onLivePages`, `groupRefs`), as All pages and the export do.
 - **In-app links and modified clicks:** every in-app `<a>` that navigates
-  checks `plainClick` (`nav.ts`) first; a Ctrl/Cmd/Shift/Alt or non-main
+  (the header, All pages rows, daily headings, links in a block, References,
+  search) checks `plainClick` (`nav.ts`) first; a Ctrl/Cmd/Shift/Alt or non-main
   button click is the browser's (new tab or window). On a References row's
   text, which is no link, such a click does nothing.
 - **Export (M35, All pages):** an "Export" button (44 px) fetches
@@ -316,8 +318,10 @@ HLC's normative definition (`../../internal/platform/hlc`).
   it. Offline (`useOnline`, shared with the header) the button is disabled
   with "Export needs a connection."; while it runs it is disabled and reads
   "Exporting…". A 401 sets `auth_state` to `signed_out`, as the sync loop
-  does; any other failure shows as `role="alert"`. The mapping is
-  `../../internal/strata`'s.
+  does; any other failure shows as `role="alert"` — an `ExportError`'s
+  message, else "Export failed. Try again." (never a raw error). After an
+  export it says how many blocks on deleted pages were left out
+  (`X-Strata-Skipped-Blocks`). The mapping is `../../internal/strata`'s.
 - **Undo outside an editor (M33):** `App` runs Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z
   and Ctrl+Y (not Cmd+Y) when focus is not in a text field, select or contenteditable
   (inside a textarea `BlockEditor` runs them itself).

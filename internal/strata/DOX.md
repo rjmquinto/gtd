@@ -59,13 +59,29 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     and format characters and `\ : * ? " < > | #` dropped — `#` because
     SilverBullet reads `Page#Header` as a header link; `[` `]` stay —
     whitespace collapsed, leading and trailing dots and spaces trimmed, at
-    most 80 runes), empty segments dropped, `Untitled` when nothing is left,
-    plus `.md`; a daily page is `YYYY-MM-DD.md` at the top;
-  - collisions: pages in `(created_at, id)` order; a taken path, compared
-    case-insensitively, gets ` (2)`, ` (3)`, … before `.md`;
+    most 80 runes), empty segments dropped; the joined path cut from the end
+    to 150 UTF-16 units (Windows' MAX_PATH; cut segments re-trimmed); a
+    Windows device name (`CON PRN AUX NUL COM1-9 LPT1-9`, any case, with or
+    without an extension) suffixed with `_` (`CON_`, `aux_.txt`; the import
+    keeps that `_`); `Untitled` when nothing is left; plus `.md`. A daily page
+    is `YYYY-MM-DD.md` at the top;
+  - collisions, decided after all of the above: pages in `(created_at, id)`
+    order; a taken path, compared case-insensitively, gets ` (2)`, ` (3)`, …
+    before `.md`;
   - body: a nested list, two spaces a level, `- ` and the first line,
-    continuation lines two spaces deeper, an empty block `-`; text verbatim,
-    `\r\n` → `\n`, `collapsed` dropped, no frontmatter or heading;
+    continuation lines two spaces deeper (an empty one is an empty line), an
+    empty block `-`; text verbatim, `\r\n` → `\n`, `collapsed` dropped, no
+    frontmatter or heading — except list markers: a line of block text
+    (first or continuation) that starts, after spaces and tabs, with `-`,
+    `*`, `+` or 1–9 digits and `.`/`)`, followed by a space, a tab or the
+    line's end, gets one backslash before the bullet (`\- x`) or before the
+    `.`/`)` (`1\. x`) — also when backslashes are already there (`\- x` →
+    `\\- x`), so the import undoes it by removing one (`unescapeLine`). A
+    line's other leading whitespace is kept as typed (SilverBullet may show a
+    deeply indented line after an empty one as code);
+  - the import reads the structure back by lines: after its indent, `-` or
+    `- …` is a block (depth = indent ÷ 2); any other line continues the block
+    above, minus that block's indent and two spaces;
   - tree: `export.buildTree` is a copy of the client's
     `web/strata/src/domain/tree.ts` (sibling order compared as UTF-16, as
     JavaScript does); `export/testdata/tree_fixture.json` is asserted by both;
@@ -73,7 +89,10 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     with the page's `updated_at`; the same snapshot gives the same bytes.
 - **`GET /api/export`** (authenticated) builds the zip in memory first, so a
   failure is a JSON 500; `application/zip`, an attachment named
-  `strata-export-YYYY-MM-DD.zip`, `Cache-Control: no-store`.
+  `strata-export-YYYY-MM-DD.zip` (the server's local date, UTC in the
+  container; `Config.Now` pins it in tests), `Cache-Control: no-store`, and
+  `X-Strata-Skipped-Blocks`: how many live blocks on deleted or missing pages
+  were left out (`export.SkippedBlocks`).
 
 ## Verification
 - `go test ./internal/strata/...` — the store (migration, LWW, feed paging,
