@@ -1,0 +1,63 @@
+package store
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestSnapshotReturnsOnlyLiveRows(t *testing.T) {
+	db := testDB(t)
+	ua := at(0, 0)
+	gone := page("t-gone", "Gone", ua)
+	del := at(0, 1)
+	gone.Page.DeletedAt = &del
+	gone.Page.UpdatedAt = del
+	dead := block("b-dead", "t-live", "x", del)
+	dead.Block.DeletedAt = &del
+	apply(t, db, page("t-live", "Live", ua), gone, block("b-live", "t-live", "kept", ua), dead,
+		block("b-orphan", "t-gone", "orphan", ua))
+	pages, blocks, err := db.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pages) != 1 || pages[0].ID != "t-live" {
+		t.Fatalf("pages: %+v", pages)
+	}
+	// A live block on a tombstoned page is returned; the caller drops it.
+	if len(blocks) != 2 || blocks[0].ID != "b-orphan" || blocks[1].ID != "b-live" {
+		t.Fatalf("blocks: %+v", blocks)
+	}
+}
+
+func TestOpenReadOnlyReadsWithoutWriting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "strata.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ua := at(0, 0)
+	apply(t, db, page("t-a", "A", ua))
+	db.Close()
+	before, _ := os.ReadFile(path)
+
+	ro, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	pages, _, err := ro.Snapshot(context.Background())
+	if err != nil || len(pages) != 1 {
+		t.Fatalf("snapshot: %v %+v", err, pages)
+	}
+	if _, err := ro.ExecContext(context.Background(), `DELETE FROM pages`); err == nil {
+		t.Fatal("a read-only handle wrote")
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Fatal("the database file changed")
+	}
+	if _, err := OpenReadOnly(filepath.Join(t.TempDir(), "missing.db")); err == nil {
+		t.Fatal("a missing file opened")
+	}
+}
