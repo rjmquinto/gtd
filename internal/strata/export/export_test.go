@@ -1,0 +1,250 @@
+package export
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/hlc"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/store"
+)
+
+const nodeID = "00000000000000C1"
+
+var base = time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+
+func stamp(min int) string {
+	return hlc.HLC{Physical: base.Add(time.Duration(min) * time.Minute).UnixMilli(), Node: nodeID}.String()
+}
+
+func pg(id, title string, created int) store.Page {
+	return store.Page{ID: id, Title: title, CreatedAt: stamp(created), UpdatedAt: stamp(created + 1)}
+}
+
+func blk(id, page string, parent *string, key, text string) store.Block {
+	return store.Block{ID: id, PageID: page, ParentID: parent, SortKey: key, Text: text, CreatedAt: stamp(0), UpdatedAt: stamp(0)}
+}
+
+func ptr(s string) *string { return &s }
+
+func paths(fs []File) map[string]string {
+	out := map[string]string{}
+	for _, f := range fs {
+		out[f.Path] = string(f.Body)
+	}
+	return out
+}
+
+func TestRenderNestsAndIndentsMultiLineBlocks(t *testing.T) {
+	blocks := []store.Block{
+		blk("a", "p", nil, "a0", "first\r\nsecond line"),
+		blk("b", "p", ptr("a"), "a0", "child [[Link]] #tag"),
+		blk("c", "p", ptr("b"), "a0", "grand\n\nchild"),
+		blk("d", "p", nil, "a1", ""),
+		blk("e", "p", ptr("d"), "a0", "under empty"),
+	}
+	got := string(Render("p", blocks))
+	want := "- first\n" +
+		"  second line\n" +
+		"  - child [[Link]] #tag\n" +
+		"    - grand\n" +
+		"\n" +
+		"      child\n" +
+		"-\n" +
+		"  - under empty\n"
+	if got != want {
+		t.Fatalf("Render:\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestEmptyPageIsAnEmptyFile(t *testing.T) {
+	fs := Build([]store.Page{pg("t-1", "Empty", 0)}, nil)
+	if len(fs) != 1 || fs[0].Path != "Empty.md" || len(fs[0].Body) != 0 {
+		t.Fatalf("got %+v", fs)
+	}
+}
+
+func TestPaths(t *testing.T) {
+	cases := []struct{ id, title, want string }{
+		{"daily-2026-12-16", "2026-12-16", "2026-12-16.md"},
+		{"t-1", "Projects/Strata", "Projects/Strata.md"},
+		{"t-2", "  a//b /  ", "a/b.md"},
+		{"t-3", `What? <now>: "x"|y*\z`, "What now xyz.md"},
+		{"t-4", "C# notes", "C notes.md"},
+		{"t-5", "[Draft] plan", "[Draft] plan.md"},
+		{"t-6", "...hidden. ", "hidden.md"},
+		{"t-7", "tab\there​zero\x01ctl", "tab herezeroctl.md"},
+		{"t-8", "../..", "Untitled.md"},
+		{"t-9", "///", "Untitled.md"},
+		{"t-10", strings.Repeat("é", 100), strings.Repeat("é", 80) + ".md"},
+		{"t-11", "multi   space", "multi space.md"},
+	}
+	for _, c := range cases {
+		got := Build([]store.Page{pg(c.id, c.title, 0)}, nil)[0].Path
+		if got != c.want {
+			t.Errorf("%q → %q, want %q", c.title, got, c.want)
+		}
+	}
+}
+
+func TestCollisionsGetNumberedInCreationOrder(t *testing.T) {
+	pages := []store.Page{
+		pg("t-c", "notes", 3),
+		pg("t-a", "Notes", 1),
+		pg("t-b", "No:tes", 2), // cleans to "Notes"
+		pg("t-d", "Notes (2)", 4),
+	}
+	got := paths(Build(pages, []store.Block{
+		blk("x", "t-a", nil, "a0", "A"), blk("y", "t-b", nil, "a0", "B"), blk("z", "t-c", nil, "a0", "C"),
+	}))
+	want := map[string]string{"Notes.md": "- A\n", "Notes (2).md": "- B\n", "notes (3).md": "- C\n", "Notes (2) (2).md": ""}
+	if len(got) != len(want) {
+		t.Fatalf("got %v", got)
+	}
+	for p, body := range want {
+		if b, ok := got[p]; !ok || b != body {
+			t.Errorf("%s = %q (present %v), want %q", p, b, ok, body)
+		}
+	}
+}
+
+func TestTombstonesAndOrphanBlocksAreLeftOut(t *testing.T) {
+	gone := "x"
+	dead := pg("t-dead", "Dead", 0)
+	dead.DeletedAt = &gone
+	tomb := blk("tomb", "t-live", nil, "a1", "tombstoned")
+	tomb.DeletedAt = &gone
+	files := Build(
+		[]store.Page{pg("t-live", "Live", 0), dead},
+		[]store.Block{
+			blk("keep", "t-live", nil, "a0", "kept"),
+			tomb,
+			blk("kid", "t-live", ptr("tomb"), "a2", "child of a tombstone"),
+			blk("lost", "t-dead", nil, "a0", "on a dead page"),
+			blk("stray", "t-missing", nil, "a0", "no page row"),
+		})
+	got := paths(files)
+	if len(got) != 1 || got["Live.md"] != "- kept\n- child of a tombstone\n" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestTreeOrderMatchesTheClientFixture(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "tree_fixture.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fx struct {
+		Page   string `json:"page"`
+		Blocks []struct {
+			ID       string  `json:"id"`
+			PageID   string  `json:"page_id"`
+			ParentID *string `json:"parent_id"`
+			SortKey  string  `json:"sort_key"`
+		} `json:"blocks"`
+		Order []struct {
+			ID    string `json:"id"`
+			Depth int    `json:"depth"`
+		} `json:"order"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatal(err)
+	}
+	var blocks []store.Block
+	for _, b := range fx.Blocks {
+		blocks = append(blocks, store.Block{ID: b.ID, PageID: b.PageID, ParentID: b.ParentID, SortKey: b.SortKey})
+	}
+	type row struct {
+		ID    string
+		Depth int
+	}
+	var got []row
+	var walk func([]*node, int)
+	walk = func(ns []*node, d int) {
+		for _, n := range ns {
+			got = append(got, row{n.block.ID, d})
+			walk(n.children, d+1)
+		}
+	}
+	walk(buildTree(fx.Page, blocks), 0)
+	if len(got) != len(fx.Order) {
+		t.Fatalf("got %v, want %v", got, fx.Order)
+	}
+	for i, w := range fx.Order {
+		if got[i] != (row{w.ID, w.Depth}) {
+			t.Fatalf("at %d: got %v, want %v (all: %v)", i, got[i], w, got)
+		}
+	}
+}
+
+func TestZipIsDeterministicWithRootAndTimes(t *testing.T) {
+	pages := []store.Page{pg("t-b", "B/Inner", 5), pg("daily-2026-12-16", "2026-12-16", 1), pg("t-a", "A", 2)}
+	blocks := []store.Block{blk("1", "t-a", nil, "a0", "alpha"), blk("2", "daily-2026-12-16", nil, "a0", "today")}
+	var one, two bytes.Buffer
+	now := time.Date(2026, 12, 17, 23, 0, 0, 0, time.UTC)
+	if err := WriteZip(&one, Root(now), Build(pages, blocks)); err != nil {
+		t.Fatal(err)
+	}
+	// Same rows in another order: same bytes.
+	if err := WriteZip(&two, Root(now), Build([]store.Page{pages[2], pages[0], pages[1]}, []store.Block{blocks[1], blocks[0]})); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(one.Bytes(), two.Bytes()) {
+		t.Fatal("zip bytes differ for the same snapshot")
+	}
+	zr, err := zip.NewReader(bytes.NewReader(one.Bytes()), int64(one.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, f := range zr.File {
+		names = append(names, f.Name)
+		if f.Name == "strata-export-2026-12-17/A.md" {
+			if want := base.Add(3 * time.Minute); !f.Modified.Equal(want) {
+				t.Errorf("A.md modified %v, want %v", f.Modified, want)
+			}
+			rc, _ := f.Open()
+			body, _ := io.ReadAll(rc)
+			rc.Close()
+			if string(body) != "- alpha\n" {
+				t.Errorf("A.md = %q", body)
+			}
+		}
+	}
+	want := []string{"strata-export-2026-12-17/2026-12-16.md", "strata-export-2026-12-17/A.md", "strata-export-2026-12-17/B/Inner.md"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("entries %v, want %v", names, want)
+	}
+}
+
+func TestZipReadsOneSnapshotFromTheStore(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "strata.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	now := hlc.HLC{Physical: time.Now().UnixMilli(), Node: nodeID}.String()
+	p := store.Page{ID: "t-x", Title: "Work/Plan", CreatedAt: now, UpdatedAt: now}
+	b := store.Block{ID: "b1", PageID: "t-x", SortKey: "a0", Text: "step", CreatedAt: now, UpdatedAt: now}
+	if _, err := db.Apply(context.Background(), []store.Change{{Kind: store.KindPage, Page: &p}, {Kind: store.KindBlock, Block: &b}}); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := Zip(context.Background(), db, &buf, time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(zr.File) != 1 || zr.File[0].Name != "strata-export-2026-12-17/Work/Plan.md" {
+		t.Fatalf("entries: %v", zr.File)
+	}
+}
