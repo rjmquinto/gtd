@@ -1,18 +1,150 @@
 {
   "comment": "Link and tag parsing, title keys and page ids that internal/strata/export (links.go) and web/strata/src/domain/links.ts must agree on.",
+  "keys": [
+    {
+      "id": "t-505bd12938815abc8b94478eb9457003",
+      "key": "deep learning",
+      "title": "Deep Learning"
+    },
+    {
+      "id": "t-505bd12938815abc8b94478eb9457003",
+      "key": "deep learning",
+      "title": "  deep   LEARNING "
+    },
+    {
+      "id": "daily-2026-12-16",
+      "key": "2026-12-16",
+      "title": "2026-12-16"
+    },
+    {
+      "id": "t-8c98551992ff04ae23d208efa8fa9af6",
+      "key": "2026-02-30",
+      "title": "2026-02-30"
+    },
+    {
+      "id": "t-4a4df120f7d1f3c286f58651abfcec2a",
+      "key": "i̇stanbul",
+      "title": "İstanbul"
+    },
+    {
+      "id": "t-3a2c9e1f2803431e23ed51a84e18ba04",
+      "key": "οδος",
+      "title": "ΟΔΟΣ"
+    },
+    {
+      "id": "t-787f4770613d3824cbc89b6d5da90a12",
+      "key": "straße",
+      "title": "Straße"
+    },
+    {
+      "id": "t-2f2b6d45fbd1437077d9faa98a2bcc8b",
+      "key": "meeting: q1",
+      "title": "Meeting: Q1"
+    },
+    {
+      "id": "t-850f7dc43910ff890f8879c0ed26fe69",
+      "key": "café",
+      "title": "café"
+    },
+    {
+      "id": "t-cf931142bf88d4827a4d1b42180efcf4",
+      "key": "nbsp title",
+      "title": " nbsp title"
+    },
+    {
+      "id": "t-e924071da8baf9d775e76354a5fd4f37",
+      "key": "日σ",
+      "title": "日Σ"
+    },
+    {
+      "id": "t-fe8cb39e3de8188636f1c9f78f85d13a",
+      "key": "aς",
+      "title": "AΣ"
+    },
+    {
+      "id": "t-ff59ed1e562b056aea9bfdf757bada8c",
+      "key": "σ",
+      "title": "Σ"
+    },
+    {
+      "id": "t-4fa149d4e9617ae17718dfe2ff4ed716",
+      "key": "aς.",
+      "title": "AΣ."
+    },
+    {
+      "id": "t-b682a7f5da003dc51e4293c8a27aad85",
+      "key": "a'ς",
+      "title": "A'Σ"
+    },
+    {
+      "id": "t-e6c81672da94df3c8c61533543edd95f",
+      "key": "aσb",
+      "title": "AΣB"
+    },
+    {
+      "id": "t-c11c18beb76779db6081c13b785afebe",
+      "key": "aσ'b",
+      "title": "AΣ'B"
+    },
+    {
+      "id": "t-aa76b8e918bdcd166d306bfa0058ded3",
+      "key": "áς",
+      "title": "ÁΣ"
+    },
+    {
+      "id": "t-776c8c733291aafac53c6f335cd1be33",
+      "key": "1σ",
+      "title": "1Σ"
+    },
+    {
+      "id": "t-80109679022bfea844e0df70512035be",
+      "key": "ʰσ",
+      "title": "ʰΣ"
+    },
+    {
+      "id": "t-e7060b81b9f6313ca1399cf23869991f",
+      "key": "σας οδος.",
+      "title": "ΣΑΣ ΟΔΟΣ."
+    },
+    {
+      "id": "t-efb521459d2a2010b4b448f808d364e7",
+      "key": "0099-01-01",
+      "title": "0099-01-01"
+    },
+    {
+      "id": "daily-0100-01-01",
+      "key": "0100-01-01",
+      "title": "0100-01-01"
+    },
+    {
+      "id": "t-f7ed140174423d1fe774f074cea446d4",
+      "key": "0000-01-01",
+      "title": "0000-01-01"
+    },
+    {
+      "id": "t-0e19fa31bbd8bcf965eaabf0c48e1dea",
+      "key": "1999-02-29",
+      "title": "1999-02-29"
+    },
+    {
+      "id": "daily-2000-02-29",
+      "key": "2000-02-29",
+      "title": "2000-02-29"
+    }
+  ],
   "parse": [
     {
       "text": "see [[Deep Learning]] and #tag",
       "tokens": [
         {
-          "type": "link",
+          "raw": "[[Deep Learning]]",
           "title": "Deep Learning",
-          "raw": "[[Deep Learning]]"
+          "type": "link"
         },
         {
-          "type": "tag",
+          "raw": "#tag",
           "title": "tag",
-          "raw": "#tag"
+          "type": "tag"
         }
       ]
     },
@@ -20,24 +152,24 @@
       "text": "[[  spaced   title ]] #[[Multi word]] #reading-list #2026/q4",
       "tokens": [
         {
-          "type": "link",
+          "raw": "[[  spaced   title ]]",
           "title": "spaced title",
-          "raw": "[[  spaced   title ]]"
+          "type": "link"
         },
         {
-          "type": "tag",
+          "raw": "#[[Multi word]]",
           "title": "Multi word",
-          "raw": "#[[Multi word]]"
+          "type": "tag"
         },
         {
-          "type": "tag",
+          "raw": "#reading-list",
           "title": "reading-list",
-          "raw": "#reading-list"
+          "type": "tag"
         },
         {
-          "type": "tag",
+          "raw": "#2026/q4",
           "title": "2026/q4",
-          "raw": "#2026/q4"
+          "type": "tag"
         }
       ]
     },
@@ -45,19 +177,19 @@
       "text": "a#notag (#ok) [#ok2] {#ok3} x #",
       "tokens": [
         {
-          "type": "tag",
+          "raw": "#ok",
           "title": "ok",
-          "raw": "#ok"
+          "type": "tag"
         },
         {
-          "type": "tag",
+          "raw": "#ok2",
           "title": "ok2",
-          "raw": "#ok2"
+          "type": "tag"
         },
         {
-          "type": "tag",
+          "raw": "#ok3",
           "title": "ok3",
-          "raw": "#ok3"
+          "type": "tag"
         }
       ]
     },
@@ -69,9 +201,9 @@
       "text": "[[a\nb]] [[x [[y]] z]]",
       "tokens": [
         {
-          "type": "link",
+          "raw": "[[y]]",
           "title": "y",
-          "raw": "[[y]]"
+          "type": "link"
         }
       ]
     },
@@ -83,19 +215,19 @@
       "text": "#über café #日本語 #a_b-c",
       "tokens": [
         {
-          "type": "tag",
+          "raw": "#über",
           "title": "über",
-          "raw": "#über"
+          "type": "tag"
         },
         {
-          "type": "tag",
+          "raw": "#日本語",
           "title": "日本語",
-          "raw": "#日本語"
+          "type": "tag"
         },
         {
-          "type": "tag",
+          "raw": "#a_b-c",
           "title": "a_b-c",
-          "raw": "#a_b-c"
+          "type": "tag"
         }
       ]
     },
@@ -103,19 +235,19 @@
       "text": "[[Meeting: Q1]] [[CON]] [[Notes.md]]",
       "tokens": [
         {
-          "type": "link",
+          "raw": "[[Meeting: Q1]]",
           "title": "Meeting: Q1",
-          "raw": "[[Meeting: Q1]]"
+          "type": "link"
         },
         {
-          "type": "link",
+          "raw": "[[CON]]",
           "title": "CON",
-          "raw": "[[CON]]"
+          "type": "link"
         },
         {
-          "type": "link",
+          "raw": "[[Notes.md]]",
           "title": "Notes.md",
-          "raw": "[[Notes.md]]"
+          "type": "link"
         }
       ]
     },
@@ -123,19 +255,19 @@
       "text": " #nbsp　#ideo ﻿#bom #nel",
       "tokens": [
         {
-          "type": "tag",
+          "raw": "#nbsp",
           "title": "nbsp",
-          "raw": "#nbsp"
+          "type": "tag"
         },
         {
-          "type": "tag",
+          "raw": "#ideo",
           "title": "ideo",
-          "raw": "#ideo"
+          "type": "tag"
         },
         {
-          "type": "tag",
+          "raw": "#bom",
           "title": "bom",
-          "raw": "#bom"
+          "type": "tag"
         }
       ]
     },
@@ -143,9 +275,9 @@
       "text": "😀#astral [[😀 emoji]]",
       "tokens": [
         {
-          "type": "link",
+          "raw": "[[😀 emoji]]",
           "title": "😀 emoji",
-          "raw": "[[😀 emoji]]"
+          "type": "link"
         }
       ]
     },
@@ -153,14 +285,14 @@
       "text": "#[[]] ## #-dash #_",
       "tokens": [
         {
-          "type": "tag",
+          "raw": "#-dash",
           "title": "-dash",
-          "raw": "#-dash"
+          "type": "tag"
         },
         {
-          "type": "tag",
+          "raw": "#_",
           "title": "_",
-          "raw": "#_"
+          "type": "tag"
         }
       ]
     },
@@ -168,73 +300,21 @@
       "text": "[[x]]#y [[x]] #z",
       "tokens": [
         {
-          "type": "link",
+          "raw": "[[x]]",
           "title": "x",
-          "raw": "[[x]]"
+          "type": "link"
         },
         {
-          "type": "link",
+          "raw": "[[x]]",
           "title": "x",
-          "raw": "[[x]]"
+          "type": "link"
         },
         {
-          "type": "tag",
+          "raw": "#z",
           "title": "z",
-          "raw": "#z"
+          "type": "tag"
         }
       ]
-    }
-  ],
-  "keys": [
-    {
-      "title": "Deep Learning",
-      "key": "deep learning",
-      "id": "t-505bd12938815abc8b94478eb9457003"
-    },
-    {
-      "title": "  deep   LEARNING ",
-      "key": "deep learning",
-      "id": "t-505bd12938815abc8b94478eb9457003"
-    },
-    {
-      "title": "2026-12-16",
-      "key": "2026-12-16",
-      "id": "daily-2026-12-16"
-    },
-    {
-      "title": "2026-02-30",
-      "key": "2026-02-30",
-      "id": "t-8c98551992ff04ae23d208efa8fa9af6"
-    },
-    {
-      "title": "İstanbul",
-      "key": "i̇stanbul",
-      "id": "t-4a4df120f7d1f3c286f58651abfcec2a"
-    },
-    {
-      "title": "ΟΔΟΣ",
-      "key": "οδος",
-      "id": "t-3a2c9e1f2803431e23ed51a84e18ba04"
-    },
-    {
-      "title": "Straße",
-      "key": "straße",
-      "id": "t-787f4770613d3824cbc89b6d5da90a12"
-    },
-    {
-      "title": "Meeting: Q1",
-      "key": "meeting: q1",
-      "id": "t-2f2b6d45fbd1437077d9faa98a2bcc8b"
-    },
-    {
-      "title": "café",
-      "key": "café",
-      "id": "t-850f7dc43910ff890f8879c0ed26fe69"
-    },
-    {
-      "title": " nbsp title",
-      "key": "nbsp title",
-      "id": "t-cf931142bf88d4827a4d1b42180efcf4"
     }
   ]
 }

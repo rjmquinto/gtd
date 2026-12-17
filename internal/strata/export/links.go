@@ -35,22 +35,59 @@ func normalizeTitle(t string) string {
 }
 
 // jsLower is String.prototype.toLowerCase for the cases where Go's
-// strings.ToLower differs: "İ" lowers to "i̇", and a final "Σ" (after a
-// letter, not before one) to "ς".
+// strings.ToLower differs: "İ" lowers to "i̇", and "Σ" to "ς" under Unicode's
+// Final_Sigma rule — after a cased letter (case-ignorable characters
+// between allowed) and not before one (likewise).
 func jsLower(s string) string {
 	rs := []rune(s)
 	var b strings.Builder
 	for i, r := range rs {
 		switch {
 		case r == 'İ':
-			b.WriteString("i̇")
-		case r == 'Σ' && i > 0 && unicode.IsLetter(rs[i-1]) && (i+1 == len(rs) || !unicode.IsLetter(rs[i+1])):
+			b.WriteString("i\u0307")
+		case r == 'Σ' && finalSigma(rs, i):
 			b.WriteRune('ς')
 		default:
 			b.WriteRune(unicode.ToLower(r))
 		}
 	}
 	return b.String()
+}
+
+// cased is Unicode's Cased property.
+func cased(r rune) bool {
+	return unicode.IsUpper(r) || unicode.IsLower(r) || unicode.IsTitle(r) ||
+		unicode.Is(unicode.Other_Lowercase, r) || unicode.Is(unicode.Other_Uppercase, r)
+}
+
+// caseIgnorable is Unicode's Case_Ignorable property: marks, format
+// characters, modifier letters and symbols, and the word-internal
+// punctuation of Word_Break MidLetter, MidNumLet and Single_Quote.
+func caseIgnorable(r rune) bool {
+	switch r {
+	case '\'', '.', ':', 0x00B7, 0x0387, 0x055F, 0x05F4, 0x2018, 0x2019, 0x2024, 0x2027,
+		0xFE13, 0xFE52, 0xFE55, 0xFF07, 0xFF0E, 0xFF1A:
+		return true
+	}
+	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Cf, unicode.Lm, unicode.Sk)
+}
+
+// finalSigma follows V8 (ICU), which skips case-ignorable characters before
+// testing for a cased one: "ʰΣ" (a modifier letter, both cased and
+// case-ignorable) lowers to "ʰσ".
+func finalSigma(rs []rune, i int) bool {
+	j := i - 1
+	for j >= 0 && caseIgnorable(rs[j]) {
+		j--
+	}
+	if j < 0 || !cased(rs[j]) {
+		return false
+	}
+	k := i + 1
+	for k < len(rs) && caseIgnorable(rs[k]) {
+		k++
+	}
+	return k == len(rs) || !cased(rs[k])
 }
 
 // titleKey is how titles match: normalized, lowercased.
@@ -63,8 +100,10 @@ func validTitle(t string) bool {
 
 var isoDate = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
+// isISODate is the client's: a real date in YYYY-MM-DD. JavaScript's
+// Date.UTC reads years 0–99 as 1900–1999, so the client rejects them.
 func isISODate(s string) bool {
-	if !isoDate.MatchString(s) {
+	if !isoDate.MatchString(s) || s < "0100" {
 		return false
 	}
 	_, err := time.Parse("2006-01-02", s)
