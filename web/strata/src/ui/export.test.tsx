@@ -5,7 +5,7 @@ import { App } from './App'
 import { applyLocal } from '../db/mutate'
 import { getMeta } from '../db/meta'
 import { signIn } from '../test/helpers'
-import { filenameOf, FALLBACK_NAME, skippedOf } from './exportDownload'
+import { filenameOf, FALLBACK_NAME, REVOKE_AFTER_MS, skippedOf } from './exportDownload'
 
 const ZIP_NAME = 'strata-export-2026-12-17.zip'
 
@@ -67,13 +67,27 @@ afterEach(() => {
 describe('export', () => {
   it('downloads the zip the server builds, with the bearer token, and revokes the URL', async () => {
     const dl = catchDownloads()
+    // The revoke is scheduled REVOKE_AFTER_MS later: catch it and run it.
+    const real = window.setTimeout
+    const later: { fn: () => void; ms: number }[] = []
+    vi.spyOn(window, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+      if (ms === REVOKE_AFTER_MS) {
+        later.push({ fn, ms })
+        return 0
+      }
+      return real(fn, ms)
+    }) as typeof window.setTimeout)
     const calls = await open(() => zip())
     await userEvent.click(await button())
     await waitFor(() => expect(dl.saved).toEqual([{ href: 'blob:test/1', name: ZIP_NAME }]))
     expect(calls.urls).toEqual(['/api/export'])
     expect(calls.auth).toEqual(['Bearer tok'])
     expect(dl.made[0].size).toBe(2)
-    await waitFor(() => expect(dl.revoked).toEqual(['blob:test/1']))
+    expect(dl.revoked).toEqual([])
+    expect(later).toHaveLength(1)
+    later[0].fn()
+    expect(dl.revoked).toEqual(['blob:test/1'])
+    vi.mocked(window.setTimeout).mockRestore()
     expect(await button()).toHaveTextContent('Export')
     expect(screen.queryByRole('alert')).toBeNull()
     dl.restore()

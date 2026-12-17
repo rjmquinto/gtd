@@ -57,9 +57,9 @@ export async function fetchExport(): Promise<{ blob: Blob; name: string; skipped
   }
 }
 
-// REVOKE_AFTER_MS: the object URL outlives the click a little; some browsers
-// (older Safari) read it after the click returns.
-const REVOKE_AFTER_MS = 100
+// REVOKE_AFTER_MS: the object URL outlives the click; some browsers read it
+// well after the click returns (FileSaver.js waits 40 s for the same reason).
+export const REVOKE_AFTER_MS = 40_000
 
 // saveBlob downloads blob as name through an object URL and <a download>.
 export function saveBlob(blob: Blob, name: string): void {
