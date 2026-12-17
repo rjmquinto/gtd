@@ -1,0 +1,240 @@
+{
+  "comment": "Link and tag parsing, title keys and page ids that internal/strata/export (links.go) and web/strata/src/domain/links.ts must agree on.",
+  "parse": [
+    {
+      "text": "see [[Deep Learning]] and #tag",
+      "tokens": [
+        {
+          "type": "link",
+          "title": "Deep Learning",
+          "raw": "[[Deep Learning]]"
+        },
+        {
+          "type": "tag",
+          "title": "tag",
+          "raw": "#tag"
+        }
+      ]
+    },
+    {
+      "text": "[[  spaced   title ]] #[[Multi word]] #reading-list #2026/q4",
+      "tokens": [
+        {
+          "type": "link",
+          "title": "spaced title",
+          "raw": "[[  spaced   title ]]"
+        },
+        {
+          "type": "tag",
+          "title": "Multi word",
+          "raw": "#[[Multi word]]"
+        },
+        {
+          "type": "tag",
+          "title": "reading-list",
+          "raw": "#reading-list"
+        },
+        {
+          "type": "tag",
+          "title": "2026/q4",
+          "raw": "#2026/q4"
+        }
+      ]
+    },
+    {
+      "text": "a#notag (#ok) [#ok2] {#ok3} x #",
+      "tokens": [
+        {
+          "type": "tag",
+          "title": "ok",
+          "raw": "#ok"
+        },
+        {
+          "type": "tag",
+          "title": "ok2",
+          "raw": "#ok2"
+        },
+        {
+          "type": "tag",
+          "title": "ok3",
+          "raw": "#ok3"
+        }
+      ]
+    },
+    {
+      "text": "[[]] [[unclosed #[[ also",
+      "tokens": []
+    },
+    {
+      "text": "[[a\nb]] [[x [[y]] z]]",
+      "tokens": [
+        {
+          "type": "link",
+          "title": "y",
+          "raw": "[[y]]"
+        }
+      ]
+    },
+    {
+      "text": "https://example.com/#frag and www.x.org/#f",
+      "tokens": []
+    },
+    {
+      "text": "#über café #日本語 #a_b-c",
+      "tokens": [
+        {
+          "type": "tag",
+          "title": "über",
+          "raw": "#über"
+        },
+        {
+          "type": "tag",
+          "title": "日本語",
+          "raw": "#日本語"
+        },
+        {
+          "type": "tag",
+          "title": "a_b-c",
+          "raw": "#a_b-c"
+        }
+      ]
+    },
+    {
+      "text": "[[Meeting: Q1]] [[CON]] [[Notes.md]]",
+      "tokens": [
+        {
+          "type": "link",
+          "title": "Meeting: Q1",
+          "raw": "[[Meeting: Q1]]"
+        },
+        {
+          "type": "link",
+          "title": "CON",
+          "raw": "[[CON]]"
+        },
+        {
+          "type": "link",
+          "title": "Notes.md",
+          "raw": "[[Notes.md]]"
+        }
+      ]
+    },
+    {
+      "text": " #nbsp　#ideo ﻿#bom #nel",
+      "tokens": [
+        {
+          "type": "tag",
+          "title": "nbsp",
+          "raw": "#nbsp"
+        },
+        {
+          "type": "tag",
+          "title": "ideo",
+          "raw": "#ideo"
+        },
+        {
+          "type": "tag",
+          "title": "bom",
+          "raw": "#bom"
+        }
+      ]
+    },
+    {
+      "text": "😀#astral [[😀 emoji]]",
+      "tokens": [
+        {
+          "type": "link",
+          "title": "😀 emoji",
+          "raw": "[[😀 emoji]]"
+        }
+      ]
+    },
+    {
+      "text": "#[[]] ## #-dash #_",
+      "tokens": [
+        {
+          "type": "tag",
+          "title": "-dash",
+          "raw": "#-dash"
+        },
+        {
+          "type": "tag",
+          "title": "_",
+          "raw": "#_"
+        }
+      ]
+    },
+    {
+      "text": "[[x]]#y [[x]] #z",
+      "tokens": [
+        {
+          "type": "link",
+          "title": "x",
+          "raw": "[[x]]"
+        },
+        {
+          "type": "link",
+          "title": "x",
+          "raw": "[[x]]"
+        },
+        {
+          "type": "tag",
+          "title": "z",
+          "raw": "#z"
+        }
+      ]
+    }
+  ],
+  "keys": [
+    {
+      "title": "Deep Learning",
+      "key": "deep learning",
+      "id": "t-505bd12938815abc8b94478eb9457003"
+    },
+    {
+      "title": "  deep   LEARNING ",
+      "key": "deep learning",
+      "id": "t-505bd12938815abc8b94478eb9457003"
+    },
+    {
+      "title": "2026-12-16",
+      "key": "2026-12-16",
+      "id": "daily-2026-12-16"
+    },
+    {
+      "title": "2026-02-30",
+      "key": "2026-02-30",
+      "id": "t-8c98551992ff04ae23d208efa8fa9af6"
+    },
+    {
+      "title": "İstanbul",
+      "key": "i̇stanbul",
+      "id": "t-4a4df120f7d1f3c286f58651abfcec2a"
+    },
+    {
+      "title": "ΟΔΟΣ",
+      "key": "οδος",
+      "id": "t-3a2c9e1f2803431e23ed51a84e18ba04"
+    },
+    {
+      "title": "Straße",
+      "key": "straße",
+      "id": "t-787f4770613d3824cbc89b6d5da90a12"
+    },
+    {
+      "title": "Meeting: Q1",
+      "key": "meeting: q1",
+      "id": "t-2f2b6d45fbd1437077d9faa98a2bcc8b"
+    },
+    {
+      "title": "café",
+      "key": "café",
+      "id": "t-850f7dc43910ff890f8879c0ed26fe69"
+    },
+    {
+      "title": " nbsp title",
+      "key": "nbsp title",
+      "id": "t-cf931142bf88d4827a4d1b42180efcf4"
+    }
+  ]
+}

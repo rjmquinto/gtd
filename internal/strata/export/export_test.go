@@ -387,3 +387,64 @@ func TestZipTimeIsTheNewestEditInTheServersZone(t *testing.T) {
 		t.Errorf("modified %v (%v), want %v in Local", f.Modified, f.Modified.Location(), want)
 	}
 }
+
+func TestThematicBreaksAndSetextUnderlinesAreEscaped(t *testing.T) {
+	blocks := []store.Block{
+		blk("a", "p", nil, "a0", "---"),
+		blk("b", "p", nil, "a1", "* * *"),
+		blk("c", "p", nil, "a2", "Title\n---\n==="),
+		blk("d", "p", nil, "a3", "___\n--\n=\n  - - -\nnot---\n-- x\n==x"),
+	}
+	got := string(Render("p", blocks))
+	want := "- \\---\n" +
+		"- \\* * *\n" +
+		"- Title\n  \\---\n  \\===\n" +
+		"- \\___\n  \\--\n  \\=\n    \\- - -\n  not---\n  -- x\n  ==x\n"
+	if got != want {
+		t.Fatalf("Render:\n%s\nwant\n%s", got, want)
+	}
+	for _, l := range []string{"---", "\\---", "\\\\---", "* * *", "___", " _ _ _ ", "=", "==  ", "\\==", "--", "-- x", "==x", "__", "1\\\\) x", "\\1. x"} {
+		if back := unescapeLine(escapeLine(l)); back != l {
+			t.Errorf("%q → %q → %q", l, escapeLine(l), back)
+		}
+	}
+	if escapeLine("---") == escapeLine("\\---") || escapeLine("1. x") == escapeLine("1\\. x") {
+		t.Error("escape is not one-to-one")
+	}
+}
+
+func TestEscapeIsABijectionOnShortLines(t *testing.T) {
+	alphabet := []string{"-", "*", "_", "=", "+", " ", "\t", "\\", "1", ".", ")", "x"}
+	seen := map[string]string{}
+	var walk func(prefix string, n int)
+	walk = func(prefix string, n int) {
+		e := escapeLine(prefix)
+		if back := unescapeLine(e); back != prefix {
+			t.Fatalf("%q → %q → %q", prefix, e, back)
+		}
+		if other, ok := seen[e]; ok && other != prefix {
+			t.Fatalf("%q and %q both escape to %q", other, prefix, e)
+		}
+		seen[e] = prefix
+		if n == 0 {
+			return
+		}
+		for _, c := range alphabet {
+			walk(prefix+c, n-1)
+		}
+	}
+	walk("", 5)
+}
+
+func TestTheCapHoldsWithTwoSuffixesPerFolder(t *testing.T) {
+	// 12 folders that each get two "_" and a long name: without two units
+	// held back per folder the path would end over the cap.
+	title := strings.Repeat("con.md/", 12) + strings.Repeat("y", 80)
+	p := Build([]store.Page{pg("t-1", title, 0)}, nil)[0].Path
+	if u := units(strings.TrimSuffix(p, ".md")); u > maxPathUnits {
+		t.Fatalf("%q is %d units", p, u)
+	}
+	if !strings.HasPrefix(p, "con_.md_/") {
+		t.Fatalf("got %q", p)
+	}
+}

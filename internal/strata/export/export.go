@@ -232,8 +232,9 @@ func basePath(p store.Page) string {
 			segs = append(segs, s)
 		}
 	}
-	// One unit per segment is held back for the "_" added below.
-	segs = fitPath(segs, maxPathUnits-len(segs))
+	// Held back for the "_"s added below: a folder may get two (a device
+	// name ending in ".md": "con.md" → "con_.md_"), the page's name one.
+	segs = fitPath(segs, maxPathUnits-(2*len(segs)-1))
 	if len(segs) == 0 {
 		return "Untitled"
 	}
@@ -285,15 +286,22 @@ func Build(pages []store.Page, blocks []store.Block) []File {
 			byPage[b.PageID] = append(byPage[b.PageID], b)
 		}
 	}
-	taken := map[string]bool{} // lower-cased paths
-	files := make([]File, 0, len(live))
-	for _, p := range live {
+	taken := map[string]bool{}   // lower-cased paths
+	names := map[string]string{} // page id → its SilverBullet name (path without ".md")
+	paths := make([]string, len(live))
+	for i, p := range live {
 		base := basePath(p)
 		path := base + ".md"
 		for n := 2; taken[strings.ToLower(path)]; n++ {
 			path = fmt.Sprintf("%s (%d).md", base, n)
 		}
 		taken[strings.ToLower(path)] = true
+		paths[i] = path
+		names[p.ID] = strings.TrimSuffix(path, ".md")
+	}
+	rewrite := linkRewriter(live, names)
+	files := make([]File, 0, len(live))
+	for i, p := range live {
 		// The newest edit of the page or its live blocks (All pages' "edited"),
 		// in the server's zone: a zip's MS-DOS time is read as local time.
 		edited := p.UpdatedAt
@@ -306,21 +314,28 @@ func Build(pages []store.Page, blocks []store.Block) []File {
 		if h, err := hlc.ParseHLC(edited); err == nil {
 			mod = h.Time().In(time.Local)
 		}
-		files = append(files, File{Path: path, Body: Render(p.ID, byPage[p.ID]), Modified: mod})
+		files = append(files, File{Path: paths[i], Body: render(p.ID, byPage[p.ID], rewrite), Modified: mod})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	return files
 }
 
-// Render writes one page's live blocks as a nested Markdown list.
+// Render writes one page's live blocks as a nested Markdown list, links as
+// typed.
 func Render(pageID string, blocks []store.Block) []byte {
+	return render(pageID, blocks, func(s string) string { return s })
+}
+
+// render is Render with each block's text passed through rewrite (Build's
+// link rewrite) before it is split into lines and escaped.
+func render(pageID string, blocks []store.Block, rewrite func(string) string) []byte {
 	var buf bytes.Buffer
 	var walk func(ns []*node, depth int)
 	walk = func(ns []*node, depth int) {
 		indent := strings.Repeat("  ", depth)
 		for _, n := range ns {
 			text := strings.ReplaceAll(n.block.Text, "\r\n", "\n")
-			text = strings.ReplaceAll(text, "\r", "\n")
+			text = rewrite(strings.ReplaceAll(text, "\r", "\n"))
 			if text == "" {
 				buf.WriteString(indent + "-\n")
 			} else {
@@ -341,32 +356,92 @@ func Render(pageID string, blocks []store.Block) []byte {
 	return buf.Bytes()
 }
 
-// A line of block text that starts, after spaces and tabs, with a list
-// marker would read as a list item: "-", "*" or "+", or 1–9 digits and "." or
-// ")", followed by a space, a tab or the end of the line. escapeLine adds one
-// backslash — before a bullet, before an ordered marker's "." or ")" — and,
-// so that it can be undone, also to a line already holding such backslashes
-// there ("\- x" → "\\- x"). The import removes one (unescapeLine).
-var (
-	bulletLine  = regexp.MustCompile(`^([ \t]*)(\\*[-*+](?:[ \t]|$))`)
-	orderedLine = regexp.MustCompile(`^([ \t]*[0-9]{1,9})(\\*[.)](?:[ \t]|$))`)
-)
+// escapeLine keeps a line of block text from being read as Markdown
+// structure. After its spaces and tabs, a line is dangerous when it is:
+//   - a bullet: "-", "*" or "+" followed by a space, a tab or the end;
+//   - a thematic break: three or more of one of "-", "*", "_", spaces and tabs
+//     between them and after ("---", "* * *", "___");
+//   - a setext underline: only "=" or only "-" characters, then spaces or
+//     tabs ("=", "--"), which would make the line above a heading;
+//   - an ordered marker: 1–9 digits, then "." or ")" followed by a space, a
+//     tab or the end.
+//
+// A dangerous line gets one backslash: before its first character, or
+// before an ordered marker's "." or ")". To be undone, the rule counts
+// backslashes already there: a line that would be dangerous without the k
+// backslashes it has at that spot gets k+1 ("\- x" → "\\- x"), and
+// unescapeLine removes one from any line with k ≥ 1 there.
+var orderedLine = regexp.MustCompile(`^([0-9]{1,9})(\\*)([.)](?:[ \t]|$))`)
+
+func isBullet(s string) bool {
+	return len(s) > 0 && strings.ContainsRune("-*+", rune(s[0])) && (len(s) == 1 || s[1] == ' ' || s[1] == '\t')
+}
+
+func isThematicBreak(s string) bool {
+	if s == "" || !strings.ContainsRune("-*_", rune(s[0])) {
+		return false
+	}
+	n := 0
+	for _, r := range s {
+		switch {
+		case r == rune(s[0]):
+			n++
+		case r == ' ' || r == '\t':
+		default:
+			return false
+		}
+	}
+	return n >= 3
+}
+
+func isSetextUnderline(s string) bool {
+	t := strings.TrimRight(s, " \t")
+	if t == "" || (t[0] != '=' && t[0] != '-') {
+		return false
+	}
+	return strings.Trim(t, t[:1]) == ""
+}
+
+// splitLine parts a line into its leading spaces and tabs, the backslashes
+// after them, and the rest.
+func splitLine(l string) (ws, slashes, rest string) {
+	i := 0
+	for i < len(l) && (l[i] == ' ' || l[i] == '\t') {
+		i++
+	}
+	j := i
+	for j < len(l) && l[j] == '\\' {
+		j++
+	}
+	return l[:i], l[i:j], l[j:]
+}
+
+func dangerousStart(rest string) bool {
+	return isBullet(rest) || isThematicBreak(rest) || isSetextUnderline(rest)
+}
 
 func escapeLine(l string) string {
-	if m := bulletLine.FindStringSubmatchIndex(l); m != nil {
-		return l[:m[4]] + `\` + l[m[4]:]
+	ws, slashes, rest := splitLine(l)
+	if dangerousStart(rest) {
+		return ws + `\` + slashes + rest
 	}
-	if m := orderedLine.FindStringSubmatchIndex(l); m != nil {
-		return l[:m[4]] + `\` + l[m[4]:]
+	if slashes == "" {
+		if m := orderedLine.FindStringSubmatchIndex(rest); m != nil {
+			return ws + rest[:m[3]] + `\` + rest[m[3]:]
+		}
 	}
 	return l
 }
 
 // unescapeLine is escapeLine's inverse, for the import (M36) and the tests.
 func unescapeLine(l string) string {
-	for _, re := range []*regexp.Regexp{bulletLine, orderedLine} {
-		if m := re.FindStringSubmatchIndex(l); m != nil && l[m[4]] == '\\' {
-			return l[:m[4]] + l[m[4]+1:]
+	ws, slashes, rest := splitLine(l)
+	if slashes != "" && dangerousStart(rest) {
+		return ws + slashes[1:] + rest
+	}
+	if slashes == "" {
+		if m := orderedLine.FindStringSubmatchIndex(rest); m != nil && m[5] > m[4] {
+			return ws + rest[:m[4]] + rest[m[4]+1:]
 		}
 	}
 	return l
