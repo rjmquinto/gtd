@@ -183,8 +183,11 @@ func exportZip(dbPath, out string, stdout, stderr io.Writer, now time.Time) erro
 	ctx := context.Background()
 	if out == "-" {
 		skipped, err := export.Zip(ctx, db, stdout, now)
+		if err != nil {
+			return err
+		}
 		reportSkipped(stderr, skipped)
-		return err
+		return nil
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(out), ".strata-export-*.tmp")
 	if err != nil {

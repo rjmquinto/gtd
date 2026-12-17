@@ -7,8 +7,10 @@
 //     pages and blocks are left out, and so are live blocks whose page is
 //     missing or tombstoned.
 //   - Path: the title split on "/" into folders, each segment cleaned
-//     (cleanSegment) and a Windows device name suffixed with "_", the whole
-//     cut to maxPathUnits UTF-16 units, joined with "/" plus ".md";
+//     (cleanSegment), a Windows device name suffixed with "_" and so is a
+//     folder ending in ".md" (so no folder has a file's path), the whole cut
+//     to maxPathUnits UTF-16 units keeping the page's own name (fitPath),
+//     joined with "/" plus ".md";
 //     "Untitled" when nothing is left. A daily page (id daily-YYYY-MM-DD) is
 //     YYYY-MM-DD.md at the top.
 //   - Collisions, after all of that: pages in (created_at, id) order; when a
@@ -45,7 +47,7 @@ import (
 type File struct {
 	Path     string    // relative, "/"-separated, ends in ".md"
 	Body     []byte    // the outline as Markdown
-	Modified time.Time // the page's updated_at, as wall-clock UTC
+	Modified time.Time // the newest updated_at of the page and its live blocks, in time.Local
 }
 
 // maxSegmentRunes caps one folder or file name.
@@ -126,40 +128,95 @@ func units(s string) int {
 	return n
 }
 
-// fitPath cuts the joined segments to maxPathUnits, from the end, so the
-// folders a page sits in survive; a cut segment is trimmed of trailing dots
-// and spaces again and dropped when empty.
-func fitPath(segs []string) []string {
+// leafMinUnits is the least of a page's own name (the last segment) fitPath
+// keeps when folders must be shortened.
+const leafMinUnits = 40
+
+// cutUnits cuts s to at most n UTF-16 units on a rune boundary and trims
+// trailing dots and spaces again.
+func cutUnits(s string, n int) string {
+	var b strings.Builder
+	for _, r := range s {
+		if n < utf16.RuneLen(r) {
+			break
+		}
+		n -= utf16.RuneLen(r)
+		b.WriteRune(r)
+	}
+	return strings.TrimRight(b.String(), ". ")
+}
+
+// fitPath keeps the joined segments within limit UTF-16 units. The page's own name
+// (the last segment) always stays, at least leafMinUnits of it: folders are
+// shortened first, each to an equal share of what is left (a folder shorter
+// than its share keeps its name and leaves the rest to the others), and the
+// name is cut only as far as the folders cannot give. A folder cut to nothing
+// is dropped.
+func fitPath(segs []string, limit int) []string {
 	total := len(segs) - 1
 	for _, s := range segs {
 		total += units(s)
 	}
-	if total <= maxPathUnits {
+	if total <= limit || len(segs) == 0 {
 		return segs
 	}
-	var out []string
-	left := maxPathUnits
-	for i, s := range segs {
-		if i > 0 {
-			left-- // the "/"
+	leaf, folders := segs[len(segs)-1], segs[:len(segs)-1]
+	seps := len(folders)
+	folderUnits := seps
+	for _, f := range folders {
+		folderUnits += units(f)
+	}
+	keep := min(units(leaf), leafMinUnits)
+	if limit-folderUnits >= keep {
+		// The folders fit beside the minimum name: cut the name only.
+		return append(append([]string{}, folders...), cutUnits(leaf, limit-folderUnits))
+	}
+	leaf = cutUnits(leaf, keep)
+	// Water-fill the folders' budget.
+	budget := limit - units(leaf) - seps
+	caps := make([]int, len(folders))
+	open := make([]int, 0, len(folders))
+	for i := range folders {
+		open = append(open, i)
+	}
+	for len(open) > 0 {
+		share := budget / len(open)
+		var still []int
+		for _, i := range open {
+			if u := units(folders[i]); u <= share {
+				caps[i] = u
+				budget -= u
+			} else {
+				still = append(still, i)
+			}
 		}
-		if left <= 0 {
+		if len(still) == len(open) {
+			for _, i := range still {
+				caps[i] = share
+			}
 			break
 		}
-		var b strings.Builder
-		for _, r := range s {
-			if left < utf16.RuneLen(r) {
-				left = 0
-				break
-			}
-			left -= utf16.RuneLen(r)
-			b.WriteRune(r)
-		}
-		if c := strings.TrimRight(b.String(), ". "); c != "" {
+		open = still
+	}
+	var out []string
+	for i, f := range folders {
+		if c := cutUnits(f, caps[i]); c != "" {
 			out = append(out, c)
 		}
 	}
-	return out
+	if leaf == "" {
+		leaf = "Untitled"
+	}
+	return append(out, leaf)
+}
+
+// folderSafe gives a folder whose name ends in ".md" (any case) a "_", so no
+// folder ever has a page file's path ("Notes.md/Ideas" next to "Notes").
+func folderSafe(seg string) string {
+	if len(seg) >= 3 && strings.EqualFold(seg[len(seg)-3:], ".md") {
+		return seg + "_"
+	}
+	return seg
 }
 
 // basePath is a page's path before collision handling, without ".md".
@@ -175,12 +232,16 @@ func basePath(p store.Page) string {
 			segs = append(segs, s)
 		}
 	}
-	segs = fitPath(segs)
+	// One unit per segment is held back for the "_" added below.
+	segs = fitPath(segs, maxPathUnits-len(segs))
 	if len(segs) == 0 {
 		return "Untitled"
 	}
 	for i, s := range segs {
 		segs[i] = windowsSafe(s)
+		if i < len(segs)-1 {
+			segs[i] = folderSafe(segs[i])
+		}
 	}
 	return strings.Join(segs, "/")
 }
@@ -233,9 +294,17 @@ func Build(pages []store.Page, blocks []store.Block) []File {
 			path = fmt.Sprintf("%s (%d).md", base, n)
 		}
 		taken[strings.ToLower(path)] = true
+		// The newest edit of the page or its live blocks (All pages' "edited"),
+		// in the server's zone: a zip's MS-DOS time is read as local time.
+		edited := p.UpdatedAt
+		for _, b := range byPage[p.ID] {
+			if b.UpdatedAt > edited {
+				edited = b.UpdatedAt
+			}
+		}
 		mod := fallbackTime
-		if h, err := hlc.ParseHLC(p.UpdatedAt); err == nil {
-			mod = h.Time().UTC()
+		if h, err := hlc.ParseHLC(edited); err == nil {
+			mod = h.Time().In(time.Local)
 		}
 		files = append(files, File{Path: path, Body: Render(p.ID, byPage[p.ID]), Modified: mod})
 	}

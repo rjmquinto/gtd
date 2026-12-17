@@ -298,19 +298,38 @@ func TestWindowsDeviceNamesAndLongPaths(t *testing.T) {
 			t.Errorf("%q → %q, want %q", c.title, got, c.want)
 		}
 	}
-	// A deep title is cut from the end, inside the cap, folders kept.
+	// A deep title keeps its leaf; the folders are shortened, all of them kept.
 	deep := strings.Repeat("folder name/", 20) + "leaf"
 	got := Build([]store.Page{pg("t-1", deep, 0), pg("t-2", deep+" two", 1)}, nil)
 	for _, f := range got {
 		base := strings.TrimSuffix(f.Path, ".md")
-		base = strings.TrimSuffix(base, " (2)")
-		if units(base) > maxPathUnits || !strings.HasPrefix(f.Path, "folder name/folder name/") || strings.HasSuffix(base, " ") {
+		if units(base) > maxPathUnits || strings.Count(f.Path, "/") != 20 || strings.Contains(f.Path, " /") {
 			t.Errorf("long path %q (%d units)", f.Path, units(base))
 		}
 	}
-	// Both cut to the same path: the collision rule runs after the cap.
-	if got[0].Path == got[1].Path {
-		t.Errorf("collision not handled after the cap: %q", got[0].Path)
+	// Build sorts by path: "leaf two" < "leaf.md" (space before dot).
+	if !strings.HasSuffix(got[1].Path, "/leaf.md") || !strings.HasSuffix(got[0].Path, "/leaf two.md") {
+		t.Errorf("leaves lost: %q, %q", got[0].Path, got[1].Path)
+	}
+	// Two long folders and short leaves: the leaves survive and differ.
+	a, b := strings.Repeat("A", 80), strings.Repeat("B", 80)
+	two := paths(Build([]store.Page{pg("t-1", a+"/"+b+"/Meeting 1", 0), pg("t-2", a+"/"+b+"/Meeting 2", 1)}, nil))
+	for _, leaf := range []string{"Meeting 1", "Meeting 2"} {
+		found := false
+		for p := range two {
+			if strings.HasSuffix(p, "/"+leaf+".md") && strings.HasPrefix(p, "AAAA") && strings.Contains(p, "/BBBB") && units(strings.TrimSuffix(p, ".md")) <= maxPathUnits {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s not kept: %v", leaf, two)
+		}
+	}
+	// Long leaves equal in their kept part: the collision rule runs after the cap.
+	long := strings.Repeat("x", 60)
+	same := Build([]store.Page{pg("t-1", a+"/"+b+"/"+long+" one", 0), pg("t-2", a+"/"+b+"/"+long+" two", 1)}, nil)
+	if same[0].Path == same[1].Path || !strings.HasSuffix(same[0].Path, " (2).md") {
+		t.Errorf("collision after the cap: %q, %q", same[0].Path, same[1].Path)
 	}
 	// Astral characters count two units each.
 	if p := Build([]store.Page{pg("t-1", strings.Repeat("😀", 100), 0)}, nil)[0].Path; units(strings.TrimSuffix(p, ".md")) > maxPathUnits {
@@ -329,5 +348,42 @@ func TestSkippedBlocksCountsLiveBlocksOnDeadOrMissingPages(t *testing.T) {
 	})
 	if n != 2 {
 		t.Fatalf("skipped %d, want 2", n)
+	}
+}
+
+func TestAFolderNeverHasAFilesPath(t *testing.T) {
+	for _, order := range [][2]string{{"Notes", "Notes.md/Ideas"}, {"Notes.md/Ideas", "Notes"}, {"notes", "NOTES.MD/x"}} {
+		files := Build([]store.Page{pg("t-1", order[0], 0), pg("t-2", order[1], 1)}, nil)
+		filesSet := map[string]bool{}
+		for _, f := range files {
+			filesSet[strings.ToLower(f.Path)] = true
+		}
+		for _, f := range files {
+			parts := strings.Split(strings.ToLower(f.Path), "/")
+			for i := 1; i < len(parts); i++ {
+				if dir := strings.Join(parts[:i], "/"); filesSet[dir] {
+					t.Errorf("%v: folder %q is also a file (%v)", order, dir, files)
+				}
+			}
+		}
+	}
+	if p := Build([]store.Page{pg("t-1", "Notes.md/Ideas", 0)}, nil)[0].Path; p != "Notes.md_/Ideas.md" {
+		t.Errorf("got %q", p)
+	}
+	if p := Build([]store.Page{pg("t-1", "Notes.md", 0)}, nil)[0].Path; p != "Notes.md.md" {
+		t.Errorf("a leaf keeps its name: %q", p)
+	}
+}
+
+func TestZipTimeIsTheNewestEditInTheServersZone(t *testing.T) {
+	page := pg("t-a", "A", 0) // updated at minute 1
+	late := blk("b", "t-a", nil, "a0", "x")
+	late.UpdatedAt = stamp(30)
+	gone := "x"
+	dead := blk("d", "t-a", nil, "a1", "y")
+	dead.UpdatedAt, dead.DeletedAt = stamp(90), &gone
+	f := Build([]store.Page{page}, []store.Block{late, dead})[0]
+	if want := base.Add(30 * time.Minute); !f.Modified.Equal(want) || f.Modified.Location() != time.Local {
+		t.Errorf("modified %v (%v), want %v in Local", f.Modified, f.Modified.Location(), want)
 	}
 }

@@ -180,3 +180,15 @@ func TestExportToStdoutAndUsage(t *testing.T) {
 		t.Errorf("missing database: %d, want 1", code)
 	}
 }
+
+func TestExportToStdoutReportsNothingSkippedOnFailure(t *testing.T) {
+	empty := filepath.Join(t.TempDir(), "empty.db") // no tables: the snapshot fails
+	if err := os.WriteFile(empty, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STRATA_DB", empty)
+	code, _, _, stderr := cli("export", "-")
+	if code != 1 || strings.Contains(stderr, "not exported") {
+		t.Fatalf("export - on a broken db: %d %q", code, stderr)
+	}
+}
