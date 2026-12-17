@@ -177,6 +177,31 @@ M35 also ships the five nits M34's last review left open.
   `snapshot_test.go` and `sqlitex_test.go` (paths with `#?%`),
   `main_test.go` (`--help`, `-h`), `ui/export.test.tsx` (the 40 s revoke).
 
+## Review round 4
+- **A first line starting with whitespace** (`" foo"`) moved the item's
+  content column, so its children read as siblings (five spaces made
+  code). The leading space or tab is now `&#32;` / `&#9;`.
+- **Two or more leading newlines** (`"\n\nfoo"`) emptied the item and cut
+  the list. An empty first line, when more follow, is now `&#10;`.
+- Both go through `escapeFirstLine`: a first line that starts (after k
+  backslashes) with one of the three entities gets k+1, otherwise
+  `escapeLine` applies; `unescapeFirstLine` undoes it, tested exhaustively
+  over token strings that include the entities. A markdown-it (CommonMark)
+  parse of a sample with every case confirmed each child nests under its
+  block. Continuation lines sit at the content column and can only indent
+  further, so they cannot push a child out; an unclosed fence or HTML block
+  can still swallow children when SilverBullet renders the file
+  (documented).
+- **Smaller:** `sqlitex.Open` is back to its unescaped DSN (escaping it
+  would change which file an existing `%XX` path opens, for gtd too);
+  `ReadOnlyDSN` stays for the read-only `VacuumInto` (backups only) and
+  `OpenReadOnly`. The CLI's file is `0640`, like a backup; `export -`
+  buffers the zip so a failure writes nothing. `isISODate` rejects years
+  0000–0099 as the client does (JavaScript's `Date.UTC` maps them to the
+  1900s), in the daily-page path too. `jsLower`'s final sigma follows V8:
+  case-ignorable characters skipped, then a cased letter required (`日Σ` →
+  `日σ`, `ʰΣ` → `ʰσ`). Fixture cases added for both.
+
 ## Tests
 - Go `internal/strata/export`: nested and multi-line blocks, an empty block,
   an empty page; paths (daily at the top, `A/B` folders, unsafe characters
