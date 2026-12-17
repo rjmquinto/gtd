@@ -100,8 +100,13 @@ export function fold(text: string): Folded {
 
 // parseQuery splits a query into terms: words on whitespace, "…" a phrase (an
 // unclosed quote runs to the end). Folded; empty ones dropped; at most
-// MAX_TERMS.
+// MAX_TERMS (queryTerms counts them all, for the screen's note).
 export function parseQuery(q: string): Term[] {
+  return queryTerms(q).slice(0, MAX_TERMS)
+}
+
+// queryTerms is parseQuery without the cap.
+export function queryTerms(q: string): Term[] {
   const out: Term[] = []
   const add = (raw: string, phrase: boolean) => {
     const text = foldString(raw).replace(/\s+/g, ' ').trim()
@@ -125,7 +130,7 @@ export function parseQuery(q: string): Term[] {
     add(q.slice(i, j), false)
     i = j
   }
-  return out.slice(0, MAX_TERMS)
+  return out
 }
 
 // Marks count as part of a word: after a kept vowel sign ("कि") no word starts.

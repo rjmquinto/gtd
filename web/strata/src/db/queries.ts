@@ -86,7 +86,7 @@ export interface RefEntry {
 
 export interface RefGroup {
   pageId: string
-  title: string // the source page's stored title ('' when it has no row)
+  title: string // the source page's stored title
   entries: RefEntry[]
   hits: number // the matching blocks shown, nested ones included
 }
@@ -95,7 +95,9 @@ export interface RefGroup {
 // the most recently edited match first — each in outline order. With nest, a
 // match inside another match is shown only within it (as one of its
 // children) — unless a collapsed block on the way hides it there, in which
-// case it is an entry of its own.
+// case it is an entry of its own. A block whose page row is missing or
+// tombstoned is left out (M35), as All pages and the export leave it out;
+// callers drop such hits first (onLivePages), so their totals agree.
 export async function groupRefs(hits: BlockRow[], nest: boolean): Promise<RefGroup[]> {
   const byPage = new Map<string, { ids: Set<string>; latest: string }>()
   for (const b of hits) {
@@ -108,6 +110,7 @@ export async function groupRefs(hits: BlockRow[], nest: boolean): Promise<RefGro
   const groups: RefGroup[] = []
   for (const [pageId, { ids }] of order) {
     const page = await db.pages.get(pageId)
+    if (!page || page.live !== 1) continue
     const entries: RefEntry[] = []
     let found = 0
     // shown: the node is drawn inside an entry already (its parent is drawn
@@ -123,9 +126,16 @@ export async function groupRefs(hits: BlockRow[], nest: boolean): Promise<RefGro
       }
     }
     walk(buildTree(pageId, await pageBlocks(pageId)), [], false)
-    if (entries.length > 0) groups.push({ pageId, title: page && page.live === 1 ? page.title : '', entries, hits: found })
+    if (entries.length > 0) groups.push({ pageId, title: page.title, entries, hits: found })
   }
   return groups
+}
+
+// onLivePages keeps the blocks whose page row is live (M35): a block left on a
+// deleted or never-written page is not shown under an "Untitled page".
+async function onLivePages(blocks: BlockRow[]): Promise<BlockRow[]> {
+  const live = new Set(await db.pages.where('live').equals(1).primaryKeys())
+  return blocks.filter((b) => live.has(b.page_id))
 }
 
 const keysOf = (page: { title: string }, asked: string): string[] => [...new Set([titleKey(asked), titleKey(page.title)])]
@@ -136,7 +146,7 @@ export async function linkedReferences(page: { id: string; title: string }, aske
   const hits = (await db.blocks.where('refs').anyOf(keysOf(page, asked)).distinct().toArray()).filter(
     (b) => b.live === 1 && b.page_id !== page.id,
   )
-  return groupRefs(hits, true)
+  return groupRefs(await onLivePages(hits), true)
 }
 
 export const MAX_MENTIONS = 100
@@ -159,7 +169,7 @@ export async function unlinkedMentions(
   const matchers = mentionTitles(page, asked).map(mentionMatcher)
   const keys = keysOf(page, asked)
   // A block that already links the page is a linked reference, not a mention.
-  const hits = (await db.blocks.where('live').equals(1).toArray())
+  const hits = (await onLivePages(await db.blocks.where('live').equals(1).toArray()))
     .filter(
       (b) =>
         b.page_id !== page.id && !(b.refs ?? []).some((k) => keys.includes(k)) && matchers.some((m) => m(b.text).length > 0),
@@ -276,7 +286,9 @@ export async function search(q: string): Promise<SearchResult> {
   const marks: Record<string, [number, number][]> = {}
   for (const b of await db.blocks.where('live').equals(1).toArray()) {
     const e = edited.get(b.page_id)
-    if (e !== undefined && b.updated_at > e) edited.set(b.page_id, b.updated_at)
+    // A block on a deleted or never-written page is not a result (M35).
+    if (e === undefined) continue
+    if (b.updated_at > e) edited.set(b.page_id, b.updated_at)
     const m = match(b.text)
     if (m) {
       hits.push(b)

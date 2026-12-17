@@ -53,9 +53,25 @@ export function pagesPath(): string {
 }
 
 // searchPath: the search screen (M34), the query in ?q= so Back and a reload
-// keep it.
+// keep it. A lone surrogate (half of a pasted emoji) would make
+// encodeURIComponent throw a URIError, so it becomes U+FFFD first.
 export function searchPath(q: string): string {
-  return q === '' ? '/search' : `/search?q=${encodeURIComponent(q)}`
+  return q === '' ? '/search' : `/search?q=${encodeURIComponent(wellFormed(q))}`
+}
+
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+
+// wellFormed replaces every lone surrogate with U+FFFD (String.prototype
+// .toWellFormed, which this build's targets do not all have).
+export function wellFormed(s: string): string {
+  return s.replace(LONE_SURROGATE, '\uFFFD')
+}
+
+// plainClick: a click the app takes for in-app navigation. A modified one
+// (Ctrl, Cmd, Shift or Alt) or one with another button (middle) is the
+// browser's — a new tab or window, a download — so the handler leaves it be.
+export function plainClick(e: { button: number; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean }): boolean {
+  return e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey
 }
 
 // navigate pushes a history entry; with replace it overwrites the current one
@@ -63,6 +79,9 @@ export function searchPath(q: string): string {
 // as it is typed). The path may carry a query string.
 export function navigate(path: string, opts: { replace?: boolean } = {}): void {
   if (path === window.location.pathname + window.location.search) return
+  // A leaving screen first writes what its entry should hold (M35: a search
+  // query typed within the debounce).
+  if (!opts.replace) for (const f of [...beforeLeave]) f()
   try {
     if (opts.replace) window.history.replaceState(null, '', path)
     else window.history.pushState(null, '', path)
@@ -73,6 +92,18 @@ export function navigate(path: string, opts: { replace?: boolean } = {}): void {
     return
   }
   window.dispatchEvent(new Event(EVENT))
+}
+
+const beforeLeave = new Set<() => void>()
+
+// onBeforeNavigate runs f just before navigate() pushes a new entry, while the
+// current one is still the location, so f may replace it. It returns the
+// unsubscribe.
+export function onBeforeNavigate(f: () => void): () => void {
+  beforeLeave.add(f)
+  return () => {
+    beforeLeave.delete(f)
+  }
 }
 
 // fromHistory: the current route came from Back or forward (popstate), not

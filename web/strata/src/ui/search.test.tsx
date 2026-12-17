@@ -10,6 +10,7 @@ import { friendlyDay } from '../domain/dates'
 import { db } from '../db/schema'
 import { BlockView } from './BlockView'
 import { applyPage } from '../db/applyRemote'
+import { searchPath } from '../nav'
 
 const DL = pageIdFor('Deep Learning')
 const DAY = 'daily-2026-11-24'
@@ -412,3 +413,49 @@ describe('review round 4', () => {
   })
 })
 
+
+describe('M35 leftovers', () => {
+  it('a lone surrogate in the query does not throw; it is written as U+FFFD', async () => {
+    expect(searchPath('a\uD83D')).toBe('/search?q=a%EF%BF%BD')
+    expect(searchPath('\uDE00b')).toBe('/search?q=%EF%BF%BDb')
+    expect(searchPath('😀')).toBe('/search?q=%F0%9F%98%80')
+    await open('/search')
+    fireEvent.change(await box(), { target: { value: 'deep\uD83D' } })
+    await waitFor(() => expect(here()).toBe('/search?q=deep%EF%BF%BD'))
+  })
+
+  it('leaving within the debounce keeps the typed query for Back', async () => {
+    await open('/search?q=deep')
+    await screen.findByRole('link', { name: 'Deep Learning' })
+    fireEvent.change(await box(), { target: { value: 'deep le' } })
+    fireEvent.click(screen.getByRole('link', { name: 'All pages' }))
+    await waitFor(() => expect(here()).toBe('/pages'))
+    act(() => window.history.back())
+    await waitFor(() => expect(here()).toBe('/search?q=deep%20le'))
+    expect(await box()).toHaveValue('deep le')
+  })
+
+  it('a query past 10 words says only the first 10 are searched', async () => {
+    await open('/search')
+    fireEvent.change(await box(), { target: { value: 'a b c d e f g h i j' } })
+    await waitFor(() => expect(here()).toBe('/search?q=a%20b%20c%20d%20e%20f%20g%20h%20i%20j'))
+    expect(screen.queryByText(/Only the first 10 words/)).toBeNull()
+    fireEvent.change(await box(), { target: { value: 'a b c d e f g h i j "k l"' } })
+    expect(await screen.findByText('Only the first 10 words are searched.')).toBeInTheDocument()
+  })
+
+  it('blocks of a deleted or never-written page are not results', async () => {
+    // Written before the screen opens, so the first results already have them.
+    await applyLocal([
+      { kind: 'page', id: 't-gone', set: { title: 'Gone' } },
+      { kind: 'block', id: 'g', set: { page_id: 't-gone', parent_id: null, sort_key: 'V', text: 'deep gone', collapsed: 0 } },
+      { kind: 'block', id: 'm', set: { page_id: 't-missing', parent_id: null, sort_key: 'V', text: 'deep missing', collapsed: 0 } },
+    ])
+    await applyLocal([{ kind: 'page', id: 't-gone', tombstone: true }])
+    await open('/search?q=deep', [['a', DAY, 'deep one']])
+    const blocks = await blocksSection()
+    expect(within(blocks).getByRole('heading', { level: 2 })).toHaveTextContent('Blocks (1)')
+    expect(within(blocks).queryByText(/deep gone|deep missing/)).toBeNull()
+    expect(within(blocks).queryByText('Untitled page')).toBeNull()
+  })
+})

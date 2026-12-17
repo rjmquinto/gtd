@@ -7,7 +7,7 @@ import type { TreeNode } from '../domain/tree'
 import { friendlyDay } from '../domain/dates'
 import { findMentions, linkMentions } from '../domain/links'
 import { DAILY_PREFIX, MAX_TEXT_RUNES } from '../domain/validate'
-import { blockPath, navigate, pagePath } from '../nav'
+import { blockPath, navigate, pagePath, plainClick } from '../nav'
 import { BlockView } from './BlockView'
 
 type Page = { id: string; title: string }
@@ -76,25 +76,24 @@ type Marks = Record<string, [number, number][]>
 // ranges) highlighted.
 export function Group({ group, linkTitles, marks }: { group: RefGroup; linkTitles?: string[]; marks?: Marks }) {
   const day = group.pageId.startsWith(DAILY_PREFIX) ? group.pageId.slice(DAILY_PREFIX.length) : null
-  const title = group.title || day || ''
-  const heading = day ? friendlyDay(day) : group.title || 'Untitled page'
+  // groupRefs gives only live pages (M35), so there is always a title.
+  const title = group.title
+  const heading = day ? friendlyDay(day) : title
   return (
     <div className="space-y-1 rounded-lg border border-gray-200 p-3">
       <h3 className="font-semibold">
-        {title ? (
-          <a
-            href={pagePath(title)}
-            className="hover:underline"
-            onClick={(e) => {
-              e.preventDefault()
-              navigate(pagePath(title))
-            }}
-          >
-            {heading}
-          </a>
-        ) : (
-          heading
-        )}
+        <a
+          href={pagePath(title)}
+          className="hover:underline"
+          onClick={(e) => {
+            // A modified click (new tab or window) is the browser's.
+            if (!plainClick(e)) return
+            e.preventDefault()
+            navigate(pagePath(title))
+          }}
+        >
+          {heading}
+        </a>
       </h3>
       <ul className="space-y-2">
         {group.entries.map((e) => (
@@ -164,6 +163,7 @@ export function RefRow({ node, marks }: { node: TreeNode<BlockRow>; marks?: [num
           aria-label={`Open ${label(b)}`}
           data-ref-id={b.id}
           onClick={(e) => {
+            if (!plainClick(e)) return
             e.preventDefault()
             navigate(blockPath(b.id))
           }}
@@ -178,6 +178,8 @@ export function RefRow({ node, marks }: { node: TreeNode<BlockRow>; marks?: [num
           className="min-w-0 flex-1 cursor-pointer whitespace-pre-wrap break-words py-1 leading-relaxed"
           onClick={(e) => {
             if ((e.target as HTMLElement).closest('a')) return
+            // Shift extends a selection; no tab can open from plain text.
+            if (!plainClick(e)) return
             // A drag that selected text is a copy, not a tap.
             if (window.getSelection()?.isCollapsed === false) return
             navigate(blockPath(b.id))

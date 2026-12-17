@@ -134,3 +134,49 @@ describe('references', () => {
     expect(await screen.findByRole('button', { name: /^Link mention in/ })).toBeDisabled()
   })
 })
+
+describe('M35 leftovers', () => {
+  it('a modified or middle click on a row or its page is left to the browser', async () => {
+    await open([['a', 'daily-2026-11-24', null, 'V', 'read [[Deep Learning]]']], '/p/Deep%20Learning')
+    const section = await refs()
+    const prevented: boolean[] = []
+    // After React's handler: note whether it took the click, then stop
+    // jsdom's own navigation.
+    const note = (e: Event) => {
+      prevented.push(e.defaultPrevented)
+      e.preventDefault()
+    }
+    window.addEventListener('click', note)
+    const bullet = within(section).getByRole('link', { name: /^Open read/ })
+    const page = within(section).getByRole('link', { name: friendlyDay('2026-11-24') })
+    fireEvent.click(bullet, { ctrlKey: true })
+    fireEvent.click(bullet, { metaKey: true })
+    fireEvent.click(bullet, { shiftKey: true })
+    fireEvent.click(bullet, { button: 1 })
+    fireEvent.click(page, { ctrlKey: true })
+    fireEvent.click(page, { button: 1 })
+    fireEvent.click(within(section).getByText(/^read/), { shiftKey: true })
+    window.removeEventListener('click', note)
+    expect(prevented).toEqual([false, false, false, false, false, false, false])
+    expect(window.location.pathname).toBe('/p/Deep%20Learning')
+  })
+
+  it('a block left on a deleted or never-written page is not a reference or a mention', async () => {
+    // Written before the screen opens, so the first render already has them.
+    await applyLocal([
+      { kind: 'page', id: 't-gone', set: { title: 'Gone' } },
+      { kind: 'block', id: 'g', set: { page_id: 't-gone', parent_id: null, sort_key: 'V', text: 'gone [[Deep Learning]]', collapsed: 0 } },
+      { kind: 'block', id: 'm', set: { page_id: 't-missing', parent_id: null, sort_key: 'V', text: 'missing [[Deep Learning]]', collapsed: 0 } },
+      { kind: 'block', id: 'gm', set: { page_id: 't-gone', parent_id: null, sort_key: 'W', text: 'gone deep learning', collapsed: 0 } },
+      { kind: 'block', id: 'mm', set: { page_id: 't-missing', parent_id: null, sort_key: 'W', text: 'missing deep learning', collapsed: 0 } },
+    ])
+    await applyLocal([{ kind: 'page', id: 't-gone', tombstone: true }])
+    await open([['a', 'daily-2026-11-24', null, 'V', 'read [[Deep Learning]]']], '/p/Deep%20Learning')
+    const section = await refs()
+    expect(within(section).getByRole('heading', { level: 2 })).toHaveTextContent('Linked references (1)')
+    expect(within(section).queryByText('Untitled page')).toBeNull()
+    expect(within(section).queryByText(/^gone|^missing/)).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: /Unlinked mentions/ }))
+    expect(await screen.findByText('No unlinked mentions.')).toBeInTheDocument()
+  })
+})

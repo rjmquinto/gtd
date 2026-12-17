@@ -4,7 +4,7 @@ import { db, schemaStaleStore } from '../db/schema'
 import { getMeta } from '../db/meta'
 import { syncOnce } from '../sync/loop'
 import { APP_VERSION } from '../version'
-import { navigate, openSearch, pagesPath, searchPath } from '../nav'
+import { navigate, openSearch, pagesPath, plainClick, searchPath } from '../nav'
 import { reloadAfterSaves } from './editing'
 import { isMac } from './platform'
 
@@ -67,7 +67,7 @@ export function Header() {
           className="flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center text-gray-600 hover:text-gray-900"
           onClick={(e) => {
             // A modified click (new tab or window) is the browser's.
-            if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
+            if (!plainClick(e)) return
             e.preventDefault()
             openSearch()
           }}
