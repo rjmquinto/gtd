@@ -221,10 +221,8 @@ func folderSafe(seg string) string {
 
 // basePath is a page's path before collision handling, without ".md".
 func basePath(p store.Page) string {
-	if d, ok := strings.CutPrefix(p.ID, "daily-"); ok && len(d) == len("2006-01-02") {
-		if _, err := time.Parse("2006-01-02", d); err == nil {
-			return d
-		}
+	if d, ok := strings.CutPrefix(p.ID, "daily-"); ok && isISODate(d) {
+		return d
 	}
 	var segs []string
 	for _, seg := range strings.Split(p.Title, "/") {
@@ -340,7 +338,7 @@ func render(pageID string, blocks []store.Block, rewrite func(string) string) []
 				buf.WriteString(indent + "-\n")
 			} else {
 				lines := strings.Split(text, "\n")
-				buf.WriteString(indent + "- " + escapeLine(lines[0]) + "\n")
+				buf.WriteString(indent + "- " + escapeFirstLine(lines[0], len(lines) > 1) + "\n")
 				for _, l := range lines[1:] {
 					if l == "" {
 						buf.WriteString("\n")
@@ -354,6 +352,66 @@ func render(pageID string, blocks []store.Block, rewrite func(string) string) []
 	}
 	walk(buildTree(pageID, blocks), 0)
 	return buf.Bytes()
+}
+
+// firstEntities stand for what a block's first line may not start with:
+// "&#32;" and "&#9;" its leading space or tab (after "- " either would move
+// the item's content column, so a child would read as a sibling, or, from
+// five spaces on, make the line code), "&#10;" its being empty while more
+// lines follow (an item may not open with two blank lines).
+var firstEntities = []string{"&#32;", "&#9;", "&#10;"}
+
+func startsWithEntity(s string) bool {
+	for _, e := range firstEntities {
+		if strings.HasPrefix(s, e) {
+			return true
+		}
+	}
+	return false
+}
+
+// escapeFirstLine is escapeLine for a block's first line, which also must
+// not start with whitespace nor be empty when more lines follow:
+//   - a leading space or tab becomes "&#32;" or "&#9;" (the rest of the line
+//     stays as typed: after "&" nothing in it is structure);
+//   - an empty first line, when more follow, is "&#10;";
+//   - a line that, after k backslashes, starts with one of those entities
+//     gets k+1 backslashes, so it reads as text and is told apart;
+//   - any other line is escapeLine's.
+//
+// unescapeFirstLine undoes it; the pair is a bijection (tested exhaustively).
+func escapeFirstLine(l string, more bool) string {
+	switch {
+	case l == "":
+		if more {
+			return "&#10;"
+		}
+		return ""
+	case l[0] == ' ':
+		return "&#32;" + l[1:]
+	case l[0] == '\t':
+		return "&#9;" + l[1:]
+	}
+	if _, slashes, rest := splitLine(l); startsWithEntity(rest) {
+		return `\` + slashes + rest
+	}
+	return escapeLine(l)
+}
+
+// unescapeFirstLine is escapeFirstLine's inverse, for the import (M36).
+func unescapeFirstLine(e string) string {
+	switch {
+	case e == "&#10;":
+		return ""
+	case strings.HasPrefix(e, "&#32;"):
+		return " " + e[len("&#32;"):]
+	case strings.HasPrefix(e, "&#9;"):
+		return "\t" + e[len("&#9;"):]
+	}
+	if _, slashes, rest := splitLine(e); slashes != "" && startsWithEntity(rest) {
+		return slashes[1:] + rest
+	}
+	return unescapeLine(e)
 }
 
 // escapeLine keeps a line of block text from being read as Markdown

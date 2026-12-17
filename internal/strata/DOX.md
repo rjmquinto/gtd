@@ -100,9 +100,26 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
       before the `.`/`)` (`1\. x`). Backslashes already at that spot count:
       a line that is dangerous once they are skipped gets one more (`\- x`
       → `\\- x`), and the import removes one from any such line
-      (`unescapeLine`; a bijection, tested over every short line). A line's
-      other leading whitespace is kept as typed (SilverBullet may show a
-      deeply indented line after an empty one as code);
+      (`unescapeLine`; a bijection, tested over every short line);
+    - **the first line** (`escapeFirstLine`) may not start with whitespace,
+      which after `- ` would move the item's content column (a child would
+      read as a sibling; five spaces make code): a leading space or tab
+      becomes `&#32;` or `&#9;`, the rest of the line as typed. An empty
+      first line with more lines after it is `&#10;` (an item may not open
+      with two blank lines). A first line that, after k backslashes, starts
+      with one of those three entities gets k+1, so typed entities are told
+      apart; any other first line is `escapeLine`'s. `unescapeFirstLine`
+      undoes it (a bijection, tested exhaustively);
+    - continuation lines are written at the item's content column (indent +
+      2) and their own leading whitespace is kept as typed: it can only move
+      a line right, so the line stays in the item (a lazy paragraph line, or
+      indented code after an empty line), and children are written at
+      exactly the content column with `- `, so they always nest. A
+      CommonMark parse of the output (markdown-it) confirmed it. The one
+      remaining limit is SilverBullet's rendering of a block that opens a
+      construct running past the block — an unclosed code fence or an HTML
+      block — which can draw the children inside it; the file's lines, and
+      so the import, are unaffected;
   - the import reads the structure back by lines: after its indent, `-` or
     `- …` is a block (depth = indent ÷ 2); any other line continues the block
     above, minus that block's indent and two spaces;

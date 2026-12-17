@@ -448,3 +448,74 @@ func TestTheCapHoldsWithTwoSuffixesPerFolder(t *testing.T) {
 		t.Fatalf("got %q", p)
 	}
 }
+
+func TestFirstLineWhitespaceAndLeadingBlankLinesKeepTheNesting(t *testing.T) {
+	blocks := []store.Block{
+		blk("a", "p", nil, "a0", " foo"),
+		blk("a1", "p", ptr("a"), "a0", "child of foo"),
+		blk("b", "p", nil, "a1", "      code-like"),
+		blk("c", "p", nil, "a2", "\tTabbed"),
+		blk("d", "p", nil, "a3", "\n\nfoo"),
+		blk("d1", "p", ptr("d"), "a0", "c"),
+		blk("e", "p", nil, "a4", "\nbar"),
+		blk("f", "p", nil, "a5", "&#32;literal"),
+		blk("g", "p", nil, "a6", "\\&#10;"),
+		blk("h", "p", nil, "a7", " - x"),
+	}
+	got := string(Render("p", blocks))
+	want := "- &#32;foo\n" +
+		"  - child of foo\n" +
+		"- &#32;     code-like\n" +
+		"- &#9;Tabbed\n" +
+		"- &#10;\n" +
+		"\n" +
+		"  foo\n" +
+		"  - c\n" +
+		"- &#10;\n" +
+		"  bar\n" +
+		"- \\&#32;literal\n" +
+		"- \\\\&#10;\n" +
+		"- &#32;- x\n"
+	if got != want {
+		t.Fatalf("Render:\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestFirstLineEscapeIsABijection(t *testing.T) {
+	// Tokens, not characters, so the entities themselves are in reach.
+	alphabet := []string{" ", "\t", "\\", "&#32;", "&#9;", "&#10;", "&#", "-", "*", "=", "1", ".", "x"}
+	type key struct {
+		e    string
+		more bool
+	}
+	seen := map[key]string{}
+	var walk func(prefix string, n int)
+	walk = func(prefix string, n int) {
+		for _, more := range []bool{false, true} {
+			if prefix == "" && !more {
+				continue // an empty block is "-", never a first line
+			}
+			e := escapeFirstLine(prefix, more)
+			if back := unescapeFirstLine(e); back != prefix {
+				t.Fatalf("%q (more %v) → %q → %q", prefix, more, e, back)
+			}
+			if e != "" && (e[0] == ' ' || e[0] == '\t') {
+				t.Fatalf("%q → %q starts with whitespace", prefix, e)
+			}
+			if more && e == "" {
+				t.Fatalf("an empty first line with more lines stays empty")
+			}
+			if other, ok := seen[key{e, more}]; ok && other != prefix {
+				t.Fatalf("%q and %q both escape to %q", other, prefix, e)
+			}
+			seen[key{e, more}] = prefix
+		}
+		if n == 0 {
+			return
+		}
+		for _, c := range alphabet {
+			walk(prefix+c, n-1)
+		}
+	}
+	walk("", 4)
+}
