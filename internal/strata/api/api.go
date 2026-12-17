@@ -30,7 +30,7 @@ type Config struct {
 	Limiter *auth.Limiter
 	WebFS   fs.FS
 	Commit  string
-	Now     func() time.Time // the export's date; time.Now when nil
+	Now     func() time.Time // the export's date (the server's local date); time.Now when nil
 }
 
 type server struct {
@@ -229,7 +229,8 @@ func (s *server) postSync(w http.ResponseWriter, r *http.Request) {
 func (s *server) getExport(w http.ResponseWriter, r *http.Request) {
 	now := s.now()
 	var buf bytes.Buffer
-	if err := export.Zip(r.Context(), s.db, &buf, now); err != nil {
+	skipped, err := export.Zip(r.Context(), s.db, &buf, now)
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
 	}
@@ -237,6 +238,9 @@ func (s *server) getExport(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", "application/zip")
 	h.Set("Content-Disposition", `attachment; filename="`+export.Root(now)+`.zip"`)
 	h.Set("Cache-Control", "no-store")
+	// Live blocks on a deleted or missing page are not exported; the
+	// client says how many.
+	h.Set("X-Strata-Skipped-Blocks", strconv.Itoa(skipped))
 	h.Set("Content-Length", strconv.Itoa(buf.Len()))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf.Bytes())

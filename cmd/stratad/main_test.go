@@ -115,7 +115,8 @@ func seedExportDB(t *testing.T) string {
 	ua := hlc.HLC{Physical: time.Now().UnixMilli(), Node: "00000000000000C1"}.String()
 	p := store.Page{ID: "t-1", Title: "Projects/Strata", CreatedAt: ua, UpdatedAt: ua}
 	b := store.Block{ID: "b1", PageID: "t-1", SortKey: "a0", Text: "ship it", CreatedAt: ua, UpdatedAt: ua}
-	if _, err := db.Apply(t.Context(), []store.Change{{Kind: store.KindPage, Page: &p}, {Kind: store.KindBlock, Block: &b}}); err != nil {
+	lost := store.Block{ID: "b2", PageID: "t-missing", SortKey: "a0", Text: "lost", CreatedAt: ua, UpdatedAt: ua}
+	if _, err := db.Apply(t.Context(), []store.Change{{Kind: store.KindPage, Page: &p}, {Kind: store.KindBlock, Block: &b}, {Kind: store.KindBlock, Block: &lost}}); err != nil {
 		t.Fatal(err)
 	}
 	db.Close()
@@ -126,8 +127,11 @@ func TestExportWritesAZipAndNeverOverwrites(t *testing.T) {
 	t.Setenv("STRATA_DB", seedExportDB(t))
 	out := filepath.Join(t.TempDir(), "notes.zip")
 	code, _, stdout, stderr := cli("export", out)
-	if code != 0 || stdout != "" {
+	if code != 0 || stdout != "" || !strings.Contains(stderr, "1 block(s) on deleted or missing pages were not exported") {
 		t.Fatalf("export: %d %q %q", code, stdout, stderr)
+	}
+	if fi, err := os.Stat(out); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Fatalf("mode: %v %v", fi.Mode(), err)
 	}
 	zr, err := zip.OpenReader(out)
 	if err != nil {

@@ -73,7 +73,7 @@ func dispatch(args []string, stdout, stderr io.Writer) (code int, runServer bool
 			usage(stderr)
 			return 2, false
 		}
-		if err := exportZip(loadConfig().dbPath, args[1], stdout, time.Now()); err != nil {
+		if err := exportZip(loadConfig().dbPath, args[1], stdout, stderr, time.Now()); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1, false
 		}
@@ -169,7 +169,7 @@ func run(log *slog.Logger) error {
 // no migration runs and nothing is written to it). A file is written to a
 // temporary name in out's folder and linked into place, so a failure never
 // leaves a partial zip and an existing file is never overwritten.
-func exportZip(dbPath, out string, stdout io.Writer, now time.Time) error {
+func exportZip(dbPath, out string, stdout, stderr io.Writer, now time.Time) error {
 	if out != "-" {
 		if _, err := os.Lstat(out); err == nil {
 			return fmt.Errorf("export: %s already exists", out)
@@ -182,14 +182,17 @@ func exportZip(dbPath, out string, stdout io.Writer, now time.Time) error {
 	defer db.Close()
 	ctx := context.Background()
 	if out == "-" {
-		return export.Zip(ctx, db, stdout, now)
+		skipped, err := export.Zip(ctx, db, stdout, now)
+		reportSkipped(stderr, skipped)
+		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(out), ".strata-export-*.tmp")
 	if err != nil {
 		return fmt.Errorf("export: %w", err)
 	}
 	defer os.Remove(tmp.Name()) // after the link (or a failure): never left behind
-	if err := export.Zip(ctx, db, tmp, now); err != nil {
+	skipped, err := export.Zip(ctx, db, tmp, now)
+	if err != nil {
 		tmp.Close()
 		return fmt.Errorf("export: %w", err)
 	}
@@ -198,6 +201,10 @@ func exportZip(dbPath, out string, stdout io.Writer, now time.Time) error {
 		return fmt.Errorf("export: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("export: %w", err)
+	}
+	// CreateTemp makes it 0600; the zip is an ordinary file.
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
 		return fmt.Errorf("export: %w", err)
 	}
 	// os.Link fails when out exists, so a file created since the check above
@@ -214,7 +221,16 @@ func exportZip(dbPath, out string, stdout io.Writer, now time.Time) error {
 			return fmt.Errorf("export: %w", err)
 		}
 	}
+	reportSkipped(stderr, skipped)
 	return nil
+}
+
+// reportSkipped says on stderr how many live blocks were left out because
+// their page is deleted or missing; nothing when there are none.
+func reportSkipped(stderr io.Writer, n int) {
+	if n > 0 {
+		fmt.Fprintf(stderr, "export: %d block(s) on deleted or missing pages were not exported\n", n)
+	}
 }
 
 type config struct {

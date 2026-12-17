@@ -55,11 +55,14 @@ func newRig(t *testing.T) *rig {
 	// Each process builds its own Store over the same file, as in production.
 	return &rig{
 		t:      t,
-		strata: Handler(Config{DB: sdb, Auth: auth.NewStore(adb), Limiter: auth.NewLimiter(), WebFS: shell, Commit: "test"}),
+		strata: Handler(Config{DB: sdb, Auth: auth.NewStore(adb), Limiter: auth.NewLimiter(), WebFS: shell, Commit: "test", Now: fixedNow}),
 		gtd:    gtdapi.Handler(gtdapi.Config{DB: gdb, Auth: auth.NewStore(adb), Limiter: auth.NewLimiter(), Commit: "test"}),
 		db:     sdb,
 	}
 }
+
+// fixedNow pins the export's date (the server's date), so no test spans midnight.
+func fixedNow() time.Time { return time.Date(2026, 12, 17, 23, 59, 59, 0, time.UTC) }
 
 func do(h http.Handler, method, path, token string, body any) *httptest.ResponseRecorder {
 	var buf bytes.Buffer
@@ -195,6 +198,10 @@ func TestExportNeedsATokenAndSendsAZip(t *testing.T) {
 		map[string]any{"kind": "page", "row": map[string]any{"id": "daily-2026-11-24", "title": "2026-11-24",
 			"created_at": ua, "updated_at": ua, "deleted_at": nil, "server_seq": 0}},
 		blockEnv("b1", "hello [[World]]", ua),
+		// A live block whose page was never written: left out, and counted.
+		map[string]any{"kind": "block", "row": map[string]any{
+			"id": "b2", "page_id": "t-missing", "parent_id": nil, "sort_key": "a0", "text": "lost",
+			"collapsed": 0, "created_at": ua, "updated_at": ua, "deleted_at": nil, "server_seq": 0}},
 	}})
 	if push.Code != http.StatusOK {
 		t.Fatalf("push: %d %s", push.Code, push.Body)
@@ -204,11 +211,12 @@ func TestExportNeedsATokenAndSendsAZip(t *testing.T) {
 		t.Fatalf("export: %d %s", rec.Code, rec.Body)
 	}
 	h := rec.Header()
-	day := time.Now().Format("2006-01-02")
+	day := "2026-12-17"
 	for k, want := range map[string]string{
-		"Content-Type":        "application/zip",
-		"Content-Disposition": `attachment; filename="strata-export-` + day + `.zip"`,
-		"Cache-Control":       "no-store",
+		"Content-Type":            "application/zip",
+		"Content-Disposition":     `attachment; filename="strata-export-` + day + `.zip"`,
+		"Cache-Control":           "no-store",
+		"X-Strata-Skipped-Blocks": "1",
 	} {
 		if got := h.Get(k); got != want {
 			t.Errorf("%s = %q, want %q", k, got, want)

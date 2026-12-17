@@ -7,15 +7,19 @@
 //     pages and blocks are left out, and so are live blocks whose page is
 //     missing or tombstoned.
 //   - Path: the title split on "/" into folders, each segment cleaned
-//     (cleanSegment), joined with "/" plus ".md"; "Untitled" when nothing is
-//     left. A daily page (id daily-YYYY-MM-DD) is YYYY-MM-DD.md at the top.
-//   - Collisions: pages in (created_at, id) order; when a path is taken,
-//     compared case-insensitively, a later page gets " (2)", " (3)", … before
-//     ".md".
+//     (cleanSegment) and a Windows device name suffixed with "_", the whole
+//     cut to maxPathUnits UTF-16 units, joined with "/" plus ".md";
+//     "Untitled" when nothing is left. A daily page (id daily-YYYY-MM-DD) is
+//     YYYY-MM-DD.md at the top.
+//   - Collisions, after all of that: pages in (created_at, id) order; when a
+//     path is taken, compared case-insensitively, a later page gets " (2)",
+//     " (3)", … before ".md".
 //   - Body: the outline as a nested Markdown list, "  " per level: "- " plus
 //     the block's first line, continuation lines indented two more spaces, an
 //     empty block as "-". Text is verbatim (links and tags are already
-//     SilverBullet syntax); collapsed is dropped; no frontmatter, no heading.
+//     SilverBullet syntax) except that a line starting with a list marker
+//     gets one more backslash (escapeLine), so it never reads as a nested
+//     item; collapsed is dropped; no frontmatter, no heading.
 //   - Tree: the client's display repair (web/strata/src/domain/tree.ts).
 package export
 
@@ -25,6 +29,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -93,6 +98,70 @@ func cleanSegment(seg string) string {
 	return strings.TrimRight(s, ". ")
 }
 
+// maxPathUnits caps a page's path inside the zip's root folder, before
+// ".md" and a collision suffix, in UTF-16 units (what Windows counts). With
+// the root folder (twice, when Explorer extracts into a folder named after
+// the zip) and a usual Downloads folder it stays under MAX_PATH (260).
+const maxPathUnits = 150
+
+// reservedName matches a Windows device name, which no file or folder may
+// have, with or without an extension, in any case.
+var reservedName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)`)
+
+// windowsSafe suffixes a device name with "_" before its extension:
+// "CON" → "CON_", "aux.txt" → "aux_.txt".
+func windowsSafe(seg string) string {
+	if m := reservedName.FindStringSubmatchIndex(seg); m != nil {
+		return seg[:m[3]] + "_" + seg[m[3]:]
+	}
+	return seg
+}
+
+// units is the UTF-16 length of s.
+func units(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
+
+// fitPath cuts the joined segments to maxPathUnits, from the end, so the
+// folders a page sits in survive; a cut segment is trimmed of trailing dots
+// and spaces again and dropped when empty.
+func fitPath(segs []string) []string {
+	total := len(segs) - 1
+	for _, s := range segs {
+		total += units(s)
+	}
+	if total <= maxPathUnits {
+		return segs
+	}
+	var out []string
+	left := maxPathUnits
+	for i, s := range segs {
+		if i > 0 {
+			left-- // the "/"
+		}
+		if left <= 0 {
+			break
+		}
+		var b strings.Builder
+		for _, r := range s {
+			if left < utf16.RuneLen(r) {
+				left = 0
+				break
+			}
+			left -= utf16.RuneLen(r)
+			b.WriteRune(r)
+		}
+		if c := strings.TrimRight(b.String(), ". "); c != "" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // basePath is a page's path before collision handling, without ".md".
 func basePath(p store.Page) string {
 	if d, ok := strings.CutPrefix(p.ID, "daily-"); ok && len(d) == len("2006-01-02") {
@@ -106,10 +175,32 @@ func basePath(p store.Page) string {
 			segs = append(segs, s)
 		}
 	}
+	segs = fitPath(segs)
 	if len(segs) == 0 {
 		return "Untitled"
 	}
+	for i, s := range segs {
+		segs[i] = windowsSafe(s)
+	}
 	return strings.Join(segs, "/")
+}
+
+// SkippedBlocks counts the live blocks Build leaves out because their page
+// is missing or tombstoned, so the CLI and the UI can say so.
+func SkippedBlocks(pages []store.Page, blocks []store.Block) int {
+	live := map[string]bool{}
+	for _, p := range pages {
+		if p.DeletedAt == nil {
+			live[p.ID] = true
+		}
+	}
+	n := 0
+	for _, b := range blocks {
+		if b.DeletedAt == nil && !live[b.PageID] {
+			n++
+		}
+	}
+	return n
 }
 
 // Build maps a snapshot to files, in path order. pages and blocks may hold
@@ -165,12 +256,12 @@ func Render(pageID string, blocks []store.Block) []byte {
 				buf.WriteString(indent + "-\n")
 			} else {
 				lines := strings.Split(text, "\n")
-				buf.WriteString(indent + "- " + lines[0] + "\n")
+				buf.WriteString(indent + "- " + escapeLine(lines[0]) + "\n")
 				for _, l := range lines[1:] {
 					if l == "" {
 						buf.WriteString("\n")
 					} else {
-						buf.WriteString(indent + "  " + l + "\n")
+						buf.WriteString(indent + "  " + escapeLine(l) + "\n")
 					}
 				}
 			}
@@ -179,6 +270,37 @@ func Render(pageID string, blocks []store.Block) []byte {
 	}
 	walk(buildTree(pageID, blocks), 0)
 	return buf.Bytes()
+}
+
+// A line of block text that starts, after spaces and tabs, with a list
+// marker would read as a list item: "-", "*" or "+", or 1–9 digits and "." or
+// ")", followed by a space, a tab or the end of the line. escapeLine adds one
+// backslash — before a bullet, before an ordered marker's "." or ")" — and,
+// so that it can be undone, also to a line already holding such backslashes
+// there ("\- x" → "\\- x"). The import removes one (unescapeLine).
+var (
+	bulletLine  = regexp.MustCompile(`^([ \t]*)(\\*[-*+](?:[ \t]|$))`)
+	orderedLine = regexp.MustCompile(`^([ \t]*[0-9]{1,9})(\\*[.)](?:[ \t]|$))`)
+)
+
+func escapeLine(l string) string {
+	if m := bulletLine.FindStringSubmatchIndex(l); m != nil {
+		return l[:m[4]] + `\` + l[m[4]:]
+	}
+	if m := orderedLine.FindStringSubmatchIndex(l); m != nil {
+		return l[:m[4]] + `\` + l[m[4]:]
+	}
+	return l
+}
+
+// unescapeLine is escapeLine's inverse, for the import (M36) and the tests.
+func unescapeLine(l string) string {
+	for _, re := range []*regexp.Regexp{bulletLine, orderedLine} {
+		if m := re.FindStringSubmatchIndex(l); m != nil && l[m[4]] == '\\' {
+			return l[:m[4]] + l[m[4]+1:]
+		}
+	}
+	return l
 }
 
 type node struct {
@@ -309,11 +431,12 @@ type Snapshotter interface {
 	Snapshot(ctx context.Context) ([]store.Page, []store.Block, error)
 }
 
-// Zip reads one snapshot and writes the whole export to w.
-func Zip(ctx context.Context, db Snapshotter, w io.Writer, now time.Time) error {
+// Zip reads one snapshot and writes the whole export to w. It returns how
+// many live blocks were left out because their page is missing or deleted.
+func Zip(ctx context.Context, db Snapshotter, w io.Writer, now time.Time) (skipped int, err error) {
 	pages, blocks, err := db.Snapshot(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return WriteZip(w, Root(now), Build(pages, blocks))
+	return SkippedBlocks(pages, blocks), WriteZip(w, Root(now), Build(pages, blocks))
 }

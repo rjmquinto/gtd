@@ -237,8 +237,8 @@ func TestZipReadsOneSnapshotFromTheStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	if err := Zip(context.Background(), db, &buf, time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)); err != nil {
-		t.Fatal(err)
+	if skipped, err := Zip(context.Background(), db, &buf, time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)); err != nil || skipped != 0 {
+		t.Fatal(skipped, err)
 	}
 	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
 	if err != nil {
@@ -246,5 +246,88 @@ func TestZipReadsOneSnapshotFromTheStore(t *testing.T) {
 	}
 	if len(zr.File) != 1 || zr.File[0].Name != "strata-export-2026-12-17/Work/Plan.md" {
 		t.Fatalf("entries: %v", zr.File)
+	}
+}
+
+func TestListMarkersInBlockTextAreEscapedReversibly(t *testing.T) {
+	blocks := []store.Block{
+		blk("a", "p", nil, "a0", "Todo:\n- read paper\n* write notes\n+ plus\n1. first\n2) second\n  - indented\n-\n\\- was escaped\n-dash word\n#tag\n12.5 apples"),
+		blk("b", "p", nil, "a1", "- starts as a list\n3. too"),
+	}
+	got := string(Render("p", blocks))
+	want := "- Todo:\n" +
+		"  \\- read paper\n" +
+		"  \\* write notes\n" +
+		"  \\+ plus\n" +
+		"  1\\. first\n" +
+		"  2\\) second\n" +
+		"    \\- indented\n" +
+		"  \\-\n" +
+		"  \\\\- was escaped\n" +
+		"  -dash word\n" +
+		"  #tag\n" +
+		"  12.5 apples\n" +
+		"- \\- starts as a list\n" +
+		"  3\\. too\n"
+	if got != want {
+		t.Fatalf("Render:\n%s\nwant\n%s", got, want)
+	}
+	for _, l := range []string{"- x", "* x", "+", "1. x", "123456789) x", "  - x", "\t* x", "\\- x", "\\\\- x", "1\\. x", "-x", "1.5", "#h", "", "plain"} {
+		if back := unescapeLine(escapeLine(l)); back != l {
+			t.Errorf("%q → %q → %q", l, escapeLine(l), back)
+		}
+	}
+	// Two different lines never escape to the same text.
+	if escapeLine("- x") == escapeLine("\\- x") {
+		t.Error("escape is not one-to-one")
+	}
+}
+
+func TestWindowsDeviceNamesAndLongPaths(t *testing.T) {
+	cases := []struct{ title, want string }{
+		{"CON", "CON_.md"},
+		{"con/aux", "con_/aux_.md"},
+		{"nul.txt", "nul_.txt.md"},
+		{"Com1", "Com1_.md"},
+		{"lpt9/notes", "lpt9_/notes.md"},
+		{"CONSOLE", "CONSOLE.md"},
+		{"com10", "com10.md"},
+	}
+	for _, c := range cases {
+		if got := Build([]store.Page{pg("t-1", c.title, 0)}, nil)[0].Path; got != c.want {
+			t.Errorf("%q → %q, want %q", c.title, got, c.want)
+		}
+	}
+	// A deep title is cut from the end, inside the cap, folders kept.
+	deep := strings.Repeat("folder name/", 20) + "leaf"
+	got := Build([]store.Page{pg("t-1", deep, 0), pg("t-2", deep+" two", 1)}, nil)
+	for _, f := range got {
+		base := strings.TrimSuffix(f.Path, ".md")
+		base = strings.TrimSuffix(base, " (2)")
+		if units(base) > maxPathUnits || !strings.HasPrefix(f.Path, "folder name/folder name/") || strings.HasSuffix(base, " ") {
+			t.Errorf("long path %q (%d units)", f.Path, units(base))
+		}
+	}
+	// Both cut to the same path: the collision rule runs after the cap.
+	if got[0].Path == got[1].Path {
+		t.Errorf("collision not handled after the cap: %q", got[0].Path)
+	}
+	// Astral characters count two units each.
+	if p := Build([]store.Page{pg("t-1", strings.Repeat("😀", 100), 0)}, nil)[0].Path; units(strings.TrimSuffix(p, ".md")) > maxPathUnits {
+		t.Errorf("astral path %d units", units(p))
+	}
+}
+
+func TestSkippedBlocksCountsLiveBlocksOnDeadOrMissingPages(t *testing.T) {
+	gone := "x"
+	dead := pg("t-dead", "Dead", 0)
+	dead.DeletedAt = &gone
+	tomb := blk("tomb", "t-missing", nil, "a0", "")
+	tomb.DeletedAt = &gone
+	n := SkippedBlocks([]store.Page{pg("t-live", "Live", 0), dead}, []store.Block{
+		blk("ok", "t-live", nil, "a0", ""), blk("d", "t-dead", nil, "a0", ""), blk("m", "t-missing", nil, "a0", ""), tomb,
+	})
+	if n != 2 {
+		t.Fatalf("skipped %d, want 2", n)
 	}
 }
