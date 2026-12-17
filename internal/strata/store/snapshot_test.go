@@ -88,3 +88,30 @@ func TestOpenReadOnlyTakesAnyPath(t *testing.T) {
 		t.Fatalf("snapshot: %v %+v", err, pages)
 	}
 }
+
+func TestOpenReadOnlySetsBusyTimeoutOnEveryConnection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "strata.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	ro, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	ro.SetMaxOpenConns(2)
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		c, err := ro.Conn(ctx) // a second, new connection while the first is held
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		var ms int
+		if err := c.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&ms); err != nil || ms != 5000 {
+			t.Fatalf("connection %d: busy_timeout %d, %v", i, ms, err)
+		}
+	}
+}

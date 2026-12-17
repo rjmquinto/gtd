@@ -18,15 +18,12 @@ func OpenReadOnly(path string) (*DB, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("strata db: %w", err)
 	}
-	sqlDB, err := sql.Open("sqlite", sqlitex.ReadOnlyDSN(path))
+	// busy_timeout in the DSN, so every connection the pool opens has it.
+	sqlDB, err := sql.Open("sqlite", sqlitex.ReadOnlyDSN(path)+"&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, fmt.Errorf("open strata db: %w", err)
 	}
 	sqlDB.SetMaxOpenConns(1)
-	if _, err := sqlDB.Exec("PRAGMA busy_timeout = 5000"); err != nil {
-		sqlDB.Close()
-		return nil, fmt.Errorf("strata db pragma: %w", err)
-	}
 	return &DB{DB: sqlDB}, nil
 }
 
