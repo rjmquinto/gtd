@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useSyncExternalStore } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, schemaStaleStore } from '../db/schema'
 import { getMeta } from '../db/meta'
@@ -7,21 +7,7 @@ import { APP_VERSION } from '../version'
 import { navigate, openSearch, pagesPath, plainClick, searchPath } from '../nav'
 import { reloadAfterSaves } from './editing'
 import { isMac } from './platform'
-
-function useOnline(): boolean {
-  const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine)
-  useEffect(() => {
-    const up = () => setOnline(true)
-    const down = () => setOnline(false)
-    window.addEventListener('online', up)
-    window.addEventListener('offline', down)
-    return () => {
-      window.removeEventListener('online', up)
-      window.removeEventListener('offline', down)
-    }
-  }, [])
-  return online
-}
+import { useOnline } from './useOnline'
 
 // Header: the name, the All pages link (M33), the search icon (M34) and one quiet sync dot. Grey offline, amber while changes
 // wait to sync, green when everything is up. The words are for screen readers

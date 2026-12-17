@@ -4,6 +4,9 @@ import { allPages, pageList, type PageSort, type PageSummary } from '../db/queri
 import { localToday } from '../domain/dates'
 import { parseHLC } from '../sync/hlc'
 import { navigate, pagePath } from '../nav'
+import { db } from '../db/schema'
+import { fetchExport, saveBlob } from './exportDownload'
+import { useOnline } from './useOnline'
 
 const SORTS: { value: PageSort; label: string }[] = [
   { value: 'edited', label: 'Last edited' },
@@ -33,7 +36,10 @@ export function AllPages() {
   const shown = pageList(pages, filter, sort)
   return (
     <main className="space-y-4">
-      <h1 className="text-2xl font-semibold">All pages</h1>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <h1 className="text-2xl font-semibold">All pages</h1>
+        <ExportButton />
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         <input
           type="search"
@@ -94,5 +100,54 @@ function Row({ page }: { page: PageSummary }) {
         </span>
       </a>
     </li>
+  )
+}
+
+// ExportButton (M35): downloads every live page as Markdown in a zip that
+// the server builds from what it has, so edits still in this device's outbox
+// are not in it (said beside the button; the export is still allowed).
+// Offline it is disabled. A 401 signs the device out, as the sync loop does.
+function ExportButton() {
+  const online = useOnline()
+  const pending = useLiveQuery(() => db.outbox.count(), [], 0)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const run = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      const { blob, name } = await fetchExport()
+      saveBlob(blob, name)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Export failed. Try again.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="flex max-w-xs flex-col items-end gap-1 text-right">
+      <button
+        type="button"
+        onClick={() => void run()}
+        disabled={busy || !online}
+        title="Download every page as Markdown files in a .zip"
+        className="min-h-[2.75rem] min-w-[2.75rem] rounded border border-gray-300 px-3 text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+      >
+        {busy ? 'Exporting…' : 'Export'}
+      </button>
+      {!online && <p className="text-xs text-gray-500">Export needs a connection.</p>}
+      {pending > 0 && (
+        <p className="text-xs text-amber-700">
+          {pending === 1
+            ? "1 edit on this device hasn't synced yet and won't be in the export."
+            : `${pending} edits on this device haven't synced yet and won't be in the export.`}
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="text-xs text-red-700">
+          {error}
+        </p>
+      )}
+    </div>
   )
 }

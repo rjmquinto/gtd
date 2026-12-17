@@ -66,6 +66,25 @@ describe('validate', () => {
 })
 
 describe('tree', () => {
+  it('treeOrderMatchesTheGoExportFixture', () => {
+    // internal/strata/export draws the outline with a Go copy of buildTree;
+    // both must give this order (TestTreeOrderMatchesTheClientFixture).
+    const fx = JSON.parse(readFileSync('../../internal/strata/export/testdata/tree_fixture.json', 'utf8')) as {
+      page: string
+      blocks: { id: string; page_id: string; parent_id: string | null; sort_key: string }[]
+      order: { id: string; depth: number }[]
+    }
+    const got: { id: string; depth: number }[] = []
+    const walk = (ns: ReturnType<typeof buildTree<(typeof fx.blocks)[number]>>, depth: number) => {
+      for (const n of ns) {
+        got.push({ id: n.block.id, depth })
+        walk(n.children, depth + 1)
+      }
+    }
+    walk(buildTree(fx.page, fx.blocks), 0)
+    expect(got).toEqual(fx.order)
+  })
+
   const b = (id: string, parent: string | null, key: string, page = 'p') => ({ id, page_id: page, parent_id: parent, sort_key: key })
   it('treeRendersOrphansAndCyclesAtTopLevel', () => {
     const blocks = [
