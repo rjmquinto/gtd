@@ -20,10 +20,18 @@ export function filenameOf(disposition: string | null): string {
   return m ? m[1] : FALLBACK_NAME
 }
 
+// skippedOf reads X-Strata-Skipped-Blocks: live blocks on deleted or missing
+// pages, which the export leaves out.
+export function skippedOf(header: string | null): number {
+  const n = Number(header ?? '0')
+  return Number.isInteger(n) && n > 0 ? n : 0
+}
+
 // fetchExport asks the server for the zip with this device's token. A 401
 // signs the device out the way the sync loop does (auth_state), so the app
-// shows the sign-in form; it then throws, like any other failure.
-export async function fetchExport(): Promise<{ blob: Blob; name: string }> {
+// shows the sign-in form; it then throws, like any other failure. Every
+// failure is an ExportError, the body's download included.
+export async function fetchExport(): Promise<{ blob: Blob; name: string; skipped: number }> {
   const token = await getMeta<string>('token')
   let res: Response
   try {
@@ -36,7 +44,17 @@ export async function fetchExport(): Promise<{ blob: Blob; name: string }> {
     throw new ExportError('Signed out: sign in again to export.')
   }
   if (!res.ok) throw new ExportError(`Export failed (HTTP ${res.status}). Try again.`)
-  return { blob: await res.blob(), name: filenameOf(res.headers.get('Content-Disposition')) }
+  let blob: Blob
+  try {
+    blob = await res.blob()
+  } catch {
+    throw new ExportError('Export failed: the download was interrupted. Try again.')
+  }
+  return {
+    blob,
+    name: filenameOf(res.headers.get('Content-Disposition')),
+    skipped: skippedOf(res.headers.get('X-Strata-Skipped-Blocks')),
+  }
 }
 
 // REVOKE_AFTER_MS: the object URL outlives the click a little; some browsers

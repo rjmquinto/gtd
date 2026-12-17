@@ -3,9 +3,9 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { allPages, pageList, type PageSort, type PageSummary } from '../db/queries'
 import { localToday } from '../domain/dates'
 import { parseHLC } from '../sync/hlc'
-import { navigate, pagePath } from '../nav'
+import { navigate, pagePath, plainClick } from '../nav'
 import { db } from '../db/schema'
-import { fetchExport, saveBlob } from './exportDownload'
+import { ExportError, fetchExport, saveBlob } from './exportDownload'
 import { useOnline } from './useOnline'
 
 const SORTS: { value: PageSort; label: string }[] = [
@@ -88,6 +88,8 @@ function Row({ page }: { page: PageSummary }) {
       <a
         href={pagePath(page.title)}
         onClick={(e) => {
+          // A modified click (new tab or window) is the browser's.
+          if (!plainClick(e)) return
           e.preventDefault()
           navigate(pagePath(page.title))
         }}
@@ -112,14 +114,19 @@ function ExportButton() {
   const pending = useLiveQuery(() => db.outbox.count(), [], 0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // skipped: after an export, the live blocks on deleted or missing pages it
+  // left out (the server counts them), so they are not lost silently.
+  const [skipped, setSkipped] = useState(0)
   const run = async () => {
     setBusy(true)
     setError('')
+    setSkipped(0)
     try {
-      const { blob, name } = await fetchExport()
-      saveBlob(blob, name)
+      const got = await fetchExport()
+      saveBlob(got.blob, got.name)
+      setSkipped(got.skipped)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Export failed. Try again.')
+      setError(err instanceof ExportError ? err.message : 'Export failed. Try again.')
     } finally {
       setBusy(false)
     }
@@ -141,6 +148,13 @@ function ExportButton() {
           {pending === 1
             ? "1 edit on this device hasn't synced yet and won't be in the export."
             : `${pending} edits on this device haven't synced yet and won't be in the export.`}
+        </p>
+      )}
+      {skipped > 0 && (
+        <p role="status" className="text-xs text-gray-600">
+          {skipped === 1
+            ? '1 block on a deleted page was not exported.'
+            : `${skipped} blocks on deleted pages were not exported.`}
         </p>
       )}
       {error && (

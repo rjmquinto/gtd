@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { App } from './App'
 import { applyLocal } from '../db/mutate'
 import { getMeta } from '../db/meta'
 import { signIn } from '../test/helpers'
-import { filenameOf, FALLBACK_NAME } from './exportDownload'
+import { filenameOf, FALLBACK_NAME, skippedOf } from './exportDownload'
 
 const ZIP_NAME = 'strata-export-2026-12-17.zip'
 
@@ -30,10 +30,14 @@ async function open(answer: () => Promise<Response> | Response): Promise<Calls> 
   return calls
 }
 
-const zip = () =>
+const zip = (skipped = '0') =>
   new Response('PK', {
     status: 200,
-    headers: { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${ZIP_NAME}"` },
+    headers: {
+      'Content-Type': 'application/zip',
+      'Content-Disposition': `attachment; filename="${ZIP_NAME}"`,
+      'X-Strata-Skipped-Blocks': skipped,
+    },
   })
 
 // The download: object URLs (jsdom has none) and the <a download> click.
@@ -63,7 +67,7 @@ afterEach(() => {
 describe('export', () => {
   it('downloads the zip the server builds, with the bearer token, and revokes the URL', async () => {
     const dl = catchDownloads()
-    const calls = await open(zip)
+    const calls = await open(() => zip())
     await userEvent.click(await button())
     await waitFor(() => expect(dl.saved).toEqual([{ href: 'blob:test/1', name: ZIP_NAME }]))
     expect(calls.urls).toEqual(['/api/export'])
@@ -109,7 +113,7 @@ describe('export', () => {
 
   it('offline it is disabled and says it needs a connection', async () => {
     Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => false })
-    await open(zip)
+    await open(() => zip())
     expect(await button()).toBeDisabled()
     expect(screen.getByText('Export needs a connection.')).toBeInTheDocument()
     Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => true })
@@ -122,7 +126,7 @@ describe('export', () => {
 
   it('warns that edits not yet synced are not in it, and still allows it', async () => {
     const dl = catchDownloads()
-    await open(zip)
+    await open(() => zip())
     expect(await button()).toBeEnabled()
     expect(screen.queryByText(/haven't synced yet/)).toBeNull()
     await act(async () => {
@@ -142,5 +146,37 @@ describe('export', () => {
   it('names the file from Content-Disposition, or a fallback', () => {
     expect(filenameOf(`attachment; filename="${ZIP_NAME}"`)).toBe(ZIP_NAME)
     expect(filenameOf(null)).toBe(FALLBACK_NAME)
+    expect([skippedOf('3'), skippedOf(null), skippedOf('x'), skippedOf('-1')]).toEqual([3, 0, 0, 0])
+  })
+
+  it('after an export, says how many blocks on deleted pages were left out', async () => {
+    const dl = catchDownloads()
+    await open(() => zip('3'))
+    await userEvent.click(await button())
+    expect(await screen.findByText('3 blocks on deleted pages were not exported.')).toBeInTheDocument()
+    expect(dl.saved).toHaveLength(1)
+    dl.restore()
+  })
+
+  it('a download cut off mid-body, or a failing save, shows a friendly alert', async () => {
+    const cut = () => {
+      const r = zip()
+      vi.spyOn(r, 'blob').mockRejectedValue(new TypeError('network error'))
+      return r
+    }
+    await open(cut)
+    await userEvent.click(await button())
+    expect(await screen.findByRole('alert')).toHaveTextContent('the download was interrupted')
+    cleanup()
+
+    const dl = catchDownloads()
+    URL.createObjectURL = () => {
+      throw new Error('createObjectURL: raw internal detail')
+    }
+    await open(() => zip())
+    await userEvent.click(await button())
+    expect(await screen.findByRole('alert')).toHaveTextContent('Export failed. Try again.')
+    expect(screen.queryByText(/raw internal detail/)).toBeNull()
+    dl.restore()
   })
 })

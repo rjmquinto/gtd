@@ -193,7 +193,11 @@ export interface PageSummary {
 // every live block once and counts in memory, so a screen runs it only while
 // it is open (the cost model of unlinkedMentions).
 export async function allPages(): Promise<PageSummary[]> {
-  const pages = (await db.pages.where('live').equals(1).toArray()).filter((p) => !p.id.startsWith(DAILY_PREFIX))
+  const livePages = await db.pages.where('live').equals(1).toArray()
+  // Every live page, daily ones too: a block on any other page is no
+  // reference (M35), as under the page's Linked references.
+  const live = new Set(livePages.map((p) => p.id))
+  const pages = livePages.filter((p) => !p.id.startsWith(DAILY_PREFIX))
   const out = new Map<string, PageSummary>(
     pages.map((p) => [p.id, { id: p.id, title: p.title, blocks: 0, refs: 0, edited: p.updated_at }]),
   )
@@ -205,6 +209,7 @@ export async function allPages(): Promise<PageSummary[]> {
       own.blocks++
       if (b.updated_at > own.edited) own.edited = b.updated_at
     }
+    if (!live.has(b.page_id)) continue
     const linked = new Set<PageSummary>()
     for (const k of b.refs ?? []) for (const s of byKey.get(k) ?? []) if (s.id !== b.page_id) linked.add(s)
     for (const s of linked) s.refs++

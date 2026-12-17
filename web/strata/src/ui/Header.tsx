@@ -30,6 +30,7 @@ export function Header() {
           href="/"
           className="text-base font-semibold tracking-tight"
           onClick={(e) => {
+            if (!plainClick(e)) return
             e.preventDefault()
             navigate('/')
           }}
@@ -40,6 +41,7 @@ export function Header() {
           href={pagesPath()}
           className="flex min-h-[2.75rem] items-center px-2 text-sm text-gray-600 hover:text-gray-900 hover:underline"
           onClick={(e) => {
+            if (!plainClick(e)) return
             e.preventDefault()
             navigate(pagesPath())
           }}
