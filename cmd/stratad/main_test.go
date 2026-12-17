@@ -170,7 +170,7 @@ func TestExportToStdoutAndUsage(t *testing.T) {
 	if _, err := zip.NewReader(strings.NewReader(stdout), int64(len(stdout))); err != nil {
 		t.Fatalf("stdout is not a zip: %v", err)
 	}
-	for _, args := range [][]string{{"export"}, {"export", "a.zip", "b.zip"}} {
+	for _, args := range [][]string{{"export"}, {"export", "a.zip", "b.zip"}, {"export", "--help"}, {"export", "-h"}} {
 		if code, run, _, _ := cli(args...); code != 2 || run {
 			t.Errorf("%v: %d %v, want 2", args, code, run)
 		}

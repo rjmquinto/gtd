@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"syscall"
 	"time"
 
@@ -69,7 +70,8 @@ func dispatch(args []string, stdout, stderr io.Writer) (code int, runServer bool
 		}
 		return 0, false
 	case "export":
-		if len(args) != 2 || args[1] == "" {
+		// A flag (--help, -h) is never a file name; a lone "-" is stdout.
+		if len(args) != 2 || args[1] == "" || (strings.HasPrefix(args[1], "-") && args[1] != "-") {
 			usage(stderr)
 			return 2, false
 		}
