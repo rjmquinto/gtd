@@ -10,6 +10,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -184,9 +185,14 @@ func exportZip(dbPath, out string, stdout, stderr io.Writer, now time.Time) erro
 	defer db.Close()
 	ctx := context.Background()
 	if out == "-" {
-		skipped, err := export.Zip(ctx, db, stdout, now)
+		// Built whole first, so a failure never leaves half a zip on stdout.
+		var buf bytes.Buffer
+		skipped, err := export.Zip(ctx, db, &buf, now)
 		if err != nil {
 			return err
+		}
+		if _, err := stdout.Write(buf.Bytes()); err != nil {
+			return fmt.Errorf("export: %w", err)
 		}
 		reportSkipped(stderr, skipped)
 		return nil
@@ -208,8 +214,8 @@ func exportZip(dbPath, out string, stdout, stderr io.Writer, now time.Time) erro
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("export: %w", err)
 	}
-	// CreateTemp makes it 0600; the zip is an ordinary file.
-	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+	// CreateTemp makes it 0600; 0640 like a backup (notes are private).
+	if err := os.Chmod(tmp.Name(), 0o640); err != nil {
 		return fmt.Errorf("export: %w", err)
 	}
 	// os.Link fails when out exists, so a file created since the check above

@@ -121,13 +121,14 @@ func TestVacuumIntoNeverOverwritesAndNeverWritesTheSource(t *testing.T) {
 	}
 }
 
-func TestOpenAndVacuumIntoTakeAPathWithURICharacters(t *testing.T) {
+func TestVacuumIntoTakesASourcePathWithURICharacters(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "odd #1 ?x %41")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	src := filepath.Join(dir, "a#?.db")
-	db, err := Open(src)
+	// Made at a plain path (Open keeps its unescaped DSN), then moved.
+	plain := filepath.Join(t.TempDir(), "a.db")
+	db, err := Open(plain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,8 +136,9 @@ func TestOpenAndVacuumIntoTakeAPathWithURICharacters(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	if _, err := os.Stat(src); err != nil {
-		t.Fatalf("Open wrote somewhere else: %v", err)
+	src := filepath.Join(dir, "a#?.db")
+	if err := os.Rename(plain, src); err != nil {
+		t.Fatal(err)
 	}
 	dst := filepath.Join(dir, "copy.db")
 	if err := VacuumInto(context.Background(), src, dst); err != nil {

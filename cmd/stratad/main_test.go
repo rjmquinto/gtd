@@ -130,7 +130,7 @@ func TestExportWritesAZipAndNeverOverwrites(t *testing.T) {
 	if code != 0 || stdout != "" || !strings.Contains(stderr, "1 block(s) on deleted or missing pages were not exported") {
 		t.Fatalf("export: %d %q %q", code, stdout, stderr)
 	}
-	if fi, err := os.Stat(out); err != nil || fi.Mode().Perm() != 0o644 {
+	if fi, err := os.Stat(out); err != nil || fi.Mode().Perm() != 0o640 {
 		t.Fatalf("mode: %v %v", fi.Mode(), err)
 	}
 	zr, err := zip.OpenReader(out)
@@ -187,8 +187,8 @@ func TestExportToStdoutReportsNothingSkippedOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("STRATA_DB", empty)
-	code, _, _, stderr := cli("export", "-")
-	if code != 1 || strings.Contains(stderr, "not exported") {
-		t.Fatalf("export - on a broken db: %d %q", code, stderr)
+	code, _, stdout, stderr := cli("export", "-")
+	if code != 1 || stdout != "" || strings.Contains(stderr, "not exported") {
+		t.Fatalf("export - on a broken db: %d %d bytes %q", code, len(stdout), stderr)
 	}
 }

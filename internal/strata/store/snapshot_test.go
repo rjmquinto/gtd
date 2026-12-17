@@ -67,13 +67,18 @@ func TestOpenReadOnlyTakesAnyPath(t *testing.T) {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, "strata#?.db")
-	db, err := Open(path)
+	// Made at a plain path (sqlitex.Open keeps its unescaped DSN), then moved.
+	plain := filepath.Join(t.TempDir(), "strata.db")
+	db, err := Open(plain)
 	if err != nil {
 		t.Fatal(err)
 	}
 	apply(t, db, page("t-a", "A", at(0, 0)))
 	db.Close()
+	path := filepath.Join(dir, "strata#?.db")
+	if err := os.Rename(plain, path); err != nil {
+		t.Fatal(err)
+	}
 	ro, err := OpenReadOnly(path)
 	if err != nil {
 		t.Fatal(err)

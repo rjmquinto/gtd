@@ -30,9 +30,12 @@ or more apps need lives here, once.
 - `sqlitex/` (M28) — SQLite plumbing: `Open` (DSN, one connection, the
   pragmas), `Migrate` (embedded goose migrations through a Provider, never
   goose's globals), `VacuumInto`/`VacuumIntoDB` (the read-only backup copy),
-  `ReadOnlyDSN` and `BackupTimeFormat`. Every DSN escapes `%`, `?` and `#`
-  in the path (an SQLite URI would read them as an escape, the query or a
-  fragment).
+  `ReadOnlyDSN` and `BackupTimeFormat`. `ReadOnlyDSN` (used by
+  `VacuumInto` and Strata's `store.OpenReadOnly`, both read-only) escapes
+  `%`, `?` and `#` in the path, which an SQLite URI would read as an escape,
+  the query or a fragment. `Open` keeps its unescaped DSN on purpose:
+  escaping it would change which file an existing path with a `%XX` in it
+  opens, for gtd and Strata alike.
 - `layout_test.go` — the guard for this whole subtree.
 - Not owned: anything app-specific. An app's own constructs (a store, a
   schema, an endpoint) stay in that app; only the library they share is here.

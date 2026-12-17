@@ -38,7 +38,7 @@ var Pragmas = []string{
 // BEGIN instead of on first write, so concurrent writers wait on busy_timeout
 // rather than failing with "database is locked" mid-transaction.
 func Open(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", "file:"+uriPath.Replace(path)+"?_txlock=immediate")
+	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_txlock=immediate", path))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
@@ -71,7 +71,9 @@ func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 
 // ReadOnlyDSN is the DSN that opens the file at path read-only
 // (mode=ro). The path is escaped as an SQLite URI needs: a "%", "?" or "#"
-// in it would otherwise start an escape, the query or a fragment.
+// in it would otherwise start an escape, the query or a fragment. Open
+// keeps its unescaped DSN: escaping it would change which file an existing
+// path with a "%XX" in it opens.
 func ReadOnlyDSN(path string) string {
 	return "file:" + uriPath.Replace(path) + "?mode=ro"
 }
