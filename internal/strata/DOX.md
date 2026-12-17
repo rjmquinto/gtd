@@ -13,7 +13,8 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   `store/testdata/validate_fixture.json`), `store.go` (`Open`, the clock),
   `sync.go` (`Changes`, `Apply`), `snapshot.go` (`Snapshot`, one read
   transaction over every live page and block; `OpenReadOnly`, `mode=ro`
-  with no migration and no clock, for `stratad export`).
+  with `busy_timeout(5000)` in the DSN (every pooled connection has it), no
+  migration and no clock, for `stratad export`).
 - `export/` (M35) — the Markdown export: `Build` (pages → files), `Render`
   (one page's outline), `WriteZip`, `Zip` (snapshot → zip). It imports only
   `store` and the stdlib, and only reads.
@@ -56,24 +57,36 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   - every live page is one file, empty ones too; tombstoned pages and blocks,
     and live blocks whose page is missing or tombstoned, are left out;
   - path: the title split on `/` into folders, each segment cleaned (control
-    and format characters and `\ : * ? " < > | #` dropped — `#` because
-    SilverBullet reads `Page#Header` as a header link; `[` `]` stay —
-    whitespace collapsed, leading and trailing dots and spaces trimmed, at
-    most 80 runes), empty segments dropped; the joined path kept within 150
-    UTF-16 units (Windows' MAX_PATH) by `fitPath`, which always keeps the
-    page's own name (at least 40 units of it) and shortens the folders
-    first, each to an equal share (cut segments re-trimmed, an emptied folder
-    dropped; two units per folder and one for the name are held back for
-    the `_`s below); a folder whose name ends in `.md` (any case) gets a `_`, so no
-    folder has a page file's path (`Notes.md/Ideas` → `Notes.md_/Ideas.md`
-    beside `Notes.md`); a
-    Windows device name (`CON PRN AUX NUL COM1-9 LPT1-9`, any case, with or
-    without an extension) suffixed with `_` (`CON_`, `aux_.txt`; the import
-    keeps that `_`); `Untitled` when nothing is left; plus `.md`. A daily page
-    is `YYYY-MM-DD.md` at the top;
+    and format characters and `\ : * ? " < > | # @ $` dropped — the last
+    three because SilverBullet 2.12.1's page-name grammar (plug-api/lib/
+    ref.ts, path class `[^@#|<>$]`) reads them as a header, a position or an
+    anchor; `[` `]` stay but a `[[` or `]]` (made by dropping) collapses to
+    one bracket — whitespace collapsed, leading dots, `^`s (a meta page)
+    and spaces and trailing dots and spaces trimmed, at most 80 runes),
+    empty segments dropped; the joined path kept within 150 UTF-16 units
+    (Windows' MAX_PATH) by `fitPath`, which always keeps the page's own name
+    (at least 40 units of it) and shortens the folders first, each to an
+    equal share (cut segments re-trimmed, an emptied folder dropped, the
+    deepest folders dropped when there are too many to keep one unit each;
+    two units per kept segment are held back for the `_`s below); a folder
+    whose name ends in `.md` (any case) gets a `_`, so no folder has a page
+    file's path (`Notes.md/Ideas` → `Notes.md_/Ideas.md`); the page's own
+    name gets a `_` when it ends in `.` plus ASCII letters or digits, which
+    SilverBullet would read as another file type (`Node.js` → `Node.js_`,
+    `Notes.md` → `Notes.md_`), or in `]`, which would end `#[[…]]` early; a
+    Windows device name (`CON PRN AUX NUL COM1-9 LPT1-9`, COM and LPT also
+    with `¹²³`, any case, with or without an extension; `CONIN$`/`CONOUT$`
+    cannot occur once `$` is dropped) suffixed with `_` (`CON_`,
+    `aux_.txt_`; the import keeps that `_`); `Untitled` when nothing is
+    left; plus `.md`. A daily page is `YYYY-MM-DD.md` at the top. Every name
+    is valid by that grammar and a rewritten link reads back as its target
+    (tested against the grammar);
   - collisions, decided after all of the above: pages in `(created_at, id)`
     order; a taken path, compared case-insensitively, gets ` (2)`, ` (3)`, …
-    before `.md`;
+    before `.md`. Paths are not Unicode-normalized (that needs
+    golang.org/x/text, not a dependency): two titles that differ only in
+    composed vs decomposed form (`café`) are two Strata pages and two
+    entries in the zip, which macOS would extract as one file;
   - body: a nested list, two spaces a level, `- ` and the first line,
     continuation lines two spaces deeper (an empty one is an empty line), an
     empty block `-`; text verbatim, `\r\n` → `\n`, `collapsed` dropped, no

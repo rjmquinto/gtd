@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -287,7 +289,10 @@ func TestWindowsDeviceNamesAndLongPaths(t *testing.T) {
 	cases := []struct{ title, want string }{
 		{"CON", "CON_.md"},
 		{"con/aux", "con_/aux_.md"},
-		{"nul.txt", "nul_.txt.md"},
+		{"nul.txt", "nul_.txt_.md"},
+		{"COM\u00b9", "COM\u00b9_.md"},
+		{"lpt\u00b3.x/y", "lpt\u00b3_.x/y.md"},
+		{"CONIN$", "CONIN.md"},
 		{"Com1", "Com1_.md"},
 		{"lpt9/notes", "lpt9_/notes.md"},
 		{"CONSOLE", "CONSOLE.md"},
@@ -370,8 +375,8 @@ func TestAFolderNeverHasAFilesPath(t *testing.T) {
 	if p := Build([]store.Page{pg("t-1", "Notes.md/Ideas", 0)}, nil)[0].Path; p != "Notes.md_/Ideas.md" {
 		t.Errorf("got %q", p)
 	}
-	if p := Build([]store.Page{pg("t-1", "Notes.md", 0)}, nil)[0].Path; p != "Notes.md.md" {
-		t.Errorf("a leaf keeps its name: %q", p)
+	if p := Build([]store.Page{pg("t-1", "Notes.md", 0)}, nil)[0].Path; p != "Notes.md_.md" {
+		t.Errorf("a leaf ending in an extension gets a \"_\": %q", p)
 	}
 }
 
@@ -518,4 +523,119 @@ func TestFirstLineEscapeIsABijection(t *testing.T) {
 		}
 	}
 	walk("", 4)
+}
+
+func TestNamesFollowSilverBulletsPageNameGrammar(t *testing.T) {
+	cases := []struct{ title, want string }{
+		{"Node.js", "Node.js_"},
+		{"v2.0", "v2.0_"},
+		{"arXiv 2301.12345", "arXiv 2301.12345_"},
+		{"v2.0/notes", "v2.0/notes"},                           // only the page's own name
+		{"Caf\u00e9.\u00e9t\u00e9", "Caf\u00e9.\u00e9t\u00e9"}, // non-ASCII: no extension
+		{"Standup @12", "Standup 12"},
+		{"email@example", "emailexample"},
+		{"Price $5", "Price 5"},
+		{"^foo", "foo"},
+		{"a/^b/.^c", "a/b/c"},
+		{"a]#]b", "a]b"},
+		{"x[#[[y", "x[y"},
+		{"list]", "list]_"},
+		{"[x]", "[x]_"},
+	}
+	for _, c := range cases {
+		got := Build([]store.Page{pg("t-1", c.title, 0)}, nil)[0].Path
+		if got != c.want+".md" {
+			t.Errorf("%q → %q, want %q", c.title, got, c.want+".md")
+		}
+	}
+}
+
+// sbRef is SilverBullet 2.12.1's page reference grammar (plug-api/lib/
+// ref.ts refRegex), without the meta prefix: a name must match with no
+// position, header or anchor after it.
+var sbRef = regexp.MustCompile(`^[^@#|<>$]*$`)
+
+// sbLink is the wiki link SilverBullet reads at the start of s
+// (client/markdown_parser/constants.ts wikiLinkRegex): the page up to the
+// first "|" or "]]", the alias up to the first "]]".
+func sbLink(s string) (page, alias string, ok bool) {
+	rest, ok := strings.CutPrefix(s, "[[")
+	if !ok {
+		return "", "", false
+	}
+	end := strings.Index(rest, "]]")
+	if end < 0 {
+		return "", "", false
+	}
+	inner := rest[:end]
+	if i := strings.Index(inner, "|"); i >= 0 {
+		return inner[:i], inner[i+1:], true
+	}
+	return inner, "", true
+}
+
+func sbValidName(name string) bool {
+	return name != "" && sbRef.MatchString(name) && !strings.Contains(name, "[[") &&
+		!strings.Contains(name, "]]") && name[0] != '.' && name[0] != '^' &&
+		!extension.MatchString(name)
+}
+
+func TestRewrittenLinksParseBackToTheirTarget(t *testing.T) {
+	titles := []string{"a]#]b", "Node.js", "Standup @12", "email@example", "Price $5",
+		"^foo", "a]#", "a|b", "con.js", "Notes.md", "[x"}
+	var pages []store.Page
+	var blocks []store.Block
+	for i, title := range titles {
+		pages = append(pages, pg(fmt.Sprintf("t-%d", i), title, i))
+	}
+	text := ""
+	for _, title := range titles {
+		text += "[[" + title + "]] #[[" + title + "]]\n"
+	}
+	pages = append(pages, pg("t-src", "Source", 100))
+	blocks = append(blocks, blk("b", "t-src", nil, "a0", text))
+	files := Build(pages, blocks)
+	var body string
+	for _, f := range files {
+		if f.Path == "Source.md" {
+			body = string(f.Body)
+		}
+	}
+	names := map[string]bool{}
+	for _, f := range files {
+		name := strings.TrimSuffix(f.Path, ".md")
+		names[name] = true
+		if !sbValidName(name) {
+			t.Errorf("%q is not a valid SilverBullet name", name)
+		}
+	}
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	for i, title := range titles {
+		line := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[i]), "- "))
+		if i == 0 {
+			line = strings.TrimPrefix(line, "- ")
+		}
+		link, tag, _ := strings.Cut(line, " #")
+		page, alias, ok := sbLink(link)
+		if !ok || !names[page] || (alias != title && !(alias == "" && page == title)) {
+			t.Errorf("%q: link %q reads as page %q alias %q", title, link, page, alias)
+		}
+		page, alias, ok = sbLink(tag)
+		if !ok || !names[page] || alias != "" {
+			t.Errorf("%q: tag #%q reads as page %q alias %q", title, tag, page, alias)
+		}
+	}
+}
+
+func TestManyFoldersKeepWhatFits(t *testing.T) {
+	title := strings.Repeat("f/", 80) + "leaf"
+	p := Build([]store.Page{pg("t-1", title, 0)}, nil)[0].Path
+	segs := strings.Split(strings.TrimSuffix(p, ".md"), "/")
+	if len(segs) < 2 || segs[len(segs)-1] != "leaf" {
+		t.Fatalf("lost its folders: %q", p)
+	}
+	if u := units(strings.TrimSuffix(p, ".md")); u > maxPathUnits {
+		t.Fatalf("%d units: %q", u, p)
+	}
+	t.Logf("%d folders kept", len(segs)-1)
 }

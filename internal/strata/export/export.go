@@ -54,11 +54,11 @@ type File struct {
 const maxSegmentRunes = 80
 
 // unsafeName holds the characters dropped from a name: Windows' reserved
-// characters, and "#", which SilverBullet reads as a header reference
-// ([[Page#Header]]), so a page name may not hold it. "[" and "]" stay:
-// SilverBullet allows them (only "[[" and "]]", which a Strata title never
-// has, are refused).
-const unsafeName = `\:*?"<>|#`
+// characters, and those SilverBullet's page-name grammar (plug-api/lib/
+// ref.ts, path class [^@#|<>$]) refuses: "#" starts a header reference,
+// "@" a position, "$" an anchor. "[" and "]" stay, but cleanSegment breaks
+// up a "[[" or "]]" that dropping characters made.
+const unsafeName = `\:*?"<>|#@$`
 
 // fallbackTime is the zip time of a page whose updated_at does not parse.
 var fallbackTime = time.Date(1980, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -68,7 +68,8 @@ func Root(now time.Time) string { return "strata-export-" + now.Format("2006-01-
 
 // cleanSegment makes one "/"-separated part of a title safe as a file or
 // folder name: control and format characters and unsafeName dropped,
-// whitespace collapsed to single spaces, leading and trailing dots and spaces
+// whitespace collapsed to single spaces, "[[" and "]]" collapsed to one
+// bracket, leading dots, "^"s and spaces and trailing dots and spaces
 // trimmed, at most maxSegmentRunes runes. It returns "" when nothing is left.
 //
 // Copied from internal/gtd/notes/render.go SafeTitle (Strata never imports
@@ -93,7 +94,12 @@ func cleanSegment(seg string) string {
 		space = false
 		b.WriteRune(r)
 	}
-	s := strings.Trim(b.String(), ". ")
+	s := b.String()
+	for strings.Contains(s, "[[") || strings.Contains(s, "]]") {
+		s = strings.ReplaceAll(strings.ReplaceAll(s, "[[", "["), "]]", "]")
+	}
+	// A leading "^" would make the name a SilverBullet meta page.
+	s = strings.TrimRight(strings.TrimLeft(s, ".^ "), ". ")
 	if utf8.RuneCountInString(s) > maxSegmentRunes {
 		s = string([]rune(s)[:maxSegmentRunes])
 	}
@@ -107,8 +113,10 @@ func cleanSegment(seg string) string {
 const maxPathUnits = 150
 
 // reservedName matches a Windows device name, which no file or folder may
-// have, with or without an extension, in any case.
-var reservedName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)`)
+// have, with or without an extension, in any case. COM and LPT take the
+// superscript digits ¹²³ too; CONIN$ and CONOUT$ cannot occur, "$" being
+// dropped.
+var reservedName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\.|$)`)
 
 // windowsSafe suffixes a device name with "_" before its extension:
 // "CON" → "CON_", "aux.txt" → "aux_.txt".
@@ -146,34 +154,46 @@ func cutUnits(s string, n int) string {
 	return strings.TrimRight(b.String(), ". ")
 }
 
-// fitPath keeps the joined segments within limit UTF-16 units. The page's own name
-// (the last segment) always stays, at least leafMinUnits of it: folders are
-// shortened first, each to an equal share of what is left (a folder shorter
-// than its share keeps its name and leaves the rest to the others), and the
-// name is cut only as far as the folders cannot give. A folder cut to nothing
-// is dropped.
-func fitPath(segs []string, limit int) []string {
-	total := len(segs) - 1
+// fitPath keeps the joined segments within limit UTF-16 units, each kept
+// segment counted with reserve more (for the "_"s basePath may add). The
+// page's own name (the last segment) always stays, at least leafMinUnits of
+// it: folders are shortened first, each to an equal share of what is left
+// (a folder shorter than its share keeps its name and leaves the rest to the
+// others), and the name is cut only as far as the folders cannot give. When
+// there are more folders than can keep one unit each, the deepest go; a
+// folder cut to nothing is dropped.
+func fitPath(segs []string, limit, reserve int) []string {
+	if len(segs) == 0 {
+		return segs
+	}
+	total := len(segs) - 1 + reserve*len(segs)
 	for _, s := range segs {
 		total += units(s)
 	}
-	if total <= limit || len(segs) == 0 {
+	if total <= limit {
 		return segs
 	}
 	leaf, folders := segs[len(segs)-1], segs[:len(segs)-1]
-	seps := len(folders)
-	folderUnits := seps
+	folderCost := (1 + reserve) * len(folders) // separators and reserves
 	for _, f := range folders {
-		folderUnits += units(f)
+		folderCost += units(f)
 	}
 	keep := min(units(leaf), leafMinUnits)
-	if limit-folderUnits >= keep {
+	if limit-folderCost-reserve >= keep {
 		// The folders fit beside the minimum name: cut the name only.
-		return append(append([]string{}, folders...), cutUnits(leaf, limit-folderUnits))
+		return append(append([]string{}, folders...), cutUnits(leaf, limit-folderCost-reserve))
 	}
 	leaf = cutUnits(leaf, keep)
+	if leaf == "" {
+		leaf = "Untitled"
+	}
+	budget := limit - units(leaf) - reserve
+	// Each folder kept needs a unit, its "/" and its reserve.
+	for len(folders) > 0 && budget < (2+reserve)*len(folders) {
+		folders = folders[:len(folders)-1]
+	}
+	budget -= (1 + reserve) * len(folders)
 	// Water-fill the folders' budget.
-	budget := limit - units(leaf) - seps
 	caps := make([]int, len(folders))
 	open := make([]int, 0, len(folders))
 	for i := range folders {
@@ -204,10 +224,21 @@ func fitPath(segs []string, limit int) []string {
 			out = append(out, c)
 		}
 	}
-	if leaf == "" {
-		leaf = "Untitled"
-	}
 	return append(out, leaf)
+}
+
+// extension matches a name SilverBullet would read as a file of another
+// kind ("Node.js", "v2.0"): a "." then ASCII letters and digits at its end.
+var extension = regexp.MustCompile(`\.[A-Za-z0-9]+$`)
+
+// leafSafe gives the page's own name a "_" when SilverBullet would misread
+// its end: an extension (so "[[Node.js]]" would open a non-Markdown file),
+// or a "]" (so "#[[a]]]" would end the link early).
+func leafSafe(seg string) string {
+	if extension.MatchString(seg) || strings.HasSuffix(seg, "]") {
+		return seg + "_"
+	}
+	return seg
 }
 
 // folderSafe gives a folder whose name ends in ".md" (any case) a "_", so no
@@ -230,9 +261,10 @@ func basePath(p store.Page) string {
 			segs = append(segs, s)
 		}
 	}
-	// Held back for the "_"s added below: a folder may get two (a device
-	// name ending in ".md": "con.md" → "con_.md_"), the page's name one.
-	segs = fitPath(segs, maxPathUnits-(2*len(segs)-1))
+	// Two units per kept segment are held back for the "_"s added below: a
+	// device name ending in ".md" ("con.md" → "con_.md_") or, for the page's
+	// name, an extension ("con.js" → "con_.js_").
+	segs = fitPath(segs, maxPathUnits, 2)
 	if len(segs) == 0 {
 		return "Untitled"
 	}
@@ -240,6 +272,8 @@ func basePath(p store.Page) string {
 		segs[i] = windowsSafe(s)
 		if i < len(segs)-1 {
 			segs[i] = folderSafe(segs[i])
+		} else {
+			segs[i] = leafSafe(segs[i])
 		}
 	}
 	return strings.Join(segs, "/")
