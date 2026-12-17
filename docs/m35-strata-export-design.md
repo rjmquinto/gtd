@@ -125,6 +125,26 @@ M35 also ships the five nits M34's last review left open.
   `ui/pages.test.tsx` "M35 review" (references from dead pages, modified
   clicks), `ui/export.test.tsx` (the skipped note, the two error paths).
 
+## Review round 2
+- **A folder could have a file's path:** `Notes` and `Notes.md/Ideas` gave
+  `Notes.md` and a folder `Notes.md`. A folder whose name ends in `.md` (any
+  case) now gets a `_` (`Notes.md_/Ideas.md`). Since every file path ends in
+  `.md` and no folder does, the two can never meet, whichever page comes
+  first.
+- **The page's name was dropped** when its folders used up the 150-unit
+  budget (`<80 A>/<80 B>/Meeting 1` became `<A>/<B cut>.md`). `fitPath` now
+  always keeps the last segment, at least 40 units of it, and shortens the
+  folders first, each to an equal share of what is left; one unit per
+  segment is held back for a device name's or a folder's `_`.
+- **Zip times:** the newest `updated_at` of the page and its live blocks
+  (All pages' "edited"), in the server's local zone, as the date in the
+  name.
+- **Smaller:** `stratad export -` reports skipped blocks only when the
+  export succeeded; the UI says "deleted or missing pages".
+- Tests: `export_test.go` (both orders of a file and a `.md` folder, the
+  leaf kept under long folders, collisions after the cap, the newest edit
+  in `time.Local`), `main_test.go` (a failing `export -`), the UI wording.
+
 ## Tests
 - Go `internal/strata/export`: nested and multi-line blocks, an empty block,
   an empty page; paths (daily at the top, `A/B` folders, unsafe characters

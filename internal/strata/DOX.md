@@ -59,8 +59,13 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     and format characters and `\ : * ? " < > | #` dropped — `#` because
     SilverBullet reads `Page#Header` as a header link; `[` `]` stay —
     whitespace collapsed, leading and trailing dots and spaces trimmed, at
-    most 80 runes), empty segments dropped; the joined path cut from the end
-    to 150 UTF-16 units (Windows' MAX_PATH; cut segments re-trimmed); a
+    most 80 runes), empty segments dropped; the joined path kept within 150
+    UTF-16 units (Windows' MAX_PATH) by `fitPath`, which always keeps the
+    page's own name (at least 40 units of it) and shortens the folders
+    first, each to an equal share (cut segments re-trimmed, an emptied folder
+    dropped); a folder whose name ends in `.md` (any case) gets a `_`, so no
+    folder has a page file's path (`Notes.md/Ideas` → `Notes.md_/Ideas.md`
+    beside `Notes.md`); a
     Windows device name (`CON PRN AUX NUL COM1-9 LPT1-9`, any case, with or
     without an extension) suffixed with `_` (`CON_`, `aux_.txt`; the import
     keeps that `_`); `Untitled` when nothing is left; plus `.md`. A daily page
@@ -86,7 +91,9 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     `web/strata/src/domain/tree.ts` (sibling order compared as UTF-16, as
     JavaScript does); `export/testdata/tree_fixture.json` is asserted by both;
   - zip: `strata-export-YYYY-MM-DD/<path>` in path order, each entry stamped
-    with the page's `updated_at`; the same snapshot gives the same bytes.
+    with the newest `updated_at` of the page and its live blocks (All pages'
+    "edited"), in the server's local zone (a zip's MS-DOS time is read as
+    local time); the same snapshot on the same server gives the same bytes.
 - **`GET /api/export`** (authenticated) builds the zip in memory first, so a
   failure is a JSON 500; `application/zip`, an attachment named
   `strata-export-YYYY-MM-DD.zip` (the server's local date, UTC in the

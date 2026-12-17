@@ -320,7 +320,7 @@ HLC's normative definition (`../../internal/platform/hlc`).
   "Exporting…". A 401 sets `auth_state` to `signed_out`, as the sync loop
   does; any other failure shows as `role="alert"` — an `ExportError`'s
   message, else "Export failed. Try again." (never a raw error). After an
-  export it says how many blocks on deleted pages were left out
+  export it says how many blocks on deleted or missing pages were left out
   (`X-Strata-Skipped-Blocks`). The mapping is `../../internal/strata`'s.
 - **Undo outside an editor (M33):** `App` runs Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z
   and Ctrl+Y (not Cmd+Y) when focus is not in a text field, select or contenteditable
