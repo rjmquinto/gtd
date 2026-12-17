@@ -153,8 +153,8 @@ function ExportButton() {
       {skipped > 0 && (
         <p role="status" className="text-xs text-gray-600">
           {skipped === 1
-            ? '1 block on a deleted page was not exported.'
-            : `${skipped} blocks on deleted pages were not exported.`}
+            ? '1 block on a deleted or missing page was not exported.'
+            : `${skipped} blocks on deleted or missing pages were not exported.`}
         </p>
       )}
       {error && (

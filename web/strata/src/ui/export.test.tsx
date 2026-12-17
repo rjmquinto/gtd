@@ -153,7 +153,7 @@ describe('export', () => {
     const dl = catchDownloads()
     await open(() => zip('3'))
     await userEvent.click(await button())
-    expect(await screen.findByText('3 blocks on deleted pages were not exported.')).toBeInTheDocument()
+    expect(await screen.findByText('3 blocks on deleted or missing pages were not exported.')).toBeInTheDocument()
     expect(dl.saved).toHaveLength(1)
     dl.restore()
   })
