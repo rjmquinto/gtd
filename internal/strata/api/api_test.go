@@ -1,8 +1,10 @@
 package api
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -179,5 +181,60 @@ func TestStaticServesTheStrataShellAndAPIMissesAreJSON(t *testing.T) {
 	rec := do(r.strata, http.MethodGet, "/api/nope", "", nil)
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"error"`) {
 		t.Fatalf("unknown /api path: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestExportNeedsATokenAndSendsAZip(t *testing.T) {
+	r := newRig(t)
+	if rec := do(r.strata, http.MethodGet, "/api/export", "", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("without a token: %d", rec.Code)
+	}
+	tok, _ := r.login(r.strata, "Strata · Pixel")
+	ua := stamp(0)
+	push := do(r.strata, http.MethodPost, "/api/sync", tok, map[string]any{"changes": []any{
+		map[string]any{"kind": "page", "row": map[string]any{"id": "daily-2026-11-24", "title": "2026-11-24",
+			"created_at": ua, "updated_at": ua, "deleted_at": nil, "server_seq": 0}},
+		blockEnv("b1", "hello [[World]]", ua),
+	}})
+	if push.Code != http.StatusOK {
+		t.Fatalf("push: %d %s", push.Code, push.Body)
+	}
+	rec := do(r.strata, http.MethodGet, "/api/export", tok, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export: %d %s", rec.Code, rec.Body)
+	}
+	h := rec.Header()
+	day := time.Now().Format("2006-01-02")
+	for k, want := range map[string]string{
+		"Content-Type":        "application/zip",
+		"Content-Disposition": `attachment; filename="strata-export-` + day + `.zip"`,
+		"Cache-Control":       "no-store",
+	} {
+		if got := h.Get(k); got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(zr.File) != 1 || zr.File[0].Name != "strata-export-"+day+"/2026-11-24.md" {
+		t.Fatalf("entries: %v", zr.File)
+	}
+	rc, _ := zr.File[0].Open()
+	body, _ := io.ReadAll(rc)
+	rc.Close()
+	if string(body) != "- hello [[World]]\n" {
+		t.Errorf("body %q", body)
+	}
+}
+
+func TestExportFailureIsAJSONError(t *testing.T) {
+	r := newRig(t)
+	tok, _ := r.login(r.strata, "Strata · Pixel")
+	r.db.Close()
+	rec := do(r.strata, http.MethodGet, "/api/export", tok, nil)
+	if rec.Code != http.StatusInternalServerError || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("export on a closed db: %d %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
 }
