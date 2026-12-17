@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/sqlitex"
 )
 
 // OpenReadOnly opens an existing strata.db for reading only: no migration, no
@@ -16,7 +18,7 @@ func OpenReadOnly(path string) (*DB, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("strata db: %w", err)
 	}
-	sqlDB, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	sqlDB, err := sql.Open("sqlite", sqlitex.ReadOnlyDSN(path))
 	if err != nil {
 		return nil, fmt.Errorf("open strata db: %w", err)
 	}

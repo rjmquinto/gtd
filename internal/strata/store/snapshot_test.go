@@ -61,3 +61,25 @@ func TestOpenReadOnlyReadsWithoutWriting(t *testing.T) {
 		t.Fatal("a missing file opened")
 	}
 }
+
+func TestOpenReadOnlyTakesAnyPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "odd #1 ?x %41 dir")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "strata#?.db")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply(t, db, page("t-a", "A", at(0, 0)))
+	db.Close()
+	ro, err := OpenReadOnly(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if pages, _, err := ro.Snapshot(context.Background()); err != nil || len(pages) != 1 {
+		t.Fatalf("snapshot: %v %+v", err, pages)
+	}
+}
