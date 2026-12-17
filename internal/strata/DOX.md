@@ -11,7 +11,12 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   `validate.go` (the per-row bounds, mirrored in
   `../../web/strata/src/domain/validate.ts` against
   `store/testdata/validate_fixture.json`), `store.go` (`Open`, the clock),
-  `sync.go` (`Changes`, `Apply`).
+  `sync.go` (`Changes`, `Apply`), `snapshot.go` (`Snapshot`, one read
+  transaction over every live page and block; `OpenReadOnly`, `mode=ro`
+  with no migration and no clock, for `stratad export`).
+- `export/` (M35) — the Markdown export: `Build` (pages → files), `Render`
+  (one page's outline), `WriteZip`, `Zip` (snapshot → zip). It imports only
+  `store` and the stdlib, and only reads.
 - `api/` — the HTTP surface: `/healthz` (pings both databases), the shared
   `/api/auth/*` (mounted from `../platform/authhttp`), `GET`/`POST /api/sync`,
   the `/api/` JSON 404 and the PWA (`../platform/webstatic`, with
@@ -46,16 +51,48 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   block is not its own parent; HLCs parse; a `daily-` id is a real ISO date and
   its title equals it.
 
+- **The export mapping (M35)** is the contract M36's SilverBullet import
+  reverses; change it only with the import:
+  - every live page is one file, empty ones too; tombstoned pages and blocks,
+    and live blocks whose page is missing or tombstoned, are left out;
+  - path: the title split on `/` into folders, each segment cleaned (control
+    and format characters and `\ : * ? " < > | #` dropped — `#` because
+    SilverBullet reads `Page#Header` as a header link; `[` `]` stay —
+    whitespace collapsed, leading and trailing dots and spaces trimmed, at
+    most 80 runes), empty segments dropped, `Untitled` when nothing is left,
+    plus `.md`; a daily page is `YYYY-MM-DD.md` at the top;
+  - collisions: pages in `(created_at, id)` order; a taken path, compared
+    case-insensitively, gets ` (2)`, ` (3)`, … before `.md`;
+  - body: a nested list, two spaces a level, `- ` and the first line,
+    continuation lines two spaces deeper, an empty block `-`; text verbatim,
+    `\r\n` → `\n`, `collapsed` dropped, no frontmatter or heading;
+  - tree: `export.buildTree` is a copy of the client's
+    `web/strata/src/domain/tree.ts` (sibling order compared as UTF-16, as
+    JavaScript does); `export/testdata/tree_fixture.json` is asserted by both;
+  - zip: `strata-export-YYYY-MM-DD/<path>` in path order, each entry stamped
+    with the page's `updated_at`; the same snapshot gives the same bytes.
+- **`GET /api/export`** (authenticated) builds the zip in memory first, so a
+  failure is a JSON 500; `application/zip`, an attachment named
+  `strata-export-YYYY-MM-DD.zip`, `Cache-Control: no-store`.
+
 ## Verification
 - `go test ./internal/strata/...` — the store (migration, LWW, feed paging,
-  per-row rejection, drift, daily convergence, the fixture table) and the API
-  (shared login both ways, revocation, reset, healthz, static).
+  per-row rejection, drift, daily convergence, the fixture table, the
+  snapshot and the read-only open), the export (paths, collisions, bodies,
+  orphans, the tree fixture, the zip) and the API (shared login both ways,
+  revocation, reset, healthz, static, export).
 
 ## Feature Map
 - **Strata sync (M29)** — the change feed and the LWW merge over pages and
   blocks. Start: `store/sync.go`. Files: `store/validate.go`, `api/api.go`.
 - **Strata storage (M29)** — schema, clock, validation. Start:
   `store/store.go`. Files: `store/migrations/`, `store/model.go`.
+
+- **Markdown export (M35)** — every live page as a Markdown file in a zip,
+  from the API and `stratad export`. Start: `export/export.go`. Files:
+  `store/snapshot.go`, `api/api.go` (`getExport`),
+  `export/testdata/tree_fixture.json`; the CLI in `../../cmd/stratad`, the
+  button in `../../web/strata`.
 
 ## Child DOX Index
 - (none)

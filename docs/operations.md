@@ -291,6 +291,12 @@ against `/auth/auth.db`, so there is no second password.
   `/data/backups/strata-<stamp>.db` (one stdout line, the same rules as
   `gtdd backup`). `auth.db` is covered by `gtdd backup`. Back up the
   `strata-data` volume with `/data/strata.db*` excluded, as for gtd.
+- **Markdown export (M35):** "Export" on All pages downloads every page as
+  Markdown in a zip. From the host:
+  `docker exec <strata container> stratad export - > strata-export.zip`
+  (or `stratad export /data/<name>.zip` inside the volume; it never
+  overwrites). It opens `strata.db` read-only; edits still waiting on a
+  device are not in it.
 
 ## Notes hand-off (M26)
 
