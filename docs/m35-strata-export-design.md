@@ -202,6 +202,26 @@ M35 also ships the five nits M34's last review left open.
   case-ignorable characters skipped, then a cased letter required (`日Σ` →
   `日σ`, `ʰΣ` → `ʰσ`). Fixture cases added for both.
 
+## Review round 5
+Names now follow SilverBullet 2.12.1's page-name grammar (plug-api/lib/
+ref.ts, fetched for the version compose.yml runs):
+- `@` and `$` are dropped like `#` (a position, an anchor); a leading `^`
+  (a meta page) is trimmed per segment; a `[[` or `]]` left by dropping
+  collapses to one bracket.
+- The page's own name gets a `_` when it ends in `.` plus ASCII letters or
+  digits (`Node.js`, `v2.0`, `Notes.md`; SilverBullet's `endsInExtension`
+  would read another file type) or in `]` (`#[[a]]]` would end early). The
+  link rewrite then aliases such links. A test parses every rewritten link
+  and tag with SilverBullet's wiki link regex and checks that it reads back
+  to its target; an alias may hold `|` (the page part stops at the first
+  `|`, the alias runs to `]]`), and it cannot hold `]]`.
+- `fitPath` reserves two units only for the segments it keeps and drops the
+  deepest folders when there are too many, so an 80-level title keeps 36
+  folders, not none.
+- Device names include `COM¹²³`/`LPT¹²³`; `CONIN$`/`CONOUT$` cannot occur.
+- `OpenReadOnly` sets `busy_timeout` in the DSN.
+- Not done: NFC normalization of paths (needs golang.org/x/text); documented.
+
 ## Tests
 - Go `internal/strata/export`: nested and multi-line blocks, an empty block,
   an empty page; paths (daily at the top, `A/B` folders, unsafe characters
