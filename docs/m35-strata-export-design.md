@@ -134,8 +134,10 @@ M35 also ships the five nits M34's last review left open.
 - **The page's name was dropped** when its folders used up the 150-unit
   budget (`<80 A>/<80 B>/Meeting 1` became `<A>/<B cut>.md`). `fitPath` now
   always keeps the last segment, at least 40 units of it, and shortens the
-  folders first, each to an equal share of what is left; one unit per
-  segment is held back for a device name's or a folder's `_`.
+  folders first, each to an equal share of what is left; units are held
+  back for the `_`s added after the cap (two per kept segment since round
+  5, as a segment can get two: `con.md` folder → `con_.md_`, `con.js` page
+  → `con_.js_`).
 - **Zip times:** the newest `updated_at` of the page and its live blocks
   (All pages' "edited"), in the server's local zone, as the date in the
   name.
@@ -221,6 +223,19 @@ ref.ts, fetched for the version compose.yml runs):
 - Device names include `COM¹²³`/`LPT¹²³`; `CONIN$`/`CONOUT$` cannot occur.
 - `OpenReadOnly` sets `busy_timeout` in the DSN.
 - Not done: NFC normalization of paths (needs golang.org/x/text); documented.
+
+## Review round 6
+- **Folders that differ only in case** ("Projects/Alpha", then
+  "projects/Beta") were two folders in the zip and one on a
+  case-insensitive file system, so `[[projects/Beta]]` named a folder that
+  no longer existed. `Build` now spells every folder prefix as the first
+  page (in `(created_at, id)` order) spelled it, before the collision check,
+  so the file and the link rewrite agree (`[[Projects/Beta|projects/Beta]]`).
+- Collisions and folder prefixes compare as Windows does: upper-cased,
+  then lower-cased (`λόγος` and `λόγοσ` collide).
+- Device names include `COM0` and `LPT0`.
+- `stratad` embeds `time/tzdata`, like `gtdd`, so `TZ` works in the alpine
+  image; `TZ` is documented for the strata service.
 
 ## Tests
 - Go `internal/strata/export`: nested and multi-line blocks, an empty block,
