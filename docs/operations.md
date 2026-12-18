@@ -278,6 +278,7 @@ against `/auth/auth.db`, so there is no second password.
 | `STRATA_DB` | `strata.db` (compose: `/data/strata.db`) | Strata's database. |
 | `STRATA_AUTH_DB` | *(none — required)* | The shared `auth.db` (compose: `/auth/auth.db`). |
 | `STRATA_BACKUP_DIR` | `<dir(STRATA_DB)>/backups` | Where `stratad backup` writes. |
+| `TZ` | *(UTC)* | Zone for the export's zip name date and file times, e.g. `Asia/Manila` (zone data is built in). |
 
 - **First start:** `stratad` refuses to start until `gtdd` has created the
   account (`no account in auth.db yet: start gtdd first`). Compose starts it

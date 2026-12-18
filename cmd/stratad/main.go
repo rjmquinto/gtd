@@ -33,6 +33,7 @@ import (
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/export"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/store"
 	stratweb "gitea.internal.joshquinto.com/josh/gtd/web/strata"
+	_ "time/tzdata" // TZ works in the alpine image without its tzdata package
 )
 
 func main() {
