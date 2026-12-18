@@ -292,6 +292,8 @@ func TestWindowsDeviceNamesAndLongPaths(t *testing.T) {
 		{"nul.txt", "nul_.txt_.md"},
 		{"COM\u00b9", "COM\u00b9_.md"},
 		{"lpt\u00b3.x/y", "lpt\u00b3_.x/y.md"},
+		{"COM0", "COM0_.md"},
+		{"lpt0.txt", "lpt0_.txt_.md"},
 		{"CONIN$", "CONIN.md"},
 		{"Com1", "Com1_.md"},
 		{"lpt9/notes", "lpt9_/notes.md"},
@@ -638,4 +640,51 @@ func TestManyFoldersKeepWhatFits(t *testing.T) {
 		t.Fatalf("%d units: %q", u, p)
 	}
 	t.Logf("%d folders kept", len(segs)-1)
+}
+
+func TestFoldersThatDifferOnlyInCaseAreOne(t *testing.T) {
+	pages := []store.Page{
+		pg("t-1", "Projects/Alpha", 0),
+		pg("t-2", "projects/Beta", 1),
+		pg("t-3", "PROJECTS/beta/Notes", 2),
+		pg("t-4", "Notes.md/x", 3),
+		pg("t-5", "NOTES.MD/y", 4),
+		pg("t-src", "Src", 5),
+	}
+	blocks := []store.Block{blk("b", "t-src", nil, "a0", "[[projects/Beta]] #[[PROJECTS/beta/Notes]]")}
+	files := Build(pages, blocks)
+	want := []string{"Notes.md_/x.md", "Notes.md_/y.md", "Projects/Alpha.md", "Projects/Beta.md", "Projects/beta/Notes.md", "Src.md"}
+	if got := pathList(files); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("paths %v, want %v", got, want)
+	}
+	for _, f := range files {
+		if f.Path == "Src.md" {
+			if got := string(f.Body); got != "- [[Projects/Beta|projects/Beta]] #[[Projects/beta/Notes]]\n" {
+				t.Fatalf("links: %q", got)
+			}
+		}
+	}
+	// The cap still holds when the first spelling is used.
+	long := strings.Repeat("a", 80) + "/" + strings.Repeat("b", 80) + "/"
+	files = Build([]store.Page{pg("t-1", long+"one", 0), pg("t-2", strings.ToUpper(long)+strings.Repeat("c", 80), 1)}, nil)
+	for _, f := range files {
+		if u := units(strings.TrimSuffix(f.Path, ".md")); u > maxPathUnits {
+			t.Errorf("%d units: %q", u, f.Path)
+		}
+	}
+}
+
+func TestCollisionsCompareAsWindowsDoes(t *testing.T) {
+	files := Build([]store.Page{pg("t-1", "\u03bb\u03cc\u03b3\u03bf\u03c2", 0), pg("t-2", "\u03bb\u03cc\u03b3\u03bf\u03c3", 1)}, nil)
+	if got := pathList(files); got[0] != "\u03bb\u03cc\u03b3\u03bf\u03c2.md" || got[1] != "\u03bb\u03cc\u03b3\u03bf\u03c3 (2).md" {
+		t.Fatalf("final and medial sigma do not collide: %v", got)
+	}
+}
+
+func pathList(fs []File) []string {
+	var out []string
+	for _, f := range fs {
+		out = append(out, f.Path)
+	}
+	return out
 }

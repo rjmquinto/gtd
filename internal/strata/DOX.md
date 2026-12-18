@@ -74,7 +74,7 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     name gets a `_` when it ends in `.` plus ASCII letters or digits, which
     SilverBullet would read as another file type (`Node.js` → `Node.js_`,
     `Notes.md` → `Notes.md_`), or in `]`, which would end `#[[…]]` early; a
-    Windows device name (`CON PRN AUX NUL COM1-9 LPT1-9`, COM and LPT also
+    Windows device name (`CON PRN AUX NUL COM0-9 LPT0-9`, COM and LPT also
     with `¹²³`, any case, with or without an extension; `CONIN$`/`CONOUT$`
     cannot occur once `$` is dropped) suffixed with `_` (`CON_`,
     `aux_.txt_`; the import keeps that `_`); `Untitled` when nothing is
@@ -82,8 +82,11 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     is valid by that grammar and a rewritten link reads back as its target
     (tested against the grammar);
   - collisions, decided after all of the above: pages in `(created_at, id)`
-    order; a taken path, compared case-insensitively, gets ` (2)`, ` (3)`, …
-    before `.md`. Paths are not Unicode-normalized (that needs
+    order; every folder prefix is first spelled as the first page whose
+    path had it (compared folded) spelled it, so a case-insensitive file
+    system sees one folder and links are aliased to that spelling; then a
+    taken path, compared folded as Windows does (upper-cased, then
+    lower-cased: `λόγος` = `λόγοσ`), gets ` (2)`, ` (3)`, … before `.md`. Paths are not Unicode-normalized (that needs
     golang.org/x/text, not a dependency): two titles that differ only in
     composed vs decomposed form (`café`) are two Strata pages and two
     entries in the zip, which macOS would extract as one file;

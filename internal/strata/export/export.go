@@ -116,7 +116,7 @@ const maxPathUnits = 150
 // have, with or without an extension, in any case. COM and LPT take the
 // superscript digits ¹²³ too; CONIN$ and CONOUT$ cannot occur, "$" being
 // dropped.
-var reservedName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\.|$)`)
+var reservedName = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\.|$)`)
 
 // windowsSafe suffixes a device name with "_" before its extension:
 // "CON" → "CON_", "aux.txt" → "aux_.txt".
@@ -279,6 +279,30 @@ func basePath(p store.Page) string {
 	return strings.Join(segs, "/")
 }
 
+// fold is how Windows compares names (upper-cased; "λόγος" and "λόγοσ" are
+// one), lower-cased again to read like the rest of the keys.
+func fold(s string) string { return strings.ToLower(strings.ToUpper(s)) }
+
+// canonicalFolders spells each folder of path as the first page (in Build's
+// order) whose path had the same folder, compared folded, spelled it: on a
+// case-insensitive file system "Projects/" and "projects/" are one folder,
+// and a link must name the one that exists. A spelling that folds the same
+// has the same length (simple case mappings stay in their plane), so the
+// cap still holds; the file-and-folder rule depends only on ".md", which
+// folding keeps.
+func canonicalFolders(path string, seen map[string]string) string {
+	segs := strings.Split(path, "/")
+	for i := 1; i < len(segs); i++ {
+		prefix := strings.Join(segs[:i], "/")
+		if c, ok := seen[fold(prefix)]; ok {
+			copy(segs, strings.Split(c, "/"))
+		} else {
+			seen[fold(prefix)] = prefix
+		}
+	}
+	return strings.Join(segs, "/")
+}
+
 // SkippedBlocks counts the live blocks Build leaves out because their page
 // is missing or tombstoned, so the CLI and the UI can say so.
 func SkippedBlocks(pages []store.Page, blocks []store.Block) int {
@@ -318,16 +342,17 @@ func Build(pages []store.Page, blocks []store.Block) []File {
 			byPage[b.PageID] = append(byPage[b.PageID], b)
 		}
 	}
-	taken := map[string]bool{}   // lower-cased paths
-	names := map[string]string{} // page id → its SilverBullet name (path without ".md")
+	taken := map[string]bool{}     // folded paths
+	folders := map[string]string{} // folded folder prefix → its first spelling
+	names := map[string]string{}   // page id → its SilverBullet name (path without ".md")
 	paths := make([]string, len(live))
 	for i, p := range live {
-		base := basePath(p)
+		base := canonicalFolders(basePath(p), folders)
 		path := base + ".md"
-		for n := 2; taken[strings.ToLower(path)]; n++ {
+		for n := 2; taken[fold(path)]; n++ {
 			path = fmt.Sprintf("%s (%d).md", base, n)
 		}
-		taken[strings.ToLower(path)] = true
+		taken[fold(path)] = true
 		paths[i] = path
 		names[p.ID] = strings.TrimSuffix(path, ".md")
 	}
