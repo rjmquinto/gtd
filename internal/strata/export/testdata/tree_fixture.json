@@ -1,0 +1,39 @@
+{
+  "comment": "One page's live blocks and the display order both buildTree implementations must give: web/strata/src/domain/tree.ts and internal/strata/export. Covers nesting, sort_key then id, a missing parent, a parent on another page, a cycle and a block below it, a self-parent, and ids JavaScript orders by UTF-16 code unit.",
+  "page": "p1",
+  "blocks": [
+    {"id": "r1", "page_id": "p1", "parent_id": null, "sort_key": "a1"},
+    {"id": "r0", "page_id": "p1", "parent_id": null, "sort_key": "a0"},
+    {"id": "c1", "page_id": "p1", "parent_id": "r0", "sort_key": "a1"},
+    {"id": "c0", "page_id": "p1", "parent_id": "r0", "sort_key": "a0"},
+    {"id": "g", "page_id": "p1", "parent_id": "c0", "sort_key": "a0"},
+    {"id": "tieB", "page_id": "p1", "parent_id": null, "sort_key": "b0"},
+    {"id": "tieA", "page_id": "p1", "parent_id": null, "sort_key": "b0"},
+    {"id": "orphan", "page_id": "p1", "parent_id": "gone", "sort_key": "a5"},
+    {"id": "other", "page_id": "p2", "parent_id": null, "sort_key": "a0"},
+    {"id": "xpage", "page_id": "p1", "parent_id": "other", "sort_key": "a6"},
+    {"id": "cyc1", "page_id": "p1", "parent_id": "cyc2", "sort_key": "c0"},
+    {"id": "cyc2", "page_id": "p1", "parent_id": "cyc1", "sort_key": "c1"},
+    {"id": "cycKid", "page_id": "p1", "parent_id": "cyc1", "sort_key": "a9"},
+    {"id": "｡", "page_id": "p1", "parent_id": null, "sort_key": "d0"},
+    {"id": "😀", "page_id": "p1", "parent_id": null, "sort_key": "d0"},
+    {"id": "self", "page_id": "p1", "parent_id": "self", "sort_key": "e0"}
+  ],
+  "order": [
+    {"id": "r0", "depth": 0},
+    {"id": "c0", "depth": 1},
+    {"id": "g", "depth": 2},
+    {"id": "c1", "depth": 1},
+    {"id": "r1", "depth": 0},
+    {"id": "orphan", "depth": 0},
+    {"id": "xpage", "depth": 0},
+    {"id": "cycKid", "depth": 0},
+    {"id": "tieA", "depth": 0},
+    {"id": "tieB", "depth": 0},
+    {"id": "cyc1", "depth": 0},
+    {"id": "cyc2", "depth": 0},
+    {"id": "😀", "depth": 0},
+    {"id": "｡", "depth": 0},
+    {"id": "self", "depth": 0}
+  ]
+}

@@ -86,6 +86,8 @@ services:
       STRATA_ADDR: ":8080"
       STRATA_DB: /data/strata.db
       STRATA_AUTH_DB: /auth/auth.db
+      # Set TZ (e.g. TZ: Asia/Manila) so the export's zip name and file times
+      # are your local day and time rather than UTC's.
     volumes:
       - strata-data:/data
       - auth:/auth

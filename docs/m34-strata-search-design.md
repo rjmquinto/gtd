@@ -201,4 +201,5 @@ wire, server or Dexie-version change.
   `domain/search.test.ts` (the table and its offsets).
 
 ## Next
-The GTD hand-off, SilverBullet import and Markdown export.
+M35: Markdown export (`docs/m35-strata-export-design.md`); then the
+SilverBullet import and the GTD hand-off.

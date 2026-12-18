@@ -59,7 +59,10 @@ HLC's normative definition (`../../internal/platform/hlc`).
   between two blocks halve the gap. 64 characters is the server's bound.
 - **The tree is repaired for display only** (`domain/tree.ts`): a block whose
   parent is missing, tombstoned, on another page or in a cycle is drawn at the
-  top level.
+  top level. The export draws the same tree with a Go copy
+  (`../../internal/strata/export`); both assert
+  `../../internal/strata/export/testdata/tree_fixture.json`, so a change to
+  `buildTree` or `compareKeys` goes into both.
 - **Outline edits (M30) are computed, then written.** `domain/outline.ts` is
   pure: indent, outdent, move, split, mergeUp/mergeDown, setCollapsed and
   paste each return row patches plus where the caret goes. They work on the
@@ -131,7 +134,10 @@ HLC's normative definition (`../../internal/platform/hlc`).
   history entry (a rename, a search query as it is typed) and is a no-op
   only when path and query are unchanged. Every route is extension-less or
   under `WithRoutes`, so it opens cold and offline.
-- **Links and tags (M31)** (`domain/links.ts`): `[[Title]]`, `#tag` (letters,
+- **Links and tags (M31)** (`domain/links.ts`; `parseLinks`, `titleKey`
+  and `pageIdFor` have a Go copy in `../../internal/strata/export/links.go`
+  for the export's link rewrite, both asserting
+  `../../internal/strata/export/testdata/links_fixture.json` — change both): `[[Title]]`, `#tag` (letters,
   digits, `_ - /`, at the start or after whitespace or an opening bracket) and
   `#[[Multi word]]`; a tag is a link to a page. Malformed syntax, URL
   `#fragments` and titles over 500 characters stay plain text. Titles match
@@ -243,7 +249,8 @@ HLC's normative definition (`../../internal/platform/hlc`).
   only while the screen is open, and counts per live non-daily page its live
   blocks, its linked references (live blocks on other pages whose `refs`
   hold its key) and its last edit; `pageList` filters (title substring, case
-  ignored) and sorts (last edited, title, references).
+  ignored) and sorts (last edited, title, references). A block on a deleted
+  or never-written page counts as no reference (M35).
 - **Search (M34, `/search`):**
   - Matching (`domain/search.ts`, pure): a query is words and `"phrases"`
     (an unclosed quote runs to the end), at most 10 terms; a text matches
@@ -291,6 +298,33 @@ HLC's normative definition (`../../internal/platform/hlc`).
     (`cameFromHistory`). The header has a 44 px "Search" icon whose tooltip
     names ⌘K on a Mac. ↓ from the box (not while an IME composes) focuses
     the first result.
+- **Search leftovers (M35):** `searchPath` makes the query well-formed
+  first (`wellFormed`: a lone surrogate → U+FFFD; `encodeURIComponent`
+  throws on one). `SearchView` flushes the box into `?q=` before any
+  `navigate` push (`onBeforeNavigate`), on a click in the results and on
+  `pagehide`, so a query typed within the debounce survives leaving. Past
+  `MAX_TERMS` (10) words it says "Only the first 10 words are searched."
+  (`queryTerms` is `parseQuery` uncapped). Search results, linked references
+  and unlinked mentions leave out blocks whose page row is missing or
+  tombstoned (`onLivePages`, `groupRefs`), as All pages and the export do.
+- **In-app links and modified clicks:** every in-app `<a>` that navigates
+  (the header, All pages rows, daily headings, links in a block, References,
+  search) checks `plainClick` (`nav.ts`) first; a Ctrl/Cmd/Shift/Alt or non-main
+  button click is the browser's (new tab or window). On a References row's
+  text, which is no link, such a click does nothing.
+- **Export (M35, All pages):** an "Export" button (44 px) fetches
+  `GET /api/export` with the bearer token (`ui/exportDownload.ts` —
+  `sync/client.ts` stays gtd's verbatim copy) and saves the zip through an
+  object URL and `<a download>`, revoked 40 s later (as FileSaver.js). The server builds the
+  zip from what it has: with outbox entries the screen says "N edits on this
+  device haven't synced yet and won't be in the export." and still allows
+  it. Offline (`useOnline`, shared with the header) the button is disabled
+  with "Export needs a connection."; while it runs it is disabled and reads
+  "Exporting…". A 401 sets `auth_state` to `signed_out`, as the sync loop
+  does; any other failure shows as `role="alert"` — an `ExportError`'s
+  message, else "Export failed. Try again." (never a raw error). After an
+  export it says how many blocks on deleted or missing pages were left out
+  (`X-Strata-Skipped-Blocks`). The mapping is `../../internal/strata`'s.
 - **Undo outside an editor (M33):** `App` runs Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z
   and Ctrl+Y (not Cmd+Y) when focus is not in a text field, select or contenteditable
   (inside a textarea `BlockEditor` runs them itself).
@@ -333,14 +367,20 @@ HLC's normative definition (`../../internal/platform/hlc`).
   Start: `src/ui/SearchView.tsx`. Files: `src/domain/search.ts`,
   `src/db/queries.ts` (`search`, `groupRefs`), `src/ui/References.tsx`
   (`Group`), `src/ui/BlockView.tsx` (marks), `src/ui/Header.tsx`,
-  `src/ui/App.tsx` (keys), `src/nav.ts` (`searchPath`, `openSearch`).
+  `src/ui/App.tsx` (keys), `src/nav.ts` (`searchPath`, `wellFormed`,
+  `openSearch`, `onBeforeNavigate`, `plainClick`).
+- **Export (M35)** — the All pages "Export" button and its download.
+  Start: `src/ui/AllPages.tsx` (`ExportButton`). Files:
+  `src/ui/exportDownload.ts`, `src/ui/useOnline.ts`. The zip itself:
+  `../../internal/strata/export`.
 - **Outline data** — sort keys and the display tree. Start:
   `src/domain/sortKey.ts`. Files: `src/domain/tree.ts`.
 - **Offline sync** — mirror, outbox, loop, remote apply. Start:
   `src/sync/loop.ts`. Files: `src/db/schema.ts`, `src/db/applyRemote.ts`,
   `src/sync/client.ts`, `src/sync/hlc.ts`.
 - **Sign-in and header** — the GTD account, the sync dot. Start:
-  `src/ui/App.tsx`. Files: `src/ui/Login.tsx`, `src/ui/Header.tsx`.
+  `src/ui/App.tsx`. Files: `src/ui/Login.tsx`, `src/ui/Header.tsx`,
+  `src/ui/useOnline.ts`.
 - **Install** — manifest, icons, service worker. Start:
   `public/manifest.webmanifest`. Files: `vite.config.ts`,
   `scripts/gen-icons.mjs`, `src/pwa/register.ts`.

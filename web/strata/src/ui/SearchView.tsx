@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { MAX_RESULTS, search, type PageHit, type SearchResult } from '../db/queries'
 import { friendlyDay, parseFriendlyDay } from '../domain/dates'
 import { bracketSafe, validTitle } from '../domain/links'
-import { parseQuery } from '../domain/search'
+import { MAX_TERMS, parseQuery, queryTerms } from '../domain/search'
 import { isISODate } from '../domain/validate'
-import { cameFromHistory, FOCUS_SEARCH, navigate, pagePath, searchPath } from '../nav'
+import { cameFromHistory, FOCUS_SEARCH, navigate, onBeforeNavigate, readRoute, pagePath, plainClick, searchPath } from '../nav'
 import { Group } from './References'
 
 const DEBOUNCE_MS = 150
@@ -46,6 +46,26 @@ export function SearchView({ q }: { q: string }) {
     navigate(searchPath(debounced), { replace: true })
   }, [debounced])
 
+  // flush: put the box's query in ?q= now, not after the debounce — before a
+  // click in the results opens one, before any other navigation leaves the
+  // screen (the header's links) and when the page is hidden (a reload), so
+  // Back returns to what was typed.
+  const valueRef = useRef(value)
+  valueRef.current = value
+  const flush = useCallback(() => {
+    if (readRoute().kind !== 'search' || valueRef.current === written.current) return
+    written.current = valueRef.current
+    navigate(searchPath(valueRef.current), { replace: true })
+  }, [])
+  useEffect(() => {
+    const off = onBeforeNavigate(flush)
+    window.addEventListener('pagehide', flush)
+    return () => {
+      off()
+      window.removeEventListener('pagehide', flush)
+    }
+  }, [flush])
+
   useEffect(() => {
     // Not when Back (or forward) returned here: on a phone the keyboard would
     // cover the results the user came back to.
@@ -60,6 +80,8 @@ export function SearchView({ q }: { q: string }) {
 
   // The scan reads every block, so it runs only for a query with terms.
   const active = parseQuery(debounced).length > 0
+  // The words past MAX_TERMS are ignored: say so rather than drop them silently.
+  const capped = queryTerms(debounced).length > MAX_TERMS
   const result = useLiveQuery(() => (active ? search(debounced) : Promise.resolve(null)), [debounced, active])
 
   return (
@@ -85,16 +107,13 @@ export function SearchView({ q }: { q: string }) {
         autoComplete="off"
         className="min-h-[2.75rem] w-full rounded border border-gray-300 px-3"
       />
+      {capped && <p className="text-sm text-gray-500">Only the first {MAX_TERMS} words are searched.</p>}
       <div
         ref={results}
         className="space-y-6"
         // Opening a result within the debounce: first put the box's query in
         // ?q=, so Back returns to what was typed, not an older query.
-        onClickCapture={() => {
-          if (value === written.current) return
-          written.current = value
-          navigate(searchPath(value), { replace: true })
-        }}
+        onClickCapture={flush}
       >
         {!active ? (
           <p className="text-sm text-gray-500">Type to search pages and notes</p>
@@ -171,7 +190,7 @@ function RowLink({ to, children }: { to: string; children: ReactNode }) {
       href={to}
       onClick={(e) => {
         // A modified click (new tab or window) is the browser's.
-        if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
+        if (!plainClick(e)) return
         e.preventDefault()
         navigate(to)
       }}

@@ -278,6 +278,7 @@ against `/auth/auth.db`, so there is no second password.
 | `STRATA_DB` | `strata.db` (compose: `/data/strata.db`) | Strata's database. |
 | `STRATA_AUTH_DB` | *(none — required)* | The shared `auth.db` (compose: `/auth/auth.db`). |
 | `STRATA_BACKUP_DIR` | `<dir(STRATA_DB)>/backups` | Where `stratad backup` writes. |
+| `TZ` | *(UTC)* | Zone for the export's zip name date and file times, e.g. `Asia/Manila` (zone data is built in). |
 
 - **First start:** `stratad` refuses to start until `gtdd` has created the
   account (`no account in auth.db yet: start gtdd first`). Compose starts it
@@ -291,6 +292,12 @@ against `/auth/auth.db`, so there is no second password.
   `/data/backups/strata-<stamp>.db` (one stdout line, the same rules as
   `gtdd backup`). `auth.db` is covered by `gtdd backup`. Back up the
   `strata-data` volume with `/data/strata.db*` excluded, as for gtd.
+- **Markdown export (M35):** "Export" on All pages downloads every page as
+  Markdown in a zip. From the host:
+  `docker exec <strata container> stratad export - > strata-export.zip`
+  (or `stratad export /data/<name>.zip` inside the volume; it never
+  overwrites). It opens `strata.db` read-only; edits still waiting on a
+  device are not in it.
 
 ## Notes hand-off (M26)
 

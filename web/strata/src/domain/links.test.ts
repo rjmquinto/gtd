@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { findMentions, linkMentions, linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, refKeys, retitleLinks, titleKey } from './links'
 import { sha256Hex } from './sha256'
@@ -141,5 +142,24 @@ describe('links', () => {
     expect(retitleLinks('[[x] url.com#x [[]]', 'x', 'Y')).toBe('[[x] url.com#x [[]]')
     // The result parses back to the new title.
     expect(refKeys(retitleLinks('[[x]] #x #[[x]]', 'x', 'New Title'))).toEqual(['new title'])
+  })
+})
+
+describe('the Go export agrees', () => {
+  it('linksMatchTheGoExportFixture', () => {
+    // internal/strata/export/links.go is a Go copy of parseLinks, titleKey and
+    // pageIdFor, used to rewrite links on export; both assert this table.
+    const fx = JSON.parse(readFileSync('../../internal/strata/export/testdata/links_fixture.json', 'utf8')) as {
+      parse: { text: string; tokens: { type: string; title: string; raw: string }[] }[]
+      keys: { title: string; key: string; id: string }[]
+    }
+    expect(fx.parse.length).toBeGreaterThan(10)
+    for (const c of fx.parse) {
+      const got = parseLinks(c.text).flatMap((t) => (t.type === 'text' ? [] : [{ type: t.type, title: t.title, raw: t.raw }]))
+      expect({ text: c.text, tokens: got }).toEqual({ text: c.text, tokens: c.tokens })
+    }
+    for (const k of fx.keys) {
+      expect({ title: k.title, key: titleKey(k.title), id: pageIdFor(k.title) }).toEqual(k)
+    }
   })
 })

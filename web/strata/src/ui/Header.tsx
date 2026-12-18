@@ -1,27 +1,13 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useSyncExternalStore } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db, schemaStaleStore } from '../db/schema'
 import { getMeta } from '../db/meta'
 import { syncOnce } from '../sync/loop'
 import { APP_VERSION } from '../version'
-import { navigate, openSearch, pagesPath, searchPath } from '../nav'
+import { navigate, openSearch, pagesPath, plainClick, searchPath } from '../nav'
 import { reloadAfterSaves } from './editing'
 import { isMac } from './platform'
-
-function useOnline(): boolean {
-  const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine)
-  useEffect(() => {
-    const up = () => setOnline(true)
-    const down = () => setOnline(false)
-    window.addEventListener('online', up)
-    window.addEventListener('offline', down)
-    return () => {
-      window.removeEventListener('online', up)
-      window.removeEventListener('offline', down)
-    }
-  }, [])
-  return online
-}
+import { useOnline } from './useOnline'
 
 // Header: the name, the All pages link (M33), the search icon (M34) and one quiet sync dot. Grey offline, amber while changes
 // wait to sync, green when everything is up. The words are for screen readers
@@ -44,6 +30,7 @@ export function Header() {
           href="/"
           className="text-base font-semibold tracking-tight"
           onClick={(e) => {
+            if (!plainClick(e)) return
             e.preventDefault()
             navigate('/')
           }}
@@ -54,6 +41,7 @@ export function Header() {
           href={pagesPath()}
           className="flex min-h-[2.75rem] items-center px-2 text-sm text-gray-600 hover:text-gray-900 hover:underline"
           onClick={(e) => {
+            if (!plainClick(e)) return
             e.preventDefault()
             navigate(pagesPath())
           }}
@@ -67,7 +55,7 @@ export function Header() {
           className="flex min-h-[2.75rem] min-w-[2.75rem] items-center justify-center text-gray-600 hover:text-gray-900"
           onClick={(e) => {
             // A modified click (new tab or window) is the browser's.
-            if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
+            if (!plainClick(e)) return
             e.preventDefault()
             openSearch()
           }}

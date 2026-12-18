@@ -1,0 +1,320 @@
+{
+  "comment": "Link and tag parsing, title keys and page ids that internal/strata/export (links.go) and web/strata/src/domain/links.ts must agree on.",
+  "keys": [
+    {
+      "id": "t-505bd12938815abc8b94478eb9457003",
+      "key": "deep learning",
+      "title": "Deep Learning"
+    },
+    {
+      "id": "t-505bd12938815abc8b94478eb9457003",
+      "key": "deep learning",
+      "title": "  deep   LEARNING "
+    },
+    {
+      "id": "daily-2026-12-16",
+      "key": "2026-12-16",
+      "title": "2026-12-16"
+    },
+    {
+      "id": "t-8c98551992ff04ae23d208efa8fa9af6",
+      "key": "2026-02-30",
+      "title": "2026-02-30"
+    },
+    {
+      "id": "t-4a4df120f7d1f3c286f58651abfcec2a",
+      "key": "i̇stanbul",
+      "title": "İstanbul"
+    },
+    {
+      "id": "t-3a2c9e1f2803431e23ed51a84e18ba04",
+      "key": "οδος",
+      "title": "ΟΔΟΣ"
+    },
+    {
+      "id": "t-787f4770613d3824cbc89b6d5da90a12",
+      "key": "straße",
+      "title": "Straße"
+    },
+    {
+      "id": "t-2f2b6d45fbd1437077d9faa98a2bcc8b",
+      "key": "meeting: q1",
+      "title": "Meeting: Q1"
+    },
+    {
+      "id": "t-850f7dc43910ff890f8879c0ed26fe69",
+      "key": "café",
+      "title": "café"
+    },
+    {
+      "id": "t-cf931142bf88d4827a4d1b42180efcf4",
+      "key": "nbsp title",
+      "title": " nbsp title"
+    },
+    {
+      "id": "t-e924071da8baf9d775e76354a5fd4f37",
+      "key": "日σ",
+      "title": "日Σ"
+    },
+    {
+      "id": "t-fe8cb39e3de8188636f1c9f78f85d13a",
+      "key": "aς",
+      "title": "AΣ"
+    },
+    {
+      "id": "t-ff59ed1e562b056aea9bfdf757bada8c",
+      "key": "σ",
+      "title": "Σ"
+    },
+    {
+      "id": "t-4fa149d4e9617ae17718dfe2ff4ed716",
+      "key": "aς.",
+      "title": "AΣ."
+    },
+    {
+      "id": "t-b682a7f5da003dc51e4293c8a27aad85",
+      "key": "a'ς",
+      "title": "A'Σ"
+    },
+    {
+      "id": "t-e6c81672da94df3c8c61533543edd95f",
+      "key": "aσb",
+      "title": "AΣB"
+    },
+    {
+      "id": "t-c11c18beb76779db6081c13b785afebe",
+      "key": "aσ'b",
+      "title": "AΣ'B"
+    },
+    {
+      "id": "t-aa76b8e918bdcd166d306bfa0058ded3",
+      "key": "áς",
+      "title": "ÁΣ"
+    },
+    {
+      "id": "t-776c8c733291aafac53c6f335cd1be33",
+      "key": "1σ",
+      "title": "1Σ"
+    },
+    {
+      "id": "t-80109679022bfea844e0df70512035be",
+      "key": "ʰσ",
+      "title": "ʰΣ"
+    },
+    {
+      "id": "t-e7060b81b9f6313ca1399cf23869991f",
+      "key": "σας οδος.",
+      "title": "ΣΑΣ ΟΔΟΣ."
+    },
+    {
+      "id": "t-efb521459d2a2010b4b448f808d364e7",
+      "key": "0099-01-01",
+      "title": "0099-01-01"
+    },
+    {
+      "id": "daily-0100-01-01",
+      "key": "0100-01-01",
+      "title": "0100-01-01"
+    },
+    {
+      "id": "t-f7ed140174423d1fe774f074cea446d4",
+      "key": "0000-01-01",
+      "title": "0000-01-01"
+    },
+    {
+      "id": "t-0e19fa31bbd8bcf965eaabf0c48e1dea",
+      "key": "1999-02-29",
+      "title": "1999-02-29"
+    },
+    {
+      "id": "daily-2000-02-29",
+      "key": "2000-02-29",
+      "title": "2000-02-29"
+    }
+  ],
+  "parse": [
+    {
+      "text": "see [[Deep Learning]] and #tag",
+      "tokens": [
+        {
+          "raw": "[[Deep Learning]]",
+          "title": "Deep Learning",
+          "type": "link"
+        },
+        {
+          "raw": "#tag",
+          "title": "tag",
+          "type": "tag"
+        }
+      ]
+    },
+    {
+      "text": "[[  spaced   title ]] #[[Multi word]] #reading-list #2026/q4",
+      "tokens": [
+        {
+          "raw": "[[  spaced   title ]]",
+          "title": "spaced title",
+          "type": "link"
+        },
+        {
+          "raw": "#[[Multi word]]",
+          "title": "Multi word",
+          "type": "tag"
+        },
+        {
+          "raw": "#reading-list",
+          "title": "reading-list",
+          "type": "tag"
+        },
+        {
+          "raw": "#2026/q4",
+          "title": "2026/q4",
+          "type": "tag"
+        }
+      ]
+    },
+    {
+      "text": "a#notag (#ok) [#ok2] {#ok3} x #",
+      "tokens": [
+        {
+          "raw": "#ok",
+          "title": "ok",
+          "type": "tag"
+        },
+        {
+          "raw": "#ok2",
+          "title": "ok2",
+          "type": "tag"
+        },
+        {
+          "raw": "#ok3",
+          "title": "ok3",
+          "type": "tag"
+        }
+      ]
+    },
+    {
+      "text": "[[]] [[unclosed #[[ also",
+      "tokens": []
+    },
+    {
+      "text": "[[a\nb]] [[x [[y]] z]]",
+      "tokens": [
+        {
+          "raw": "[[y]]",
+          "title": "y",
+          "type": "link"
+        }
+      ]
+    },
+    {
+      "text": "https://example.com/#frag and www.x.org/#f",
+      "tokens": []
+    },
+    {
+      "text": "#über café #日本語 #a_b-c",
+      "tokens": [
+        {
+          "raw": "#über",
+          "title": "über",
+          "type": "tag"
+        },
+        {
+          "raw": "#日本語",
+          "title": "日本語",
+          "type": "tag"
+        },
+        {
+          "raw": "#a_b-c",
+          "title": "a_b-c",
+          "type": "tag"
+        }
+      ]
+    },
+    {
+      "text": "[[Meeting: Q1]] [[CON]] [[Notes.md]]",
+      "tokens": [
+        {
+          "raw": "[[Meeting: Q1]]",
+          "title": "Meeting: Q1",
+          "type": "link"
+        },
+        {
+          "raw": "[[CON]]",
+          "title": "CON",
+          "type": "link"
+        },
+        {
+          "raw": "[[Notes.md]]",
+          "title": "Notes.md",
+          "type": "link"
+        }
+      ]
+    },
+    {
+      "text": " #nbsp　#ideo ﻿#bom #nel",
+      "tokens": [
+        {
+          "raw": "#nbsp",
+          "title": "nbsp",
+          "type": "tag"
+        },
+        {
+          "raw": "#ideo",
+          "title": "ideo",
+          "type": "tag"
+        },
+        {
+          "raw": "#bom",
+          "title": "bom",
+          "type": "tag"
+        }
+      ]
+    },
+    {
+      "text": "😀#astral [[😀 emoji]]",
+      "tokens": [
+        {
+          "raw": "[[😀 emoji]]",
+          "title": "😀 emoji",
+          "type": "link"
+        }
+      ]
+    },
+    {
+      "text": "#[[]] ## #-dash #_",
+      "tokens": [
+        {
+          "raw": "#-dash",
+          "title": "-dash",
+          "type": "tag"
+        },
+        {
+          "raw": "#_",
+          "title": "_",
+          "type": "tag"
+        }
+      ]
+    },
+    {
+      "text": "[[x]]#y [[x]] #z",
+      "tokens": [
+        {
+          "raw": "[[x]]",
+          "title": "x",
+          "type": "link"
+        },
+        {
+          "raw": "[[x]]",
+          "title": "x",
+          "type": "link"
+        },
+        {
+          "raw": "#z",
+          "title": "z",
+          "type": "tag"
+        }
+      ]
+    }
+  ]
+}

@@ -5,7 +5,7 @@ import { App } from './App'
 import { applyLocal } from '../db/mutate'
 import { db } from '../db/schema'
 import { signIn } from '../test/helpers'
-import { friendlyDay } from '../domain/dates'
+import { dailyId, friendlyDay, localToday } from '../domain/dates'
 import { pageIdFor } from '../domain/links'
 
 const DL = pageIdFor('Deep Learning')
@@ -177,5 +177,59 @@ describe('the page menu', () => {
     expect(screen.getByRole('menu')).toBeInTheDocument()
     fireEvent.pointerDown(document.body)
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  })
+})
+
+describe('M35 review', () => {
+  it('a block on a deleted or never-written page is no reference in All pages', async () => {
+    await applyLocal([
+      { kind: 'page', id: 't-gone', set: { title: 'Gone' } },
+      { kind: 'block', id: 'g', set: { page_id: 't-gone', parent_id: null, sort_key: 'V', text: 'see [[Deep Learning]]', collapsed: 0 } },
+      { kind: 'block', id: 'm', set: { page_id: 't-missing', parent_id: null, sort_key: 'V', text: 'see [[Deep Learning]]', collapsed: 0 } },
+    ])
+    await applyLocal([{ kind: 'page', id: 't-gone', tombstone: true }])
+    await open('/pages', [['r', DAY, 'see [[Deep Learning]]']])
+    const dl = await screen.findByRole('link', { name: /^Deep Learning/ })
+    expect(dl).toHaveTextContent('0 blocks · 1 reference')
+  })
+})
+
+describe('M35 review: modified clicks', () => {
+  it('the header, All pages rows, daily headings and links in a block leave a modified click to the browser', async () => {
+    const today = localToday()
+    await open('/', [
+      ['t', dailyId(today), 'see [[Attention]]'],
+      ['a', DL, 'one'],
+    ])
+    const prevented: boolean[] = []
+    // After React's handler (on the root container, where React listens;
+    // a link inside a block stops the click there): note whether it took
+    // the click, then stop jsdom's own navigation.
+    const root = document.body.firstElementChild!
+    const note = (e: Event) => {
+      prevented.push(e.defaultPrevented)
+      e.preventDefault()
+    }
+    const heading = await screen.findByRole('link', { name: friendlyDay(today) })
+    const link = await screen.findByRole('link', { name: 'Attention' })
+    root.addEventListener('click', note)
+    fireEvent.click(screen.getByRole('link', { name: 'Strata' }), { ctrlKey: true })
+    fireEvent.click(screen.getByRole('link', { name: 'All pages' }), { metaKey: true })
+    fireEvent.click(heading, { button: 1 })
+    fireEvent.click(link, { shiftKey: true })
+    root.removeEventListener('click', note)
+    expect(prevented).toEqual([false, false, false, false])
+    expect(window.location.pathname).toBe('/')
+    // A link's modified click does not start editing the block either.
+    expect(screen.queryByRole('textbox', { name: /see/ })).toBeNull()
+
+    window.history.replaceState(null, '', '/pages')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    const row = await screen.findByRole('link', { name: /^Deep Learning/ })
+    root.addEventListener('click', note)
+    fireEvent.click(row, { ctrlKey: true })
+    root.removeEventListener('click', note)
+    expect(prevented).toEqual([false, false, false, false, false])
+    expect(window.location.pathname).toBe('/pages')
   })
 })

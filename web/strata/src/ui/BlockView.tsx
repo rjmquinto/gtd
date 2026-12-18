@@ -1,5 +1,5 @@
 import { parseLinks } from '../domain/links'
-import { navigate, pagePath } from '../nav'
+import { navigate, pagePath, plainClick } from '../nav'
 
 // BlockView: a block's text as read, not edited — each [[link]] and #tag is a
 // link to its page. The brackets stay in the text (shown faintly), so what is
@@ -26,8 +26,11 @@ export function BlockView({ text, marks = [] }: { text: string; marks?: [number,
               data-link-title={t.title}
               className={t.type === 'tag' ? 'text-sky-700 hover:underline' : 'text-blue-700 hover:underline'}
               onClick={(e) => {
-                e.preventDefault()
+                // Never the view's own click (which starts editing).
                 e.stopPropagation()
+                // A modified click (new tab or window) is the browser's.
+                if (!plainClick(e)) return
+                e.preventDefault()
                 navigate(pagePath(t.title))
               }}
             >

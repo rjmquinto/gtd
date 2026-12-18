@@ -120,3 +120,31 @@ func TestVacuumIntoNeverOverwritesAndNeverWritesTheSource(t *testing.T) {
 		t.Error("an existing destination was overwritten")
 	}
 }
+
+func TestVacuumIntoTakesASourcePathWithURICharacters(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "odd #1 ?x %41")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Made at a plain path (Open keeps its unescaped DSN), then moved.
+	plain := filepath.Join(t.TempDir(), "a.db")
+	db, err := Open(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE t (x INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	src := filepath.Join(dir, "a#?.db")
+	if err := os.Rename(plain, src); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dir, "copy.db")
+	if err := VacuumInto(context.Background(), src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(ReadOnlyDSN("/a%b?c#d"), "file:/a%25b%3fc%23d?mode=ro") {
+		t.Errorf("dsn %q", ReadOnlyDSN("/a%b?c#d"))
+	}
+}

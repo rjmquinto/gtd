@@ -1,18 +1,22 @@
 // Package api is Strata's HTTP surface: /healthz, the shared auth routes
 // (mounted from platform/authhttp), the authenticated GET/POST /api/sync pair,
+// the authenticated GET /api/export (a Markdown zip, internal/strata/export),
 // an /api/ 404, and the embedded PWA (platform/webstatic). The sync wire shape
 // is gtd's, so the client's sync loop is the same design.
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"io/fs"
 	"net/http"
 	"strconv"
+	"time"
 
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/auth"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/authhttp"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/webstatic"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/export"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/store"
 )
 
@@ -26,13 +30,20 @@ type Config struct {
 	Limiter *auth.Limiter
 	WebFS   fs.FS
 	Commit  string
+	Now     func() time.Time // the export's date (the server's local date); time.Now when nil
 }
 
-type server struct{ db *store.DB }
+type server struct {
+	db  *store.DB
+	now func() time.Time
+}
 
 // Handler returns the root http.Handler for stratad.
 func Handler(cfg Config) http.Handler {
-	s := &server{db: cfg.DB}
+	s := &server{db: cfg.DB, now: cfg.Now}
+	if s.now == nil {
+		s.now = time.Now
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +62,7 @@ func Handler(cfg Config) http.Handler {
 	authH.Mount(mux)
 	mux.Handle("GET /api/sync", authH.RequireAuth(http.HandlerFunc(s.getSync)))
 	mux.Handle("POST /api/sync", authH.RequireAuth(http.HandlerFunc(s.postSync)))
+	mux.Handle("GET /api/export", authH.RequireAuth(http.HandlerFunc(s.getExport)))
 
 	apiNotFound := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
@@ -209,4 +221,27 @@ func (s *server) postSync(w http.ResponseWriter, r *http.Request) {
 		resp.Rejected = append(resp.Rejected, d)
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// getExport sends every live page as Markdown in one zip. The zip is built in
+// memory first, so a failure is a clean JSON 500, never a half-sent download
+// (the same cost model as the sync feed: the data is one person's notes).
+func (s *server) getExport(w http.ResponseWriter, r *http.Request) {
+	now := s.now()
+	var buf bytes.Buffer
+	skipped, err := export.Zip(r.Context(), s.db, &buf, now)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/zip")
+	h.Set("Content-Disposition", `attachment; filename="`+export.Root(now)+`.zip"`)
+	h.Set("Cache-Control", "no-store")
+	// Live blocks on a deleted or missing page are not exported; the
+	// client says how many.
+	h.Set("X-Strata-Skipped-Blocks", strconv.Itoa(skipped))
+	h.Set("Content-Length", strconv.Itoa(buf.Len()))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
 }

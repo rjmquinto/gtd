@@ -328,7 +328,10 @@ client-only `refs` index — client-only) and M33 (Strata's page rename, which
 re-keys the page and rewrites every link to it, page delete, and an All pages
 list — client-only) and M34 (Strata's offline search over page titles and
 block text at `/search`, from a header icon, Ctrl/Cmd+K or `/` —
-client-only) are all in. The server has
+client-only) and M35 (Strata's Markdown export: every live page as a
+Markdown file in a zip, title folders split on `/`, daily notes at the top,
+built by `stratad` from `strata.db` for an "Export" button on All pages and
+`stratad export`; plus five M34 search and References fixes) are all in. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -1327,7 +1330,7 @@ When date); and a second way to refuse a navigation besides
 - internal/gtd/ — the gtd backend: its domain rules, SQLite store and sync
   engine, HTTP API, and the notes hand-off. Each has its own child doc.
 - internal/strata/ — Strata's backend (M29): its store (pages, blocks, the
-  feed and the LWW merge) and API.
+  feed and the LWW merge), API and (M35) Markdown export.
 - internal/platform/ — code shared by every app in this repo: the hybrid
   logical clock, UUIDv7 ids, SQLite plumbing, the auth library with the shared
   `auth.db`, its HTTP layer, PWA serving and the backup subcommand. It imports

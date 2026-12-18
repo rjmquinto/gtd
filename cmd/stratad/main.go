@@ -4,29 +4,36 @@
 //
 //	stratad                          run the server (configured by environment)
 //	stratad backup [path] [--keep N] write a consistent SQLite backup of STRATA_DB
+//	stratad export <out.zip | ->     write every live page of STRATA_DB as Markdown in a zip
 //	stratad version                  print "stratad <commit> <goversion>"
 //	stratad help                     print usage
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"syscall"
 	"time"
 
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/auth"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/backupcli"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/api"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/export"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/store"
 	stratweb "gitea.internal.joshquinto.com/josh/gtd/web/strata"
+	_ "time/tzdata" // TZ works in the alpine image without its tzdata package
 )
 
 func main() {
@@ -64,6 +71,17 @@ func dispatch(args []string, stdout, stderr io.Writer) (code int, runServer bool
 			return 1, false
 		}
 		return 0, false
+	case "export":
+		// A flag (--help, -h) is never a file name; a lone "-" is stdout.
+		if len(args) != 2 || args[1] == "" || (strings.HasPrefix(args[1], "-") && args[1] != "-") {
+			usage(stderr)
+			return 2, false
+		}
+		if err := exportZip(loadConfig().dbPath, args[1], stdout, stderr, time.Now()); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1, false
+		}
+		return 0, false
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "stratad %s %s\n", commit(), runtime.Version())
 		return 0, false
@@ -83,6 +101,8 @@ usage:
   stratad                  run the server (configured entirely by environment)
   stratad backup [path]    write a consistent, compacted SQLite backup of STRATA_DB
                            [--keep N]  prune old auto-named backups, keeping N
+  stratad export <out.zip> write every live page of STRATA_DB as Markdown files
+                           in a zip (read-only; never overwrites; - is stdout)
   stratad version          print the build revision and Go version
   stratad help             print this message
 
@@ -145,6 +165,83 @@ func run(log *slog.Logger) error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		return srv.Shutdown(shutdownCtx)
+	}
+}
+
+// exportZip writes the Markdown export of the database at dbPath to out, or
+// to stdout for "-". The database is opened read-only (never store.Open, so
+// no migration runs and nothing is written to it). A file is written to a
+// temporary name in out's folder and linked into place, so a failure never
+// leaves a partial zip and an existing file is never overwritten.
+func exportZip(dbPath, out string, stdout, stderr io.Writer, now time.Time) error {
+	if out != "-" {
+		if _, err := os.Lstat(out); err == nil {
+			return fmt.Errorf("export: %s already exists", out)
+		}
+	}
+	db, err := store.OpenReadOnly(dbPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	ctx := context.Background()
+	if out == "-" {
+		// Built whole first, so a failure never leaves half a zip on stdout.
+		var buf bytes.Buffer
+		skipped, err := export.Zip(ctx, db, &buf, now)
+		if err != nil {
+			return err
+		}
+		if _, err := stdout.Write(buf.Bytes()); err != nil {
+			return fmt.Errorf("export: %w", err)
+		}
+		reportSkipped(stderr, skipped)
+		return nil
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(out), ".strata-export-*.tmp")
+	if err != nil {
+		return fmt.Errorf("export: %w", err)
+	}
+	defer os.Remove(tmp.Name()) // after the link (or a failure): never left behind
+	skipped, err := export.Zip(ctx, db, tmp, now)
+	if err != nil {
+		tmp.Close()
+		return fmt.Errorf("export: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return fmt.Errorf("export: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("export: %w", err)
+	}
+	// CreateTemp makes it 0600; 0640 like a backup (notes are private).
+	if err := os.Chmod(tmp.Name(), 0o640); err != nil {
+		return fmt.Errorf("export: %w", err)
+	}
+	// os.Link fails when out exists, so a file created since the check above
+	// is never replaced. A filesystem without hard links falls back to a
+	// rename after one more check.
+	if err := os.Link(tmp.Name(), out); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("export: %s already exists", out)
+		}
+		if _, statErr := os.Lstat(out); statErr == nil {
+			return fmt.Errorf("export: %s already exists", out)
+		}
+		if err := os.Rename(tmp.Name(), out); err != nil {
+			return fmt.Errorf("export: %w", err)
+		}
+	}
+	reportSkipped(stderr, skipped)
+	return nil
+}
+
+// reportSkipped says on stderr how many live blocks were left out because
+// their page is deleted or missing; nothing when there are none.
+func reportSkipped(stderr io.Writer, n int) {
+	if n > 0 {
+		fmt.Fprintf(stderr, "export: %d block(s) on deleted or missing pages were not exported\n", n)
 	}
 }
 
