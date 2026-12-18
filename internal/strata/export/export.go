@@ -1,27 +1,25 @@
 // Package export turns Strata's outline into Markdown files, one per live
 // page, and packs them into a zip: the "Export" download (GET /api/export)
 // and `stratad export`. It only reads. The mapping is the contract the
-// SilverBullet import (M36) reverses:
+// SilverBullet import (M36) reverses; internal/strata/DOX.md ("The export
+// mapping") is its one full statement. In short:
 //
-//   - Pages: every live page, empty ones included (an empty file). Tombstoned
-//     pages and blocks are left out, and so are live blocks whose page is
-//     missing or tombstoned.
-//   - Path: the title split on "/" into folders, each segment cleaned
-//     (cleanSegment), a Windows device name suffixed with "_" and so is a
-//     folder ending in ".md" (so no folder has a file's path), the whole cut
-//     to maxPathUnits UTF-16 units keeping the page's own name (fitPath),
-//     joined with "/" plus ".md";
-//     "Untitled" when nothing is left. A daily page (id daily-YYYY-MM-DD) is
-//     YYYY-MM-DD.md at the top.
-//   - Collisions, after all of that: pages in (created_at, id) order; when a
-//     path is taken, compared case-insensitively, a later page gets " (2)",
-//     " (3)", … before ".md".
-//   - Body: the outline as a nested Markdown list, "  " per level: "- " plus
-//     the block's first line, continuation lines indented two more spaces, an
-//     empty block as "-". Text is verbatim (links and tags are already
-//     SilverBullet syntax) except that a line starting with a list marker
-//     gets one more backslash (escapeLine), so it never reads as a nested
-//     item; collapsed is dropped; no frontmatter, no heading.
+//   - Pages: every live page, empty ones too; tombstones, and live blocks
+//     on a missing or tombstoned page, are left out.
+//   - Path: the title split on "/", each segment cleaned to SilverBullet's
+//     page-name grammar and Windows' rules (cleanSegment, windowsSafe,
+//     folderSafe, leafSafe), cut to maxPathUnits keeping the page's own name
+//     (fitPath), plus ".md"; a daily page is YYYY-MM-DD.md.
+//   - Pages in (created_at, id) order: each folder keeps the first page's
+//     spelling (canonicalFolders), and a taken path, compared as Windows
+//     does (fold), gets " (2)", " (3)", ….
+//   - Body: a nested list, "  " a level, "- " and the first line,
+//     continuation lines two spaces deeper. "\r\n" and a lone "\r" become
+//     line breaks; links and tags to a renamed page are rewritten to its file
+//     name (linkRewriter); a line that would read as a list item, thematic
+//     break or setext underline gets a backslash (escapeLine); the first
+//     line's leading space or tab, or its being empty, is &#32;, &#9; or
+//     &#10; (escapeFirstLine). Both escapes are bijections.
 //   - Tree: the client's display repair (web/strata/src/domain/tree.ts).
 package export
 

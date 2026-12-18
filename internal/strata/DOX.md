@@ -17,7 +17,7 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   migration and no clock, for `stratad export`).
 - `export/` (M35) — the Markdown export: `Build` (pages → files), `Render`
   (one page's outline), `WriteZip`, `Zip` (snapshot → zip). It imports only
-  `store` and the stdlib, and only reads.
+  `store`, `../platform/hlc` (zip times) and the stdlib, and only reads.
 - `api/` — the HTTP surface: `/healthz` (pings both databases), the shared
   `/api/auth/*` (mounted from `../platform/authhttp`), `GET`/`POST /api/sync`,
   the `/api/` JSON 404 and the PWA (`../platform/webstatic`, with
@@ -92,8 +92,8 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     entries in the zip, which macOS would extract as one file;
   - body: a nested list, two spaces a level, `- ` and the first line,
     continuation lines two spaces deeper (an empty one is an empty line), an
-    empty block `-`; text verbatim, `\r\n` → `\n`, `collapsed` dropped, no
-    frontmatter or heading — except two rewrites, in this order:
+    empty block `-`; text verbatim, `\r\n` and a lone `\r` → `\n` (a line
+    break), `collapsed` dropped, no frontmatter or heading — except two rewrites, in this order:
     - **links** (`linkRewriter`): a `[[link]]`, `#[[tag]]` or `#tag` is
       resolved as the client's `pageForTitle` does (the live page at
       `pageIdFor(title)`, else the oldest live page with the title's key).
@@ -168,8 +168,9 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
 
 - **Markdown export (M35)** — every live page as a Markdown file in a zip,
   from the API and `stratad export`. Start: `export/export.go`. Files:
-  `store/snapshot.go`, `api/api.go` (`getExport`),
-  `export/testdata/tree_fixture.json`; the CLI in `../../cmd/stratad`, the
+  `export/links.go` (the link rewrite), `store/snapshot.go`, `api/api.go`
+  (`getExport`), `export/testdata/tree_fixture.json`,
+  `export/testdata/links_fixture.json`; the CLI in `../../cmd/stratad`, the
   button in `../../web/strata`.
 
 ## Child DOX Index
