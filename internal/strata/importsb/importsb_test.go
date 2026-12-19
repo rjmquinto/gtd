@@ -385,8 +385,21 @@ func TestABatchHoldsWholePagesAndARejectionRollsItBack(t *testing.T) {
 	// A block the store rejects (a NUL in its text) fails its batch whole.
 	bad := Page{Path: "Bad.md", Title: "Bad", ID: export.PageIDFor("Bad"), Blocks: []*Node{{Text: "ok"}, {Text: "nul\x00"}}}
 	seq, _ := db.MaxSeq(ctx)
-	_, err = Apply(ctx, db, &Plan{Pages: []Page{bad}})
+	good := Page{Path: "Good.md", Title: "Good", ID: export.PageIDFor("Good"), Blocks: make([]*Node, 0)}
+	for j := 0; j < batchSize; j++ {
+		good.Blocks = append(good.Blocks, &Node{Text: "g"})
+	}
+	r, err = Apply(ctx, db, &Plan{Pages: []Page{good, bad}})
 	if !errors.Is(err, ErrRejected) {
+		t.Fatalf("Apply = %v, want ErrRejected", err)
+	}
+	var out bytes.Buffer
+	r.Write(&out)
+	if !r.Stopped || r.Batches != 1 || r.Pages != 1 || !strings.Contains(out.String(), "STOPPED by an error after 1 batch(es); 1 page(s) written") || strings.Contains(out.String(), "applied") {
+		t.Errorf("partial report %+v:\n%s", r, out.String())
+	}
+	seq, _ = db.MaxSeq(ctx)
+	if _, err = Apply(ctx, db, &Plan{Pages: []Page{bad}}); !errors.Is(err, ErrRejected) {
 		t.Fatalf("Apply = %v, want ErrRejected", err)
 	}
 	if after, _ := db.MaxSeq(ctx); after != seq {
@@ -408,6 +421,8 @@ func TestExportImportRoundTrip(t *testing.T) {
 			n("\nstarts with a blank line"),
 			n("[ ] task", n("[x] done")),
 			n("C# and ## and #notheading"),
+			n("with an empty child", n(""), n("2) after it"), n("x\n```\n- y")),
+			n("1984. a year\n1. one\n~~~\n- z\n~~~"),
 		},
 		"2026-12-16": {n("daily", n("note"))},
 	}
@@ -530,5 +545,84 @@ func TestRoundTripOfRandomTexts(t *testing.T) {
 		if got := dump(ns); got != want {
 			t.Fatalf("text %q\nexported:\n%s\nimported:\n%swant:\n%s", text, body, got, want)
 		}
+	}
+}
+
+func writeZip(t *testing.T, files map[string]string) string {
+	t.Helper()
+	zp := filepath.Join(t.TempDir(), "space.zip")
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Write([]byte(body))
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(zp, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return zp
+}
+
+func titles(plan *Plan) string {
+	var ts []string
+	for _, p := range plan.Pages {
+		ts = append(ts, p.Title)
+	}
+	return strings.Join(ts, "|")
+}
+
+func TestAZipsTopFolderIsStrippedOnlyWhenItWrapsASpace(t *testing.T) {
+	// A zip of one page folder keeps it in the titles, as the folder does.
+	plan := readSpace(t, writeZip(t, map[string]string{"Projects/A.md": "a", "Projects/B/C.md": "c"}))
+	if got := titles(plan); got != "Projects/A|Projects/B/C" || plan.Root != "" {
+		t.Errorf("page folder: %q root %q", got, plan.Root)
+	}
+	for _, marker := range []string{"index.md", "CONFIG.md", "SETTINGS.md", "Library/Std.md"} {
+		plan := readSpace(t, writeZip(t, map[string]string{"notes/" + marker: "x", "notes/Projects/A.md": "a"}))
+		if !strings.Contains(titles(plan), "Projects/A") || strings.Contains(titles(plan), "notes/") || plan.Root != "notes" {
+			t.Errorf("%s: %q root %q", marker, titles(plan), plan.Root)
+		}
+	}
+	plan = readSpace(t, writeZip(t, map[string]string{"strata-export-2026-12-19/A.md": "a"}))
+	if titles(plan) != "A" || plan.Root != "strata-export-2026-12-19" {
+		t.Errorf("export: %q root %q", titles(plan), plan.Root)
+	}
+	r, _ := DryRun(context.Background(), mustRO(t), plan)
+	var out bytes.Buffer
+	r.Write(&out)
+	if !strings.Contains(out.String(), "the zip's folder strata-export-2026-12-19/") {
+		t.Errorf("report does not say the folder was stripped:\n%s", out.String())
+	}
+}
+
+func mustRO(t *testing.T) *store.DB {
+	t.Helper()
+	_, p := openDB(t)
+	ro, err := store.OpenReadOnly(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ro.Close() })
+	return ro
+}
+
+func TestASpaceWithNoPagesWarns(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "x.png"), []byte("png"), 0o600)
+	plan := readSpace(t, dir)
+	r, err := DryRun(context.Background(), mustRO(t), plan)
+	if err != nil || plan.Files != 0 {
+		t.Fatalf("%v files %d", err, plan.Files)
+	}
+	var out bytes.Buffer
+	r.Write(&out)
+	if !strings.Contains(out.String(), "no pages found") {
+		t.Errorf("no warning:\n%s", out.String())
 	}
 }

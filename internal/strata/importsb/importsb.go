@@ -90,6 +90,10 @@ func count(ns []*Node) int {
 type Plan struct {
 	Pages   []Page // in path order
 	Skipped []Skip
+	Files   int // .md files found outside system folders, skipped ones included
+	// Root is the zip's one top folder read as the space, "" when the
+	// space is the zip's (or the folder's) top.
+	Root string
 }
 
 // systemFiles are SilverBullet's configuration pages at the space's top.
@@ -99,9 +103,10 @@ var systemFiles = map[string]bool{"CONFIG.md": true, "SETTINGS.md": true, "PLUGS
 var systemDirs = map[string]bool{"Library": true, "_plug": true}
 
 // Read reads the space at p: a folder, or a zip. A zip whose only top
-// entry is a folder (an export's strata-export-…/, or a zipped notes
-// folder; macOS's __MACOSX/ beside it is ignored) has that folder as the
-// space.
+// entry (macOS's __MACOSX/ aside) is a wrapper folder has that folder as
+// the space (Plan.Root): an export's strata-export-…/, or a folder holding
+// SilverBullet's own files (index.md, CONFIG.md, SETTINGS.md, Library/).
+// Any other top folder is part of the titles, as it is for a folder.
 func Read(p string) (*Plan, error) {
 	st, err := os.Stat(p)
 	if err != nil {
@@ -127,12 +132,34 @@ func Read(p string) (*Plan, error) {
 			top = append(top, e)
 		}
 	}
-	if len(top) == 1 && top[0].IsDir() {
-		if fsys, err = fs.Sub(zr, top[0].Name()); err != nil {
+	root := ""
+	if len(top) == 1 && top[0].IsDir() && wrapper(zr, top[0].Name()) {
+		root = top[0].Name()
+		if fsys, err = fs.Sub(zr, root); err != nil {
 			return nil, fmt.Errorf("import: %w", err)
 		}
 	}
-	return ReadFS(fsys)
+	plan, err := ReadFS(fsys)
+	if plan != nil {
+		plan.Root = root
+	}
+	return plan, err
+}
+
+// spaceMarkers are SilverBullet's own top-level files and folders: a zip
+// folder holding one is a space, not a page folder.
+var spaceMarkers = []string{"index.md", "CONFIG.md", "SETTINGS.md", "PLUGS.md", "Library", "_plug"}
+
+func wrapper(fsys fs.FS, dir string) bool {
+	if strings.HasPrefix(dir, "strata-export-") {
+		return true
+	}
+	for _, m := range spaceMarkers {
+		if _, err := fs.Stat(fsys, dir+"/"+m); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // ReadFS reads and parses every page of the space fsys.
@@ -164,6 +191,7 @@ func ReadFS(fsys fs.FS) (*Plan, error) {
 			return nil
 		}
 		files = append(files, p)
+		plan.Files++
 		return nil
 	})
 	if err != nil {
@@ -243,6 +271,12 @@ func boundTree(ns []*Node, split func(pieces int)) []*Node {
 // Report is what an import did, or (a dry run) would do.
 type Report struct {
 	Applied bool
+	Root    string // Plan.Root
+	Files   int    // Plan.Files
+	// Stopped: an apply failed after Batches batches; the counts are what
+	// those batches wrote.
+	Stopped bool
+	Batches int
 	Pages   int // pages imported, daily notes not counted
 	Daily   int
 	Blocks  int
@@ -254,9 +288,13 @@ type Report struct {
 // split block.
 func (r Report) Write(w io.Writer) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	if r.Applied {
+	switch {
+	case r.Stopped:
+		fmt.Fprintf(tw, "SilverBullet import: STOPPED by an error after %d batch(es); %d page(s) written (a re-run skips them and imports the rest)\n",
+			r.Batches, r.Pages+r.Daily)
+	case r.Applied:
 		fmt.Fprintln(tw, "SilverBullet import: applied")
-	} else {
+	default:
 		fmt.Fprintln(tw, "SilverBullet import: dry run, nothing written (add --apply to write)")
 	}
 	by := map[Reason]int{}
@@ -266,6 +304,12 @@ func (r Report) Write(w io.Writer) error {
 	var parts []string
 	for _, k := range reasons {
 		parts = append(parts, fmt.Sprintf("%s %d", k, by[k]))
+	}
+	if r.Root != "" {
+		fmt.Fprintf(tw, "space:\tthe zip's folder %s/ (its name is not part of the titles)\n", r.Root)
+	}
+	if r.Files == 0 {
+		fmt.Fprintln(tw, "warning:\tno pages found (no .md files): is the right folder or volume mounted?")
 	}
 	fmt.Fprintf(tw, "pages:\t%d\n", r.Pages)
 	fmt.Fprintf(tw, "daily notes:\t%d\n", r.Daily)
@@ -329,7 +373,7 @@ func (t taken) check(p Page) (Skip, bool) {
 
 // base is the report before the database: ReadFS's skips.
 func (plan *Plan) base() Report {
-	return Report{Skipped: append([]Skip(nil), plan.Skipped...)}
+	return Report{Root: plan.Root, Files: plan.Files, Skipped: append([]Skip(nil), plan.Skipped...)}
 }
 
 func (r *Report) add(p Page) {
@@ -397,6 +441,7 @@ func Apply(ctx context.Context, db *store.DB, plan *Plan) (Report, error) {
 			r.add(p)
 		}
 		r.Skipped = append(r.Skipped, skipped...)
+		r.Batches++
 		batch, size = nil, 0
 		return nil
 	}
@@ -404,6 +449,7 @@ func Apply(ctx context.Context, db *store.DB, plan *Plan) (Report, error) {
 		n := 1 + count(p.Blocks)
 		if size > 0 && size+n > batchSize {
 			if err := flush(); err != nil {
+				r.Stopped = true
 				r.sort()
 				return r, err
 			}
@@ -412,6 +458,7 @@ func Apply(ctx context.Context, db *store.DB, plan *Plan) (Report, error) {
 		size += n
 	}
 	err := flush()
+	r.Stopped = err != nil
 	r.sort()
 	return r, err
 }

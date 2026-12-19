@@ -16,10 +16,11 @@ import (
 //     daily note, as the page itself is imported;
 //   - a reference to a place in the same page ([[#Header]]) has no Strata
 //     target and becomes its text;
-//   - #tag and #[[tag]] stay.
+//   - #tag and #[[tag]] stay, but a tag naming a "…/YYYY-MM-DD" page names
+//     that day's daily note (#[[Journal/2026-12-16]] → #2026-12-16).
 //
 // Links inside a code span (`…`, any run of backticks, which also covers a
-// fenced block inside a list item) are left as typed.
+// backtick fence inside a list item) or a "~~~" fence are left as typed.
 func rewriteLinks(text string) string {
 	toks := export.ParseLinks(text)
 	if len(toks) == 0 {
@@ -29,10 +30,17 @@ func rewriteLinks(text string) string {
 	var b strings.Builder
 	at := 0
 	for _, t := range toks {
-		if t.Kind != export.TokLink || inCode(code, t.Start, t.End) {
+		if inCode(code, t.Start, t.End) {
 			continue
 		}
-		repl := rewriteLink(t.Raw[2 : len(t.Raw)-2])
+		var repl string
+		if t.Kind == export.TokLink {
+			repl = rewriteLink(t.Raw[2 : len(t.Raw)-2])
+		} else if d, ok := dailyTarget(t.Title); ok {
+			repl = tagFor(d)
+		} else {
+			continue
+		}
 		if repl == t.Raw {
 			continue
 		}
@@ -84,10 +92,59 @@ func dailyTarget(title string) (string, bool) {
 	return d, export.IsISODate(d)
 }
 
-// codeSpans returns the byte ranges of inline code: a run of n backticks
-// up to the next run of exactly n. An unmatched run is plain text.
-func codeSpans(text string) [][2]int {
+// tagFor writes a tag for title: "#title" when it is a bare tag, else
+// "#[[title]]".
+func tagFor(title string) string {
+	if export.BareTag(title) {
+		return "#" + title
+	}
+	return "#[[" + title + "]]"
+}
+
+// tildeFences returns the byte ranges of "~~~" fences on their own lines
+// (at any indent, as inside a list item): from the opening line to the
+// closing one, a run of at least as many tildes, or to the end.
+func tildeFences(text string) [][2]int {
 	var out [][2]int
+	start, n := -1, 0
+	for at := 0; at < len(text); {
+		end := strings.IndexByte(text[at:], '\n')
+		if end < 0 {
+			end = len(text)
+		} else {
+			end += at
+		}
+		line := strings.TrimLeft(text[at:end], " \t")
+		run := len(line) - len(strings.TrimLeft(line, "~"))
+		switch {
+		case start < 0 && run >= 3:
+			start, n = at, run
+		case start >= 0 && run >= n && strings.TrimSpace(line[run:]) == "":
+			out = append(out, [2]int{start, end})
+			start = -1
+		}
+		at = end + 1
+	}
+	if start >= 0 {
+		out = append(out, [2]int{start, len(text)})
+	}
+	return out
+}
+
+// codeSpans returns the byte ranges of code: tildeFences, and inline code
+// outside them, a run of n backticks up to the next run of exactly n (an
+// unmatched run is plain text).
+func codeSpans(text string) [][2]int {
+	tildes := tildeFences(text)
+	fenceAt := func(i int) int { // the end of the tilde fence holding i, or -1
+		for _, f := range tildes {
+			if i >= f[0] && i < f[1] {
+				return f[1]
+			}
+		}
+		return -1
+	}
+	out := append([][2]int(nil), tildes...)
 	run := func(i int) int {
 		j := i
 		for j < len(text) && text[j] == '`' {
@@ -96,13 +153,17 @@ func codeSpans(text string) [][2]int {
 		return j - i
 	}
 	for i := 0; i < len(text); {
+		if e := fenceAt(i); e >= 0 {
+			i = e
+			continue
+		}
 		if text[i] != '`' {
 			i++
 			continue
 		}
 		n := run(i)
 		end := -1
-		for j := i + n; j < len(text); {
+		for j := i + n; j < len(text) && fenceAt(j) < 0; {
 			if text[j] != '`' {
 				j++
 				continue
