@@ -3,9 +3,11 @@
 // gtdd writes each settled reference as a Markdown file into a drop folder
 // on the `handoff` volume both services mount (GTD_NOTES_INBOX on gtd's
 // side, STRATA_HANDOFF here) and then tombstones it in GTD; see
-// internal/gtd/notes. stratad picks each file up, writes it as one page
-// titled "YYYYMMDD <title>" whose first block is "#inbox · captured …", and
-// moves the file into done/ (or failed/, when it cannot be imported). There
+// internal/gtd/notes. stratad claims each file (renames it into the
+// private .claimed/ folder, so gtdd can never replace what it reads), writes
+// it as one page titled "YYYYMMDD <title>" whose first block is
+// "#inbox · captured …", and moves it into done/ (or failed/, when it
+// cannot be imported). There
 // is no network link and no credential between the apps. internal/strata/
 // DOX.md ("The GTD hand-off") is the full contract.
 package handoff
@@ -46,6 +48,12 @@ const (
 	// imported and unimportable files are moved into.
 	DoneDir   = "done"
 	FailedDir = "failed"
+	// ClaimDir is the private folder, inside the drop folder, a file is
+	// renamed into before it is read: from then on gtdd (which only ever
+	// touches its own file name, and ignores dot names) cannot replace it,
+	// and a newer version gtdd writes lands at the freed name for the next
+	// pass. Same file system, so the rename is atomic.
+	ClaimDir = ".claimed"
 	// maxTitleRunes caps the reference's title in the page title, leaving
 	// room for the date and a " (n)" suffix well inside store.MaxTitleRunes.
 	maxTitleRunes = 200
@@ -62,7 +70,8 @@ const (
 // PrepareInbox checks the drop folder at startup. dir must be absolute and
 // its parent must already exist: only the last path element is created, so
 // an unmounted handoff volume fails loudly. dir must be writable (a probe
-// file is written and removed), and done/ and failed/ are created in it.
+// file is written and removed), and done/, failed/ and .claimed/ are
+// created in it.
 func PrepareInbox(dir string) error {
 	if dir == "" {
 		return errors.New("STRATA_HANDOFF is not set: set it to the GTD hand-off drop folder (the Docker image uses /handoff/inbox; mount the handoff volume at /handoff), or to \"off\" to disable the hand-off")
@@ -90,7 +99,7 @@ func PrepareInbox(dir string) error {
 	if err := os.Remove(name); err != nil {
 		return fmt.Errorf("hand-off folder %s: remove probe: %w", dir, err)
 	}
-	for _, sub := range []string{DoneDir, FailedDir} {
+	for _, sub := range []string{DoneDir, FailedDir, ClaimDir} {
 		p := filepath.Join(dir, sub)
 		if err := os.Mkdir(p, dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("create %s: %w", p, err)
@@ -112,8 +121,10 @@ type Importer struct {
 
 	mu sync.Mutex // one pass at a time
 
-	// afterCommit is a test hook run between the commit and the move into
-	// done/; an error from it stops the pass, as a crash would.
+	// afterClaim and afterCommit are test hooks run after the claim and
+	// between the commit and the move into done/; an error from either
+	// stops the pass, as a crash would.
+	afterClaim  func(name string) error
 	afterCommit func(name string) error
 }
 
@@ -153,38 +164,80 @@ func (im *Importer) Run(ctx context.Context) {
 	}
 }
 
-// RunOnce runs one pass: every regular *.md file directly in the folder
-// (dot files, gtdd's temp files among them, are skipped), oldest mtime
-// first. It returns how many files it moved into done/. An error other
-// than an unimportable file stops the pass; that file and the rest stay
-// for the next one.
+// RunOnce runs one pass. First every file left in .claimed/ (a pass
+// stopped between its claim and its move), then every regular *.md file
+// directly in the folder (dot files, gtdd's temp files among them, are
+// skipped), each oldest mtime first: claimed (renamed into .claimed/), then
+// read, imported and moved into done/ (or failed/). It returns how many
+// files it moved into done/. An error other than an unimportable file
+// stops the pass; a claimed file stays claimed and the next pass retries
+// it.
 func (im *Importer) RunOnce(ctx context.Context) (int, error) {
 	im.mu.Lock()
 	defer im.mu.Unlock()
-	names, err := im.list()
-	if err != nil {
-		return 0, err
-	}
+	claimDir := filepath.Join(im.dir, ClaimDir)
 	done := 0
-	for _, name := range names {
-		if err := ctx.Err(); err != nil {
+	for _, step := range []struct {
+		dir   string
+		claim bool
+	}{{claimDir, false}, {im.dir, true}} {
+		names, err := list(step.dir)
+		if err != nil {
 			return done, err
 		}
-		ok, err := im.importFile(ctx, name)
-		if err != nil {
-			return done, fmt.Errorf("%s: %w", name, err)
-		}
-		if ok {
-			done++
+		for _, name := range names {
+			if err := ctx.Err(); err != nil {
+				return done, err
+			}
+			if step.claim {
+				ok, err := im.claim(name)
+				if err != nil {
+					return done, fmt.Errorf("%s: claim: %w", name, err)
+				}
+				if !ok {
+					continue
+				}
+			}
+			ok, err := im.importFile(ctx, name)
+			if err != nil {
+				return done, fmt.Errorf("%s: %w", name, err)
+			}
+			if ok {
+				done++
+			}
 		}
 	}
 	return done, nil
 }
 
-// list returns the names of the files to import, oldest mtime first (then
-// by name).
-func (im *Importer) list() ([]string, error) {
-	es, err := os.ReadDir(im.dir)
+// claim renames dir/name into .claimed/. ok is false when the file has gone
+// since the listing, or a claimed file of that name is still waiting (the
+// next pass finishes it first).
+func (im *Importer) claim(name string) (bool, error) {
+	dst := filepath.Join(im.dir, ClaimDir, name)
+	if _, err := os.Lstat(dst); err == nil {
+		return false, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	if err := os.Rename(filepath.Join(im.dir, name), dst); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if im.afterClaim != nil {
+		if err := im.afterClaim(name); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// list returns the names of the regular, non-dot *.md files in dir, oldest
+// mtime first (then by name).
+func list(dir string) ([]string, error) {
+	es, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -223,20 +276,28 @@ func (im *Importer) list() ([]string, error) {
 // errUnimportable marks a file that goes to failed/.
 var errUnimportable = errors.New("cannot be imported")
 
-// importFile imports one file and moves it. ok is true when it went into
-// done/; false when it went into failed/ or vanished. err stops the pass.
+// importFile imports the claimed file .claimed/name and moves it. ok is
+// true when it went into done/; false when it went into failed/. err stops
+// the pass and leaves the file claimed.
 func (im *Importer) importFile(ctx context.Context, name string) (bool, error) {
-	raw, read, err := readCapped(filepath.Join(im.dir, name))
+	raw, err := readCapped(filepath.Join(im.dir, ClaimDir, name))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return false, nil
-	case err != nil:
+		return false, nil // taken away by hand
+	case errors.Is(err, errUnimportable):
 		return false, im.fail(name, err)
+	case err != nil:
+		return false, err // EIO, EACCES, …: the next pass retries
 	case !utf8.Valid(raw):
 		return false, im.fail(name, fmt.Errorf("%w: not valid UTF-8", errUnimportable))
 	}
-	digest := sha256.Sum256(raw)
-	key := metaPrefix + hex.EncodeToString(digest[:])
+	// The name is part of the key: its title can come from it. gtdd's crash
+	// retry reuses the name and the bytes, so it matches.
+	h := sha256.New()
+	h.Write([]byte(name))
+	h.Write([]byte{0})
+	h.Write(raw)
+	key := metaPrefix + hex.EncodeToString(h.Sum(nil))
 
 	ref := parseFile(name, string(raw), im.now().In(im.loc))
 	page := importsb.PageFromMarkdown(name, ref.base(), ref.note)
@@ -250,7 +311,8 @@ func (im *Importer) importFile(ctx context.Context, name string) (bool, error) {
 		if prev, ok, err := tx.GetMeta(key); err != nil {
 			return err
 		} else if ok {
-			// Written by an earlier pass that stopped before the move.
+			// Imported already: a pass that stopped before the move, or the
+			// same file sent again.
 			title, retry = prev, true
 			return nil
 		}
@@ -278,12 +340,7 @@ func (im *Importer) importFile(ctx context.Context, name string) (bool, error) {
 			return false, err
 		}
 	}
-	moved, err := moveInto(im.dir, DoneDir, name, read)
-	if errors.Is(err, errReplaced) {
-		// gtdd rewrote the file since it was read: the next pass imports
-		// the new bytes.
-		return false, nil
-	}
+	moved, err := moveInto(im.dir, DoneDir, name)
 	if err != nil {
 		return false, fmt.Errorf("move into %s/: %w", DoneDir, err)
 	}
@@ -295,13 +352,10 @@ func (im *Importer) importFile(ctx context.Context, name string) (bool, error) {
 	return true, nil
 }
 
-// fail moves an unimportable file into failed/ and logs why. Only an error
-// moving it is returned (it stops the pass).
+// fail moves the unimportable claimed file into failed/ and logs why. Only
+// an error moving it is returned (it stops the pass).
 func (im *Importer) fail(name string, why error) error {
-	moved, err := moveInto(im.dir, FailedDir, name, nil)
-	if errors.Is(err, errReplaced) {
-		return nil
-	}
+	moved, err := moveInto(im.dir, FailedDir, name)
 	if err != nil {
 		return fmt.Errorf("move into %s/ (%v): %w", FailedDir, why, err)
 	}
@@ -309,31 +363,22 @@ func (im *Importer) fail(name string, why error) error {
 	return nil
 }
 
-// readCapped reads at most MaxBytes; a larger file is errUnimportable. It
-// also returns the file it read (its identity), so the move can tell when
-// gtdd has replaced it since.
-func readCapped(p string) ([]byte, os.FileInfo, error) {
+// readCapped reads at most MaxBytes; a larger file is errUnimportable.
+func readCapped(p string) ([]byte, error) {
 	f, err := os.Open(p)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return nil, nil, err
-	}
 	b, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if len(b) > MaxBytes {
-		return nil, nil, fmt.Errorf("%w: over %d bytes", errUnimportable, MaxBytes)
+		return nil, fmt.Errorf("%w: over %d bytes", errUnimportable, MaxBytes)
 	}
-	return b, st, nil
+	return b, nil
 }
-
-// errReplaced: the file at the name is no longer the one that was read.
-var errReplaced = errors.New("replaced since it was read")
 
 func countBlocks(ns []*importsb.Node) int {
 	n := len(ns)
@@ -450,15 +495,14 @@ func (r reference) base() string {
 // when the reference had a project.
 func (r reference) firstBlock() string {
 	s := "#inbox · captured " + r.captured
-	if p := plain(r.project); p != "" {
+	if p := untagged(plain(r.project)); p != "" {
 		s += " · project: " + p
 	}
 	return s
 }
 
-// plain makes free text one line with no "[[" or "]]", so it stays plain
-// text: control and format characters dropped, whitespace collapsed, runs
-// of brackets cut to one.
+// plain makes free text one line with no "[[" or "]]": control and format
+// characters dropped, whitespace collapsed, runs of brackets cut to one.
 func plain(s string) string {
 	var b strings.Builder
 	for _, r := range s {
@@ -473,6 +517,19 @@ func plain(s string) string {
 	s = export.NormalizeTitle(b.String())
 	for strings.Contains(s, "[[") || strings.Contains(s, "]]") {
 		s = strings.ReplaceAll(strings.ReplaceAll(s, "[[", "["), "]]", "]")
+	}
+	return s
+}
+
+// untagged keeps plain text from making tags: a "#" that would start one
+// ("Q3 #urgent") gets a space after it ("Q3 # urgent"). plain has already
+// cut every "[[", so only "#word" tags are left to find.
+func untagged(s string) string {
+	ts := export.ParseLinks(s)
+	for i := len(ts) - 1; i >= 0; i-- {
+		if ts[i].Kind == export.TokTag {
+			s = s[:ts[i].Start+1] + " " + s[ts[i].Start+1:]
+		}
 	}
 	return s
 }
@@ -510,15 +567,14 @@ func freeTitle(base string, taken func(string) bool) (string, error) {
 	return "", fmt.Errorf("%w: no free page title for %q", errUnimportable, base)
 }
 
-// moveInto moves dir/name into dir/sub, never overwriting: a taken name
-// there becomes "stem (2).md", "stem (3).md", …. A hard link places it
-// (it fails on an existing name), then the original is removed; where hard
-// links are unsupported, a rename after one more check. It returns the
-// name used. With read set, the file must still be the one read: gtdd may
-// rename a rewritten pending file over the name, and that newer version
-// must stay for the next pass (errReplaced; a link made is taken back).
-func moveInto(dir, sub, name string, read os.FileInfo) (string, error) {
-	src := filepath.Join(dir, name)
+// moveInto moves the claimed file .claimed/name into dir/sub, never
+// overwriting: a taken name there becomes "stem (2).md", "stem (3).md", ….
+// A hard link places it (it fails on an existing name), then the claim is
+// removed; where hard links are unsupported, a rename after one more check.
+// Only stratad touches .claimed/, so nothing can change the file between
+// the two steps. It returns the name used.
+func moveInto(dir, sub, name string) (string, error) {
+	src := filepath.Join(dir, ClaimDir, name)
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
 	for n := 1; n <= maxSuffix; n++ {
@@ -527,23 +583,9 @@ func moveInto(dir, sub, name string, read os.FileInfo) (string, error) {
 			cand = fmt.Sprintf("%s (%d)%s", stem, n, ext)
 		}
 		dst := filepath.Join(dir, sub, cand)
-		if read != nil {
-			if cur, err := os.Lstat(src); err != nil || !os.SameFile(cur, read) {
-				return "", errReplaced
-			}
-		}
 		err := os.Link(src, dst)
 		switch {
 		case err == nil:
-			if read != nil {
-				if cur, err := os.Lstat(dst); err != nil || !os.SameFile(cur, read) {
-					// Only the link just made is removed; the file stays at src.
-					if err := os.Remove(dst); err != nil {
-						return "", err
-					}
-					return "", errReplaced
-				}
-			}
 			if err := os.Remove(src); err != nil {
 				return "", err
 			}
@@ -560,7 +602,7 @@ func moveInto(dir, sub, name string, read os.FileInfo) (string, error) {
 		if err := syncDir(filepath.Join(dir, sub)); err != nil {
 			return "", err
 		}
-		return cand, syncDir(dir)
+		return cand, syncDir(filepath.Join(dir, ClaimDir))
 	}
 	return "", fmt.Errorf("no free name for %s in %s/", name, sub)
 }

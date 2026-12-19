@@ -166,10 +166,10 @@ func TestAGtddPageImportsWithTheInboxBlockAndItsNoteAsBlocks(t *testing.T) {
 
 func TestTheProjectLineAppearsOnlyWithAProject(t *testing.T) {
 	f := newFixture(t)
-	f.drop("2026-12-19 With.md", rendered("With", "", "Garage [[shelves]]\nphase 2"), 0)
+	f.drop("2026-12-19 With.md", rendered("With", "", "Garage [[shelves]]\nphase 2 #urgent (#q3) C#"), 0)
 	f.drop("2026-12-19 Without.md", rendered("Without", "", ""), 1)
 	f.run()
-	eq(t, "with", f.texts("20261219 With"), []string{"#inbox · captured 2026-12-19 · project: Garage [shelves] phase 2"})
+	eq(t, "with", f.texts("20261219 With"), []string{"#inbox · captured 2026-12-19 · project: Garage [shelves] phase 2 # urgent (# q3) C#"})
 	eq(t, "without", f.texts("20261219 Without"), []string{"#inbox · captured 2026-12-19"})
 }
 
@@ -194,7 +194,7 @@ func TestARetryAfterACrashBetweenCommitAndMoveWritesNothingAndMoves(t *testing.T
 	if _, err := f.im.RunOnce(context.Background()); !errors.Is(err, boom) {
 		t.Fatalf("RunOnce = %v", err)
 	}
-	eq(t, "inbox after crash", f.ls(""), []string{"2026-12-19 Crash.md"})
+	eq(t, "claimed after crash", f.ls(ClaimDir), []string{"2026-12-19 Crash.md"})
 	seq, _ := f.db.MaxSeq(context.Background())
 	f.im.afterCommit = nil
 	if n := f.run(); n != 1 {
@@ -277,7 +277,7 @@ func TestADatabaseErrorStopsThePassAndKeepsTheFile(t *testing.T) {
 	if _, err := f.im.RunOnce(context.Background()); err == nil {
 		t.Fatal("RunOnce on a closed database succeeded")
 	}
-	eq(t, "inbox", f.ls(""), []string{"2026-12-19 Later.md"})
+	eq(t, "claimed", f.ls(ClaimDir), []string{"2026-12-19 Later.md"})
 	eq(t, "failed", f.ls(FailedDir), nil)
 	eq(t, "done", f.ls(DoneDir), nil)
 }
@@ -330,7 +330,7 @@ func TestPrepareInbox(t *testing.T) {
 	if err := PrepareInbox(dir); err != nil {
 		t.Fatal(err)
 	}
-	for _, sub := range []string{DoneDir, FailedDir} {
+	for _, sub := range []string{DoneDir, FailedDir, ClaimDir} {
 		if st, err := os.Stat(filepath.Join(dir, sub)); err != nil || !st.IsDir() {
 			t.Fatalf("%s: %v", sub, err)
 		}
@@ -349,27 +349,87 @@ func TestPrepareInbox(t *testing.T) {
 	}
 }
 
-func TestAFileReplacedAfterTheReadIsNotMovedButImportedNextPass(t *testing.T) {
+func TestARewriteDuringTheImportLandsAtTheFreedNameForTheNextPass(t *testing.T) {
 	f := newFixture(t)
 	f.drop("2026-12-19 Swap.md", rendered("Swap", "v1", ""), 0)
-	f.im.afterCommit = func(name string) error {
-		// gtdd renames a rewritten pending file over the same name.
+	f.im.afterClaim = func(name string) error {
+		// gtdd renames a rewritten pending file over its ledger name, which
+		// the claim has freed.
 		tmp := filepath.Join(f.dir, ".gtdd-1.tmp")
 		if err := os.WriteFile(tmp, []byte(rendered("Swap", "v2", "")), 0o664); err != nil {
 			return err
 		}
 		return os.Rename(tmp, filepath.Join(f.dir, name))
 	}
-	if n := f.run(); n != 0 {
-		t.Fatalf("moved %d, want the replaced file left", n)
+	if n := f.run(); n != 1 {
+		t.Fatalf("moved %d", n)
 	}
+	eq(t, "v1", f.texts("20261219 Swap"), []string{"#inbox · captured 2026-12-19", "v1"})
 	eq(t, "inbox", f.ls(""), []string{"2026-12-19 Swap.md"})
-	eq(t, "done", f.ls(DoneDir), nil)
-	f.im.afterCommit = nil
+	f.im.afterClaim = nil
 	if n := f.run(); n != 1 {
 		t.Fatalf("second pass moved %d", n)
 	}
 	eq(t, "titles", f.titles(), []string{"20261219 Swap", "20261219 Swap (2)"})
 	eq(t, "v2", f.texts("20261219 Swap (2)"), []string{"#inbox · captured 2026-12-19", "v2"})
-	eq(t, "done", f.ls(DoneDir), []string{"2026-12-19 Swap.md"})
+	eq(t, "done", f.ls(DoneDir), []string{"2026-12-19 Swap (2).md", "2026-12-19 Swap.md"})
+	if b, _ := os.ReadFile(filepath.Join(f.dir, DoneDir, "2026-12-19 Swap.md")); !strings.Contains(string(b), "v1") {
+		t.Fatalf("done/ holds %q, want v1", b)
+	}
+	eq(t, "claimed", f.ls(ClaimDir), nil)
+}
+
+func TestACrashAfterTheClaimIsFinishedByTheNextPass(t *testing.T) {
+	f := newFixture(t)
+	f.drop("2026-12-19 Claimed.md", rendered("Claimed", "body", ""), 0)
+	boom := errors.New("crash")
+	f.im.afterClaim = func(string) error { return boom }
+	if _, err := f.im.RunOnce(context.Background()); !errors.Is(err, boom) {
+		t.Fatalf("RunOnce = %v", err)
+	}
+	eq(t, "claimed", f.ls(ClaimDir), []string{"2026-12-19 Claimed.md"})
+	eq(t, "inbox", f.ls(""), nil)
+	f.im.afterClaim = nil
+	// gtdd's own crash retry writes the same bytes at the freed name: the
+	// leftover claim is finished first, and the resend is imported once.
+	f.drop("2026-12-19 Claimed.md", rendered("Claimed", "body", ""), 1)
+	if n := f.run(); n != 2 {
+		t.Fatalf("moved %d, want the claim and the resend", n)
+	}
+	eq(t, "titles", f.titles(), []string{"20261219 Claimed"})
+	eq(t, "done", f.ls(DoneDir), []string{"2026-12-19 Claimed (2).md", "2026-12-19 Claimed.md"})
+	eq(t, "claimed", f.ls(ClaimDir), nil)
+}
+
+func TestAReadErrorStopsThePassAndKeepsTheFileClaimed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0000 file")
+	}
+	f := newFixture(t)
+	f.drop("2026-12-19 Locked.md", rendered("Locked", "", ""), 0)
+	claimed := filepath.Join(f.dir, ClaimDir, "2026-12-19 Locked.md")
+	f.im.afterClaim = func(string) error { return os.Chmod(claimed, 0) }
+	if _, err := f.im.RunOnce(context.Background()); err == nil {
+		t.Fatal("RunOnce with an unreadable file succeeded")
+	}
+	eq(t, "failed", f.ls(FailedDir), nil)
+	eq(t, "claimed", f.ls(ClaimDir), []string{"2026-12-19 Locked.md"})
+	f.im.afterClaim = nil
+	if err := os.Chmod(claimed, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 1 {
+		t.Fatalf("retry moved %d", n)
+	}
+	eq(t, "titles", f.titles(), []string{"20261219 Locked"})
+}
+
+func TestSameBytesUnderTwoNamesAreTwoPages(t *testing.T) {
+	f := newFixture(t)
+	f.drop("2026-12-19 First.md", "same note\n", 0)
+	f.drop("2026-12-19 Second.md", "same note\n", 1)
+	if n := f.run(); n != 2 {
+		t.Fatalf("moved %d", n)
+	}
+	eq(t, "titles", f.titles(), []string{"20261219 First", "20261219 Second"})
 }

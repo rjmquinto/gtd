@@ -503,3 +503,38 @@ func TestPendingRowFromTheOldFolderIsRewrittenIntoTheNewOne(t *testing.T) {
 		t.Fatalf("second pass sent %d", n)
 	}
 }
+
+// M37: stratad claims a file (renames it away) as soon as it sees it, so a
+// pending row's file can be missing. gtdd then writes it again under the
+// same name and finishes; it never errors or picks a new name.
+func TestPendingFileClaimedAwayIsRewrittenUnderTheSameName(t *testing.T) {
+	f := newFixture(t)
+	it := f.ref("Claimed", "v1")
+	ctx := context.Background()
+	name := today(f) + " Claimed.md"
+	page := Render(Page{ID: it.Id, Title: it.Title, Note: it.Note, Captured: mustTime(t, it.CreatedAt)})
+	if err := f.db.BeginNoteExport(ctx, it.Id, name, it.UpdatedAt, sum(page)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(f.dir, name, page, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(f.dir, ".claimed"), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(f.dir, name), filepath.Join(f.dir, ".claimed", name)); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 1 {
+		t.Fatalf("sent %d", n)
+	}
+	if f.live(it.Id) {
+		t.Fatal("not tombstoned")
+	}
+	if got := f.read(name); got != string(page) {
+		t.Fatalf("rewritten %s = %q", name, got)
+	}
+	if b, err := os.ReadFile(filepath.Join(f.dir, ".claimed", name)); err != nil || string(b) != string(page) {
+		t.Fatalf("claimed file touched: %q, %v", b, err)
+	}
+}
