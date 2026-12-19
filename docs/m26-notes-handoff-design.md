@@ -51,10 +51,9 @@ How each race resolves:
 | Backup restore | Already-sent references are re-sent as numbered duplicates. |
 | The notes app reads a half-written page | Impossible: temp file + link/rename. |
 
-A two-minute **settle delay** keeps the common undo (right after pressing
-`r`) from ever reaching the export. (1.31.1 cut it to 15 s, with a skew
-guard for slow device clocks; an Undo later than that leaves the Strata page
-in place. See `internal/gtd/notes/DOX.md`.)
+A **settle delay** keeps the common undo (right after pressing `r`) from
+ever reaching the export; its length and rules live in
+`internal/gtd/notes/DOX.md`.
 
 ## Configuration
 `GTD_NOTES_INBOX` is required by the binary, with no Go default, and checked

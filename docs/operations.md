@@ -377,13 +377,19 @@ project), then the note, read as Markdown exactly as `stratad import` reads
 a page. The `#inbox` page's linked references list everything waiting to be
 filed: move or retag a page there to file it.
 
-**Timing.** A reference is sent 15 seconds after it was last changed, so an
-Undo straight after filing never races the hand-off, and Strata picks it up
-within 30 seconds (under a minute end to end); it reaches devices on their next
-sync. More (in GTD) shows "N references waiting to send" while a device
-holds references it has not synced yet. An Undo more than 15 seconds after filing (Clarify's
-Undo never expires) brings the item back in GTD but leaves its Strata page:
-delete the page in Strata if you don't want both.
+**Timing.** A reference is sent 15 seconds after the server received its
+last change (timed on the server's clock, whatever the device's clock
+says), and Strata picks it up within 30 seconds: under a minute after the
+filing reaches the server. It reaches devices on their next sync. More (in
+GTD) shows "N references waiting to send" while a device holds references
+it has not synced yet.
+
+**Undo after filing.** An Undo that reaches the server within those 15
+seconds cancels the hand-off cleanly. Clarify's Undo never expires, though:
+a later Undo (or one pushed late on a weak signal) finds the reference
+already in Strata. Its Strata page stays; in GTD the item either comes back
+or stays gone, depending on which write is newer. Delete or keep the
+Strata page as you like.
 
 **What neither app ever does:** delete a hand-off file. `gtdd` never
 overwrites a file it did not write or one changed since; `stratad` never
@@ -702,7 +708,7 @@ docker compose logs --tail=20 gtdd     # expect: "notes hand-off ready" inbox=/h
 docker compose logs --tail=20 strata   # expect: "gtd hand-off ready" dir=/handoff/inbox
 ```
 
-File a reference in GTD; within a minute it appears in Strata under
+File a reference in GTD; normally within a minute it appears in Strata under
 `#inbox` (`docker compose logs strata` shows `hand-off: imported` with the
 file name, page title and block count). References already in
 SilverBullet's `inbox/` come over with `stratad import` (see "Strata").

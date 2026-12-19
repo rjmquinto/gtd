@@ -36,9 +36,8 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	f := &fixture{t: t, db: db, items: store.NewItemStore(db), dir: dir}
-	// By default the exporter's wall runs well past the settle delay and the
-	// skew guard, so a reference filed now is sent on the first pass.
-	f.clock = time.Now().Add(SkewGuard + SettleDelay + time.Minute)
+	// The exporter's own clock; run() advances it past the settle delay.
+	f.clock = time.Now()
 	f.ex = New(db, dir, slog.New(slog.NewTextHandler(io.Discard, nil)),
 		WithNow(func() time.Time { return f.clock }), WithLocation(time.UTC))
 	return f
@@ -53,11 +52,21 @@ func (f *fixture) ref(title, note string) domain.Item {
 	return it
 }
 
+// run is one pass, then SettleDelay later on the exporter's clock another,
+// so a reference seen by the first is sent by the second. It returns the
+// total sent. Tests about the delay itself call RunOnce or pass directly.
 func (f *fixture) run() int {
 	f.t.Helper()
-	n, err := f.ex.RunOnce(context.Background())
-	if err != nil {
-		f.t.Fatalf("RunOnce: %v", err)
+	n := 0
+	for i := 0; i < 2; i++ {
+		if i > 0 {
+			f.clock = f.clock.Add(SettleDelay)
+		}
+		m, err := f.ex.RunOnce(context.Background())
+		if err != nil {
+			f.t.Fatalf("RunOnce: %v", err)
+		}
+		n += m
 	}
 	return n
 }
@@ -194,58 +203,93 @@ func TestExistingFileGetsANumberedName(t *testing.T) {
 	}
 }
 
-func TestReferenceYoungerThanTheSettleDelayIsNotSent(t *testing.T) {
-	f := newFixture(t)
-	f.clock = time.Now() // the reference was filed just now
-	it := f.ref("Fresh", "")
-	if n := f.run(); n != 0 || !f.live(it.Id) || len(f.files()) != 0 {
-		t.Fatalf("an unsettled reference was sent (n=%d files=%v)", n, f.files())
-	}
-	_, next, err := f.ex.pass(context.Background())
-	if err != nil || next.IsZero() {
-		t.Fatalf("pass should report when it settles: next=%v err=%v", next, err)
-	}
-	f.clock = next
-	if n := f.run(); n != 1 || f.live(it.Id) {
-		t.Fatalf("sent %d after settling", n)
-	}
-}
-
-// A device whose clock runs 30 s slow pushes a reference whose HLC already
-// looks past the settle delay; it still waits SettleDelay from when gtdd
-// first saw it, so an immediate Undo can't race the hand-off.
-func TestAReferenceFromASlowClockStillWaitsTheSettleDelay(t *testing.T) {
-	f := newFixture(t)
-	f.clock = time.Now().Add(30 * time.Second)
-	it := f.ref("Slow clock", "")
-	if n := f.run(); n != 0 || !f.live(it.Id) {
-		t.Fatalf("sent %d on first sight", n)
-	}
-	_, next, err := f.ex.pass(context.Background())
-	if err != nil || next.IsZero() {
-		t.Fatalf("pass should report when it settles: next=%v err=%v", next, err)
-	}
-	if want := f.clock.Add(SettleDelay); next.After(want) {
-		t.Fatalf("settles at %v, want no later than %v", next, want)
-	}
-	f.clock = next.Add(-time.Second)
-	if n := f.run(); n != 0 {
-		t.Fatalf("sent %d before the delay from first sight", n)
-	}
-	f.clock = next
-	if n := f.run(); n != 1 || f.live(it.Id) {
-		t.Fatalf("sent %d after settling", n)
+// A version settles SettleDelay after the pass that first saw it, on gtdd's
+// clock, whatever its HLC says: a device filed it just now, or its clock runs
+// slow (the HLC already looks settled), or fast (the HLC is in the future),
+// or it is an offline edit synced late.
+func TestAReferenceSettlesSettleDelayAfterGtddFirstSeesIt(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		skew time.Duration // gtdd's clock minus the device's
+	}{
+		{"filed just now", 0},
+		{"slow device clock", 30 * time.Second},
+		{"fast device clock", -5 * time.Minute},
+		{"offline edit synced late", 3 * time.Hour},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.clock = time.Now().Add(c.skew)
+			it := f.ref("Fresh", "")
+			ctx := context.Background()
+			n, next, err := f.ex.pass(ctx)
+			if err != nil || n != 0 || !f.live(it.Id) || len(f.files()) != 0 {
+				t.Fatalf("sent on first sight: n=%d err=%v files=%v", n, err, f.files())
+			}
+			if want := f.clock.Add(SettleDelay); !next.Equal(want) {
+				t.Fatalf("settles at %v, want %v", next, want)
+			}
+			f.clock = next.Add(-time.Second)
+			if n, _ := f.ex.RunOnce(ctx); n != 0 {
+				t.Fatalf("sent %d a second early", n)
+			}
+			f.clock = next
+			if n, _ := f.ex.RunOnce(ctx); n != 1 || f.live(it.Id) {
+				t.Fatalf("sent %d after settling", n)
+			}
+		})
 	}
 }
 
-// A version whose HLC is older than SkewGuard (an offline edit synced late)
-// is sent on first sight, as before.
-func TestALateSyncedOldReferenceIsSentOnFirstSight(t *testing.T) {
+// An edit is a new version: its wait starts again from when gtdd sees it.
+func TestAnEditRestartsTheWait(t *testing.T) {
 	f := newFixture(t)
-	f.clock = time.Now().Add(SkewGuard + time.Second)
-	it := f.ref("Offline", "")
-	if n := f.run(); n != 1 || f.live(it.Id) {
-		t.Fatalf("sent %d", n)
+	ctx := context.Background()
+	it := f.ref("Draft", "")
+	f.ex.RunOnce(ctx)
+	f.clock = f.clock.Add(SettleDelay - time.Second)
+	note := "edited"
+	if _, err := f.items.Update(ctx, it.Id, store.ItemPatch{Note: &note}); err != nil {
+		t.Fatal(err)
+	}
+	f.ex.RunOnce(ctx)
+	f.clock = f.clock.Add(time.Second) // the first version would settle now
+	if n, _ := f.ex.RunOnce(ctx); n != 0 {
+		t.Fatalf("sent %d: the edit did not restart the wait", n)
+	}
+	f.clock = f.clock.Add(SettleDelay)
+	if n, _ := f.ex.RunOnce(ctx); n != 1 {
+		t.Fatalf("sent %d after the edit settled", n)
+	}
+}
+
+// A failing pass keeps what it saw, so a pass that keeps failing never
+// restarts another version's wait.
+func TestAFailedPassKeepsItsSightings(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newFixture(t)
+	ctx := context.Background()
+	b := f.ref("B", "") // created first, so passes reach it first
+	a := f.ref("A", "")
+	f.ex.RunOnce(ctx) // sees both
+	f.clock = f.clock.Add(SettleDelay)
+	note := "edited" // B's new version, first seen by the failing pass
+	if _, err := f.items.Update(ctx, b.Id, store.ItemPatch{Note: &note}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(f.dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(f.dir, 0o755) })
+	if _, err := f.ex.RunOnce(ctx); err == nil { // A is due; its write fails
+		t.Fatal("the pass should fail")
+	}
+	os.Chmod(f.dir, 0o755)
+	f.clock = f.clock.Add(SettleDelay)
+	if n, err := f.ex.RunOnce(ctx); err != nil || n != 2 || f.live(a.Id) || f.live(b.Id) {
+		t.Fatalf("sent %d (err %v): B's sighting was lost with the failed pass", n, err)
 	}
 }
 
@@ -255,6 +299,8 @@ func TestWriteFailureLeavesTheItemLive(t *testing.T) {
 	}
 	f := newFixture(t)
 	it := f.ref("Blocked", "")
+	f.ex.RunOnce(context.Background()) // first sight
+	f.clock = f.clock.Add(SettleDelay)
 	if err := os.Chmod(f.dir, 0o555); err != nil {
 		t.Fatal(err)
 	}
@@ -435,10 +481,14 @@ func TestPokeTriggersAPassAndPassesNeverOverlap(t *testing.T) {
 	defer cancel()
 	poke := make(chan struct{}, 1)
 	done := make(chan struct{})
+	// Seen and settled on the exporter's clock before Run starts, so the
+	// first pass that takes the lock sends it.
+	it := f.ref("Poked", "")
+	f.ex.RunOnce(ctx)
+	f.clock = f.clock.Add(SettleDelay)
 	go func() { f.ex.Run(ctx, poke); close(done) }()
 
 	// A pass running concurrently with Run's passes must serialise on the lock.
-	it := f.ref("Poked", "")
 	poke <- struct{}{}
 	n, err := f.ex.RunOnce(ctx)
 	if err != nil {
