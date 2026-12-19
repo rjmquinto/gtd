@@ -63,8 +63,15 @@ const (
 	// dirMode lets gtdd (the same uid in the shared image, or its group)
 	// keep writing into the folder.
 	dirMode fs.FileMode = 0o775
-	// metaPrefix keys the meta row that records an imported file's bytes.
+	// metaPrefix keys the meta row that records an imported file (its name
+	// and bytes); the value is the page id it became.
 	metaPrefix = "handoff:"
+	// MaxAttempts is how many passes in a row may fail on one claimed file
+	// (about five minutes at Interval) before it is moved into failed/, so
+	// one file can never hold up the hand-off.
+	MaxAttempts = 10
+	// maxNameBytes is the longest file name (NAME_MAX on Linux).
+	maxNameBytes = 255
 )
 
 // PrepareInbox checks the drop folder at startup. dir must be absolute and
@@ -99,6 +106,13 @@ func PrepareInbox(dir string) error {
 	if err := os.Remove(name); err != nil {
 		return fmt.Errorf("hand-off folder %s: remove probe: %w", dir, err)
 	}
+	return ensureDirs(dir)
+}
+
+// ensureDirs creates done/, failed/ and .claimed/ in dir when missing (at
+// startup, and at the start of every pass, so one removed by hand comes
+// back).
+func ensureDirs(dir string) error {
 	for _, sub := range []string{DoneDir, FailedDir, ClaimDir} {
 		p := filepath.Join(dir, sub)
 		if err := os.Mkdir(p, dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
@@ -120,6 +134,9 @@ type Importer struct {
 	loc *time.Location
 
 	mu sync.Mutex // one pass at a time
+	// attempts counts the passes in a row that failed on each claimed
+	// file name (MaxAttempts). In memory: a restart starts the count again.
+	attempts map[string]int
 
 	// afterClaim and afterCommit are test hooks run after the claim and
 	// between the commit and the move into done/; an error from either
@@ -140,7 +157,7 @@ func WithLocation(l *time.Location) Option { return func(im *Importer) { im.loc 
 
 // New returns an Importer for the drop folder dir (checked by PrepareInbox).
 func New(db *store.DB, dir string, log *slog.Logger, opts ...Option) *Importer {
-	im := &Importer{db: db, dir: dir, log: log, now: time.Now, loc: time.Local}
+	im := &Importer{db: db, dir: dir, log: log, now: time.Now, loc: time.Local, attempts: map[string]int{}}
 	for _, o := range opts {
 		o(im)
 	}
@@ -165,49 +182,75 @@ func (im *Importer) Run(ctx context.Context) {
 }
 
 // RunOnce runs one pass. First every file left in .claimed/ (a pass
-// stopped between its claim and its move), then every regular *.md file
-// directly in the folder (dot files, gtdd's temp files among them, are
-// skipped), each oldest mtime first: claimed (renamed into .claimed/), then
-// read, imported and moved into done/ (or failed/). It returns how many
-// files it moved into done/. An error other than an unimportable file
-// stops the pass; a claimed file stays claimed and the next pass retries
-// it.
+// stopped between its claim and its move, or a file that failed before),
+// then every regular *.md file directly in the folder (dot files, gtdd's
+// temp files among them, are skipped), each oldest mtime first: claimed
+// (renamed into .claimed/), then read, imported and moved into done/ (or
+// failed/). It returns how many files it moved into done/.
+//
+// An error on one file (a read, a store write or a move) is counted against
+// that file and the pass goes on to the next; the file stays claimed for the
+// next pass, and after MaxAttempts failed passes in a row it is moved into
+// failed/. The pass stops only on an error that is not about one file: the
+// folder cannot be listed, or the database does not answer a ping (then
+// nothing is counted). The errors are returned joined, for Run to log.
 func (im *Importer) RunOnce(ctx context.Context) (int, error) {
 	im.mu.Lock()
 	defer im.mu.Unlock()
+	if err := ensureDirs(im.dir); err != nil {
+		return 0, err
+	}
 	claimDir := filepath.Join(im.dir, ClaimDir)
 	done := 0
+	var errs []error
 	for _, step := range []struct {
 		dir   string
 		claim bool
 	}{{claimDir, false}, {im.dir, true}} {
 		names, err := list(step.dir)
 		if err != nil {
-			return done, err
+			return done, errors.Join(append(errs, err)...)
 		}
 		for _, name := range names {
 			if err := ctx.Err(); err != nil {
-				return done, err
+				return done, errors.Join(append(errs, err)...)
 			}
 			if step.claim {
 				ok, err := im.claim(name)
 				if err != nil {
-					return done, fmt.Errorf("%s: claim: %w", name, err)
+					// Still in the shared folder: never moved by stratad
+					// from there; the next pass tries the claim again.
+					errs = append(errs, fmt.Errorf("%s: claim: %w", name, err))
+					continue
 				}
 				if !ok {
 					continue
 				}
 			}
 			ok, err := im.importFile(ctx, name)
-			if err != nil {
-				return done, fmt.Errorf("%s: %w", name, err)
+			if err == nil {
+				delete(im.attempts, name)
+				if ok {
+					done++
+				}
+				continue
 			}
-			if ok {
-				done++
+			err = fmt.Errorf("%s: %w", name, err)
+			if perr := im.db.PingContext(ctx); perr != nil {
+				// Not this file's fault: stop, count nothing.
+				return done, errors.Join(append(errs, err, fmt.Errorf("database: %w", perr))...)
+			}
+			errs = append(errs, err)
+			im.attempts[name]++
+			if n := im.attempts[name]; n >= MaxAttempts {
+				delete(im.attempts, name)
+				if ferr := im.fail(name, fmt.Errorf("%w: gave up after %d failed attempts, the last: %v", errUnimportable, n, err)); ferr != nil {
+					errs = append(errs, ferr)
+				}
 			}
 		}
 	}
-	return done, nil
+	return done, errors.Join(errs...)
 }
 
 // claim renames dir/name into .claimed/. ok is false when the file has gone
@@ -308,17 +351,24 @@ func (im *Importer) importFile(ctx context.Context, name string) (bool, error) {
 	retry := false
 	err = im.db.Update(ctx, func(tx *store.Tx) error {
 		title, retry = "", false
-		if prev, ok, err := tx.GetMeta(key); err != nil {
+		prev, seen, err := tx.GetMeta(key)
+		if err != nil {
 			return err
-		} else if ok {
-			// Imported already: a pass that stopped before the move, or the
-			// same file sent again.
-			title, retry = prev, true
-			return nil
 		}
 		pages, err := tx.Pages()
 		if err != nil {
 			return err
+		}
+		if seen {
+			for _, p := range pages {
+				if p.ID == prev && p.DeletedAt == nil {
+					// Imported already, and its page is still there: a pass
+					// that stopped before the move, or the same file sent
+					// again. A page deleted since is imported again.
+					title, retry = p.Title, true
+					return nil
+				}
+			}
 		}
 		if title, err = freeTitle(ref.base(), importsb.Taken(pages)); err != nil {
 			return err
@@ -327,7 +377,7 @@ func (im *Importer) importFile(ctx context.Context, name string) (bool, error) {
 		if _, err := importsb.WritePage(tx, im.db, pages, page); err != nil {
 			return err
 		}
-		return tx.SetMeta(key, title)
+		return tx.SetMeta(key, page.ID)
 	})
 	if errors.Is(err, errUnimportable) || errors.Is(err, importsb.ErrRejected) {
 		return false, im.fail(name, err)
@@ -568,19 +618,26 @@ func freeTitle(base string, taken func(string) bool) (string, error) {
 }
 
 // moveInto moves the claimed file .claimed/name into dir/sub, never
-// overwriting: a taken name there becomes "stem (2).md", "stem (3).md", ….
+// overwriting: a taken name there becomes "stem (2).md", "stem (3).md", …
+// (the stem cut on a rune boundary so the name stays within maxNameBytes).
 // A hard link places it (it fails on an existing name), then the claim is
 // removed; where hard links are unsupported, a rename after one more check.
 // Only stratad touches .claimed/, so nothing can change the file between
-// the two steps. It returns the name used.
+// the two steps. A name already linked to this very file (a stop between
+// the link and the remove) is the move done: the claim is just removed.
+// It returns the name used.
 func moveInto(dir, sub, name string) (string, error) {
 	src := filepath.Join(dir, ClaimDir, name)
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
+	srcInfo, err := os.Lstat(src)
+	if err != nil {
+		return "", err
+	}
 	for n := 1; n <= maxSuffix; n++ {
 		cand := name
 		if n > 1 {
-			cand = fmt.Sprintf("%s (%d)%s", stem, n, ext)
+			cand = fitName(stem, fmt.Sprintf(" (%d)", n), ext)
 		}
 		dst := filepath.Join(dir, sub, cand)
 		err := os.Link(src, dst)
@@ -590,6 +647,12 @@ func moveInto(dir, sub, name string) (string, error) {
 				return "", err
 			}
 		case errors.Is(err, fs.ErrExist):
+			if cur, err := os.Lstat(dst); err == nil && os.SameFile(cur, srcInfo) {
+				if err := os.Remove(src); err != nil {
+					return "", err
+				}
+				break
+			}
 			continue
 		default:
 			if _, statErr := os.Lstat(dst); statErr == nil {
@@ -605,6 +668,23 @@ func moveInto(dir, sub, name string) (string, error) {
 		return cand, syncDir(filepath.Join(dir, ClaimDir))
 	}
 	return "", fmt.Errorf("no free name for %s in %s/", name, sub)
+}
+
+// fitName is stem+suffix+ext, with stem cut on a rune boundary (and
+// trailing spaces trimmed) so the whole stays within maxNameBytes.
+func fitName(stem, suffix, ext string) string {
+	room := maxNameBytes - len(suffix) - len(ext)
+	if len(stem) > room {
+		cut := 0
+		for i := range stem {
+			if i > room {
+				break
+			}
+			cut = i
+		}
+		stem = strings.TrimRight(stem[:cut], " ")
+	}
+	return stem + suffix + ext
 }
 
 func syncDir(dir string) error {

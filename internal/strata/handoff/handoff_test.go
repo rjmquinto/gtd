@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	// The hand-off's other half: a test-only import, like api_test's gtd
 	// handler, so the page gtdd writes is the page this test reads.
@@ -401,7 +402,7 @@ func TestACrashAfterTheClaimIsFinishedByTheNextPass(t *testing.T) {
 	eq(t, "claimed", f.ls(ClaimDir), nil)
 }
 
-func TestAReadErrorStopsThePassAndKeepsTheFileClaimed(t *testing.T) {
+func TestAReadErrorKeepsTheFileClaimedForTheNextPass(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a 0000 file")
 	}
@@ -432,4 +433,144 @@ func TestSameBytesUnderTwoNamesAreTwoPages(t *testing.T) {
 		t.Fatalf("moved %d", n)
 	}
 	eq(t, "titles", f.titles(), []string{"20261219 First", "20261219 Second"})
+}
+
+func TestAStuckFileNeverBlocksTheOthersAndGoesToFailedInTheEnd(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0000 file")
+	}
+	f := newFixture(t)
+	stuck := filepath.Join(f.dir, ClaimDir, "2026-12-19 Stuck.md")
+	if err := os.WriteFile(stuck, []byte(rendered("Stuck", "", "")), 0); err != nil {
+		t.Fatal(err)
+	}
+	f.drop("2026-12-19 Next.md", rendered("Next", "", ""), 0)
+	n, err := f.im.RunOnce(context.Background())
+	if err == nil || n != 1 {
+		t.Fatalf("RunOnce = %d, %v; want the other file imported and the stuck one reported", n, err)
+	}
+	eq(t, "titles", f.titles(), []string{"20261219 Next"})
+	for i := 2; i < MaxAttempts; i++ {
+		f.im.RunOnce(context.Background()) //nolint:errcheck // fails on the stuck file by design
+	}
+	eq(t, "still claimed", f.ls(ClaimDir), []string{"2026-12-19 Stuck.md"})
+	f.drop("2026-12-19 Later.md", rendered("Later", "", ""), 1)
+	if n, _ := f.im.RunOnce(context.Background()); n != 1 {
+		t.Fatalf("pass %d imported %d", MaxAttempts, n)
+	}
+	eq(t, "failed", f.ls(FailedDir), []string{"2026-12-19 Stuck.md"})
+	eq(t, "claimed", f.ls(ClaimDir), nil)
+	if n := f.run(); n != 0 {
+		t.Fatalf("a clean pass after it imported %d", n)
+	}
+}
+
+func TestADatabaseThatDoesNotAnswerCountsNothing(t *testing.T) {
+	f := newFixture(t)
+	f.drop("2026-12-19 Wait.md", rendered("Wait", "", ""), 0)
+	f.db.Close()
+	for i := 0; i < MaxAttempts+1; i++ {
+		if _, err := f.im.RunOnce(context.Background()); err == nil {
+			t.Fatal("RunOnce on a closed database succeeded")
+		}
+	}
+	eq(t, "failed", f.ls(FailedDir), nil)
+	eq(t, "claimed", f.ls(ClaimDir), []string{"2026-12-19 Wait.md"})
+}
+
+func TestALongNameStillGetsANumberedNameWithin255Bytes(t *testing.T) {
+	f := newFixture(t)
+	name := "2026-12-19 " + strings.Repeat("漢", 80) + ".md" // gtdd's longest: 254 bytes
+	if len(name) != 254 {
+		t.Fatalf("name is %d bytes", len(name))
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, DoneDir, name), []byte("older"), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	f.drop(name, rendered(strings.Repeat("漢", 80), "", ""), 0)
+	if n := f.run(); n != 1 {
+		t.Fatalf("moved %d", n)
+	}
+	got := f.ls(DoneDir)
+	if len(got) != 2 {
+		t.Fatalf("done = %q", got)
+	}
+	for _, g := range got {
+		if len(g) > 255 || !utf8.ValidString(g) {
+			t.Errorf("name %q: %d bytes", g, len(g))
+		}
+	}
+	want := "2026-12-19 " + strings.Repeat("漢", 79) + " (2).md" // 255 bytes
+	if got[0] != want && got[1] != want {
+		t.Fatalf("done = %q, want %q", got, want)
+	}
+	eq(t, "claimed", f.ls(ClaimDir), nil)
+}
+
+func TestAStopBetweenTheLinkAndTheRemoveLeavesOneFileInDone(t *testing.T) {
+	f := newFixture(t)
+	f.drop("2026-12-19 Half.md", rendered("Half", "", ""), 0)
+	boom := errors.New("crash")
+	f.im.afterCommit = func(name string) error {
+		if err := os.Link(filepath.Join(f.dir, ClaimDir, name), filepath.Join(f.dir, DoneDir, name)); err != nil {
+			return err
+		}
+		return boom
+	}
+	if _, err := f.im.RunOnce(context.Background()); !errors.Is(err, boom) {
+		t.Fatalf("RunOnce = %v", err)
+	}
+	f.im.afterCommit = nil
+	if n := f.run(); n != 1 {
+		t.Fatalf("retry moved %d", n)
+	}
+	eq(t, "done", f.ls(DoneDir), []string{"2026-12-19 Half.md"})
+	eq(t, "claimed", f.ls(ClaimDir), nil)
+}
+
+func TestFoldersRemovedByHandAreMadeAgain(t *testing.T) {
+	f := newFixture(t)
+	for _, sub := range []string{DoneDir, FailedDir, ClaimDir} {
+		if err := os.Remove(filepath.Join(f.dir, sub)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.drop("2026-12-19 Back.md", rendered("Back", "", ""), 0)
+	if n := f.run(); n != 1 {
+		t.Fatalf("moved %d", n)
+	}
+	eq(t, "done", f.ls(DoneDir), []string{"2026-12-19 Back.md"})
+}
+
+func TestTheSameFileAfterItsPageWasDeletedIsImportedAgain(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	page := rendered("Gone", "body", "")
+	f.drop("2026-12-19 Gone.md", page, 0)
+	f.run()
+	ps, err := f.db.Pages(ctx)
+	if err != nil || len(ps) != 1 {
+		t.Fatalf("pages %v %v", ps, err)
+	}
+	p := ps[0]
+	del := f.db.Clock().Now().String()
+	p.UpdatedAt, p.DeletedAt = del, &del
+	if res, err := f.db.Apply(ctx, []store.Change{{Kind: store.KindPage, Page: &p}}); err != nil || len(res.Rejected) > 0 {
+		t.Fatalf("delete: %v %+v", err, res)
+	}
+	eq(t, "after delete", f.titles(), nil)
+	// Undo and re-file in GTD with nothing changed: the same name and bytes.
+	f.drop("2026-12-19 Gone.md", page, 1)
+	if n := f.run(); n != 1 {
+		t.Fatalf("moved %d", n)
+	}
+	eq(t, "titles", f.titles(), []string{"20261219 Gone"})
+	eq(t, "blocks", f.texts("20261219 Gone"), []string{"#inbox · captured 2026-12-19", "body"})
+	// While the page is live, the same file again still writes nothing.
+	seq, _ := f.db.MaxSeq(ctx)
+	f.drop("2026-12-19 Gone.md", page, 2)
+	f.run()
+	if after, _ := f.db.MaxSeq(ctx); after != seq {
+		t.Fatalf("a resend with the page live wrote rows: %d -> %d", seq, after)
+	}
 }
