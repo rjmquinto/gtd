@@ -1,14 +1,13 @@
 # internal/gtd/notes
 
 ## Purpose
-The reference hand-off (M26): GTD's reference items leave GTD. Each live
-`reference` item becomes one Markdown page in the inbox folder
-(`GTD_NOTES_INBOX`), and only once that page is durably on disk is the item
-tombstoned in GTD. Since M37 that folder is **Strata's drop folder** on the
-`handoff` volume (`/handoff/inbox`), which stratad imports from
-(`../../strata/handoff`); before, it was SilverBullet's `inbox/`. The
-variable and this package kept their names. This is the only package in the
-server that writes files outside the database.
+The reference hand-off (M26, M37): GTD's reference items leave GTD. Each
+live `reference` item becomes one Markdown page in the inbox folder
+(`GTD_NOTES_INBOX`): **Strata's drop folder** on the shared `handoff`
+volume (`/handoff/inbox`), which stratad imports from
+(`../../strata/handoff`). Only once that page is durably on disk is the
+item tombstoned in GTD. This is the only package in the server that writes
+files outside the database.
 
 ## Ownership
 - `render.go` — `Page`, `Render` (YAML frontmatter + the note verbatim) and
@@ -70,8 +69,8 @@ when the earliest unsettled reference settles. Passes never overlap
   (`choosePath`: a missing file is reused), which stratad imports once if
   the name and bytes match an earlier import, or as a new page if they
   changed.
-- `note_exports.path` is relative to the folder, so moving the folder (M37:
-  `/notes/inbox` → `/handoff/inbox`) carries pending rows over unchanged.
+- `note_exports.path` is relative to the folder, so moving the folder
+  carries pending rows over unchanged.
 
 ### Accepted, by design
 - An undo after the tombstone has synced resurrects the item in GTD (a later

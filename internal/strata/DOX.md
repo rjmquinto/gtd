@@ -356,15 +356,17 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     Logged with the file name, page title and block count;
   - **a file that cannot be imported** (over 1 MiB, not UTF-8, no valid or
     free title, a row the store rejects) moves into `failed/` the same
-    way, with a log line, and the pass goes on. **Any other error on one
-    file** (a read error such as EIO or EACCES, a store error, I/O while
-    moving) is counted against that file in memory, the file stays
-    claimed, and the pass goes on to the next file; after `MaxAttempts`
-    (10, about five minutes) failed passes in a row it is moved into
-    `failed/` with an error log line. **A whole-pass error** (the folder
-    cannot be listed, or the database does not answer a ping after a
-    failure) stops the pass and counts nothing. Errors are returned joined
-    and logged by `Run`;
+    way, with a log line, and the pass goes on. **A file-level error** (a
+    read error such as EIO or EACCES, a failed claim, I/O while moving) is
+    counted against that file in memory, the file stays claimed, and the
+    pass goes on to the next file; after `MaxAttempts` (10, about five
+    minutes) failed passes in a row it is moved into `failed/` with an
+    error log line ("imported, but could not move into done/" with the
+    page title when its page was already committed). **A whole-pass
+    error** (the folder cannot be listed, or the store fails a write:
+    closed, full, read-only, busy, an I/O error) stops the pass and counts
+    nothing, so a store outage never sends waiting files to `failed/`.
+    Errors are returned joined and logged by `Run`;
   - **stratad never deletes a hand-off file** and never overwrites one in
     `done/` or `failed/`; neither folder is ever emptied by the app;
   - **accepted, by design:** gtdd rewrites a pending file when the item

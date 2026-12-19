@@ -37,9 +37,13 @@ or more apps need lives here, once.
   escaping it would change which file an existing path with a `%XX` in it
   opens, for gtd and Strata alike.
 - `mountpoint/` (M37) — `Require(path, envName)`: refuses a path that is not
-  a mount point (its `st_dev` equals its parent's), for `HANDOFF_MOUNT` in
-  gtdd and stratad. `devOf` is a variable so tests fake a mount; on a
-  platform without `st_dev` it passes.
+  a mount point, for `HANDOFF_MOUNT` in gtdd and stratad. A path listed as a
+  mount point in `/proc/self/mountinfo` (symlinks resolved, `\NNN` escapes
+  undone) passes; otherwise, or where the table cannot be read, a path on
+  another device (`st_dev`) than its parent passes. The table comes first
+  because Docker's vfs driver can give a volume its parent's `st_dev`.
+  `devOf` and `readMountinfo` are variables so tests fake a mount; on a
+  platform without `st_dev` or the table it passes.
 - `layout_test.go` — the guard for this whole subtree.
 - Not owned: anything app-specific. An app's own constructs (a store, a
   schema, an endpoint) stay in that app; only the library they share is here.
@@ -94,8 +98,9 @@ or more apps need lives here, once.
 - `ids`: `TestIDsAreUUIDv7` (version 7, unique, lexically non-decreasing).
 - The layout guard above.
 - `mountpoint`: a faked mount accepted, a path on its parent's device and a
-  missing path refused, and on Linux a plain folder refused and `/proc`
-  accepted.
+  missing path refused, a mount-table entry trusted over `st_dev` (escaped
+  paths too), the `st_dev` fallback, and on Linux a plain folder refused and
+  `/proc` accepted.
 
 ## Feature Map
 - **Hybrid logical clock** — the fixed-width, lexically sortable `updated_at`

@@ -31,7 +31,8 @@ The full contract is in `internal/strata/DOX.md` ("The GTD hand-off") and
   temp-file-plus-hard-link write are unchanged; only messages and docs
   move from "the notes app" to "Strata's drop folder".
 - `note_exports.path` is relative to the inbox, so a row left pending in the
-  old folder is rewritten into the new one under the same name and
+  old folder (`/notes/inbox`, SilverBullet's `inbox/` on the `notes`
+  volume) is rewritten into the new one under the same name and
   finished (`TestPendingRowFromTheOldFolderIsRewrittenIntoTheNewOne`).
 
 ### Strata side: `internal/strata/handoff`
@@ -102,7 +103,8 @@ The full contract is in `internal/strata/DOX.md` ("The GTD hand-off") and
 - **One file never blocks the rest.** A per-file error is counted in
   memory and the pass goes on; after 10 failed passes in a row
   (`MaxAttempts`) the file moves into `failed/`. A failure with a
-  database that does not answer a ping stops the pass and counts nothing.
+  database that does not answer a ping stops the pass and counts nothing
+  (widened to every store write failure in "Final touches").
 - **Names within 255 bytes** in `done/` and `failed/`: the stem is cut on a
   rune boundary before ` (n)`.
 - **A stop between the link and the remove** leaves one file in `done/`:
@@ -115,6 +117,15 @@ The full contract is in `internal/strata/DOX.md` ("The GTD hand-off") and
 - **Upgrade:** a reference mid-send at the upgrade can come over twice
   (re-sent, and from SilverBullet's `inbox/` by the import); the runbook
   says how to spot it.
+
+## Final touches
+- A store write failure (closed, full, read-only, busy, I/O) stops the pass
+  and counts nothing; only read, claim and move errors count towards
+  `MaxAttempts`. A rejected row still goes to `failed/` at once.
+- A file whose page is committed but that never moves into `done/` goes to
+  `failed/` with "imported, but could not move into done/" and its title.
+- The mount check reads `/proc/self/mountinfo` first (Docker's vfs driver
+  can give a volume its parent's `st_dev`), then falls back to `st_dev`.
 
 ## Tests
 - Go `internal/strata/handoff`: a `notes.Render` page imports as

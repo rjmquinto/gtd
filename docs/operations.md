@@ -16,7 +16,7 @@ no config file and no CLI flags.
 | `GTD_MIGRATION_SNAPSHOT` | `on` | Set to `off` to disable the pre-migration snapshot. |
 | `GTD_MIGRATION_SNAPSHOT_MAX_BYTES` | `1073741824` (1 GiB) | Skip the pre-migration snapshot when `GTD_DB` is larger than this. |
 | `GTD_NOTES_INBOX` | *(none; the image sets `/handoff/inbox`)* | **Required.** Strata's hand-off drop folder on the shared `handoff` volume, where each reference is written as a page (see "Reference hand-off into Strata"). Must be absolute, its parent must exist, and it must be writable, or `gtdd` exits 1. The name is kept from M26, when this was SilverBullet's inbox. |
-| `HANDOFF_MOUNT` | *(none; the image sets `/handoff`)* | When set, `gtdd` (and `stratad`) refuse to start unless that path is a mount point (its device differs from its parent's), so a container started without the shared `handoff` volume fails instead of handing references off where the other app cannot see them. Unset for local runs. |
+| `HANDOFF_MOUNT` | *(none; the image sets `/handoff`)* | When set, `gtdd` (and `stratad`) refuse to start unless that path is a mount point (listed in `/proc/self/mountinfo`, or else on another device than its parent), so a container started without the shared `handoff` volume fails instead of handing references off where the other app cannot see them. Unset for local runs. |
 | `TZ` | *(UTC)* | Zone for a handed-off page's `captured` date and file-name date, e.g. `Asia/Manila`. |
 
 ## First run

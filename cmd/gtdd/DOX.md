@@ -84,9 +84,8 @@ here.
     `store.WithMigrationSnapshot` into `store.Open`. `=off` omits the option.
   - `GTD_MIGRATION_SNAPSHOT_MAX_BYTES` — size guard for that snapshot, via the
     new `envInt64` helper (default `1<<30`, 1 GiB).
-  - `GTD_NOTES_INBOX` (M26) — the hand-off folder: since M37 Strata's drop
-    folder on the shared `handoff` volume (the name is kept from M26, when it
-    was SilverBullet's inbox). **Required, with no Go default**: the
+  - `GTD_NOTES_INBOX` (M26) — the hand-off folder: Strata's drop folder on
+    the shared `handoff` volume. **Required, with no Go default**: the
     Dockerfile sets `/handoff/inbox`, `make run` `dist-local/handoff/inbox`
     (the folder `make run-strata` reads). `run` checks it (`notes.PrepareInbox`) **first,
     before `store.Open`**, and exits 1 when it is unset, relative, under a
@@ -95,8 +94,8 @@ here.
     swallow references once they are tombstoned.
   - `HANDOFF_MOUNT` (M37) — when set (the image sets `/handoff`), `run`
     refuses to start, before the inbox check, unless that path is a mount
-    point (`internal/platform/mountpoint`: its device differs from its
-    parent's). The image declares no `VOLUME` for `/handoff`, so a
+    point (`internal/platform/mountpoint`: listed in
+    `/proc/self/mountinfo`, or else on another device than its parent). The image declares no `VOLUME` for `/handoff`, so a
     container started without the shared volume fails instead of
     handing references off into a folder stratad cannot see.
   - `TZ` — the zone a handed-off page's `captured` date is written in. The
