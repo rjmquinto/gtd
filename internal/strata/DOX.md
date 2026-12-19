@@ -328,7 +328,7 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     and a file without one is all note. No title: the file name minus its
     `YYYY-MM-DD ` prefix; no valid date: the file name's, then today in
     `TZ`. Other keys (`gtd_id`, `tags`) are dropped;
-  - **title:** `YYYYMMDD <title>`, the title made plain (control and format
+  - **title:** `YYYY-MM-DD <title>`, the title made plain (control and format
     characters dropped, whitespace collapsed, runs of `[`/`]` cut to one so
     no `[[`/`]]` is left, trailing `]` trimmed, at most 200 runes,
     `Untitled` when empty); the first of `T`, `T (2)`, … `T (999)` that no
@@ -428,7 +428,7 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   `../../cmd/stratad`.
 
 - **GTD hand-off (M37)** — each reference gtdd drops into the shared
-  folder imported as a `YYYYMMDD <title>` page tagged `#inbox`, then moved
+  folder imported as a `YYYY-MM-DD <title>` page tagged `#inbox`, then moved
   into `done/`. Start: `handoff/handoff.go`. Files: `handoff/handoff_test.go`,
   `importsb/importsb.go` (`PageFromMarkdown`, `Taken`, `WritePage`),
   `store/tx.go` (`GetMeta`, `SetMeta`); the wiring in `../../cmd/stratad`,

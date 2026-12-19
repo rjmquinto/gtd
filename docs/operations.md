@@ -370,16 +370,16 @@ or not writable, and (in the image, `HANDOFF_MOUNT=/handoff`) when
 loudly; the image declares no anonymous volume for it.
 
 **The page.** Each reference is its own page, titled with its captured date
-and title, `YYYYMMDD <title>` (for example `20261219 This is a note to
+and title, `YYYY-MM-DD <title>` (for example `2026-12-19 This is a note to
 myself`); a title already taken becomes `… (2)`, `… (3)`. Its first block is
 `#inbox · captured 2026-12-19` (plus ` · project: <name>` when it had a
 project), then the note, read as Markdown exactly as `stratad import` reads
 a page. The `#inbox` page's linked references list everything waiting to be
 filed: move or retag a page there to file it.
 
-**Timing.** A reference is sent about two minutes after it was last
-changed, so an Undo straight after filing never races the hand-off, and
-Strata picks it up within 30 seconds; it reaches devices on their next
+**Timing.** A reference is sent 15 seconds after it was last changed, so an
+Undo straight after filing never races the hand-off, and Strata picks it up
+within 30 seconds (under a minute end to end); it reaches devices on their next
 sync. More (in GTD) shows "N references waiting to send" while a device
 holds references it has not synced yet.
 
@@ -688,7 +688,7 @@ new `handoff` volume both services mount. `gtdd` no longer mounts `notes`.
 3. **Check for a reference sent twice.** A reference that was mid-send at the
    upgrade has a copy in SilverBullet's `inbox/` too, which `stratad import`
    brings over as an `inbox/<YYYY-MM-DD> <title>` page, next to the hand-off's
-   `YYYYMMDD <title>` page. Before importing, list what `gtdd` re-sent after
+   `YYYY-MM-DD <title>` page. Before importing, list what `gtdd` re-sent after
    the upgrade (`docker compose logs strata | grep 'hand-off: imported'`,
    in the first minutes) and compare with the dry run's `inbox/` pages; after
    importing, delete the `inbox/…` duplicate (or skip the file in
@@ -700,7 +700,7 @@ docker compose logs --tail=20 gtdd     # expect: "notes hand-off ready" inbox=/h
 docker compose logs --tail=20 strata   # expect: "gtd hand-off ready" dir=/handoff/inbox
 ```
 
-File a reference in GTD; about 2.5 minutes later it appears in Strata under
+File a reference in GTD; within a minute it appears in Strata under
 `#inbox` (`docker compose logs strata` shows `hand-off: imported` with the
 file name, page title and block count). References already in
 SilverBullet's `inbox/` come over with `stratad import` (see "Strata").

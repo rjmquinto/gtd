@@ -37,7 +37,7 @@ files outside the database.
 1. `AbandonStaleNoteExports`: a `pending` row whose item is no longer a live
    reference (undone, re-clarified, deleted elsewhere) becomes `abandoned`.
 2. For each live reference, oldest first, whose `updated_at` HLC is at least
-   `SettleDelay` (2 min) old: choose the path → `BeginNoteExport` (path,
+   `SettleDelay` (15 s) old: choose the path → `BeginNoteExport` (path,
    version HLC, digest) → write → `FinishNoteExport`, which tombstones the item
    and its links **only if** it is still a live reference at that same HLC.
    If not, the row stays pending and the next pass rewrites the same path.

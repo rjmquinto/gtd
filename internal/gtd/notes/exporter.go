@@ -20,7 +20,7 @@ import (
 const (
 	// SettleDelay is how long a reference must sit unchanged before it is
 	// handed off, so an immediate undo or re-clarify never races the export.
-	SettleDelay = 2 * time.Minute
+	SettleDelay = 15 * time.Second
 	// Interval is the safety-net pass period.
 	Interval = time.Minute
 	// batch is how many references one query loads.
