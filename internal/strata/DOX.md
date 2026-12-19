@@ -12,8 +12,8 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   `../../web/strata/src/domain/validate.ts` against
   `store/testdata/validate_fixture.json`), `store.go` (`Open`, the clock),
   `sync.go` (`Changes`, `Apply`), `tx.go` (`Update`, one write transaction
-  whose `Tx` can read `Pages` and `MaxHLC` before it `Apply`s, for the
-  import's collision check; `DB.Pages`), `snapshot.go` (`Snapshot`, one read
+  whose `Tx` can read `Pages`, `MaxHLC` and `LiveBlocks` before it
+  `Apply`s, for the import's collision check; `DB.Pages`, `DB.LiveBlocks`), `snapshot.go` (`Snapshot`, one read
   transaction over every live page and block; `OpenReadOnly`, `mode=ro`
   with `busy_timeout(5000)` in the DSN (every pooled connection has it), no
   migration and no clock, for `stratad export`).
@@ -177,10 +177,13 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     `collision` (a second file with one title key, or a title key or id a
     live Strata page already has, daily notes included). So a re-run
     skips everything it imported. A tombstoned page at the id is revived
-    and keeps its `created_at`;
+    and keeps its `created_at`, and in the same transaction any block still
+    live on it (M33's offline gap) is tombstoned and counted
+    (`Report.Retired`, "retired blocks"): it belonged to the deleted page;
   - **body** (`Parse`, line-based, no Markdown library): a leading
     `---`…`---` frontmatter is the first block, each line as typed except
-    `tags` (`[a, b]`, `a, b`, `a` or a YAML block list), written as `#a`
+    `tags` (`[a, b]`, `a, b`, `a` or a YAML block list, split at commas
+    outside quotes), written as `#a`
     or `#[[a b]]` by the export's `BareTag` rule, the block left out when
     empty; an ATX heading (`#`–`######` then a space or tab, so `#tag` is
     not one) is a block holding its text and nesting everything up to the
@@ -203,20 +206,32 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     or right of the column (and lazy lines left of it, straight after the
     item's text) are dedented to the column (tabs at 4) and joined; after
     blank lines, text reaching the column continues the item if it has no
-    children yet, else becomes a new paragraph block under it. A fence
+    children yet, else becomes a new paragraph block under it. The list is
+    a stack of open items: each line belongs to the deepest open item whose
+    content column it reaches (the deeper ones close) and is that item's
+    own text (a paragraph under it once it has children: a run of lines
+    up to a blank line or a child item). Straight after text, with no
+    blank line, a line left of the deepest item's column that does not
+    start a block (heading, fence, thematic break, `>`, `|`) is that
+    item's lazy continuation; anything else left of every item closes the
+    list. A fence
     (```` ``` ```` or `~~~`) in an item's text whose closing fence is at
     the same column, before any line left of the item, holds its lines as
     the item's text, item-like ones included; any other fence line is
     text and the lines after it are read as usual (so an export's
     unclosed fence never swallows its children: the export writes a
     block's own lines at its content column, children's deeper, and
-    escapes every item-like line). `UnescapeFirstLine` undoes the
+    escapes every item-like line); the fence is measured against the item
+    whose own text it is. Outside a list, a run of lines indented four or
+    more (not continuing a paragraph) is indented code, one code block.
+    `UnescapeFirstLine` undoes the
     first line, `UnescapeLine` the rest. Trailing blank lines are dropped:
     a list's blank lines cannot be told from a loose list's separators,
     so a block whose text ends in a blank line is the one round-trip loss
     (`TestRoundTripOfRandomTexts`);
   - **links** (`rewriteLinks`, every block but fenced code, skipping
-    backtick code spans and `~~~` fences on their own lines): `[[Page#Header]]`, `[[Page@pos]]`,
+    fences on their own lines, ```` ``` ```` or `~~~` at any indent, found
+    line by line, and backtick code spans outside them): `[[Page#Header]]`, `[[Page@pos]]`,
     `[[Page$anchor]]` → `[[Page]]`; `[[Page|alias]]` → `[[Page]]` when
     the two have one title key, else `alias ([[Page]])`; a target ending in
     `/YYYY-MM-DD` → `[[YYYY-MM-DD]]`; `[[#Header]]` → its text; `#tag` and

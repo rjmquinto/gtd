@@ -311,9 +311,14 @@ against `/auth/auth.db`, so there is no second password.
 
   ```sh
   docker exec <strata container> stratad backup          # first, always
+  # The project name: `docker compose ls` lists it (NAME column); by default
+  # it is the compose folder's name, lower-cased (e.g. gtd), unless
+  # COMPOSE_PROJECT_NAME or a top-level `name:` sets another.
+  PROJECT=gtd
   # The notes volume's real name: compose prefixes it with the project name
-  # (by default the compose folder's name, e.g. gtd_notes) and labels it.
-  NOTES=$(docker volume ls -q --filter label=com.docker.compose.volume=notes)
+  # (gtd_notes) and labels it with both.
+  NOTES=$(docker volume ls -q --filter label=com.docker.compose.project="$PROJECT" \
+            --filter label=com.docker.compose.volume=notes)
   echo "$NOTES"                                          # exactly one name
   # dry run: read the report
   docker compose run --rm --no-deps -v "$NOTES":/notes:ro strata import /notes
@@ -324,8 +329,10 @@ against `/auth/auth.db`, so there is no second password.
   **Do not write `-v notes:/notes`:** `docker compose run -v` takes the
   name literally, so a bare `notes` mounts a new, empty volume called
   `notes` (and leaves it behind) instead of the project's `<project>_notes`.
-  If the filter prints nothing or several names, `docker volume ls` lists
-  them all; `docker compose ls` shows the project name. The import catches
+  Both filters are needed: another compose stack on the host with a
+  `notes` volume would otherwise match too. If it prints nothing, the
+  project name is wrong (`docker compose ls`, or `docker volume ls` to see
+  every volume). The import catches
   the mistake anyway: a source with no `.md` files prints `no pages found`
   and exits 1. Remove a stray empty volume with `docker volume rm notes`.
   A zip of the space works too (`import /data/notes.zip`); a zip's single

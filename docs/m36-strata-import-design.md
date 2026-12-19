@@ -117,6 +117,20 @@ import"); this is the shape of it.
 - A compiled binary that slipped into a commit was removed from the
   branch's history; `/cmd/*/<binary>` is ignored.
 
+## Review round 2
+- The list reader is a stack of open items: a line is the own text of the
+  deepest item whose column it reaches, so a parent's fence or text after
+  its children (with or without a blank line) stays in the parent, and
+  only a line left of every item that is not lazy text closes the list.
+  A generated-page property test checks that headings outside fences are
+  headings, fence lines stay in their fence's block, and no code block
+  holds a line from outside a fence.
+- Backtick fences are found line by line for the link rewrite; indented
+  code outside a list is a code block; a thematic break, `>` or `|` left
+  of an item ends it; quoted tags keep their commas; reviving a deleted
+  page tombstones the blocks still live on it; the runbook's volume
+  filter is scoped to the compose project.
+
 ## Next
 Manual: a dry run against the real `notes` volume, the report read, then
 `--apply`. M37: the GTD hand-off.
