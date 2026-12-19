@@ -38,13 +38,21 @@ The full contract is in `internal/strata/DOX.md` ("The GTD hand-off") and
 - **Config:** `STRATA_HANDOFF`, required, set by the image to
   `/handoff/inbox`; `off` disables the hand-off (test rigs). `PrepareInbox`
   runs before `strata.db` is opened: absolute, parent exists, only the last
-  element created, writable (probe), `done/` and `failed/` created. Any
+  element created, writable (probe), `done/`, `failed/` and `.claimed/`
+  created. Any
   failure refuses the start.
 - **The goroutine:** a pass at start, then every 30 s; passes never overlap.
-  Each pass takes every regular `*.md` file directly in the folder, oldest
-  mtime first; dot files (gtdd's `.gtdd-*.tmp`), symlinks and folders are
-  ignored.
-- **Per file:** read (at most 1 MiB) and hash (SHA-256); parse the
+  Each pass first finishes any file left in `.claimed/`, then takes every
+  regular `*.md` file directly in the folder, oldest mtime first; dot files
+  (gtdd's `.gtdd-*.tmp`), symlinks and folders are ignored.
+- **Claim-by-rename:** before reading, a file is renamed into the private
+  `.claimed/` folder. stratad reads, imports and moves only the claimed
+  file, which gtdd never touches (it writes only its ledger name and
+  ignores dot names). A version gtdd writes afterwards lands at the freed
+  name, which `choosePath` treats as a missing pending file and rewrites,
+  and the next pass picks it up.
+- **Per file:** read (at most 1 MiB) and key it by the SHA-256 of its
+  original name, a NUL and its bytes (the name can give the title); parse the
   frontmatter's `title`, `captured` and `project` (gtdd's double-quoted
   scalars are `strconv.Unquote`d; single-quoted and plain ones are read
   too), the rest is the note. No title: the file name minus its
@@ -55,23 +63,23 @@ The full contract is in `internal/strata/DOX.md` ("The GTD hand-off") and
   bracket, trailing `]` trimmed, at most 200 runes, `Untitled` when empty),
   checked with `ValidTitle` and `BracketSafe`.
 - **Blocks:** `#inbox · captured YYYY-MM-DD` (plus ` · project: <name>`,
-  plain text), then the note through `importsb.PageFromMarkdown` (Parse,
+  plain text, a tag-starting `#` given a space after it), then the note through `importsb.PageFromMarkdown` (Parse,
   link rewrite, bound), exactly as the import reads a page.
-- **One `store.Update`:** a `handoff:<sha256>` meta row means this exact
-  file was already imported (a crash between commit and move), so nothing
-  is written. Otherwise the first of `T`, `T (2)`, … that no live page has
+- **One `store.Update`:** a `handoff:<key>` meta row means this name and
+  these bytes were already imported (a crash between commit and move, or
+  the same file sent again), so nothing is written. Otherwise the first of
+  `T`, `T (2)`, … that no live page has
   by id or title key (`importsb.Taken`), written by `importsb.WritePage`
   (the clock past every stored HLC, a tombstoned page revived, leftover
   live blocks at the id retired), plus the meta row.
 - **After the commit:** the file moves into `done/` by hard link plus
   remove (a rename where links are unsupported), never overwriting: a
-  taken name becomes `… (2).md`. The file moved must still be the one
-  read (`os.SameFile`): one gtdd renamed over the name since is left for
-  the next pass. A file that cannot be imported (open or
-  read error, not UTF-8, over 1 MiB, a title that cannot be made valid, a
-  row the store rejects) moves into `failed/` with a log line, and the
-  pass goes on. Any other error (database busy, I/O while moving) stops
-  the pass; the next one retries. stratad never deletes a hand-off file.
+  taken name becomes `… (2).md`. A file that cannot be imported (not
+  UTF-8, over 1 MiB, a title that cannot be made valid, a row the store
+  rejects) moves into `failed/` with a log line, and the pass goes on. Any
+  other error (a read error such as EIO or EACCES, database busy, I/O
+  while moving) stops the pass, the file stays claimed, and the next pass
+  retries it first. stratad never deletes a hand-off file.
 - **importsb** gained `PageFromMarkdown`, `Taken`, `WritePage` and an
   exported `BracketSafe`; `applyBatch` shares the same helpers.
 - **store** gained `Tx.GetMeta` and `Tx.SetMeta`.
@@ -80,8 +88,9 @@ The full contract is in `internal/strata/DOX.md` ("The GTD hand-off") and
 - gtdd rewrites a pending file name when the item changed mid-export. If
   stratad imported the first version, the rewrite has other bytes and is
   imported again as a `(2)` page: nothing is lost, and a near-duplicate
-  page can rarely appear. The same bytes again (gtdd's own crash retry)
-  write nothing.
+  page can rarely appear. The same name and bytes again (gtdd's own crash
+  retry, an undo and re-file, a backup restore, with nothing changed)
+  write nothing; the file only lands in `done/` as `… (2).md`.
 - `done/` and `failed/` are never emptied by either app.
 
 ## Tests
@@ -90,8 +99,10 @@ The full contract is in `internal/strata/DOX.md` ("The GTD hand-off") and
   rewritten; the project line only with a project; collisions `(2)`,
   `(3)`; a retry after a crash between commit and move writes nothing and
   moves; changed bytes under one name give a new page, the same bytes
-  again do not; a file replaced after the read stays and is imported next
-  pass; dot, temp, symlink and other files ignored; `done/` never
+  again do not; a rewrite during the import lands at the freed name for
+  the next pass; a crash after the claim is finished next pass; a read
+  error stops the pass and keeps the file claimed; one set of bytes under
+  two names gives two pages; dot, temp, symlink and other files ignored; `done/` never
   overwritten; a bad file to `failed/` and the queue goes on; a database
   error keeps the file; fallbacks for a file with no frontmatter; a
   deleted page at the id revived with its leftover blocks retired;
@@ -102,7 +113,8 @@ The full contract is in `internal/strata/DOX.md` ("The GTD hand-off") and
   relative, missing parent), `off`, `done/`/`failed/` prepared, help, the
   Dockerfile and compose share the volume. `cmd/gtdd`: the Dockerfile's
   `/handoff` default.
-- Go `internal/gtd/notes`: a pending ledger row from the old folder.
+- Go `internal/gtd/notes`: a pending ledger row from the old folder; a
+  pending file claimed away is rewritten under the same name.
 - End to end: gtdd and stratad on scratch databases sharing a handoff
   folder and `auth.db`; a reference clarified through gtd's sync API shows
   up in Strata's `/api/sync` and its file in `done/`.

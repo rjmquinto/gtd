@@ -28,7 +28,8 @@ and the frontend to `web/strata` (package `stratweb`).
     `make run`'s). `off` disables the hand-off, for test rigs only.
 - **Startup order:** `STRATA_AUTH_DB` set → `handoff.PrepareInbox` (unless
   `off`; it refuses a missing, relative, unmounted or read-only folder
-  **before `strata.db` is opened**, and creates `done/` and `failed/`) →
+  **before `strata.db` is opened**, and creates `done/`, `failed/` and
+  `.claimed/`) →
   `store.Open` → `auth.Open` → the account check → the hand-off goroutine
   (`Importer.Run`) → the listener. On shutdown the goroutine is cancelled
   and waited for before `strata.db` closes. Do not add a fallback folder: a

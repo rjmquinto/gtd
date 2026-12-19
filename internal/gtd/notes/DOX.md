@@ -63,11 +63,13 @@ when the earliest unsettled reference settles. Passes never overlap
   is a double-quoted YAML scalar (`strconv.Quote`), so no title can break it.
 - Files are `0664` in a `0775` folder so the reader (stratad, the same uid
   in the shared image, or another uid in the group) can move them.
-- The reader owns the files once written: stratad moves each into `done/`
-  or `failed/` inside the folder (it never deletes one either). A pending
-  row whose file was moved away is rewritten under the same name
+- The reader owns the files once written: stratad claims each by renaming
+  it into `.claimed/`, then moves it into `done/` or `failed/` (it never
+  deletes one either). gtdd never looks inside those folders. A pending
+  row whose file was claimed away is rewritten under the same name
   (`choosePath`: a missing file is reused), which stratad imports once if
-  the bytes match an earlier import, or as a new page if they changed.
+  the name and bytes match an earlier import, or as a new page if they
+  changed.
 - `note_exports.path` is relative to the folder, so moving the folder (M37:
   `/notes/inbox` → `/handoff/inbox`) carries pending rows over unchanged.
 
@@ -81,7 +83,8 @@ when the earliest unsettled reference settles. Passes never overlap
 - `go test ./internal/gtd/notes/` — rendering, names, every invariant above
   (crash between write and finish, a user edit of a pending page, an edit or
   undo mid-export, resurrection, settle delay, no deletes, mode, poke and
-  non-overlap, and a pending row carried over to a new folder).
+  non-overlap, a pending row carried over to a new folder, and a pending
+  file claimed away by stratad).
 - `go test ./internal/gtd/api/ -run 'Poke|HandedOff'` — the non-blocking poke and
   the tombstone arriving on pull.
 

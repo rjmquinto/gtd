@@ -303,13 +303,24 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   shared `handoff` volume). No network link and no credential between the
   apps:
   - **startup:** `PrepareInbox` — absolute, parent exists, only the last
-    element created, writable (a probe), `done/` and `failed/` created;
-    any failure refuses the start (`../../cmd/stratad`);
-  - **passes:** at start, then every 30 s (`Interval`), never overlapping;
-    every regular `*.md` file directly in the folder, oldest mtime first
-    (then name); dot files (gtdd's `.gtdd-*.tmp`), symlinks and folders
-    are ignored;
-  - **a file:** read (at most `MaxBytes`, 1 MiB) and hashed (SHA-256). The
+    element created, writable (a probe), `done/`, `failed/` and `.claimed/`
+    created; any failure refuses the start (`../../cmd/stratad`);
+  - **passes:** at start, then every 30 s (`Interval`), never overlapping.
+    First every file left in `.claimed/` (a pass stopped between claim and
+    move), then every regular `*.md` file directly in the folder, each
+    oldest mtime first (then name); dot files (gtdd's `.gtdd-*.tmp`),
+    symlinks and folders are ignored;
+  - **claim-by-rename:** before it is read, a file is renamed into the
+    private `.claimed/` (same file system, so atomic; skipped while a claim
+    of that name is still waiting). stratad then reads, imports and moves
+    only the claimed file, which gtdd can never touch: gtdd only ever
+    writes its own ledger name and ignores dot names. A version gtdd
+    writes afterwards lands at the freed name and the next pass takes it;
+    gtdd's `choosePath` rewrites a missing pending file under the same
+    name (`../gtd/notes`);
+  - **a file:** read (at most `MaxBytes`, 1 MiB) and keyed by the SHA-256
+    of its original name, a NUL and its bytes (the name can give the
+    title). The
     frontmatter's `title`, `captured` (`YYYY-MM-DD`) and `project` are
     read (double-quoted scalars `strconv.Unquote`d, as gtdd writes them;
     single-quoted and plain ones too); everything after it is the note,
@@ -323,35 +334,36 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     live page has by id or title key (`importsb.Taken`), checked with
     `ValidTitle` and `BracketSafe`;
   - **blocks:** `#inbox · captured YYYY-MM-DD`, plus ` · project: <name>`
-    (made plain the same way) when there is a project; then the note
+    (made plain the same way, and a `#` that would start a tag given a
+    space after it: `Q3 #urgent` → `Q3 # urgent`) when there is a project;
+    then the note
     through `importsb.PageFromMarkdown`, exactly as the import reads a
     page (Parse, the link rewrite, the bound);
-  - **one `store.Update`:** a meta row `handoff:<sha256>` means these bytes
-    were imported already (a stop between commit and move): nothing is
-    written. Otherwise `importsb.WritePage` (the clock past every stored
+  - **one `store.Update`:** a meta row `handoff:<key>` means this name and
+    these bytes were imported already (a stop between commit and move, or
+    the same file sent again): nothing is written. Otherwise `importsb.WritePage` (the clock past every stored
     HLC, a tombstoned page at the id revived, live blocks left at the id
     retired) and the meta row, together;
-  - **after the commit** the file moves into `done/`: a hard link (never
-    over an existing name: a taken one becomes `stem (2).md`, …), then the
-    original removed (a rename after one more check where links are
-    unsupported), then both folders fsynced. The file must still be the
-    one read (`os.SameFile`, before the link and on the link): when gtdd
-    has renamed a rewrite over the name since, the link is taken back and
-    the file stays, so the next pass imports the new bytes. Logged with the
-    file name, page title and block count;
-  - **a file that cannot be imported** (an open or read error, not UTF-8,
-    over 1 MiB, no valid or free title, a row the store rejects) moves into
-    `failed/` the same way, with a log line, and the pass goes on. **Any
-    other error** (the database busy or closed, I/O while moving) stops the
-    pass, logged by `Run`; the file stays and the next pass retries;
+  - **after the commit** the claimed file moves into `done/` under its
+    original name: a hard link (never over an existing name: a taken one
+    becomes `stem (2).md`, …), then the claim removed (a rename after one
+    more check where links are unsupported), then both folders fsynced.
+    Logged with the file name, page title and block count;
+  - **a file that cannot be imported** (over 1 MiB, not UTF-8, no valid or
+    free title, a row the store rejects) moves into `failed/` the same
+    way, with a log line, and the pass goes on. **Any other error** (a
+    read error such as EIO or EACCES, the database busy or closed, I/O
+    while moving) stops the pass, logged by `Run`; the file stays claimed
+    and the next pass retries it first;
   - **stratad never deletes a hand-off file** and never overwrites one in
     `done/` or `failed/`; neither folder is ever emptied by the app;
   - **accepted, by design:** gtdd rewrites a pending file when the item
     changed mid-export; if stratad imported the first version, the rewrite
     has other bytes and becomes a new `(2)` page. Nothing is lost; a
-    near-duplicate page can rarely appear. The same bytes again (gtdd's
-    crash retry after stratad moved the file) write nothing and are moved
-    as `stem (2).md`.
+    near-duplicate page can rarely appear. The same name and bytes again
+    (gtdd's crash retry, an undo and re-file or a backup restore with
+    nothing changed) write nothing and only land in `done/` as
+    `stem (2).md`, so a page deleted in Strata does not come back that way.
 - **`GET /api/export`** (authenticated) builds the zip in memory first, so a
   failure is a JSON 500; `application/zip`, an attachment named
   `strata-export-YYYY-MM-DD.zip` (the server's local date, UTC in the
@@ -368,8 +380,10 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   collisions, re-runs, the dry run, zip input, batches and rollback, the
   export round trip, random round trips, the sort-key fixture), the
   hand-off (a `notes.Render` page, the project line, title collisions,
-  the crash retry, changed bytes, a file replaced mid-pass, ignored files, no overwrite in `done/`,
-  `failed/` and the queue, a database error, fallbacks, a revived page,
+  the crash retry, changed bytes, a rewrite during the import, a crash
+  after the claim, a read error, one bytes under two names, ignored
+  files, no overwrite in `done/`, `failed/` and the queue, a database
+  error, fallbacks, a revived page,
   `PrepareInbox`) and the API
   (shared login both ways, revocation, reset, healthz, static, export).
 

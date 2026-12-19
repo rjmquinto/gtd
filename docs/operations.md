@@ -278,7 +278,7 @@ against `/auth/auth.db`, so there is no second password.
 | `STRATA_DB` | `strata.db` (compose: `/data/strata.db`) | Strata's database. |
 | `STRATA_AUTH_DB` | *(none — required)* | The shared `auth.db` (compose: `/auth/auth.db`). |
 | `STRATA_BACKUP_DIR` | `<dir(STRATA_DB)>/backups` | Where `stratad backup` writes. |
-| `STRATA_HANDOFF` | *(none — required; the image sets `/handoff/inbox`)* | The GTD hand-off drop folder (M37), the same folder as gtdd's `GTD_NOTES_INBOX`. Must be absolute, its parent must exist, and it must be writable, or `stratad` exits 1 before opening `strata.db`; `done/` and `failed/` are created in it. `off` disables the hand-off (test rigs only: references gtdd writes then pile up unread). |
+| `STRATA_HANDOFF` | *(none — required; the image sets `/handoff/inbox`)* | The GTD hand-off drop folder (M37), the same folder as gtdd's `GTD_NOTES_INBOX`. Must be absolute, its parent must exist, and it must be writable, or `stratad` exits 1 before opening `strata.db`; `done/`, `failed/` and `.claimed/` are created in it. `off` disables the hand-off (test rigs only: references gtdd writes then pile up unread). |
 | `TZ` | *(UTC)* | Zone for the export's zip name date and file times, and for the hand-off's "today" when a dropped file carries no date, e.g. `Asia/Manila` (zone data is built in). |
 
 - **First start:** `stratad` refuses to start until `gtdd` has created the
@@ -358,8 +358,9 @@ SilverBullet's `inbox/` instead.)
 **How it fits together.** `gtdd` and `strata` share the named volume
 `handoff`, mounted at `/handoff` in both. `gtdd` writes each reference into
 `/handoff/inbox` (`GTD_NOTES_INBOX`); `stratad` (`STRATA_HANDOFF`, the same
-folder) looks every 30 seconds, imports each new `*.md` file and moves it
-into `/handoff/inbox/done/`. A file it cannot import (not UTF-8, or over
+folder) looks every 30 seconds, claims each new `*.md` file (renames it into
+`/handoff/inbox/.claimed/`, so gtdd can never change it mid-import), imports
+it and moves it into `/handoff/inbox/done/`. A file it cannot import (not UTF-8, or over
 1 MiB) goes to `/handoff/inbox/failed/` with a log line, and the rest carry
 on. Neither app talks to the other: there is no network link and no
 credential between them. Both refuse to start when the folder is missing
@@ -397,20 +398,19 @@ docker run --rm -v gtd_handoff:/h alpine chown -R 10001:10001 /h
 
 (`gtd_handoff` is `<compose project>_handoff`; check with `docker volume ls`.)
 
-**Duplicates, and when they happen.** You may see a second page
-`… (2)` if:
-- you pressed Undo after the deletion had already synced, so the item came
-  back to your GTD inbox and was filed again;
-- you restored a GTD backup taken before some references were sent; or
-- (rarely) the reference changed while `gtdd` was sending it, and Strata
-  imported the first version before `gtdd` rewrote the file.
-
-In every case the earlier page is untouched; delete whichever you don't
-want. The same file dropped twice (byte for byte) is imported once.
+**Sent twice.** A reference can be sent again: you pressed Undo after the
+deletion had already synced and filed it again, or you restored a GTD
+backup taken before some references were sent. If nothing about it changed
+(same file name, same bytes), Strata recognises it and writes nothing; the
+file just lands in `done/` as `… (2).md`. So a page you deleted in Strata
+does not come back that way: change the reference in GTD before filing it
+again. If it did change, it becomes a second page `… (2)`, and the earlier
+page is untouched; delete whichever you don't want. Rarely the same happens
+when a reference changed while `gtdd` was sending it.
 
 **The ledgers.** `note_exports` in the GTD database records each hand-off
 (file name, state), and `strata.db`'s `meta` table records each imported
-file's SHA-256. Both are server-only and never synced.
+file (a SHA-256 of its name and bytes). Both are server-only and never synced.
 
 **SilverBullet** keeps running until a later release removes it, but
 nothing writes to it any more. Compose still needs its login while it runs
