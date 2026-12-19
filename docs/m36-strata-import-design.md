@@ -1,0 +1,106 @@
+# M36: SilverBullet import into Strata (v1.30.0)
+
+## Why
+M35 gave Strata a Markdown export. Two v1 items were left: importing the
+SilverBullet notes, and the GTD hand-off (M37). Once both ship, SilverBullet
+can be shut down. M36 is a one-off migration: it reads the SilverBullet space
+(a folder of `.md` files on the `notes` volume, SilverBullet 2.12.1) and
+writes pages and blocks into `strata.db`. Every device then receives them
+through normal sync. No client change.
+
+## User decisions (2026-12-19)
+- **Server CLI.** `stratad import <folder|zip>` is a dry run by default and
+  prints a report; `--apply` writes. It runs once with docker compose, with
+  the `notes` volume mounted read-only.
+- **Nest under headings.** A heading becomes a block; what follows it
+  becomes its children, and deeper headings nest further.
+- **Same title as an existing Strata page: skip and report**, daily notes
+  too. A re-run therefore skips everything already imported.
+- **Dates become daily notes.** A page named `YYYY-MM-DD`, or ending in
+  `/YYYY-MM-DD` (`Journal/2026-12-16`), becomes that day's daily note.
+
+## Design
+The full contract is in `internal/strata/DOX.md` ("The SilverBullet
+import"); this is the shape of it.
+
+- **Package `internal/strata/importsb`.** It imports `store`, `export` (the
+  shared helpers), `platform/ids` (block ids) and the stdlib.
+- **Shared helpers, exported rather than moved.** `export` now exports
+  `ParseLinks`, `NormalizeTitle`, `TitleKey`, `PageIDFor`, `IsISODate`,
+  `ValidTitle`, `UnescapeLine` and `UnescapeFirstLine`, plus a new
+  `BareTag` (its `#tag` rule). Moving them to an `outline` package would
+  have split each escape from its inverse and moved the links fixture the
+  client reads, for no gain in how `export` reads. No behaviour change.
+- **Reading.** A folder, or a zip (a single top folder, `__MACOSX/` aside,
+  is the space). Every `*.md` file, in path order; the title is the path
+  without `.md`. Skipped and reported: `system` (top-level `Library/`,
+  `_plug/`, `CONFIG.md`, `SETTINGS.md`, `PLUGS.md`; dot files and folders,
+  each folder once), `attachment` (every other file), `invalid title`,
+  `duplicate day` (first path wins), `collision`.
+- **Markdown → blocks** (`markdown.go`, line-based, no library):
+  frontmatter as the first block with `tags` as `#tags`; ATX headings
+  nesting what follows them; list items nested by indent, markers dropped,
+  text dedented and unescaped as the export escaped it; fenced code as one
+  block; any other run of non-blank lines as one block, as typed. Over
+  20 000 runes, a block is split into siblings.
+- **Links** (`links.go`): aliases, headers, positions and anchors folded
+  into `[[Page]]` (an alias whose key differs stays as `alias ([[Page]])`),
+  a `…/YYYY-MM-DD` target to `[[YYYY-MM-DD]]`; code spans and fenced code
+  untouched.
+- **Writing.** Page ids as the client makes them, UUIDv7 block ids,
+  `SortKeys(n)` per sibling set (one width, digits `1`–`z`, spread evenly;
+  one key is `V`, as the client's first). A new `store.Update` gives a
+  write transaction whose `Tx` reads `Pages` and `MaxHLC` before it
+  `Apply`s: each batch of about 500 changes (whole pages only) checks
+  collisions and moves the clock past every stored HLC inside its own
+  transaction. A rejected row rolls back its batch and stops the import.
+- **Running beside the server** is safe and recommended: WAL, the busy
+  timeout and `_txlock=immediate` serialize the two writers, and the feed
+  reads `server_seq` from the database.
+- **Known losses:** an ordered list's numbers; a block's trailing blank
+  lines (a list's blank lines can't be told from a loose list's
+  separators); non-Markdown files; an item line inside a fence inside a
+  list item is read as an item (the export's line contract); an export's
+  renamed link `[[Name|old]]` returns as `old ([[Name]])`.
+
+## Tests
+- Go `importsb/markdown_test.go`: headings nest (h1 → h3 included, `#tag`
+  and `#` alone are not headings, closing hashes); lists under headings,
+  task items as typed, four-space and tab indents; continuation, lazy and
+  after-blank lines, loose lists, empty items, a heading ending a list;
+  frontmatter (inline, YAML-list and single tags, empty, unclosed); fenced
+  code as one block with its links left alone, an unclosed fence;
+  paragraphs, tables, quotes, HTML and setext lines as blocks; an
+  oversized block split with its child under the last piece; link
+  rewrites (alias, anchor, position, `$`, date under a folder, an invalid
+  date, a local header, tags, code spans); dedent with tabs.
+- Go `importsb/importsb_test.go`: the sample space
+  (`testdata/space`, shaped like SilverBullet 2.12.1) as a dry run that
+  writes nothing, with every skip reason; `Apply` rows returned by
+  `Changes`, read back through the export; a re-run that skips everything
+  and writes nothing; collisions with a page and a daily note; a
+  tombstoned page revived with its `created_at`; zip input (with
+  `__MACOSX/`) equal to the folder; invalid titles, same-key and
+  same-day duplicates in path order, `CONFIG.md` below the top imported;
+  batches of whole pages and a rejected batch rolled back; the M35
+  `Build` → import round trip (escapes, entities, empty blocks, nested
+  children, a daily note); 20 000 random texts round-tripped; the
+  sort-key fixture and key validity up to 10 000 siblings.
+- Go `store/tx_test.go`: `Update` commits or rolls back whole; `Tx.Pages`
+  sees its own writes; `Pages` includes tombstones; `Tx.MaxHLC`.
+- Go `cmd/stratad`: a dry run reports and writes nothing, `--apply`
+  writes, a re-run skips everything; usage errors; a missing database is
+  exit 1 and never created; a missing source; help lists import.
+- TS `domain/domain.test.ts`: `sortKeyOrdersTheImportsKeys` (the shared
+  fixture, `compareKeys` and `between`).
+- End to end: a sample space with `Library/`, `PLUGS.md`, `Journal/`
+  (one day colliding with an existing daily note, one duplicate day),
+  `inbox/` pages with gtd frontmatter, nested `Areas/Research/Patents/`
+  folders and links, imported into a copy of the LAN test database while a
+  `stratad` served it; dry run, `--apply`, re-run; then pulled over
+  `/api/sync`: every page and daily note present, every link to an
+  imported page resolving.
+
+## Next
+Manual: a dry run against the real `notes` volume, the report read, then
+`--apply`. M37: the GTD hand-off.

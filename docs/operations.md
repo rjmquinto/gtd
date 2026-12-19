@@ -298,6 +298,37 @@ against `/auth/auth.db`, so there is no second password.
   (or `stratad export /data/<name>.zip` inside the volume; it never
   overwrites). It opens `strata.db` read-only; edits still waiting on a
   device are not in it.
+- **SilverBullet import (M36):** `stratad import <dir|zip>` reads a
+  SilverBullet space into Strata: every page becomes a Strata page (a
+  `Journal/2026-12-16`-style page becomes that day's daily note), headings
+  and lists become nested blocks, and `[[Page|alias]]`, `[[Page#Header]]`
+  links become Strata links. It is a **dry run** unless `--apply` is given:
+  it prints what it would import and every file it skips (SilverBullet's
+  `Library/`, `_plug/`, config pages and dot files; attachments; a title
+  Strata already has, daily notes included), and writes nothing. A re-run
+  skips every page already imported, so it is safe to repeat. The running
+  `strata` container may stay up. In the compose folder:
+
+  ```sh
+  docker exec <strata container> stratad backup          # first, always
+  # dry run: read the report
+  docker compose run --rm --no-deps -v notes:/notes:ro strata import /notes
+  # then write
+  docker compose run --rm --no-deps -v notes:/notes:ro strata import --apply /notes
+  ```
+
+  `notes` is the compose file's volume key, which compose maps to the real
+  volume, named with the project prefix (`<project>_notes`, e.g.
+  `gtd_notes`; `docker volume ls` lists it). With plain `docker run` you
+  must use those prefixed names:
+  `docker run --rm --entrypoint stratad -e STRATA_DB=/data/strata.db
+  -v gtd_strata-data:/data -v gtd_notes:/notes:ro <image>:<tag> import /notes`.
+  A zip of the space works too (`import /data/notes.zip`). The report goes
+  to stdout; exit 0 is success, 1 a failure (on `--apply`, the report still
+  shows the batches already written; a re-run finishes the rest), 2 a usage
+  error. Devices receive the pages on their next sync. Known losses: an
+  ordered list's numbers, a block's trailing blank lines, and anything
+  outside `.md` files.
 
 ## Notes hand-off (M26)
 
