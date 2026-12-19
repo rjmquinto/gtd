@@ -188,12 +188,15 @@ func (im *Importer) Run(ctx context.Context) {
 // (renamed into .claimed/), then read, imported and moved into done/ (or
 // failed/). It returns how many files it moved into done/.
 //
-// An error on one file (a read, a store write or a move) is counted against
-// that file and the pass goes on to the next; the file stays claimed for the
-// next pass, and after MaxAttempts failed passes in a row it is moved into
-// failed/. The pass stops only on an error that is not about one file: the
-// folder cannot be listed, or the database does not answer a ping (then
-// nothing is counted). The errors are returned joined, for Run to log.
+// An error on one file (a read, a claim or a move) is counted against that
+// file and the pass goes on to the next; the file stays claimed for the next
+// pass, and after MaxAttempts failed passes in a row it is moved into
+// failed/. The pass stops, counting nothing, on an error that is not about
+// one file: the folder cannot be listed, or the store fails a write (closed,
+// full, read-only, busy, an I/O error), so a store outage never sends the
+// waiting files to failed/. A row the store rejects is the file's own
+// problem: it goes to failed/ at once. The errors are returned joined, for
+// Run to log.
 func (im *Importer) RunOnce(ctx context.Context) (int, error) {
 	im.mu.Lock()
 	defer im.mu.Unlock()
@@ -236,16 +239,25 @@ func (im *Importer) RunOnce(ctx context.Context) (int, error) {
 				continue
 			}
 			err = fmt.Errorf("%s: %w", name, err)
-			if perr := im.db.PingContext(ctx); perr != nil {
-				// Not this file's fault: stop, count nothing.
-				return done, errors.Join(append(errs, err, fmt.Errorf("database: %w", perr))...)
+			var se *storeError
+			if errors.As(err, &se) {
+				// The store failed (closed, full, read-only, busy, …): not
+				// this file's fault. Stop, count nothing.
+				return done, errors.Join(append(errs, err)...)
 			}
 			errs = append(errs, err)
 			im.attempts[name]++
 			if n := im.attempts[name]; n >= MaxAttempts {
 				delete(im.attempts, name)
-				if ferr := im.fail(name, fmt.Errorf("%w: gave up after %d failed attempts, the last: %v", errUnimportable, n, err)); ferr != nil {
-					errs = append(errs, ferr)
+				why := fmt.Errorf("gave up after %d failed attempts, the last: %w", n, err)
+				var ce *committedError
+				if errors.As(err, &ce) {
+					err = im.failImported(name, ce.title, why)
+				} else {
+					err = im.fail(name, fmt.Errorf("%w: %w", errUnimportable, why))
+				}
+				if err != nil {
+					errs = append(errs, err)
 				}
 			}
 		}
@@ -383,16 +395,16 @@ func (im *Importer) importFile(ctx context.Context, name string) (bool, error) {
 		return false, im.fail(name, err)
 	}
 	if err != nil {
-		return false, err
+		return false, &storeError{err}
 	}
 	if im.afterCommit != nil {
 		if err := im.afterCommit(name); err != nil {
-			return false, err
+			return false, &committedError{title, err}
 		}
 	}
 	moved, err := moveInto(im.dir, DoneDir, name)
 	if err != nil {
-		return false, fmt.Errorf("move into %s/: %w", DoneDir, err)
+		return false, &committedError{title, fmt.Errorf("move into %s/: %w", DoneDir, err)}
 	}
 	if retry {
 		im.log.Info("hand-off: already imported, moved", "file", name, "title", title, "moved_to", DoneDir+"/"+moved)
@@ -400,6 +412,35 @@ func (im *Importer) importFile(ctx context.Context, name string) (bool, error) {
 		im.log.Info("hand-off: imported", "file", name, "title", title, "blocks", blocks, "moved_to", DoneDir+"/"+moved)
 	}
 	return true, nil
+}
+
+// storeError is a failed store transaction: a whole-pass error.
+type storeError struct{ err error }
+
+func (e *storeError) Error() string { return "store: " + e.err.Error() }
+func (e *storeError) Unwrap() error { return e.err }
+
+// committedError is an error after the file's page was committed (it is in
+// Strata; only the move into done/ is left).
+type committedError struct {
+	title string
+	err   error
+}
+
+func (e *committedError) Error() string {
+	return fmt.Sprintf("imported as page %q, then: %v", e.title, e.err)
+}
+func (e *committedError) Unwrap() error { return e.err }
+
+// failImported moves a file whose page is committed but which could never
+// be moved into done/ into failed/ instead, and says so.
+func (im *Importer) failImported(name, title string, why error) error {
+	moved, err := moveInto(im.dir, FailedDir, name)
+	if err != nil {
+		return fmt.Errorf("move into %s/ (%v): %w", FailedDir, why, err)
+	}
+	im.log.Error("hand-off: imported, but could not move into done/", "file", name, "title", title, "moved_to", FailedDir+"/"+moved, "err", why)
+	return nil
 }
 
 // fail moves the unimportable claimed file into failed/ and logs why. Only

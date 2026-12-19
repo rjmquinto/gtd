@@ -1,6 +1,7 @@
 package handoff
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -572,5 +573,49 @@ func TestTheSameFileAfterItsPageWasDeletedIsImportedAgain(t *testing.T) {
 	f.run()
 	if after, _ := f.db.MaxSeq(ctx); after != seq {
 		t.Fatalf("a resend with the page live wrote rows: %d -> %d", seq, after)
+	}
+}
+
+// A store failure a ping does not notice (here a missing table, as for a
+// full disk or a read-only database) stops the pass and counts nothing, so
+// no waiting file is sent to failed/.
+func TestAStoreWriteFailureCountsNothing(t *testing.T) {
+	f := newFixture(t)
+	f.drop("2026-12-19 Wait.md", rendered("Wait", "", ""), 0)
+	if _, err := f.db.ExecContext(context.Background(), `DROP TABLE meta`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < MaxAttempts+1; i++ {
+		if _, err := f.im.RunOnce(context.Background()); err == nil {
+			t.Fatal("RunOnce with a broken store succeeded")
+		}
+	}
+	eq(t, "failed", f.ls(FailedDir), nil)
+	eq(t, "claimed", f.ls(ClaimDir), []string{"2026-12-19 Wait.md"})
+}
+
+func TestAnImportedFileThatCannotMoveIntoDoneSaysSoInFailed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes a 0555 folder")
+	}
+	f := newFixture(t)
+	var logs bytes.Buffer
+	f.im.log = slog.New(slog.NewTextHandler(&logs, nil))
+	done := filepath.Join(f.dir, DoneDir)
+	if err := os.Chmod(done, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(done, 0o775) }) //nolint:errcheck // best effort
+	f.drop("2026-12-19 Stuck move.md", rendered("Stuck move", "", ""), 0)
+	for i := 0; i < MaxAttempts; i++ {
+		f.im.RunOnce(context.Background()) //nolint:errcheck // the move fails by design
+	}
+	eq(t, "titles", f.titles(), []string{"20261219 Stuck move"})
+	eq(t, "failed", f.ls(FailedDir), []string{"2026-12-19 Stuck move.md"})
+	if !strings.Contains(logs.String(), `imported, but could not move into done/`) || !strings.Contains(logs.String(), `title="20261219 Stuck move"`) {
+		t.Fatalf("log does not say it was imported:\n%s", logs.String())
+	}
+	if strings.Contains(logs.String(), "file not imported") {
+		t.Fatalf("log says not imported:\n%s", logs.String())
 	}
 }
