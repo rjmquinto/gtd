@@ -166,12 +166,15 @@ func (e *Exporter) pass(ctx context.Context) (int, time.Time, error) {
 		}
 		return sent, next, err
 	}
+	// Page until every pending reference has been examined, so each gets its
+	// first sighting now. Every full page holds at least batch rows not yet
+	// in skip (all handled rows are exported or skipped), so this ends.
 	for {
-		refs, err := e.db.PendingReferences(ctx, batch+len(skip))
+		limit := batch + len(skip)
+		refs, err := e.db.PendingReferences(ctx, limit)
 		if err != nil {
 			return fail(err)
 		}
-		progressed := false
 		for _, r := range refs {
 			if skip[r.ID] {
 				continue
@@ -199,16 +202,16 @@ func (e *Exporter) pass(ctx context.Context) (int, time.Time, error) {
 			} else {
 				skip[r.ID] = true // moved on mid-export; the next pass retries
 			}
-			progressed = true
 		}
-		if len(refs) < batch+len(skip) || !progressed {
-			e.seen = seen
+		if len(refs) < limit {
+			e.seen = seen // every pending reference was examined: prune
 			return sent, next, nil
 		}
 	}
 }
 
-// settledAt is the wall time an item last changed, from its HLC.
+// settledAt is the wall time of an HLC (used for created_at, the captured
+// date).
 func settledAt(updatedAt string) (time.Time, error) {
 	h, err := hlc.ParseHLC(updatedAt)
 	if err != nil {

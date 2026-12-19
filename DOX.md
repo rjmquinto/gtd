@@ -341,7 +341,7 @@ hand-off moves into Strata: gtdd writes each reference into a drop folder on a
 `YYYY-MM-DD <title>` page tagged `#inbox` and moves the file into `done/`;
 SilverBullet still runs but nothing writes to it) are all in. **With M37
 Strata's v1 is complete**, and so is the plan's v1: SilverBullet retires once
-its space has been imported. The server has The server has
+its space has been imported. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical

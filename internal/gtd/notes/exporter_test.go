@@ -2,6 +2,7 @@ package notes
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -238,6 +239,24 @@ func TestAReferenceSettlesSettleDelayAfterGtddFirstSeesIt(t *testing.T) {
 				t.Fatalf("sent %d after settling", n)
 			}
 		})
+	}
+}
+
+// With more pending than one batch, a pass still sights every reference, so
+// they all settle together instead of one batch per SettleDelay.
+func TestMoreThanABatchAllSettleTogether(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	const n = batch + batch/2
+	for i := 0; i < n; i++ {
+		f.ref(fmt.Sprintf("Bulk %03d", i), "")
+	}
+	if sent, _ := f.ex.RunOnce(ctx); sent != 0 {
+		t.Fatalf("sent %d on first sight", sent)
+	}
+	f.clock = f.clock.Add(SettleDelay)
+	if sent, err := f.ex.RunOnce(ctx); err != nil || sent != n {
+		t.Fatalf("sent %d of %d (err %v)", sent, n, err)
 	}
 }
 
