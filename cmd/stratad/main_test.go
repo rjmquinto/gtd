@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -69,8 +70,10 @@ func TestHelpListsTheEnvironment(t *testing.T) {
 	if code != 0 || run {
 		t.Fatalf("help: %d %v", code, run)
 	}
-	if !strings.Contains(out, "stratad export") {
-		t.Error("help omits export")
+	for _, c := range []string{"stratad export", "stratad import", "--apply"} {
+		if !strings.Contains(out, c) {
+			t.Errorf("help omits %s", c)
+		}
 	}
 	for _, v := range []string{"STRATA_ADDR", "STRATA_DB", "STRATA_AUTH_DB", "STRATA_BACKUP_DIR"} {
 		if !strings.Contains(out, v) {
@@ -190,5 +193,91 @@ func TestExportToStdoutReportsNothingSkippedOnFailure(t *testing.T) {
 	code, _, stdout, stderr := cli("export", "-")
 	if code != 1 || stdout != "" || strings.Contains(stderr, "not exported") {
 		t.Fatalf("export - on a broken db: %d %d bytes %q", code, len(stdout), stderr)
+	}
+}
+
+func writeSpace(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"Notes.md":              "- see [[Projects/Strata|strata]]\n",
+		"Journal/2026-12-16.md": "# Morning\n- coffee\n",
+		"Library/Std.md":        "system\n",
+		"pic.png":               "png",
+	} {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestImportIsADryRunUnlessApplyAndARerunSkipsEverything(t *testing.T) {
+	dbPath := seedExportDB(t) // has the page "Projects/Strata"
+	t.Setenv("STRATA_DB", dbPath)
+	src := writeSpace(t)
+	maxSeq := func() int64 {
+		db, err := store.OpenReadOnly(dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		n, err := db.MaxSeq(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := maxSeq()
+	code, _, out, stderr := cli("import", src)
+	if code != 0 || !strings.Contains(out, "dry run") || !regexp.MustCompile(`pages:\s+1\n`).MatchString(out) ||
+		!regexp.MustCompile(`daily notes:\s+1\n`).MatchString(out) || !strings.Contains(out, "Library/") || !strings.Contains(out, "pic.png") {
+		t.Fatalf("dry run: %d\n%s%s", code, out, stderr)
+	}
+	if maxSeq() != before {
+		t.Fatal("the dry run wrote")
+	}
+	code, _, out, stderr = cli("import", "--apply", src)
+	if code != 0 || !strings.Contains(out, "applied") || !regexp.MustCompile(`blocks:\s+3\n`).MatchString(out) {
+		t.Fatalf("apply: %d\n%s%s", code, out, stderr)
+	}
+	if maxSeq() != before+5 { // two pages, three blocks
+		t.Fatalf("server_seq %d → %d, want +5", before, maxSeq())
+	}
+	code, _, out, _ = cli("import", src, "--apply")
+	if code != 0 || !regexp.MustCompile(`pages:\s+0\n`).MatchString(out) || strings.Count(out, "collision") < 3 {
+		t.Fatalf("re-run: %d\n%s", code, out)
+	}
+	if maxSeq() != before+5 {
+		t.Fatal("the re-run wrote")
+	}
+}
+
+func TestImportUsageAndMissingDatabase(t *testing.T) {
+	src := writeSpace(t)
+	for _, args := range [][]string{
+		{"import"}, {"import", "--apply"}, {"import", "--help"}, {"import", src, src},
+		{"import", "--apply", "--apply", src}, {"import", "-n", src}, {"import", ""},
+	} {
+		if code, run, _, stderr := cli(args...); code != 2 || run || !strings.Contains(stderr, "usage") {
+			t.Errorf("%q: %d %v, want a usage error", args, code, run)
+		}
+	}
+	missing := filepath.Join(t.TempDir(), "none.db")
+	t.Setenv("STRATA_DB", missing)
+	for _, args := range [][]string{{"import", src}, {"import", "--apply", src}} {
+		if code, _, _, stderr := cli(args...); code != 1 || stderr == "" {
+			t.Errorf("%q with no database: %d %q", args, code, stderr)
+		}
+	}
+	if _, err := os.Stat(missing); err == nil {
+		t.Error("import created a database")
+	}
+	if code, _, _, _ := cli("import", filepath.Join(src, "nope")); code != 1 {
+		t.Errorf("missing source: %d, want 1", code)
 	}
 }
