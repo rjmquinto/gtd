@@ -11,3 +11,7 @@
 
 # Frontend (added in M2)
 /web/*/node_modules/
+
+# Binaries from `go build` in a cmd folder
+/cmd/stratad/stratad
+/cmd/gtdd/gtdd
