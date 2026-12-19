@@ -1,0 +1,490 @@
+// Package importsb imports a SilverBullet space (a folder of .md files, or
+// a zip of one) into Strata: `stratad import`. It is the reverse of the
+// Markdown export (../export), so a Strata export imports back to the same
+// outline. internal/strata/DOX.md ("The SilverBullet import") is the full
+// contract. In short:
+//
+//   - Pages: every *.md file; the title is its path without ".md". A title
+//     that is, or ends in, "/YYYY-MM-DD" is that day's daily note. Skipped
+//     and reported: SilverBullet's system pages (Library/, _plug/, dot
+//     files and folders, CONFIG.md, SETTINGS.md, PLUGS.md), every other
+//     file (attachments), invalid titles, a second file for one day or one
+//     title, and a title a live Strata page already has (so a re-run skips
+//     everything it imported).
+//   - Body (Parse): frontmatter is the first block (tags as #tags);
+//     headings nest what follows them; list items nest by indent, their
+//     text unescaped as the export escaped it; fenced code is one block;
+//     any other run of non-blank lines is one block, as typed. A block over
+//     store.MaxTextRunes is split into siblings.
+//   - Links (rewriteLinks): aliases, headers, positions and anchors are
+//     folded into Strata's [[Page]].
+//   - Writing: page ids as the client makes them, new UUIDv7 block ids,
+//     evenly spread sort keys (SortKeys), HLCs from the store's clock; a
+//     page and its blocks always in one transaction, batches of about
+//     batchSize changes, the collision check inside it.
+package importsb
+
+import (
+	"archive/zip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"sort"
+	"strings"
+	"text/tabwriter"
+
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/ids"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/export"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/store"
+)
+
+// Reason says why a path was not imported.
+type Reason string
+
+const (
+	ReasonSystem       Reason = "system"
+	ReasonAttachment   Reason = "attachment"
+	ReasonCollision    Reason = "collision"
+	ReasonInvalidTitle Reason = "invalid title"
+	ReasonDuplicateDay Reason = "duplicate day"
+)
+
+var reasons = []Reason{ReasonSystem, ReasonAttachment, ReasonCollision, ReasonInvalidTitle, ReasonDuplicateDay}
+
+// Skip is one path left out, with why.
+type Skip struct {
+	Path   string
+	Reason Reason
+	Detail string
+}
+
+// Split is one block over store.MaxTextRunes, cut into Pieces siblings.
+type Split struct {
+	Path   string
+	Pieces int
+}
+
+// Page is one page to import.
+type Page struct {
+	Path   string // relative to the space, "/"-separated
+	Title  string
+	ID     string
+	Daily  bool
+	Blocks []*Node
+	Splits []Split
+}
+
+// count is the number of blocks under ns.
+func count(ns []*Node) int {
+	n := len(ns)
+	for _, c := range ns {
+		n += count(c.Children)
+	}
+	return n
+}
+
+// Plan is a space read and parsed, before it meets the database.
+type Plan struct {
+	Pages   []Page // in path order
+	Skipped []Skip
+}
+
+// systemFiles are SilverBullet's configuration pages at the space's top.
+var systemFiles = map[string]bool{"CONFIG.md": true, "SETTINGS.md": true, "PLUGS.md": true}
+
+// systemDirs are SilverBullet's own folders at the space's top.
+var systemDirs = map[string]bool{"Library": true, "_plug": true}
+
+// Read reads the space at p: a folder, or a zip. A zip whose only top
+// entry is a folder (an export's strata-export-…/, or a zipped notes
+// folder; macOS's __MACOSX/ beside it is ignored) has that folder as the
+// space.
+func Read(p string) (*Plan, error) {
+	st, err := os.Stat(p)
+	if err != nil {
+		return nil, fmt.Errorf("import: %w", err)
+	}
+	if st.IsDir() {
+		return ReadFS(os.DirFS(p))
+	}
+	zr, err := zip.OpenReader(p)
+	if err != nil {
+		return nil, fmt.Errorf("import: %s is neither a folder nor a zip: %w", p, err)
+	}
+	defer zr.Close()
+	var fsys fs.FS = zr
+	es, err := fs.ReadDir(zr, ".")
+	if err != nil {
+		return nil, fmt.Errorf("import: %w", err)
+	}
+	// macOS's Compress adds __MACOSX/ beside the folder; it is not content.
+	var top []fs.DirEntry
+	for _, e := range es {
+		if e.Name() != "__MACOSX" {
+			top = append(top, e)
+		}
+	}
+	if len(top) == 1 && top[0].IsDir() {
+		if fsys, err = fs.Sub(zr, top[0].Name()); err != nil {
+			return nil, fmt.Errorf("import: %w", err)
+		}
+	}
+	return ReadFS(fsys)
+}
+
+// ReadFS reads and parses every page of the space fsys.
+func ReadFS(fsys fs.FS) (*Plan, error) {
+	plan := &Plan{}
+	var files []string
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == "." {
+			return nil
+		}
+		name := d.Name()
+		top := !strings.Contains(p, "/")
+		if strings.HasPrefix(name, ".") || (d.IsDir() && top && systemDirs[name]) || (!d.IsDir() && top && systemFiles[name]) {
+			if d.IsDir() {
+				plan.Skipped = append(plan.Skipped, Skip{Path: p + "/", Reason: ReasonSystem})
+				return fs.SkipDir
+			}
+			plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonSystem})
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !strings.HasSuffix(name, ".md") || !d.Type().IsRegular() {
+			plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonAttachment})
+			return nil
+		}
+		files = append(files, p)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("import: %w", err)
+	}
+	sort.Strings(files)
+	keys := map[string]string{} // title key → the path that has it
+	for _, p := range files {
+		title := export.NormalizeTitle(strings.TrimSuffix(p, ".md"))
+		pg := Page{Path: p, Title: title, ID: export.PageIDFor(title)}
+		if d, ok := dailyTarget(title); ok {
+			pg.Title, pg.ID = d, store.DailyPrefix+d
+		}
+		pg.Daily = strings.HasPrefix(pg.ID, store.DailyPrefix)
+		if !export.ValidTitle(pg.Title) || store.ValidatePage(store.Page{ID: pg.ID, Title: pg.Title, CreatedAt: validHLC, UpdatedAt: validHLC}) != "" {
+			plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonInvalidTitle})
+			continue
+		}
+		key := export.TitleKey(pg.Title)
+		if first, ok := keys[key]; ok {
+			r := ReasonCollision
+			if pg.Daily {
+				r = ReasonDuplicateDay
+			}
+			plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: r, Detail: "same page as " + first})
+			continue
+		}
+		keys[key] = p
+		raw, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			return nil, fmt.Errorf("import: %w", err)
+		}
+		pg.Blocks, pg.Splits = parsePage(p, string(raw))
+		plan.Pages = append(plan.Pages, pg)
+	}
+	sort.SliceStable(plan.Skipped, func(i, j int) bool { return plan.Skipped[i].Path < plan.Skipped[j].Path })
+	return plan, nil
+}
+
+// validHLC stands in for the timestamps when ReadFS checks a title.
+const validHLC = "000000000000-0000-0000000000000000"
+
+// parsePage turns one file into blocks: Parse, the link rewrite, and the
+// split of any block over the bound.
+func parsePage(p, src string) ([]*Node, []Split) {
+	src = strings.ToValidUTF8(strings.ReplaceAll(src, "\x00", "�"), "�")
+	ns := Parse(src)
+	rewriteTree(ns)
+	var splits []Split
+	ns = boundTree(ns, func(pieces int) { splits = append(splits, Split{Path: p, Pieces: pieces}) })
+	return ns, splits
+}
+
+// boundTree splits every block over store.MaxTextRunes into siblings (the
+// children under the last piece) and calls split for each.
+func boundTree(ns []*Node, split func(pieces int)) []*Node {
+	var out []*Node
+	for _, n := range ns {
+		n.Children = boundTree(n.Children, split)
+		pieces := splitText(n.Text, store.MaxTextRunes)
+		if len(pieces) == 1 {
+			out = append(out, n)
+			continue
+		}
+		split(len(pieces))
+		for i, piece := range pieces {
+			m := &Node{Text: piece, Code: n.Code}
+			if i == len(pieces)-1 {
+				m.Children = n.Children
+			}
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// Report is what an import did, or (a dry run) would do.
+type Report struct {
+	Applied bool
+	Pages   int // pages imported, daily notes not counted
+	Daily   int
+	Blocks  int
+	Skipped []Skip
+	Splits  []Split
+}
+
+// Write prints the report: the counts, then every skipped path and every
+// split block.
+func (r Report) Write(w io.Writer) error {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	if r.Applied {
+		fmt.Fprintln(tw, "SilverBullet import: applied")
+	} else {
+		fmt.Fprintln(tw, "SilverBullet import: dry run, nothing written (add --apply to write)")
+	}
+	by := map[Reason]int{}
+	for _, s := range r.Skipped {
+		by[s.Reason]++
+	}
+	var parts []string
+	for _, k := range reasons {
+		parts = append(parts, fmt.Sprintf("%s %d", k, by[k]))
+	}
+	fmt.Fprintf(tw, "pages:\t%d\n", r.Pages)
+	fmt.Fprintf(tw, "daily notes:\t%d\n", r.Daily)
+	fmt.Fprintf(tw, "blocks:\t%d\n", r.Blocks)
+	fmt.Fprintf(tw, "split blocks:\t%d\n", len(r.Splits))
+	fmt.Fprintf(tw, "skipped:\t%d (%s)\n", len(r.Skipped), strings.Join(parts, ", "))
+	// Each section aligns on its own, so the counts never move with a path.
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	tw = tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	if len(r.Skipped) > 0 {
+		fmt.Fprintln(tw, "\nskipped paths:")
+		for _, s := range r.Skipped {
+			why := string(s.Reason)
+			if s.Detail != "" {
+				why += ": " + s.Detail
+			}
+			fmt.Fprintf(tw, "  %s\t%s\n", s.Path, why)
+		}
+	}
+	if len(r.Splits) > 0 {
+		fmt.Fprintln(tw, "\nsplit blocks:")
+		for _, s := range r.Splits {
+			fmt.Fprintf(tw, "  %s\ta block over %d characters split into %d\n", s.Path, store.MaxTextRunes, s.Pieces)
+		}
+	}
+	return tw.Flush()
+}
+
+// taken reports a live page with p's id or title key, and its title.
+type taken struct {
+	byID  map[string]string
+	byKey map[string]string
+}
+
+func newTaken(pages []store.Page) taken {
+	t := taken{byID: map[string]string{}, byKey: map[string]string{}}
+	for _, p := range pages {
+		if p.DeletedAt != nil {
+			continue
+		}
+		t.byID[p.ID] = p.Title
+		if k := export.TitleKey(p.Title); t.byKey[k] == "" {
+			t.byKey[k] = p.Title
+		}
+	}
+	return t
+}
+
+func (t taken) check(p Page) (Skip, bool) {
+	title, ok := t.byID[p.ID]
+	if !ok {
+		title, ok = t.byKey[export.TitleKey(p.Title)]
+	}
+	if !ok {
+		return Skip{}, false
+	}
+	return Skip{Path: p.Path, Reason: ReasonCollision, Detail: fmt.Sprintf("Strata already has the page %q", title)}, true
+}
+
+// base is the report before the database: ReadFS's skips.
+func (plan *Plan) base() Report {
+	return Report{Skipped: append([]Skip(nil), plan.Skipped...)}
+}
+
+func (r *Report) add(p Page) {
+	if p.Daily {
+		r.Daily++
+	} else {
+		r.Pages++
+	}
+	r.Blocks += count(p.Blocks)
+	r.Splits = append(r.Splits, p.Splits...)
+}
+
+func (r *Report) sort() {
+	sort.SliceStable(r.Skipped, func(i, j int) bool { return r.Skipped[i].Path < r.Skipped[j].Path })
+}
+
+// DryRun reports what Apply would do against db (which may be opened with
+// store.OpenReadOnly) and writes nothing.
+func DryRun(ctx context.Context, db *store.DB, plan *Plan) (Report, error) {
+	pages, err := db.Pages(ctx)
+	if err != nil {
+		return Report{}, err
+	}
+	t := newTaken(pages)
+	r := plan.base()
+	for _, p := range plan.Pages {
+		if s, hit := t.check(p); hit {
+			r.Skipped = append(r.Skipped, s)
+			continue
+		}
+		r.add(p)
+	}
+	r.sort()
+	return r, nil
+}
+
+// batchSize is the most changes Apply writes in one transaction, unless one
+// page alone has more: a page and its blocks are never split.
+const batchSize = 500
+
+// ErrRejected is returned when the store rejects a change the import made.
+var ErrRejected = errors.New("import: the store rejected a change")
+
+// Apply writes the plan into db (opened with store.Open). Pages go in
+// batches of about batchSize changes, one transaction each; in each, a page
+// whose id or title key a live page already has is skipped (a tombstoned
+// page at the id is revived), and the clock is first moved past every
+// stored HLC. A rejected change rolls its batch back and stops the import:
+// the report then covers the batches already written, and a re-run skips
+// them.
+func Apply(ctx context.Context, db *store.DB, plan *Plan) (Report, error) {
+	r := plan.base()
+	r.Applied = true
+	var batch []Page
+	size := 0
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		done, skipped, err := applyBatch(ctx, db, batch)
+		if err != nil {
+			return err
+		}
+		for _, p := range done {
+			r.add(p)
+		}
+		r.Skipped = append(r.Skipped, skipped...)
+		batch, size = nil, 0
+		return nil
+	}
+	for _, p := range plan.Pages {
+		n := 1 + count(p.Blocks)
+		if size > 0 && size+n > batchSize {
+			if err := flush(); err != nil {
+				r.sort()
+				return r, err
+			}
+		}
+		batch = append(batch, p)
+		size += n
+	}
+	err := flush()
+	r.sort()
+	return r, err
+}
+
+func applyBatch(ctx context.Context, db *store.DB, batch []Page) (done []Page, skipped []Skip, err error) {
+	err = db.Update(ctx, func(tx *store.Tx) error {
+		done, skipped = nil, nil
+		pages, err := tx.Pages()
+		if err != nil {
+			return err
+		}
+		max, err := tx.MaxHLC()
+		if err != nil {
+			return err
+		}
+		if _, err := db.Clock().Update(max); err != nil {
+			return fmt.Errorf("import: %w", err)
+		}
+		created := map[string]string{} // tombstoned page id → its created_at
+		for _, p := range pages {
+			if p.DeletedAt != nil {
+				created[p.ID] = p.CreatedAt
+			}
+		}
+		t := newTaken(pages)
+		var cs []store.Change
+		for _, p := range batch {
+			if s, hit := t.check(p); hit {
+				skipped = append(skipped, s)
+				continue
+			}
+			cs = append(cs, changes(p, db, created[p.ID])...)
+			done = append(done, p)
+		}
+		res, err := tx.Apply(cs)
+		if err != nil {
+			return err
+		}
+		if len(res.Rejected) > 0 {
+			rj := res.Rejected[0]
+			return fmt.Errorf("%w: %s %s: %s %s (%d rejected in this batch, which was rolled back)",
+				ErrRejected, rj.Kind, rj.ID, rj.Reason, rj.Detail, len(res.Rejected))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return done, skipped, nil
+}
+
+// changes is one page and its blocks as rows: new UUIDv7 block ids,
+// SortKeys among each set of siblings, HLCs from the store's clock. A
+// revived page keeps its created_at.
+func changes(p Page, db *store.DB, createdAt string) []store.Change {
+	clock := db.Clock()
+	now := clock.Now().String()
+	if createdAt == "" {
+		createdAt = now
+	}
+	out := []store.Change{{Kind: store.KindPage, Page: &store.Page{ID: p.ID, Title: p.Title, CreatedAt: createdAt, UpdatedAt: now}}}
+	var walk func(ns []*Node, parent *string)
+	walk = func(ns []*Node, parent *string) {
+		keys := SortKeys(len(ns))
+		for i, n := range ns {
+			id := ids.NewID()
+			at := clock.Now().String()
+			out = append(out, store.Change{Kind: store.KindBlock, Block: &store.Block{
+				ID: id, PageID: p.ID, ParentID: parent, SortKey: keys[i], Text: n.Text, CreatedAt: at, UpdatedAt: at,
+			}})
+			walk(n.Children, &id)
+		}
+	}
+	walk(p.Blocks, nil)
+	return out
+}

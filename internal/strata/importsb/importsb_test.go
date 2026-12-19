@@ -1,0 +1,534 @@
+package importsb
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/hlc"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/export"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/store"
+)
+
+const space = "testdata/space"
+
+func openDB(t *testing.T) (*store.DB, string) {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "strata.db")
+	db, err := store.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db, p
+}
+
+func readSpace(t *testing.T, p string) *Plan {
+	t.Helper()
+	plan, err := Read(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+
+func skips(r Report) map[string]Reason {
+	m := map[string]Reason{}
+	for _, s := range r.Skipped {
+		m[s.Path] = s.Reason
+	}
+	return m
+}
+
+// seed writes pages straight into db, as a device's push would.
+func seed(t *testing.T, db *store.DB, ps ...store.Page) {
+	t.Helper()
+	var cs []store.Change
+	for i := range ps {
+		cs = append(cs, store.Change{Kind: store.KindPage, Page: &ps[i]})
+	}
+	res, err := db.Apply(context.Background(), cs)
+	if err != nil || len(res.Rejected) > 0 {
+		t.Fatalf("seed: %v %+v", err, res.Rejected)
+	}
+}
+
+func hlcAt(d time.Duration) string {
+	return hlc.HLC{Physical: time.Now().Add(d).UnixMilli(), Node: "00000000000000C1"}.String()
+}
+
+func livePage(title string) store.Page {
+	h := hlcAt(-time.Hour)
+	return store.Page{ID: export.PageIDFor(title), Title: title, CreatedAt: h, UpdatedAt: h}
+}
+
+func TestSampleSpaceDryRunReportsEverythingAndWritesNothing(t *testing.T) {
+	_, p := openDB(t)
+	ro, err := store.OpenReadOnly(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	plan := readSpace(t, space)
+	r, err := DryRun(context.Background(), ro, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]Reason{
+		".hidden.md":                ReasonSystem,
+		".obsidian/":                ReasonSystem,
+		"CONFIG.md":                 ReasonSystem,
+		"Library/":                  ReasonSystem,
+		"_plug/":                    ReasonSystem,
+		"img/diagram.png":           ReasonAttachment,
+		"Journal/old/2026-12-16.md": ReasonDuplicateDay,
+	}
+	if got := skips(r); !equalMaps(got, want) {
+		t.Errorf("skipped = %v, want %v", got, want)
+	}
+	if r.Pages != 4 || r.Daily != 1 || r.Applied {
+		t.Errorf("pages %d daily %d applied %v; want 4, 1, false", r.Pages, r.Daily, r.Applied)
+	}
+	var out bytes.Buffer
+	if err := r.Write(&out); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"dry run", "pages:", "daily notes:", "blocks:", "skipped:", "Journal/old/2026-12-16.md", "duplicate day: same page as Journal/2026-12-16.md", "img/diagram.png", "attachment"} {
+		if !strings.Contains(out.String(), s) {
+			t.Errorf("report lacks %q:\n%s", s, out.String())
+		}
+	}
+	// Nothing was written: the read-only handle could not have, and the file
+	// still has no rows.
+	db, err := store.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if seq, _ := db.MaxSeq(context.Background()); seq != 0 {
+		t.Fatalf("server_seq = %d after a dry run", seq)
+	}
+}
+
+func equalMaps(a, b map[string]Reason) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func TestApplyWritesRowsThatSyncAndRerunSkipsEverything(t *testing.T) {
+	db, _ := openDB(t)
+	ctx := context.Background()
+	plan := readSpace(t, space)
+	r, err := Apply(ctx, db, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := db.Changes(ctx, 0, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pages, blocks := 0, 0
+	for _, c := range cs.Changes {
+		if c.Page != nil {
+			pages++
+		} else {
+			blocks++
+		}
+	}
+	if pages != r.Pages+r.Daily || blocks != r.Blocks || blocks == 0 {
+		t.Fatalf("feed has %d pages %d blocks; report %d+%d pages %d blocks", pages, blocks, r.Pages, r.Daily, r.Blocks)
+	}
+	// Read back through the export: the daily note, its links folded.
+	snapPages, snapBlocks, err := db.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, f := range export.Build(snapPages, snapBlocks) {
+		files[f.Path] = string(f.Body)
+	}
+	wantDaily := `- Morning
+  - Read the paper ([[inbox/Paper on transformers]])
+  - [ ] Email [[People/Ann]]
+    - follow up #waiting
+- Evening
+  - Wrote up the links section ([[Projects/Strata/Design]]).
+`
+	if got := files["2026-12-16.md"]; got != wantDaily {
+		t.Errorf("daily note:\n%s\nwant\n%s", got, wantDaily)
+	}
+	wantDesign := "- #project #[[deep work]]\n- Design\n  - Links\n    - Pages link with [[Page]].\n    - Daily notes: [[2026-12-16]].\n    - Code\n      - ```go\n        x := \"[[Not|a link]]\"\n        ```\n"
+	if got := files["Projects/Strata/Design.md"]; got != wantDesign {
+		t.Errorf("design:\n%s\nwant\n%s", got, wantDesign)
+	}
+	if got := files["Notes.md"]; got != "- see design ([[Projects/Strata/Design]])\n- `[[Projects/Strata|not rewritten]]`\n" {
+		t.Errorf("notes:\n%s", got)
+	}
+	// The daily note is the deterministic daily row.
+	for _, p := range snapPages {
+		if p.Title == "2026-12-16" && p.ID != "daily-2026-12-16" {
+			t.Errorf("daily id = %s", p.ID)
+		}
+	}
+
+	seq, _ := db.MaxSeq(ctx)
+	again, err := Apply(ctx, db, readSpace(t, space))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Pages != 0 || again.Daily != 0 || again.Blocks != 0 {
+		t.Fatalf("re-run imported %+v", again)
+	}
+	n := 0
+	for _, s := range again.Skipped {
+		if s.Reason == ReasonCollision {
+			n++
+		}
+	}
+	if n != r.Pages+r.Daily {
+		t.Errorf("re-run: %d collisions, want %d", n, r.Pages+r.Daily)
+	}
+	if after, _ := db.MaxSeq(ctx); after != seq {
+		t.Errorf("re-run wrote: server_seq %d → %d", seq, after)
+	}
+}
+
+func TestCollisionWithAnExistingPageOrDailyNoteIsSkipped(t *testing.T) {
+	db, _ := openDB(t)
+	ctx := context.Background()
+	daily := livePage("2026-12-16")
+	seed(t, db, livePage("notes"), daily) // "notes" has Notes.md's title key
+	r, err := Apply(ctx, db, readSpace(t, space))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := skips(r)
+	if got["Notes.md"] != ReasonCollision || got["Journal/2026-12-16.md"] != ReasonCollision {
+		t.Fatalf("skips = %v", got)
+	}
+	if r.Daily != 0 || r.Pages != 3 {
+		t.Errorf("pages %d daily %d, want 3, 0", r.Pages, r.Daily)
+	}
+	var out bytes.Buffer
+	r.Write(&out)
+	if !strings.Contains(out.String(), `collision: Strata already has the page "notes"`) {
+		t.Errorf("report:\n%s", out.String())
+	}
+	// The dry run agrees.
+	dr, err := DryRun(ctx, db, readSpace(t, space))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dr.Pages != 0 || dr.Daily != 0 {
+		t.Errorf("dry run after apply: %+v", dr)
+	}
+}
+
+func TestATombstonedPageIsRevived(t *testing.T) {
+	db, _ := openDB(t)
+	ctx := context.Background()
+	gone := livePage("Notes")
+	del := hlcAt(-time.Minute)
+	gone.UpdatedAt, gone.DeletedAt = del, &del
+	seed(t, db, gone)
+	if _, err := Apply(ctx, db, readSpace(t, space)); err != nil {
+		t.Fatal(err)
+	}
+	ps, _ := db.Pages(ctx)
+	for _, p := range ps {
+		if p.ID == gone.ID {
+			if p.DeletedAt != nil || p.CreatedAt != gone.CreatedAt || p.UpdatedAt <= del {
+				t.Fatalf("revived page = %+v", p)
+			}
+			return
+		}
+	}
+	t.Fatal("page missing")
+}
+
+func TestZipInputWithOneTopFolder(t *testing.T) {
+	zp := filepath.Join(t.TempDir(), "space.zip")
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	err := filepath.Walk(space, func(p string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(space, p)
+		w, err := zw.Create("notes-backup/" + filepath.ToSlash(rel))
+		if err != nil {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(b)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, err := zw.Create("__MACOSX/notes-backup/._Notes.md"); err != nil {
+		t.Fatal(err)
+	} else {
+		w.Write([]byte("resource fork"))
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(zp, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fromZip, fromDir := readSpace(t, zp), readSpace(t, space)
+	if len(fromZip.Pages) != len(fromDir.Pages) || len(fromZip.Skipped) != len(fromDir.Skipped) {
+		t.Fatalf("zip: %d pages %d skips; folder: %d, %d", len(fromZip.Pages), len(fromZip.Skipped), len(fromDir.Pages), len(fromDir.Skipped))
+	}
+	for i := range fromZip.Pages {
+		a, b := fromZip.Pages[i], fromDir.Pages[i]
+		if a.Path != b.Path || a.ID != b.ID || dump(a.Blocks) != dump(b.Blocks) {
+			t.Errorf("page %d differs: %s vs %s", i, a.Path, b.Path)
+		}
+	}
+	if _, err := Read(filepath.Join(space, "Notes.md")); err == nil {
+		t.Error("a non-zip file read as a space")
+	}
+}
+
+func TestInvalidTitlesAndPathOrderedDuplicates(t *testing.T) {
+	dir := t.TempDir()
+	long := strings.Repeat("a", 200)
+	write := func(rel, body string) {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(long+"/"+long+"/"+long+".md", "too long a title")
+	write("A.md", "first")
+	write("a.md", "same key")
+	write(" .md", "blank title")
+	write("2026-12-16.md", "top-level day")
+	write("Journal/2026-12-16.md", "journal day")
+	write("PLUGS.md", "system")
+	write("sub/CONFIG.md", "an ordinary page below the top")
+	plan := readSpace(t, dir)
+	got := map[string]Reason{}
+	for _, s := range plan.Skipped {
+		got[s.Path] = s.Reason
+	}
+	want := map[string]Reason{
+		long + "/" + long + "/" + long + ".md": ReasonInvalidTitle,
+		" .md":                                 ReasonInvalidTitle,
+		"a.md":                                 ReasonCollision,
+		"Journal/2026-12-16.md":                ReasonDuplicateDay,
+		"PLUGS.md":                             ReasonSystem,
+	}
+	if !equalMaps(got, want) {
+		t.Errorf("skipped = %v, want %v", got, want)
+	}
+	var titles []string
+	for _, p := range plan.Pages {
+		titles = append(titles, p.Title)
+	}
+	if strings.Join(titles, "|") != "2026-12-16|A|sub/CONFIG" {
+		t.Errorf("pages = %v", titles)
+	}
+}
+
+func TestABatchHoldsWholePagesAndARejectionRollsItBack(t *testing.T) {
+	db, _ := openDB(t)
+	ctx := context.Background()
+	var pages []Page
+	for i := 0; i < 5; i++ {
+		var ns []*Node
+		for j := 0; j < 200; j++ {
+			ns = append(ns, &Node{Text: "x"})
+		}
+		title := string(rune('A' + i))
+		pages = append(pages, Page{Path: title + ".md", Title: title, ID: export.PageIDFor(title), Blocks: ns})
+	}
+	r, err := Apply(ctx, db, &Plan{Pages: pages})
+	if err != nil || r.Pages != 5 || r.Blocks != 1000 {
+		t.Fatalf("Apply = %+v, %v", r, err)
+	}
+	// Every page arrived whole: each has its 200 blocks.
+	_, blocks, _ := db.Snapshot(ctx)
+	per := map[string]int{}
+	for _, b := range blocks {
+		per[b.PageID]++
+	}
+	for _, p := range pages {
+		if per[p.ID] != 200 {
+			t.Errorf("%s has %d blocks", p.Title, per[p.ID])
+		}
+	}
+	// A block the store rejects (a NUL in its text) fails its batch whole.
+	bad := Page{Path: "Bad.md", Title: "Bad", ID: export.PageIDFor("Bad"), Blocks: []*Node{{Text: "ok"}, {Text: "nul\x00"}}}
+	seq, _ := db.MaxSeq(ctx)
+	_, err = Apply(ctx, db, &Plan{Pages: []Page{bad}})
+	if !errors.Is(err, ErrRejected) {
+		t.Fatalf("Apply = %v, want ErrRejected", err)
+	}
+	if after, _ := db.MaxSeq(ctx); after != seq {
+		t.Errorf("a rejected batch wrote rows: %d → %d", seq, after)
+	}
+}
+
+// TestExportImportRoundTrip: M35's Build, then the import, gives the same
+// pages, tree and texts, escapes included.
+func TestExportImportRoundTrip(t *testing.T) {
+	n := func(text string, kids ...*Node) *Node { return &Node{Text: text, Children: kids} }
+	outlines := map[string][]*Node{
+		"Other": {n("plain"), n("link to [[Other]] and #tag and #[[Projects/Alpha]]")},
+		"Projects/Alpha": {
+			n("- looks like a bullet", n("1. looks ordered"), n("---"), n("* * *")),
+			n(" leading space"), n("\tleading tab"), n("&#32;typed entity"), n(`\- already escaped`),
+			n("", n("child of an empty block", n("grandchild"))),
+			n("line one\nline two\n\n  indented after a blank\n- not a child\n# not a heading\n```\ncode\n```\n=== \n2) not ordered"),
+			n("\nstarts with a blank line"),
+			n("[ ] task", n("[x] done")),
+			n("C# and ## and #notheading"),
+		},
+		"2026-12-16": {n("daily", n("note"))},
+	}
+	var pages []store.Page
+	var blocks []store.Block
+	i := 0
+	for title, ns := range outlines {
+		h := hlcAt(time.Duration(i) * time.Second)
+		i++
+		pid := export.PageIDFor(title)
+		pages = append(pages, store.Page{ID: pid, Title: title, CreatedAt: h, UpdatedAt: h})
+		var walk func([]*Node, *string)
+		walk = func(ns []*Node, parent *string) {
+			for k, key := range SortKeys(len(ns)) {
+				id := pid + "-" + key + "-" + string(rune('a'+len(blocks)%26)) + strings.Repeat("x", len(blocks)/26)
+				blocks = append(blocks, store.Block{ID: id, PageID: pid, ParentID: parent, SortKey: key, Text: ns[k].Text, CreatedAt: h, UpdatedAt: h})
+				walk(ns[k].Children, &id)
+			}
+		}
+		walk(ns, nil)
+	}
+	dir := t.TempDir()
+	for _, f := range export.Build(pages, blocks) {
+		p := filepath.Join(dir, filepath.FromSlash(f.Path))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, f.Body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := readSpace(t, dir)
+	if len(plan.Skipped) != 0 || len(plan.Pages) != len(outlines) {
+		t.Fatalf("plan: %d pages, skipped %+v", len(plan.Pages), plan.Skipped)
+	}
+	for _, p := range plan.Pages {
+		want, ok := outlines[p.Title]
+		if !ok {
+			t.Errorf("unexpected page %q", p.Title)
+			continue
+		}
+		if p.ID != export.PageIDFor(p.Title) {
+			t.Errorf("%s: id %s", p.Title, p.ID)
+		}
+		if got, w := dump(p.Blocks), dump(want); got != w {
+			t.Errorf("%s:\n--- imported\n%s--- original\n%s", p.Title, got, w)
+		}
+	}
+}
+
+func TestSortKeysMatchTheClientFixture(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "sortkeys_fixture.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fx []struct {
+		N    int      `json:"n"`
+		Keys []string `json:"keys"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatal(err)
+	}
+	if len(fx) < 5 {
+		t.Fatal("fixture too small")
+	}
+	for _, c := range fx {
+		got := SortKeys(c.N)
+		if strings.Join(got, ",") != strings.Join(c.Keys, ",") {
+			t.Errorf("SortKeys(%d) = %v, want the fixture's %v", c.N, got, c.Keys)
+		}
+	}
+	for _, n := range []int{1, 2, 60, 61, 62, 3720, 3721, 3722, 10000} {
+		ks := SortKeys(n)
+		if len(ks) != n || !sort.StringsAreSorted(ks) {
+			t.Fatalf("SortKeys(%d) not sorted", n)
+		}
+		for i, k := range ks {
+			b := store.Block{ID: "b", PageID: "p", SortKey: k, CreatedAt: hlcAt(0), UpdatedAt: hlcAt(0)}
+			if why := store.ValidateBlock(b); why != "" || strings.HasSuffix(k, "0") || len(k) != len(ks[0]) {
+				t.Fatalf("SortKeys(%d)[%d] = %q: %s", n, i, k, why)
+			}
+			if i > 0 && ks[i-1] >= k {
+				t.Fatalf("SortKeys(%d): %q !< %q", n, ks[i-1], k)
+			}
+		}
+	}
+}
+
+// TestRoundTripOfRandomTexts runs random block texts built from Markdown's
+// dangerous characters through the export and back (parsePage, so the link
+// rewrite too), as a block and as its own child. A text ending in a blank
+// line is the one known loss: a list's blank lines can't be told from a
+// loose list's separators, so the import drops trailing ones.
+func TestRoundTripOfRandomTexts(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	atoms := []string{" ", "  ", "\t", "-", "*", "+", "1", ".", ")", "\n", "\\", "&#32;", "&#9;", "&#10;", "#", "`", "```", "~~~", "x", "=", "_", "[[a]]", "#t", ">", "|"}
+	h := hlcAt(0)
+	pid := export.PageIDFor("P")
+	pages := []store.Page{{ID: pid, Title: "P", CreatedAt: h, UpdatedAt: h}}
+	parent := "b1"
+	tried := 0
+	for tried < 20000 {
+		var sb strings.Builder
+		for k := rng.Intn(8); k >= 0; k-- {
+			sb.WriteString(atoms[rng.Intn(len(atoms))])
+		}
+		text := sb.String()
+		if ls := strings.Split(text, "\n"); len(ls) > 1 && blank(ls[len(ls)-1]) {
+			continue
+		}
+		tried++
+		blocks := []store.Block{
+			{ID: "b1", PageID: pid, SortKey: "V", Text: text, CreatedAt: h, UpdatedAt: h},
+			{ID: "b2", PageID: pid, ParentID: &parent, SortKey: "V", Text: text, CreatedAt: h, UpdatedAt: h},
+			{ID: "b3", PageID: pid, SortKey: "W", Text: "z", CreatedAt: h, UpdatedAt: h},
+		}
+		body := string(export.Build(pages, blocks)[0].Body)
+		ns, _ := parsePage("P.md", body)
+		want := dump([]*Node{{Text: text, Children: []*Node{{Text: text}}}, {Text: "z"}})
+		if got := dump(ns); got != want {
+			t.Fatalf("text %q\nexported:\n%s\nimported:\n%swant:\n%s", text, body, got, want)
+		}
+	}
+}
