@@ -25,9 +25,12 @@ and the frontend to `web/strata` (package `stratweb`).
   - `STRATA_HANDOFF` (M37) — **required, no Go default**: the GTD hand-off
     drop folder, the same folder as gtdd's `GTD_NOTES_INBOX` (the image sets
     `/handoff/inbox` on the shared `handoff` volume; `make run-strata` uses
-    `make run`'s). `off` disables the hand-off, for test rigs only.
-- **Startup order:** `STRATA_AUTH_DB` set → `handoff.PrepareInbox` (unless
-  `off`; it refuses a missing, relative, unmounted or read-only folder
+    `make run`'s). `off` disables the hand-off, for test rigs only;
+  - `HANDOFF_MOUNT` (M37) — when set (the image sets `/handoff`), the start
+    is refused unless that path is a mount point
+    (`internal/platform/mountpoint`). Checked only when the hand-off is on.
+- **Startup order:** `STRATA_AUTH_DB` set → the `HANDOFF_MOUNT` check and
+  `handoff.PrepareInbox` (unless `off`; it refuses a missing, relative, unmounted or read-only folder
   **before `strata.db` is opened**, and creates `done/`, `failed/` and
   `.claimed/`) →
   `store.Open` → `auth.Open` → the account check → the hand-off goroutine

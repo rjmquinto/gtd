@@ -16,6 +16,7 @@ no config file and no CLI flags.
 | `GTD_MIGRATION_SNAPSHOT` | `on` | Set to `off` to disable the pre-migration snapshot. |
 | `GTD_MIGRATION_SNAPSHOT_MAX_BYTES` | `1073741824` (1 GiB) | Skip the pre-migration snapshot when `GTD_DB` is larger than this. |
 | `GTD_NOTES_INBOX` | *(none; the image sets `/handoff/inbox`)* | **Required.** Strata's hand-off drop folder on the shared `handoff` volume, where each reference is written as a page (see "Reference hand-off into Strata"). Must be absolute, its parent must exist, and it must be writable, or `gtdd` exits 1. The name is kept from M26, when this was SilverBullet's inbox. |
+| `HANDOFF_MOUNT` | *(none; the image sets `/handoff`)* | When set, `gtdd` (and `stratad`) refuse to start unless that path is a mount point (its device differs from its parent's), so a container started without the shared `handoff` volume fails instead of handing references off where the other app cannot see them. Unset for local runs. |
 | `TZ` | *(UTC)* | Zone for a handed-off page's `captured` date and file-name date, e.g. `Asia/Manila`. |
 
 ## First run
@@ -364,7 +365,9 @@ it and moves it into `/handoff/inbox/done/`. A file it cannot import (not UTF-8,
 1 MiB) goes to `/handoff/inbox/failed/` with a log line, and the rest carry
 on. Neither app talks to the other: there is no network link and no
 credential between them. Both refuse to start when the folder is missing
-or not writable, so an unmounted volume fails loudly.
+or not writable, and (in the image, `HANDOFF_MOUNT=/handoff`) when
+`/handoff` is not a mounted volume, so a forgotten `handoff` mount fails
+loudly; the image declares no anonymous volume for it.
 
 **The page.** Each reference is its own page, titled with its captured date
 and title, `YYYYMMDD <title>` (for example `20261219 This is a note to
@@ -401,16 +404,23 @@ docker run --rm -v gtd_handoff:/h alpine chown -R 10001:10001 /h
 **Sent twice.** A reference can be sent again: you pressed Undo after the
 deletion had already synced and filed it again, or you restored a GTD
 backup taken before some references were sent. If nothing about it changed
-(same file name, same bytes), Strata recognises it and writes nothing; the
-file just lands in `done/` as `… (2).md`. So a page you deleted in Strata
-does not come back that way: change the reference in GTD before filing it
-again. If it did change, it becomes a second page `… (2)`, and the earlier
-page is untouched; delete whichever you don't want. Rarely the same happens
-when a reference changed while `gtdd` was sending it.
+(same file name, same bytes) and its Strata page still exists, Strata
+recognises it and writes nothing; the file just lands in `done/` as
+`… (2).md`. If you had deleted that page, it is imported again as a new
+page. If the reference did change, it becomes a second page `… (2)`, and
+the earlier page is untouched; delete whichever you don't want. Rarely the
+same happens when a reference changed while `gtdd` was sending it.
+
+**A file that keeps failing** (unreadable, say) never holds up the others:
+it is retried on each pass (every 30 seconds) and, after 10 failed passes
+in a row, moved into `failed/` with an error in `docker compose logs
+strata`. A file waiting between passes sits in `/handoff/inbox/.claimed/`;
+`done/`, `failed/` and `.claimed/` are made again if removed by hand.
 
 **The ledgers.** `note_exports` in the GTD database records each hand-off
 (file name, state), and `strata.db`'s `meta` table records each imported
-file (a SHA-256 of its name and bytes). Both are server-only and never synced.
+file (a SHA-256 of its name and bytes, and the page it became). Both are
+server-only and never synced.
 
 **SilverBullet** keeps running until a later release removes it, but
 nothing writes to it any more. Compose still needs its login while it runs
@@ -675,6 +685,14 @@ new `handoff` volume both services mount. `gtdd` no longer mounts `notes`.
 2. Deploy as usual. No migration and no client relaunch: there is no wire
    change. References `gtdd` had begun sending into SilverBullet but not
    finished are re-sent into the new folder under the same name.
+3. **Check for a reference sent twice.** A reference that was mid-send at the
+   upgrade has a copy in SilverBullet's `inbox/` too, which `stratad import`
+   brings over as an `inbox/<YYYY-MM-DD> <title>` page, next to the hand-off's
+   `YYYYMMDD <title>` page. Before importing, list what `gtdd` re-sent after
+   the upgrade (`docker compose logs strata | grep 'hand-off: imported'`,
+   in the first minutes) and compare with the dry run's `inbox/` pages; after
+   importing, delete the `inbox/…` duplicate (or skip the file in
+   SilverBullet before the import). Usually there is none.
 
 ```sh
 SB_USER='me:...' docker compose pull && SB_USER='me:...' docker compose up -d

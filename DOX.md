@@ -1347,7 +1347,8 @@ When date); and a second way to refuse a navigation besides
   import and (M37) the GTD hand-off importer.
 - internal/platform/ — code shared by every app in this repo: the hybrid
   logical clock, UUIDv7 ids, SQLite plumbing, the auth library with the shared
-  `auth.db`, its HTTP layer, PWA serving and the backup subcommand. It imports
+  `auth.db`, its HTTP layer, PWA serving, the backup subcommand and (M37) the
+  mount-point check. It imports
   no app package.
 - web/ — the frontends, one npm project per app: `gtd/` and (M29) `strata/`,
   each a sub-root.

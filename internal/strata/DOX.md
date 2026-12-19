@@ -305,9 +305,10 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   - **startup:** `PrepareInbox` — absolute, parent exists, only the last
     element created, writable (a probe), `done/`, `failed/` and `.claimed/`
     created; any failure refuses the start (`../../cmd/stratad`);
-  - **passes:** at start, then every 30 s (`Interval`), never overlapping.
+  - **passes:** at start, then every 30 s (`Interval`), never overlapping;
+    each first makes `done/`, `failed/` and `.claimed/` again if missing.
     First every file left in `.claimed/` (a pass stopped between claim and
-    move), then every regular `*.md` file directly in the folder, each
+    move, or a file that failed before), then every regular `*.md` file directly in the folder, each
     oldest mtime first (then name); dot files (gtdd's `.gtdd-*.tmp`),
     symlinks and folders are ignored;
   - **claim-by-rename:** before it is read, a file is renamed into the
@@ -339,22 +340,31 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     then the note
     through `importsb.PageFromMarkdown`, exactly as the import reads a
     page (Parse, the link rewrite, the bound);
-  - **one `store.Update`:** a meta row `handoff:<key>` means this name and
-    these bytes were imported already (a stop between commit and move, or
-    the same file sent again): nothing is written. Otherwise `importsb.WritePage` (the clock past every stored
+  - **one `store.Update`:** a meta row `handoff:<key>` holds the id of the
+    page the name and bytes became. While that page is live, this is a
+    retry (a stop between commit and move, or the same file sent again):
+    nothing is written. When the page has been deleted since, the file is
+    imported again, its title chosen as usual. Otherwise `importsb.WritePage` (the clock past every stored
     HLC, a tombstoned page at the id revived, live blocks left at the id
     retired) and the meta row, together;
   - **after the commit** the claimed file moves into `done/` under its
     original name: a hard link (never over an existing name: a taken one
-    becomes `stem (2).md`, …), then the claim removed (a rename after one
+    becomes `stem (2).md`, …, the stem cut on a rune boundary so the name
+    stays within 255 bytes; a name already linked to this very file, from a
+    stop between link and remove, counts as done), then the claim removed (a rename after one
     more check where links are unsupported), then both folders fsynced.
     Logged with the file name, page title and block count;
   - **a file that cannot be imported** (over 1 MiB, not UTF-8, no valid or
     free title, a row the store rejects) moves into `failed/` the same
-    way, with a log line, and the pass goes on. **Any other error** (a
-    read error such as EIO or EACCES, the database busy or closed, I/O
-    while moving) stops the pass, logged by `Run`; the file stays claimed
-    and the next pass retries it first;
+    way, with a log line, and the pass goes on. **Any other error on one
+    file** (a read error such as EIO or EACCES, a store error, I/O while
+    moving) is counted against that file in memory, the file stays
+    claimed, and the pass goes on to the next file; after `MaxAttempts`
+    (10, about five minutes) failed passes in a row it is moved into
+    `failed/` with an error log line. **A whole-pass error** (the folder
+    cannot be listed, or the database does not answer a ping after a
+    failure) stops the pass and counts nothing. Errors are returned joined
+    and logged by `Run`;
   - **stratad never deletes a hand-off file** and never overwrites one in
     `done/` or `failed/`; neither folder is ever emptied by the app;
   - **accepted, by design:** gtdd rewrites a pending file when the item
@@ -362,8 +372,13 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     has other bytes and becomes a new `(2)` page. Nothing is lost; a
     near-duplicate page can rarely appear. The same name and bytes again
     (gtdd's crash retry, an undo and re-file or a backup restore with
-    nothing changed) write nothing and only land in `done/` as
-    `stem (2).md`, so a page deleted in Strata does not come back that way.
+    nothing changed) write nothing while the page is live and only land in
+    `done/` as `stem (2).md`;
+  - **the mount:** in the image (`HANDOFF_MOUNT=/handoff`) `stratad` refuses
+    to start unless `/handoff` is a mount point
+    (`../platform/mountpoint`), as gtdd does; the image declares no
+    `VOLUME` for it, so a forgotten mount is a refusal, not a private
+    anonymous volume.
 - **`GET /api/export`** (authenticated) builds the zip in memory first, so a
   failure is a JSON 500; `application/zip`, an attachment named
   `strata-export-YYYY-MM-DD.zip` (the server's local date, UTC in the
@@ -381,7 +396,10 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   export round trip, random round trips, the sort-key fixture), the
   hand-off (a `notes.Render` page, the project line, title collisions,
   the crash retry, changed bytes, a rewrite during the import, a crash
-  after the claim, a read error, one bytes under two names, ignored
+  after the claim, a read error, a stuck file not blocking others and then
+  failed, a database that does not answer, a long CJK name, a stop between
+  link and remove, folders made again, a deleted page re-imported, one
+  bytes under two names, ignored
   files, no overwrite in `done/`, `failed/` and the queue, a database
   error, fallbacks, a revived page,
   `PrepareInbox`) and the API

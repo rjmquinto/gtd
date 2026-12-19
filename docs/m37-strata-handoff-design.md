@@ -93,6 +93,29 @@ The full contract is in `internal/strata/DOX.md` ("The GTD hand-off") and
   write nothing; the file only lands in `done/` as `… (2).md`.
 - `done/` and `failed/` are never emptied by either app.
 
+## Review fixes (round 2)
+- **No anonymous volume.** The image keeps `mkdir`+`chown /handoff` (a fresh
+  named volume copies that ownership) but declares no `VOLUME` for it, and
+  sets `HANDOFF_MOUNT=/handoff`: gtdd and stratad refuse to start unless it
+  is a mount point (`internal/platform/mountpoint`, `st_dev` differs from
+  the parent's). Unset for local runs and tests.
+- **One file never blocks the rest.** A per-file error is counted in
+  memory and the pass goes on; after 10 failed passes in a row
+  (`MaxAttempts`) the file moves into `failed/`. A failure with a
+  database that does not answer a ping stops the pass and counts nothing.
+- **Names within 255 bytes** in `done/` and `failed/`: the stem is cut on a
+  rune boundary before ` (n)`.
+- **A stop between the link and the remove** leaves one file in `done/`:
+  a name already linked to the claimed file counts as done.
+- `done/`, `failed/` and `.claimed/` are made again at the start of every
+  pass.
+- **The meta row holds the page id.** A matching file whose page has been
+  deleted since is imported again; while the page is live, nothing is
+  written.
+- **Upgrade:** a reference mid-send at the upgrade can come over twice
+  (re-sent, and from SilverBullet's `inbox/` by the import); the runbook
+  says how to spot it.
+
 ## Tests
 - Go `internal/strata/handoff`: a `notes.Render` page imports as
   `YYYYMMDD Title` with the `#inbox` block and its note as blocks, links

@@ -93,11 +93,18 @@ here.
     missing parent, or not writable. Only the last path element may be
     created. Do not add a fallback: a folder stratad cannot see would
     swallow references once they are tombstoned.
+  - `HANDOFF_MOUNT` (M37) — when set (the image sets `/handoff`), `run`
+    refuses to start, before the inbox check, unless that path is a mount
+    point (`internal/platform/mountpoint`: its device differs from its
+    parent's). The image declares no `VOLUME` for `/handoff`, so a
+    container started without the shared volume fails instead of
+    handing references off into a folder stratad cannot see.
   - `TZ` — the zone a handed-off page's `captured` date is written in. The
     binary embeds `time/tzdata`, so it works in the alpine image.
 - `store` still reads **no** environment variable: `loadConfig` reads these and
   passes them to `store.Open` as functional options.
-- Startup order is fixed: check the notes inbox → open the store (runs gtd's
+- Startup order is fixed: the `HANDOFF_MOUNT` check → check the notes
+  inbox → open the store (runs gtd's
   migrations) → `openAuth`: `auth.Open(GTD_AUTH_DB)` → `auth.ImportLegacy`
   (copies a pre-1.22 `gtd.db`'s account and devices, at most once in
   `auth.db`'s life) → `auth.EnsureAccount` → build `auth.NewStore` and
