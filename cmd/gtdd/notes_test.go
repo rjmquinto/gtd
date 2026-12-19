@@ -90,7 +90,7 @@ func TestHelpListsGTD_NOTES_INBOX(t *testing.T) {
 }
 
 // Since M37 the inbox is Strata's drop folder on the handoff volume.
-func TestDockerfileDefaultsNotesInboxOnAVolume(t *testing.T) {
+func TestDockerfileDefaultsNotesInboxOnTheHandoffMount(t *testing.T) {
 	b, err := os.ReadFile("../../Dockerfile")
 	if err != nil {
 		t.Fatal(err)
