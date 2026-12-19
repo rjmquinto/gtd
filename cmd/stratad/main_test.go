@@ -281,3 +281,14 @@ func TestImportUsageAndMissingDatabase(t *testing.T) {
 		t.Errorf("missing source: %d, want 1", code)
 	}
 }
+
+func TestImportOfASourceWithNoPagesExitsOne(t *testing.T) {
+	t.Setenv("STRATA_DB", seedExportDB(t))
+	empty := t.TempDir() // what an unmatched volume name mounts
+	for _, args := range [][]string{{"import", empty}, {"import", "--apply", empty}} {
+		code, _, out, stderr := cli(args...)
+		if code != 1 || !strings.Contains(out, "no pages found") || !strings.Contains(stderr, "is the right folder or volume mounted?") {
+			t.Errorf("%q: %d\n%s%s", args, code, out, stderr)
+		}
+	}
+}

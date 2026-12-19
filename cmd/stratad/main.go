@@ -276,12 +276,18 @@ func importArgs(args []string) (apply bool, src string, ok bool) {
 // database read-only and writes nothing; --apply opens it for writing, and
 // never creates it: a wrong STRATA_DB is an error, not a new empty
 // database. A failed apply still prints what the batches written so far
-// did.
-func importSpace(dbPath, src string, apply bool, stdout io.Writer) error {
+// did. A source with no .md files at all is an error (exit 1) after the
+// report: most likely the wrong folder or volume is mounted.
+func importSpace(dbPath, src string, apply bool, stdout io.Writer) (err error) {
 	plan, err := importsb.Read(src)
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err == nil && plan.Files == 0 {
+			err = fmt.Errorf("import: no pages found in %s (no .md files): is the right folder or volume mounted?", src)
+		}
+	}()
 	ctx := context.Background()
 	if !apply {
 		db, err := store.OpenReadOnly(dbPath)
