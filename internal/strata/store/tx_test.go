@@ -69,3 +69,25 @@ func TestPagesIncludeTombstonesAndTxMaxHLCSeesStoredRows(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLiveBlocksOfOnePage(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	gone := at(time.Second, 0)
+	dead := block("b2", "p1", "gone", gone)
+	dead.Block.DeletedAt = &gone
+	apply(t, db, page("p1", "Ideas", at(0, 0)), block("b1", "p1", "live", at(0, 1)), dead, block("b3", "p2", "other", at(0, 2)))
+	bs, err := db.LiveBlocks(ctx, "p1")
+	if err != nil || len(bs) != 1 || bs[0].ID != "b1" {
+		t.Fatalf("LiveBlocks = %+v, %v", bs, err)
+	}
+	if err := db.Update(ctx, func(tx *Tx) error {
+		bs, err := tx.LiveBlocks("p2")
+		if err != nil || len(bs) != 1 || bs[0].ID != "b3" {
+			t.Errorf("Tx.LiveBlocks = %+v, %v", bs, err)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

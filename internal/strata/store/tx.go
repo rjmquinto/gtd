@@ -52,6 +52,33 @@ func (t *Tx) Pages() ([]Page, error) { return pages(t.ctx, t.tx) }
 // MaxHLC is DB.MaxHLC as this transaction sees it.
 func (t *Tx) MaxHLC() (hlc.HLC, error) { return maxHLC(t.ctx, t.tx) }
 
+// LiveBlocks returns the live blocks of one page as this transaction sees
+// them.
+func (t *Tx) LiveBlocks(pageID string) ([]Block, error) { return liveBlocks(t.ctx, t.tx, pageID) }
+
+// LiveBlocks returns the live blocks of one page.
+func (db *DB) LiveBlocks(ctx context.Context, pageID string) ([]Block, error) {
+	return liveBlocks(ctx, db, pageID)
+}
+
+func liveBlocks(ctx context.Context, q querier, pageID string) ([]Block, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT `+blockCols+` FROM blocks WHERE page_id = ? AND deleted_at IS NULL ORDER BY sort_key, id`, pageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Block{}
+	for rows.Next() {
+		b, err := scanBlock(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
 // Pages returns every page, tombstones included, in (created_at, id) order.
 func (db *DB) Pages(ctx context.Context) ([]Page, error) { return pages(ctx, db) }
 
