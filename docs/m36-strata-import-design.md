@@ -57,11 +57,10 @@ import"); this is the shape of it.
 - **Running beside the server** is safe and recommended: WAL, the busy
   timeout and `_txlock=immediate` serialize the two writers, and the feed
   reads `server_seq` from the database.
-- **Known losses:** an ordered list's numbers; a block's trailing blank
-  lines (a list's blank lines can't be told from a loose list's
-  separators); non-Markdown files; an item line inside a fence inside a
-  list item is read as an item (the export's line contract); an export's
-  renamed link `[[Name|old]]` returns as `old ([[Name]])`.
+- **Known losses:** an ordered list's numbers; non-Markdown files; and
+  the round-trip losses `internal/strata/DOX.md` lists (a block's trailing
+  blank lines, links to missing pages whose titles hold `#` `@` `$` `|`,
+  `…/YYYY-MM-DD` pages becoming daily notes, the export's renamed links).
 
 ## Tests
 - Go `importsb/markdown_test.go`: headings nest (h1 → h3 included, `#tag`
@@ -130,6 +129,16 @@ import"); this is the shape of it.
   of an item ends it; quoted tags keep their commas; reviving a deleted
   page tombstones the blocks still live on it; the runbook's volume
   filter is scoped to the compose project.
+
+## Review round 3
+- The round-trip losses are listed (and pinned by a test): trailing blank
+  lines; links to missing pages whose titles hold `#`, `@`, `$` or `|`,
+  read as SilverBullet reads them (kept by decision); `…/YYYY-MM-DD`
+  pages becoming daily notes; the export's renamed links.
+- A whitespace-only block over the bound keeps its children; an empty
+  item takes no lazy lines and drops its empty first line before text;
+  indented code inside an item keeps its links; symlinks are followed,
+  with broken links and loops skipped as `symlink`.
 
 ## Next
 Manual: a dry run against the real `notes` volume, the report read, then

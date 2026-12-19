@@ -338,7 +338,8 @@ against `/auth/auth.db`, so there is no second password.
   A zip of the space works too (`import /data/notes.zip`); a zip's single
   top folder is read as the space only when it wraps one (an export's
   `strata-export-…/`, or a folder holding `index.md`, `CONFIG.md`,
-  `SETTINGS.md` or `Library/`), and the report says so. The report goes
+  `SETTINGS.md`, `PLUGS.md`, `Library/` or `_plug/`), and the report says
+  so. The report goes
   to stdout; exit 0 is success, 1 a failure (on `--apply` the report then
   says `STOPPED` and how many pages the finished batches wrote; a re-run
   finishes the rest), 2 a usage error. Devices receive the pages on their

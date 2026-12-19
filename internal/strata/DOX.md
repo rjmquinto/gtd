@@ -174,6 +174,8 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     `attachment` (any other file; an embed stays in the text as written),
     `invalid title` (not 1–500 runes, or not a storable page),
     `duplicate day` (a second file for one day: the first path wins),
+    `symlink` (a broken one, or a folder link back into its own path;
+    other symlinks are followed, a linked file read as that file),
     `collision` (a second file with one title key, or a title key or id a
     live Strata page already has, daily notes included). So a re-run
     skips everything it imported. A tombstoned page at the id is revived
@@ -225,13 +227,17 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     whose own text it is. Outside a list, a run of lines indented four or
     more (not continuing a paragraph) is indented code, one code block.
     `UnescapeFirstLine` undoes the
-    first line, `UnescapeLine` the rest. Trailing blank lines are dropped:
-    a list's blank lines cannot be told from a loose list's separators,
-    so a block whose text ends in a blank line is the one round-trip loss
-    (`TestRoundTripOfRandomTexts`);
+    first line, `UnescapeLine` the rest. Trailing blank lines are dropped
+    (see the round-trip losses below). An empty item (`-` alone) takes no
+    lazy lines, and its empty first line gives way to the first text at
+    its column (the export writes an empty first line with more after it
+    as `&#10;`, so this never meets an export);
   - **links** (`rewriteLinks`, every block but fenced code, skipping
     fences on their own lines, ```` ``` ```` or `~~~` at any indent, found
-    line by line, and backtick code spans outside them): `[[Page#Header]]`, `[[Page@pos]]`,
+    line by line, and backtick code spans and indented code outside them;
+    indented code is a line four or more columns in that opens the text
+    or follows a blank line, which inside an item is code four past its
+    column): `[[Page#Header]]`, `[[Page@pos]]`,
     `[[Page$anchor]]` → `[[Page]]`; `[[Page|alias]]` → `[[Page]]` when
     the two have one title key, else `alias ([[Page]])`; a target ending in
     `/YYYY-MM-DD` → `[[YYYY-MM-DD]]`; `[[#Header]]` → its text; `#tag` and
@@ -239,9 +245,24 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     `…/YYYY-MM-DD` page names the daily note (`#2026-12-16`). A link to a skipped (colliding) page still names its
     title, which is the Strata page with it. An export's `[[Name|old]]`
     comes back as `old ([[Name]])`;
+  - **round-trip losses:** an export imports back to the same outline
+    (`TestExportImportRoundTrip`, `TestRoundTripOfRandomTexts`) except:
+    - a block whose text ends in a blank line loses it: a list's blank
+      lines cannot be told from a loose list's separators;
+    - a link to a page that does not exist, whose title holds `#`, `@`,
+      `$` or `|`, is exported as typed and read back by SilverBullet's
+      link grammar, as SilverBullet reads it (`[[C# tips]]` → `[[C]]`,
+      `[[a|b]]` → `b ([[a]])`);
+    - a page titled `…/YYYY-MM-DD` becomes that day's daily note (or is
+      skipped as a duplicate day), by the daily-note rule;
+    - a link the export renamed, `[[Name|old]]`, comes back as
+      `old ([[Name]])`.
+    `TestKnownRoundTripLosses` pins the second and third;
   - **bound:** a block over 20 000 runes is split at blank lines, then
     line ends, then anywhere, into siblings (children under the last
-    piece; a blank piece is dropped); each split is reported;
+    piece; a blank piece is dropped, and a block of only whitespace
+    becomes one empty block that keeps its children); each split is
+    reported;
   - **writing** (`Apply`): pages in batches of about 500 changes, one
     `store.Update` each, a page and its blocks never split across two. In
     each, the live pages are read and colliding pages skipped, the clock
