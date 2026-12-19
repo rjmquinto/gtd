@@ -147,6 +147,15 @@ import"); this is the shape of it.
   or more from its block's column is text; "too deep" and a zip's
   symlink entries have their own skip details.
 
+## Final touches
+- A symlink that resolves outside the space's folder is skipped
+  ("points outside the space"), so `up -> ..` never walks the file system.
+- Two more documented round-trip losses, pinned by a test: a renamed link
+  inside code (including a first line starting with a tab or four spaces)
+  comes back as `[[Name|old]]`.
+- `SortKeys` no longer promises room between every two keys near the
+  width's capacity.
+
 ## Next
 Manual: a dry run against the real `notes` volume, the report read, then
 `--apply`. M37: the GTD hand-off.

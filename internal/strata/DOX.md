@@ -175,7 +175,8 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     `invalid title` (not 1–500 runes, not a storable page, or not the
     client's `bracketSafe`: no `[[`/`]]`, no leading `[` or trailing `]`),
     `duplicate day` (a second file for one day: the first path wins),
-    `symlink` (broken; a folder link back into its own path; folders over
+    `symlink` (broken; resolving outside the space's folder, "points outside
+    the space"; a folder link back into its own path; folders over
     64 deep, "too deep"; a zip's symlink entry, "not followed in a zip";
     other symlinks are followed, a linked file read as that file),
     `collision` (a second file with one title key, or a title key or id a
@@ -262,8 +263,12 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     - a page titled `…/YYYY-MM-DD` becomes that day's daily note (or is
       skipped as a duplicate day), by the daily-note rule;
     - a link the export renamed, `[[Name|old]]`, comes back as
-      `old ([[Name]])`.
-    `TestKnownRoundTripLosses` pins the second and third;
+      `old ([[Name]])`; inside code (a code span or fence, or indented
+      code, which includes a block whose first line starts with a tab or
+      four or more spaces) it is not rewritten and comes back as
+      `[[Name|old]]`, a link to a page that does not exist (the export
+      rewrites links without knowing about code).
+    `TestKnownRoundTripLosses` pins all but the first;
   - **bound:** a block over 20 000 runes is split at blank lines, then
     line ends, then anywhere, into siblings (children under the last
     piece; a blank piece is dropped, and a block of only whitespace
@@ -274,7 +279,8 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     each, the live pages are read and colliding pages skipped, the clock
     is moved past `Tx.MaxHLC`, and rows are stamped from the store's
     clock: new UUIDv7 block ids and `SortKeys(n)` per sibling set (n keys
-    of one width, digits `1`–`z`, spread evenly;
+    of one width, digits `1`–`z`, spread evenly; near the width's capacity
+    neighbours can be adjacent, and an insert between them adds a digit;
     `importsb/testdata/sortkeys_fixture.json` is asserted by Go and the
     client's `compareKeys`/`between`). A rejected row rolls back its batch
     and stops the import with `ErrRejected`; earlier batches stay, the
