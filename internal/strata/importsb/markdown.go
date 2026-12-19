@@ -232,6 +232,14 @@ type openItem struct {
 	kids bool
 }
 
+// empty reports an item with no text yet ("-" alone): it takes no lazy
+// lines, and its empty first line gives way to the first text that
+// follows. (The export writes an empty first line with more after it as
+// "&#10;", never as "-" alone.)
+func (o *openItem) empty() bool {
+	return o.cur == o.self && !o.kids && len(o.self.raw) == 1 && o.self.raw[0] == ""
+}
+
 type head struct {
 	level int
 	node  *Node
@@ -383,6 +391,8 @@ func lazy(l string) bool {
 // else to the paragraph under it that is still open, else to a new one.
 func (p *parser) ownText(i int, o *openItem, l string, indent int) {
 	switch {
+	case o.empty():
+		o.self.raw = nil
 	case o.cur == o.self && !o.kids:
 		for _, b := range p.pending {
 			o.self.raw = append(o.self.raw, dedent(b, o.nest))
@@ -411,7 +421,7 @@ func (p *parser) listLine(i int, l string) bool {
 		k--
 	}
 	top := p.list[len(p.list)-1]
-	if k < len(p.list)-1 && len(p.pending) == 0 && top.cur != nil && lazy(l) {
+	if k < len(p.list)-1 && len(p.pending) == 0 && top.cur != nil && !top.empty() && lazy(l) {
 		top.cur.raw = append(top.cur.raw, dedent(l, indent))
 		return true
 	}

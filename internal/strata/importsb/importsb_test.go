@@ -537,9 +537,11 @@ func TestSortKeysMatchTheClientFixture(t *testing.T) {
 
 // TestRoundTripOfRandomTexts runs random block texts built from Markdown's
 // dangerous characters through the export and back (parsePage, so the link
-// rewrite too), as a block and as its own child. A text ending in a blank
-// line is the one known loss: a list's blank lines can't be told from a
-// loose list's separators, so the import drops trailing ones.
+// rewrite too), as a block and as its own child. It leaves out the losses
+// internal/strata/DOX.md lists: a text ending in a blank line (skipped
+// below), and a link to a missing page whose title holds # @ $ or | (no
+// atom puts one of those inside a link; TestKnownRoundTripLosses covers
+// it).
 func TestRoundTripOfRandomTexts(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	atoms := []string{" ", "  ", "\t", "-", "*", "+", "1", ".", ")", "\n", "\\", "&#32;", "&#9;", "&#10;", "#", "`", "```", "~~~", "x", "=", "_", "[[a]]", "#t", ">", "|"}
@@ -648,5 +650,65 @@ func TestASpaceWithNoPagesWarns(t *testing.T) {
 	r.Write(&out)
 	if !strings.Contains(out.String(), "no pages found") {
 		t.Errorf("no warning:\n%s", out.String())
+	}
+}
+
+func TestSymlinksAreFollowedAndLoopsSkipped(t *testing.T) {
+	dir := t.TempDir()
+	other := t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.WriteFile(filepath.Join(other, "Real.md"), []byte("- real"), 0o600))
+	must(os.MkdirAll(filepath.Join(other, "Shared"), 0o755))
+	must(os.WriteFile(filepath.Join(other, "Shared", "Deep.md"), []byte("- deep"), 0o600))
+	must(os.Symlink(filepath.Join(other, "Real.md"), filepath.Join(dir, "Linked.md")))
+	must(os.Symlink(filepath.Join(other, "Shared"), filepath.Join(dir, "Shared")))
+	must(os.MkdirAll(filepath.Join(dir, "A"), 0o755))
+	must(os.Symlink(dir, filepath.Join(dir, "A", "loop")))
+	must(os.Symlink(filepath.Join(dir, "nowhere.md"), filepath.Join(dir, "Broken.md")))
+	plan := readSpace(t, dir)
+	if got := titles(plan); got != "Linked|Shared/Deep" {
+		t.Errorf("pages = %q", got)
+	}
+	got := map[string]Reason{}
+	for _, s := range plan.Skipped {
+		got[s.Path] = s.Reason
+	}
+	if !equalMaps(got, map[string]Reason{"A/loop/": ReasonSymlink, "Broken.md": ReasonSymlink}) {
+		t.Errorf("skipped = %v", got)
+	}
+}
+
+// TestKnownRoundTripLosses pins the losses internal/strata/DOX.md lists, so
+// the random round trip can leave them out honestly: a link to a missing
+// page whose title holds # @ $ or | is read by SilverBullet's grammar, and a
+// page titled …/YYYY-MM-DD becomes the daily note.
+func TestKnownRoundTripLosses(t *testing.T) {
+	h := hlcAt(0)
+	pages := []store.Page{
+		{ID: export.PageIDFor("P"), Title: "P", CreatedAt: h, UpdatedAt: h},
+		{ID: export.PageIDFor("Journal/2026-12-16"), Title: "Journal/2026-12-16", CreatedAt: h, UpdatedAt: h},
+	}
+	blocks := []store.Block{{ID: "b", PageID: pages[0].ID, SortKey: "V", Text: "[[C# tips]] [[me@x.com]] [[$5 plan]] [[a|b]]", CreatedAt: h, UpdatedAt: h}}
+	dir := t.TempDir()
+	for _, f := range export.Build(pages, blocks) {
+		p := filepath.Join(dir, filepath.FromSlash(f.Path))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, f.Body, 0o600)
+	}
+	plan := readSpace(t, dir)
+	if got := titles(plan); got != "2026-12-16|P" {
+		t.Errorf("titles = %q, want the dated page as the daily note", got)
+	}
+	for _, p := range plan.Pages {
+		if p.Title == "P" {
+			if got := dump(p.Blocks); got != "[[C]] [[me]] 5 plan b ([[a]])\n" {
+				t.Errorf("links = %q", got)
+			}
+		}
 	}
 }

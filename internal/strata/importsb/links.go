@@ -139,11 +139,51 @@ func lineFences(text string) [][2]int {
 	return out
 }
 
-// codeSpans returns the byte ranges of code: lineFences, and inline code
-// outside them, a run of n backticks up to the next run of exactly n (an
+// indentedCode returns the byte ranges of indented code in a block's text:
+// a line indented four or more columns that opens the text or follows a
+// blank line, through every following line that is blank or as indented
+// (trailing blank lines left out). Inside a list item that is code the
+// item holds, written four past its content column.
+func indentedCode(text string) [][2]int {
+	var out [][2]int
+	start, last := -1, -1
+	prevBlank := true // the text's first line may open it
+	for at := 0; at <= len(text); {
+		end := strings.IndexByte(text[at:], '\n')
+		if end < 0 {
+			end = len(text)
+		} else {
+			end += at
+		}
+		line := text[at:end]
+		ind, _ := indentOf(line)
+		switch {
+		case blank(line):
+		case ind >= 4 && (start >= 0 || prevBlank):
+			if start < 0 {
+				start = at
+			}
+			last = end
+		default:
+			if start >= 0 {
+				out = append(out, [2]int{start, last})
+				start = -1
+			}
+		}
+		prevBlank = blank(line)
+		at = end + 1
+	}
+	if start >= 0 {
+		out = append(out, [2]int{start, last})
+	}
+	return out
+}
+
+// codeSpans returns the byte ranges of code: lineFences and indentedCode,
+// and inline code outside them, a run of n backticks up to the next run of exactly n (an
 // unmatched run is plain text).
 func codeSpans(text string) [][2]int {
-	fences := lineFences(text)
+	fences := append(lineFences(text), indentedCode(text)...)
 	fenceAt := func(i int) int { // the end of the fence holding i, or -1
 		for _, f := range fences {
 			if i >= f[0] && i < f[1] {

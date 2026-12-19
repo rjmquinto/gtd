@@ -482,3 +482,46 @@ func TestBacktickFencesAreFoundByLines(t *testing.T) {
 		}
 	}
 }
+
+// Review round 3.
+
+func TestAWhitespaceBlockOverTheBoundKeepsItsChildren(t *testing.T) {
+	var splits []int
+	ns := boundTree([]*Node{{Text: strings.Repeat(" 　\n", store.MaxTextRunes), Children: []*Node{{Text: "child"}}}},
+		func(n int) { splits = append(splits, n) })
+	if got := dump(ns); got != "\n  child\n" || len(splits) != 1 {
+		t.Errorf("got %q, splits %v", got, splits)
+	}
+}
+
+func TestAnEmptyItemFollowedByText(t *testing.T) {
+	check(t, "text at the column", "-\n  text\n", "text\n")
+	check(t, "after a blank", "-\n\n  text\n", "text\n")
+	check(t, "not lazy", "-\nplain text\n", "\n\nplain text\n")
+	check(t, "child", "-\n  - child\n", "\n\n  child\n")
+	check(t, "the export's blank first line", "- &#10;\n  text\n", "⏎text\n")
+}
+
+func TestIndentedCodeInAnItemKeepsItsLinks(t *testing.T) {
+	src := "- a [[A|b]]\n\n      if [[ -f $x ]]; then\n\n        echo\n      fi\n  after [[C|d]]\n"
+	ns, _ := parsePage("P.md", src)
+	want := "a b ([[A]])⏎⏎    if [[ -f $x ]]; then⏎⏎      echo⏎    fi⏎after d ([[C]])\n"
+	if got := dump(ns); got != want {
+		t.Errorf("own text:\n%s\nwant\n%s", got, want)
+	}
+	// Four past the nested item's column: code in b.
+	src = "- a\n  - b\n\n        [[ -n $y ]]\n"
+	ns, _ = parsePage("P.md", src)
+	if got := dump(ns); got != "a\n  b⏎⏎    [[ -n $y ]]\n" {
+		t.Errorf("code in the nested item:\n%s", got)
+	}
+	// Four past the parent's column, after its child: a paragraph under it.
+	src = "- a\n  - b\n\n  x\n\n      [[ -n $y ]]\n"
+	ns, _ = parsePage("P.md", src)
+	if got := dump(ns); got != "a\n  b\n  x\n      [[ -n $y ]]\n" {
+		t.Errorf("a paragraph under the item:\n%s", got)
+	}
+	if got := rewriteLinks("x\n    [[A|b]]"); got != "x\n    b ([[A]])" {
+		t.Errorf("an indented continuation is not code: %q", got)
+	}
+}

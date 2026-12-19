@@ -1,16 +1,21 @@
 // Package importsb imports a SilverBullet space (a folder of .md files, or
 // a zip of one) into Strata: `stratad import`. It is the reverse of the
-// Markdown export (../export), so a Strata export imports back to the same
-// outline. internal/strata/DOX.md ("The SilverBullet import") is the full
-// contract. In short:
+// Markdown export (../export): a Strata export imports back to the same
+// outline except for the round-trip losses internal/strata/DOX.md lists
+// (trailing blank lines of a block; a link to a missing page whose title
+// holds # @ $ or |, read by SilverBullet's link grammar; a page titled
+// …/YYYY-MM-DD, which becomes the daily note; the export's renamed links,
+// which come back as "old ([[Name]])"). That DOX ("The SilverBullet
+// import") is the full contract. In short:
 //
 //   - Pages: every *.md file; the title is its path without ".md". A title
 //     that is, or ends in, "/YYYY-MM-DD" is that day's daily note. Skipped
 //     and reported: SilverBullet's system pages (Library/, _plug/, dot
 //     files and folders, CONFIG.md, SETTINGS.md, PLUGS.md), every other
-//     file (attachments), invalid titles, a second file for one day or one
-//     title, and a title a live Strata page already has (so a re-run skips
-//     everything it imported).
+//     file (attachments), broken or looping symlinks (others are followed),
+//     invalid titles, a second file for one day or one title, and a title
+//     a live Strata page already has (so a re-run skips everything it
+//     imported).
 //   - Body (Parse): frontmatter is the first block (tags as #tags);
 //     headings nest what follows them; list items nest by indent, their
 //     text unescaped as the export escaped it; fenced code is one block;
@@ -32,6 +37,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -50,9 +56,10 @@ const (
 	ReasonCollision    Reason = "collision"
 	ReasonInvalidTitle Reason = "invalid title"
 	ReasonDuplicateDay Reason = "duplicate day"
+	ReasonSymlink      Reason = "symlink" // broken, or a folder link back into its own path
 )
 
-var reasons = []Reason{ReasonSystem, ReasonAttachment, ReasonCollision, ReasonInvalidTitle, ReasonDuplicateDay}
+var reasons = []Reason{ReasonSystem, ReasonAttachment, ReasonCollision, ReasonInvalidTitle, ReasonDuplicateDay, ReasonSymlink}
 
 // Skip is one path left out, with why.
 type Skip struct {
@@ -166,35 +173,69 @@ func wrapper(fsys fs.FS, dir string) bool {
 func ReadFS(fsys fs.FS) (*Plan, error) {
 	plan := &Plan{}
 	var files []string
-	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+	root, err := fs.Stat(fsys, ".")
+	if err != nil {
+		return nil, fmt.Errorf("import: %w", err)
+	}
+	// walk reads dir, following symlinks: a link to a file is that file, a
+	// link to a folder is walked unless it is one of the folders it is in
+	// (a loop). anc holds those folders.
+	var walk func(dir string, anc []fs.FileInfo) error
+	walk = func(dir string, anc []fs.FileInfo) error {
+		es, err := fs.ReadDir(fsys, dir)
 		if err != nil {
 			return err
 		}
-		if p == "." {
-			return nil
-		}
-		name := d.Name()
-		top := !strings.Contains(p, "/")
-		if strings.HasPrefix(name, ".") || (d.IsDir() && top && systemDirs[name]) || (!d.IsDir() && top && systemFiles[name]) {
-			if d.IsDir() {
-				plan.Skipped = append(plan.Skipped, Skip{Path: p + "/", Reason: ReasonSystem})
-				return fs.SkipDir
+		for _, e := range es {
+			name := e.Name()
+			p := path.Join(dir, name)
+			top := dir == "."
+			isDir, regular := e.IsDir(), e.Type().IsRegular()
+			var info fs.FileInfo
+			if e.Type()&fs.ModeSymlink != 0 {
+				if info, err = fs.Stat(fsys, p); err != nil {
+					plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonSymlink, Detail: "broken"})
+					continue
+				}
+				isDir, regular = info.IsDir(), info.Mode().IsRegular()
 			}
-			plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonSystem})
-			return nil
+			if strings.HasPrefix(name, ".") || (isDir && top && systemDirs[name]) || (!isDir && top && systemFiles[name]) {
+				if isDir {
+					plan.Skipped = append(plan.Skipped, Skip{Path: p + "/", Reason: ReasonSystem})
+				} else {
+					plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonSystem})
+				}
+				continue
+			}
+			if isDir {
+				if info == nil {
+					if info, err = fs.Stat(fsys, p); err != nil {
+						return err
+					}
+				}
+				loop := len(anc) > maxDepth
+				for _, a := range anc {
+					loop = loop || os.SameFile(a, info)
+				}
+				if loop {
+					plan.Skipped = append(plan.Skipped, Skip{Path: p + "/", Reason: ReasonSymlink, Detail: "a loop: it leads back into its own path"})
+					continue
+				}
+				if err := walk(p, append(anc[:len(anc):len(anc)], info)); err != nil {
+					return err
+				}
+				continue
+			}
+			if !strings.HasSuffix(name, ".md") || !regular {
+				plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonAttachment})
+				continue
+			}
+			files = append(files, p)
+			plan.Files++
 		}
-		if d.IsDir() {
-			return nil
-		}
-		if !strings.HasSuffix(name, ".md") || !d.Type().IsRegular() {
-			plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonAttachment})
-			return nil
-		}
-		files = append(files, p)
-		plan.Files++
 		return nil
-	})
-	if err != nil {
+	}
+	if err := walk(".", []fs.FileInfo{root}); err != nil {
 		return nil, fmt.Errorf("import: %w", err)
 	}
 	sort.Strings(files)
@@ -231,6 +272,10 @@ func ReadFS(fsys fs.FS) (*Plan, error) {
 	return plan, nil
 }
 
+// maxDepth bounds folder nesting, so links ReadFS cannot recognize as a
+// loop (os.SameFile only knows real files) still end.
+const maxDepth = 64
+
 // validHLC stands in for the timestamps when ReadFS checks a title.
 const validHLC = "000000000000-0000-0000000000000000"
 
@@ -252,6 +297,12 @@ func boundTree(ns []*Node, split func(pieces int)) []*Node {
 	for _, n := range ns {
 		n.Children = boundTree(n.Children, split)
 		pieces := splitText(n.Text, store.MaxTextRunes)
+		if len(pieces) == 0 {
+			// Nothing but whitespace: one empty block keeps the children.
+			split(0)
+			out = append(out, &Node{Code: n.Code, Heading: n.Heading, Children: n.Children})
+			continue
+		}
 		if len(pieces) == 1 {
 			out = append(out, n)
 			continue
@@ -341,6 +392,10 @@ func (r Report) Write(w io.Writer) error {
 	if len(r.Splits) > 0 {
 		fmt.Fprintln(tw, "\nsplit blocks:")
 		for _, s := range r.Splits {
+			if s.Pieces == 0 {
+				fmt.Fprintf(tw, "  %s\ta block of only whitespace over %d characters emptied\n", s.Path, store.MaxTextRunes)
+				continue
+			}
 			fmt.Fprintf(tw, "  %s\ta block over %d characters split into %d\n", s.Path, store.MaxTextRunes, s.Pieces)
 		}
 	}
