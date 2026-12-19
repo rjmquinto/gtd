@@ -2,8 +2,9 @@
 
 # Local dev database (gitignored).
 GTD_DB ?= dist-local/gtd.db
-# Local notes inbox (M26). Must be absolute; its parent must exist.
-GTD_NOTES_INBOX ?= $(CURDIR)/dist-local/notes/inbox
+# Local hand-off drop folder (M26; Strata's since M37), shared by `make run`
+# and `make run-strata`. Must be absolute; its parent must exist.
+GTD_NOTES_INBOX ?= $(CURDIR)/dist-local/handoff/inbox
 
 # Go package set for our own code, derived so a new top-level package can't be
 # silently dropped from the gate. The filter keeps `./...` from walking into
@@ -22,15 +23,15 @@ build:
 
 .PHONY: run
 run:
-	mkdir -p dist-local/notes
+	mkdir -p $(dir $(GTD_NOTES_INBOX))
 	GTD_ADDR=127.0.0.1:8080 GTD_DB=$(GTD_DB) GTD_NOTES_INBOX=$(GTD_NOTES_INBOX) go run ./cmd/gtdd
 
 # Strata beside a local gtdd: it shares gtdd's auth.db (run `make run` once
 # first, so the account exists).
 .PHONY: run-strata
 run-strata:
-	mkdir -p dist-local
-	STRATA_ADDR=127.0.0.1:8081 STRATA_DB=dist-local/strata.db STRATA_AUTH_DB=dist-local/auth.db go run ./cmd/stratad
+	mkdir -p $(dir $(GTD_NOTES_INBOX))
+	STRATA_ADDR=127.0.0.1:8081 STRATA_DB=dist-local/strata.db STRATA_AUTH_DB=dist-local/auth.db STRATA_HANDOFF=$(GTD_NOTES_INBOX) go run ./cmd/stratad
 
 # Full milestone gate: Go suite, then the frontend type-check and suite.
 # `npm run test` is `vitest run`, which transpiles without type-checking, so a

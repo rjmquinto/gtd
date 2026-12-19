@@ -228,7 +228,7 @@ func TestDockerfileDefaultsAuthDbOnAVolume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"GTD_AUTH_DB=/auth/auth.db", "VOLUME /data /notes /auth", "chown gtd:gtd /data /notes /auth"} {
+	for _, want := range []string{"GTD_AUTH_DB=/auth/auth.db", "VOLUME /data /handoff /auth", "chown gtd:gtd /data /handoff /auth"} {
 		if !strings.Contains(string(b), want) {
 			t.Errorf("Dockerfile lacks %q", want)
 		}
