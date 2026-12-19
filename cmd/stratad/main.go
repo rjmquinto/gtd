@@ -30,6 +30,7 @@ import (
 
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/auth"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/backupcli"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/mountpoint"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/api"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/export"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/handoff"
@@ -130,6 +131,7 @@ environment:
   STRATA_AUTH_DB (required: the auth.db gtdd shares; gtdd creates the account)
   STRATA_HANDOFF (required: the GTD hand-off drop folder gtdd writes references
                   into, an absolute path whose parent exists; "off" disables it)
+  HANDOFF_MOUNT  (when set, the start is refused unless it is a mount point)
 `)
 }
 
@@ -144,6 +146,13 @@ func run(log *slog.Logger) error {
 	// Checked before the database is opened, so an unmounted handoff volume
 	// fails loudly and touches nothing.
 	if cfg.handoff != handoff.Off {
+		// In the image (HANDOFF_MOUNT=/handoff) the shared volume must be
+		// mounted, or gtdd's references would never arrive here.
+		if v := os.Getenv("HANDOFF_MOUNT"); v != "" {
+			if err := mountpoint.Require(v, "HANDOFF_MOUNT"); err != nil {
+				return err
+			}
+		}
 		if err := handoff.PrepareInbox(cfg.handoff); err != nil {
 			return err
 		}

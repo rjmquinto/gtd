@@ -346,9 +346,16 @@ func TestDockerfileAndComposeShareTheHandoffVolume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"STRATA_HANDOFF=/handoff/inbox", "GTD_NOTES_INBOX=/handoff/inbox", "/handoff"} {
+	for _, want := range []string{"STRATA_HANDOFF=/handoff/inbox", "GTD_NOTES_INBOX=/handoff/inbox", "HANDOFF_MOUNT=/handoff", "chown gtd:gtd /data /handoff /auth"} {
 		if !strings.Contains(string(df), want) {
 			t.Errorf("Dockerfile lacks %q", want)
+		}
+	}
+	// No VOLUME for /handoff: an anonymous volume would let a container run
+	// without the shared one (HANDOFF_MOUNT refuses that instead).
+	for _, l := range strings.Split(string(df), "\n") {
+		if strings.HasPrefix(l, "VOLUME") && strings.Contains(l, "/handoff") {
+			t.Errorf("Dockerfile declares /handoff a VOLUME: %q", l)
 		}
 	}
 	cf, err := os.ReadFile("../../compose.yml")
@@ -357,5 +364,29 @@ func TestDockerfileAndComposeShareTheHandoffVolume(t *testing.T) {
 	}
 	if n := strings.Count(string(cf), "- handoff:/handoff"); n != 2 {
 		t.Errorf("compose.yml mounts handoff:/handoff %d times, want 2 (gtdd and strata)", n)
+	}
+}
+
+func TestHandoffMountThatIsNotAMountPointIsRefusedBeforeTheDatabase(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "strata.db")
+	mount := filepath.Join(dir, "handoff")
+	if err := os.Mkdir(mount, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STRATA_DB", dbPath)
+	t.Setenv("STRATA_AUTH_DB", filepath.Join(dir, "auth.db"))
+	t.Setenv("STRATA_HANDOFF", filepath.Join(mount, "inbox"))
+	t.Setenv("HANDOFF_MOUNT", mount)
+	if err := run(quiet); err == nil || !strings.Contains(err.Error(), "not a mounted volume") {
+		t.Fatalf("run = %v", err)
+	}
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		t.Fatal("strata.db was opened before the mount check")
+	}
+	// off skips the hand-off, and with it the mount check.
+	t.Setenv("STRATA_HANDOFF", "off")
+	if err := run(quiet); !errors.Is(err, errNoAccount) {
+		t.Fatalf("off: run = %v", err)
 	}
 }

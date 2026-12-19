@@ -96,7 +96,7 @@ func TestDockerfileDefaultsNotesInboxOnAVolume(t *testing.T) {
 		t.Fatal(err)
 	}
 	df := string(b)
-	for _, want := range []string{"GTD_NOTES_INBOX=/handoff/inbox", "VOLUME /data /handoff /auth", "chown gtd:gtd /data /handoff /auth"} {
+	for _, want := range []string{"GTD_NOTES_INBOX=/handoff/inbox", "VOLUME /data /auth", "chown gtd:gtd /data /handoff /auth"} {
 		if !strings.Contains(df, want) {
 			t.Errorf("Dockerfile lacks %q", want)
 		}
@@ -120,4 +120,17 @@ func TestStartupWithoutAccountOrInitialCredsNamesGtdSettings(t *testing.T) {
 	if err.Error() != want {
 		t.Fatalf("message = %q, want %q", err, want)
 	}
+}
+
+// M37: in the image HANDOFF_MOUNT=/handoff, and a /handoff that is not a
+// mount point (the shared volume forgotten) refuses the start, before the
+// database is opened, even though the folder itself is usable.
+func TestHandoffMountThatIsNotAMountPointExitsOne(t *testing.T) {
+	mount := filepath.Join(t.TempDir(), "handoff")
+	if err := os.Mkdir(mount, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HANDOFF_MOUNT", mount)
+	err, db := runWithInbox(t, filepath.Join(mount, "inbox"))
+	assertRefused(t, err, db, "not a mounted volume")
 }

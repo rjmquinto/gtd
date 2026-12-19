@@ -25,17 +25,21 @@ COPY --from=build /gtdd /stratad /usr/local/bin/
 # /handoff is the GTD hand-off drop folder (M37), shared by gtdd (which
 # writes each reference into inbox/) and stratad (which imports it and moves
 # it into inbox/done/) through a named volume (compose.yml). A fresh volume
-# takes this directory's gtd ownership on first mount, and VOLUME keeps an
-# unmounted run's files on an anonymous volume rather than in the layer.
+# takes this directory's gtd ownership on first mount. It is deliberately NOT
+# a VOLUME: an anonymous volume would let one container run without the
+# shared one and hand references off where the other cannot see them.
+# Instead HANDOFF_MOUNT makes both binaries refuse to start unless /handoff
+# is a mount point.
 # /auth holds the shared credentials database (M28), on its own volume so a
 # second app can mount it without seeing gtd.db.
-VOLUME /data /handoff /auth
+VOLUME /data /auth
 EXPOSE 8080
 ENV GTD_ADDR=:8080 \
     GTD_DB=/data/gtd.db \
     GTD_NOTES_INBOX=/handoff/inbox \
     GTD_AUTH_DB=/auth/auth.db \
-    STRATA_HANDOFF=/handoff/inbox
+    STRATA_HANDOFF=/handoff/inbox \
+    HANDOFF_MOUNT=/handoff
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s \
   CMD wget -qO- http://127.0.0.1:8080/healthz || exit 1
 ENTRYPOINT ["gtdd"]

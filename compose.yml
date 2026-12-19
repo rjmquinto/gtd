@@ -74,8 +74,8 @@ services:
   # It shares gtdd's login through the auth volume (gtdd must have started
   # once, to create the account) and never sees gtd.db. It imports GTD's
   # references from the shared handoff volume (M37; the image sets
-  # STRATA_HANDOFF=/handoff/inbox, and stratad refuses to start if it cannot
-  # write there).
+  # STRATA_HANDOFF=/handoff/inbox and HANDOFF_MOUNT=/handoff, and stratad,
+  # like gtdd, refuses to start unless /handoff is mounted and writable).
   strata:
     image: ${GTD_IMAGE:-gitea.internal.joshquinto.com/josh/gtd}:${TAG:-latest}
     restart: unless-stopped
