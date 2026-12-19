@@ -247,8 +247,32 @@ func TestATombstonedPageIsRevived(t *testing.T) {
 	del := hlcAt(-time.Minute)
 	gone.UpdatedAt, gone.DeletedAt = del, &del
 	seed(t, db, gone)
-	if _, err := Apply(ctx, db, readSpace(t, space)); err != nil {
-		t.Fatal(err)
+	// A block that outlived the delete (M33's offline gap).
+	h := hlcAt(-30 * time.Second)
+	left := store.Block{ID: "left", PageID: gone.ID, SortKey: "V", Text: "leftover", CreatedAt: h, UpdatedAt: h}
+	if res, err := db.Apply(ctx, []store.Change{{Kind: store.KindBlock, Block: &left}}); err != nil || len(res.Rejected) > 0 {
+		t.Fatal(err, res.Rejected)
+	}
+	if dr, err := DryRun(ctx, db, readSpace(t, space)); err != nil || dr.Retired != 1 {
+		t.Fatalf("dry run retired %d, %v", dr.Retired, err)
+	}
+	r, err := Apply(ctx, db, readSpace(t, space))
+	if err != nil || r.Retired != 1 {
+		t.Fatalf("retired %d, %v", r.Retired, err)
+	}
+	var out bytes.Buffer
+	r.Write(&out)
+	if !strings.Contains(out.String(), "retired blocks:") {
+		t.Errorf("report:\n%s", out.String())
+	}
+	bs, _ := db.LiveBlocks(ctx, gone.ID)
+	for _, b := range bs {
+		if b.ID == "left" {
+			t.Error("the leftover block is still live")
+		}
+	}
+	if len(bs) == 0 {
+		t.Error("the imported blocks are missing")
 	}
 	ps, _ := db.Pages(ctx)
 	for _, p := range ps {

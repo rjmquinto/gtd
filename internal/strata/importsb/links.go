@@ -19,8 +19,8 @@ import (
 //   - #tag and #[[tag]] stay, but a tag naming a "…/YYYY-MM-DD" page names
 //     that day's daily note (#[[Journal/2026-12-16]] → #2026-12-16).
 //
-// Links inside a code span (`…`, any run of backticks, which also covers a
-// backtick fence inside a list item) or a "~~~" fence are left as typed.
+// Links inside a code fence on its own lines (``` or ~~~, at any indent, as
+// inside a list item) or a code span (`…`) are left as typed.
 func rewriteLinks(text string) string {
 	toks := export.ParseLinks(text)
 	if len(toks) == 0 {
@@ -101,12 +101,15 @@ func tagFor(title string) string {
 	return "#[[" + title + "]]"
 }
 
-// tildeFences returns the byte ranges of "~~~" fences on their own lines
-// (at any indent, as inside a list item): from the opening line to the
-// closing one, a run of at least as many tildes, or to the end.
-func tildeFences(text string) [][2]int {
+// lineFences returns the byte ranges of code fences on their own lines
+// (at any indent, as inside a list item): an opening run of three or more
+// backticks (with no backtick after it) or tildes, to the closing line, a
+// run of at least as many of the same character and nothing else, or to
+// the end.
+func lineFences(text string) [][2]int {
 	var out [][2]int
 	start, n := -1, 0
+	var char byte
 	for at := 0; at < len(text); {
 		end := strings.IndexByte(text[at:], '\n')
 		if end < 0 {
@@ -115,13 +118,18 @@ func tildeFences(text string) [][2]int {
 			end += at
 		}
 		line := strings.TrimLeft(text[at:end], " \t")
-		run := len(line) - len(strings.TrimLeft(line, "~"))
 		switch {
-		case start < 0 && run >= 3:
-			start, n = at, run
-		case start >= 0 && run >= n && strings.TrimSpace(line[run:]) == "":
-			out = append(out, [2]int{start, end})
-			start = -1
+		case start < 0 && len(line) >= 3 && (line[0] == '`' || line[0] == '~'):
+			run := len(line) - len(strings.TrimLeft(line, line[:1]))
+			if run >= 3 && (line[0] == '~' || !strings.Contains(line[run:], "`")) {
+				start, n, char = at, run, line[0]
+			}
+		case start >= 0 && len(line) > 0 && line[0] == char:
+			run := len(line) - len(strings.TrimLeft(line, line[:1]))
+			if run >= n && strings.TrimSpace(line[run:]) == "" {
+				out = append(out, [2]int{start, end})
+				start = -1
+			}
 		}
 		at = end + 1
 	}
@@ -131,20 +139,20 @@ func tildeFences(text string) [][2]int {
 	return out
 }
 
-// codeSpans returns the byte ranges of code: tildeFences, and inline code
+// codeSpans returns the byte ranges of code: lineFences, and inline code
 // outside them, a run of n backticks up to the next run of exactly n (an
 // unmatched run is plain text).
 func codeSpans(text string) [][2]int {
-	tildes := tildeFences(text)
-	fenceAt := func(i int) int { // the end of the tilde fence holding i, or -1
-		for _, f := range tildes {
+	fences := lineFences(text)
+	fenceAt := func(i int) int { // the end of the fence holding i, or -1
+		for _, f := range fences {
 			if i >= f[0] && i < f[1] {
 				return f[1]
 			}
 		}
 		return -1
 	}
-	out := append([][2]int(nil), tildes...)
+	out := append([][2]int(nil), fences...)
 	run := func(i int) int {
 		j := i
 		for j < len(text) && text[j] == '`' {

@@ -16,7 +16,8 @@ import (
 // Node is one block of a parsed page.
 type Node struct {
 	Text     string
-	Code     bool // a fenced code block: its links are left alone
+	Code     bool // a fenced or indented code block: its links are left alone
+	Heading  int  // an ATX heading's level, 0 for any other block
 	Children []*Node
 }
 
@@ -210,16 +211,25 @@ func (f fence) closedBy(l string) bool {
 	return len(rest) >= f.n && strings.Trim(rest, string(f.char)) == ""
 }
 
-// openItem is a list item (or a paragraph inside one) still taking lines.
-type openItem struct {
+// textBlock is a block taking lines inside a list: an item's own block,
+// or a paragraph inside an item (kept as typed, not unescaped).
+type textBlock struct {
 	node *Node
-	// nest is the column a line must reach to belong to this item: its
-	// content column. dedentTo is how much is removed from its lines.
-	nest, dedentTo int
-	raw            []string
-	para           bool // a paragraph inside an item: kept as typed, not unescaped
-	kids           bool
-	marker         byte // listItem.marker; 0 for a paragraph
+	raw  []string
+	para bool
+}
+
+// openItem is a list item still open: a container holding every line that
+// reaches its content column (nest).
+type openItem struct {
+	nest   int
+	marker byte // listItem.marker
+	self   *textBlock
+	// cur is where the item's own text goes now: self until it has a child,
+	// then a paragraph block under it; nil once a child item or a blank line
+	// has closed that paragraph.
+	cur  *textBlock
+	kids bool
 }
 
 type head struct {
@@ -227,71 +237,24 @@ type head struct {
 	node  *Node
 }
 
-// itemFence is a code fence open inside a list item's text.
+// itemFence is a code fence open in an item's own text.
 type itemFence struct {
 	fence
-	col int // the fence's column; it closes only at the same column
+	col   int // the fence's column; it closes only at the same column
+	owner *openItem
 }
 
 type parser struct {
-	lines []string
-	root  Node
-	heads []head
-	list  []*openItem
-	items []*openItem // every item, to finish their text at the end
-	para  *Node       // the paragraph taking lines outside any list
+	lines  []string
+	root   Node
+	heads  []head
+	list   []*openItem  // the open items, outermost first; nests increase
+	blocks []*textBlock // every list block, to finish their text at the end
+	para   *Node        // the paragraph taking lines outside any list
 	// pending holds blank lines inside a list, until the next line says
 	// whether they belong to an item's text.
 	pending []string
-	// fence is open inside the top item: its lines are the item's text,
-	// never items, until it closes.
-	fence *itemFence
-}
-
-// openFence starts an item fence when the text just added to the top item
-// (line i, the fence at column col) opens one that closes, at the same
-// column, before the first line left of the item's content column. The
-// export writes every block line at or right of that column and a child's
-// lines deeper, and escapes each item-like line of a block, so in an export
-// a fence found this way holds only its own block's text.
-func (p *parser) openFence(i, col int, text string) {
-	f, ok := parseFence(text)
-	if !ok {
-		return
-	}
-	top := p.list[len(p.list)-1]
-	for _, l := range p.lines[i+1:] {
-		if blank(l) {
-			continue
-		}
-		if indent, _ := indentOf(l); indent < top.nest {
-			return
-		}
-		if f.closesAt(l, col) {
-			p.fence = &itemFence{f, col}
-			return
-		}
-	}
-}
-
-// fenceLine takes line l into the top item while an item fence is open.
-// It returns false when l is left of the item (the fence ends with it).
-func (p *parser) fenceLine(l string) bool {
-	top := p.list[len(p.list)-1]
-	indent, _ := indentOf(l)
-	if !blank(l) && indent < top.nest {
-		p.fence = nil
-		return false
-	}
-	for _, b := range p.pending {
-		top.raw = append(top.raw, dedent(b, top.dedentTo))
-	}
-	p.pending = nil
-	top.raw = append(top.raw, dedent(l, top.dedentTo))
-	if !blank(l) && p.fence.closesAt(l, p.fence.col) {
-		p.fence = nil
-	}
-	return true
+	fence   *itemFence
 }
 
 // container is where top-level content goes: the deepest open heading.
@@ -312,11 +275,56 @@ func (p *parser) closeList() {
 	p.fence = nil
 }
 
+// openFence opens an item fence when text, just added to owner's own text
+// from line i with the fence at column col, opens one that closes at the
+// same column before the first line left of owner's content column. The
+// export writes a block's lines at or right of its content column, a
+// child's deeper, and escapes every item-like line of a block, so in an
+// export a fence found this way holds only its own block's text, and an
+// unclosed one never swallows the children after it.
+func (p *parser) openFence(i int, owner *openItem, col int, text string) {
+	f, ok := parseFence(text)
+	if !ok {
+		return
+	}
+	for _, l := range p.lines[i+1:] {
+		if blank(l) {
+			continue
+		}
+		if indent, _ := indentOf(l); indent < owner.nest {
+			return
+		}
+		if f.closesAt(l, col) {
+			p.fence = &itemFence{f, col, owner}
+			return
+		}
+	}
+}
+
+// fenceLine takes line l into the fence's item while one is open. It
+// returns false when l is left of that item: the fence ends with it.
+func (p *parser) fenceLine(l string) bool {
+	o := p.fence.owner
+	indent, _ := indentOf(l)
+	if !blank(l) && indent < o.nest {
+		p.fence = nil
+		return false
+	}
+	for _, b := range p.pending {
+		o.cur.raw = append(o.cur.raw, dedent(b, o.nest))
+	}
+	p.pending = nil
+	o.cur.raw = append(o.cur.raw, dedent(l, o.nest))
+	if !blank(l) && p.fence.closesAt(l, p.fence.col) {
+		p.fence = nil
+	}
+	return true
+}
+
 // interrupting reports whether item line it would interrupt open text
-// (a paragraph, or the top item's text with no blank line between) rather
-// than continue a list as the next sibling of an item with the same marker:
-// then only an item that may interrupt a paragraph (listItem.interrupts)
-// starts.
+// (with no blank line between) rather than continue a list as the next
+// sibling of an item with the same marker: then only an item that may
+// interrupt a paragraph (listItem.interrupts) starts.
 func (p *parser) interrupting(it listItem) bool {
 	if len(p.list) == 0 {
 		return p.para != nil
@@ -334,90 +342,92 @@ func (p *parser) interrupting(it listItem) bool {
 	return true
 }
 
-// startItem places a list item by its indent: under the deepest open item
-// whose content column it reaches, else under the current heading.
+// startItem places a list item: under the deepest open item whose content
+// column its marker reaches, else under the current heading.
 func (p *parser) startItem(i int, it listItem) {
 	p.para = nil
 	p.pending = nil
 	for len(p.list) > 0 && it.indent < p.list[len(p.list)-1].nest {
 		p.list = p.list[:len(p.list)-1]
 	}
-	n := &Node{}
+	self := &textBlock{node: &Node{}, raw: []string{it.text}}
 	if k := len(p.list); k > 0 {
 		parent := p.list[k-1]
-		parent.kids = true
-		p.add(parent.node, n)
+		parent.kids, parent.cur = true, nil
+		p.add(parent.self.node, self.node)
 	} else {
-		p.add(p.container(), n)
+		p.add(p.container(), self.node)
 	}
-	o := &openItem{node: n, nest: it.content, dedentTo: it.content, raw: []string{it.text}, marker: it.marker}
+	o := &openItem{nest: it.content, marker: it.marker, self: self, cur: self}
 	p.list = append(p.list, o)
-	p.items = append(p.items, o)
-	p.openFence(i, it.content, it.text)
+	p.blocks = append(p.blocks, self)
+	p.openFence(i, o, it.content, it.text)
 }
 
-// listLine handles a non-blank, non-item line while a list is open. It
-// returns false when the line ends the list and must be read as top-level.
-func (p *parser) listLine(i int, l string) bool {
-	indent, _ := indentOf(l)
-	top := p.list[len(p.list)-1]
-	if len(p.pending) == 0 {
-		// Directly after the item's text: a continuation, at its column or
-		// lazily to the left of it, unless it starts a heading or a fence
-		// left of the content column.
-		if indent < top.nest {
-			if _, _, ok := parseHeading(l); ok {
-				return false
-			}
-			if _, ok := parseFence(l); ok {
-				return false
-			}
-		}
-		top.raw = append(top.raw, dedent(l, min(indent, top.dedentTo)))
-		p.openFence(i, indent, dedent(l, indent))
-		return true
-	}
-	// After blank lines: the deepest item whose content column the line
-	// reaches takes it.
-	for len(p.list) > 0 && indent < p.list[len(p.list)-1].nest {
-		p.list = p.list[:len(p.list)-1]
-	}
-	if len(p.list) == 0 {
-		p.pending = nil
+// lazy reports a line that can continue a paragraph left of its item's
+// content column: anything that does not start a block of its own.
+func lazy(l string) bool {
+	_, at := indentOf(l)
+	rest := l[at:]
+	if _, _, ok := parseHeading(l); ok {
 		return false
 	}
-	e := p.list[len(p.list)-1]
-	if !e.kids && !e.para {
+	if _, ok := parseFence(l); ok {
+		return false
+	}
+	return !isThematicBreak(rest) && !strings.HasPrefix(rest, ">") && !strings.HasPrefix(rest, "|")
+}
+
+// ownText adds line l (line i, at column indent) to item o's own text:
+// to its block while it has no children (blank lines between included),
+// else to the paragraph under it that is still open, else to a new one.
+func (p *parser) ownText(i int, o *openItem, l string, indent int) {
+	switch {
+	case o.cur == o.self && !o.kids:
 		for _, b := range p.pending {
-			e.raw = append(e.raw, dedent(b, e.dedentTo))
+			o.self.raw = append(o.self.raw, dedent(b, o.nest))
 		}
-		e.raw = append(e.raw, dedent(l, e.dedentTo))
-		p.pending = nil
-		p.openFence(i, indent, dedent(l, indent))
+	case o.cur != nil && len(p.pending) == 0:
+	default:
+		para := &textBlock{node: &Node{}, para: true}
+		p.add(o.self.node, para.node)
+		p.blocks = append(p.blocks, para)
+		o.kids, o.cur = true, para
+	}
+	p.pending = nil
+	o.cur.raw = append(o.cur.raw, dedent(l, o.nest))
+	p.openFence(i, o, indent, dedent(l, indent))
+}
+
+// listLine handles a non-blank, non-item line while a list is open: it is
+// the own text of the deepest open item whose content column it reaches
+// (the deeper items close), or, straight after text with no blank line
+// and not starting a block, a lazy continuation of the deepest item's
+// text. It returns false when it ends the list and is read as top-level.
+func (p *parser) listLine(i int, l string) bool {
+	indent, _ := indentOf(l)
+	k := len(p.list) - 1
+	for k >= 0 && indent < p.list[k].nest {
+		k--
+	}
+	top := p.list[len(p.list)-1]
+	if k < len(p.list)-1 && len(p.pending) == 0 && top.cur != nil && lazy(l) {
+		top.cur.raw = append(top.cur.raw, dedent(l, indent))
 		return true
 	}
-	// The item already has children (or is a paragraph): the text after
-	// the blank line is a new paragraph block under it.
-	host := e
-	if e.para {
-		p.list = p.list[:len(p.list)-1]
-		host = p.list[len(p.list)-1]
+	if k < 0 {
+		return false
 	}
-	host.kids = true
-	n := &Node{}
-	p.add(host.node, n)
-	o := &openItem{node: n, nest: host.nest + 1, dedentTo: host.nest, raw: []string{dedent(l, host.nest)}, para: true}
-	p.list = append(p.list, o)
-	p.items = append(p.items, o)
-	p.pending = nil
-	p.openFence(i, indent, dedent(l, indent))
+	p.list = p.list[:k+1]
+	p.ownText(i, p.list[k], l, indent)
 	return true
 }
 
 // Parse reads a page's Markdown into blocks: frontmatter, headings (which
 // nest what follows them), list items (nested by indent, their text
-// unescaped as the export escaped it), fenced code, and paragraphs (any
-// other run of non-blank lines, as typed). Links are not rewritten here.
+// unescaped as the export escaped it), fenced and indented code, and
+// paragraphs (any other run of non-blank lines, as typed). Links are not
+// rewritten here.
 func Parse(src string) []*Node {
 	src = strings.TrimPrefix(src, "\uFEFF")
 	src = strings.ReplaceAll(strings.ReplaceAll(src, "\r\n", "\n"), "\r", "\n")
@@ -439,7 +449,6 @@ func Parse(src string) []*Node {
 			if p.fenceLine(l) {
 				continue
 			}
-			p.closeList()
 		}
 		if blank(l) {
 			p.para = nil
@@ -458,6 +467,23 @@ func Parse(src string) []*Node {
 			}
 			p.closeList()
 		}
+		if indent, _ := indentOf(l); indent >= 4 && p.para == nil {
+			// Indented code: up to the next line left of column 4 that is
+			// not blank, trailing blank lines dropped.
+			j := i + 1
+			for j < len(lines) {
+				if ind, _ := indentOf(lines[j]); !blank(lines[j]) && ind < 4 {
+					break
+				}
+				j++
+			}
+			for j > i+1 && blank(lines[j-1]) {
+				j--
+			}
+			p.add(p.container(), &Node{Text: strings.Join(lines[i:j], "\n"), Code: true})
+			i = j - 1
+			continue
+		}
 		if f, ok := parseFence(l); ok {
 			p.para = nil
 			j := i + 1
@@ -474,7 +500,7 @@ func Parse(src string) []*Node {
 			for len(p.heads) > 0 && p.heads[len(p.heads)-1].level >= level {
 				p.heads = p.heads[:len(p.heads)-1]
 			}
-			n := &Node{Text: text}
+			n := &Node{Text: text, Heading: level}
 			p.add(p.container(), n)
 			p.heads = append(p.heads, head{level, n})
 			continue
@@ -486,16 +512,16 @@ func Parse(src string) []*Node {
 		p.para = &Node{Text: l}
 		p.add(p.container(), p.para)
 	}
-	for _, o := range p.items {
-		o.node.Text = itemText(o)
+	for _, b := range p.blocks {
+		b.node.Text = blockText(b)
 	}
 	return p.root.Children
 }
 
-// itemText joins an item's lines, dropping trailing blank ones, and undoes
-// the export's escaping: UnescapeFirstLine on the first line, UnescapeLine
-// on the rest. A paragraph inside an item is kept as typed.
-func itemText(o *openItem) string {
+// blockText joins a list block's lines, dropping trailing blank ones, and
+// undoes the export's escaping: UnescapeFirstLine on the first line,
+// UnescapeLine on the rest. A paragraph inside an item is kept as typed.
+func blockText(o *textBlock) string {
 	raw := o.raw
 	for len(raw) > 1 && blank(raw[len(raw)-1]) {
 		raw = raw[:len(raw)-1]
@@ -568,15 +594,32 @@ func frontmatter(lines []string) (string, int, bool) {
 	return strings.Join(out, "\n"), end + 1, true
 }
 
-// splitTags reads a tags value: "[a, b]", "a, b" or "a", each name
-// unquoted and without a leading "#".
+// splitTags reads a tags value: "[a, b]", "a, b" or "a", split at commas
+// outside quotes, each name unquoted and without a leading "#".
 func splitTags(v string) []string {
 	v = strings.TrimSpace(v)
 	if strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") {
 		v = v[1 : len(v)-1]
 	}
+	var parts []string
+	var quote rune
+	start := 0
+	for i, r := range v {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			}
+		case r == '"' || r == '\'':
+			quote = r
+		case r == ',':
+			parts = append(parts, v[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, v[start:])
 	var out []string
-	for _, t := range strings.Split(v, ",") {
+	for _, t := range parts {
 		t = strings.TrimSpace(t)
 		if len(t) >= 2 && (t[0] == '"' || t[0] == '\'') && t[len(t)-1] == t[0] {
 			t = t[1 : len(t)-1]

@@ -258,7 +258,7 @@ func boundTree(ns []*Node, split func(pieces int)) []*Node {
 		}
 		split(len(pieces))
 		for i, piece := range pieces {
-			m := &Node{Text: piece, Code: n.Code}
+			m := &Node{Text: piece, Code: n.Code, Heading: n.Heading}
 			if i == len(pieces)-1 {
 				m.Children = n.Children
 			}
@@ -282,6 +282,10 @@ type Report struct {
 	Blocks  int
 	Skipped []Skip
 	Splits  []Split
+	// Retired counts the live blocks left on a deleted page (M33's
+	// offline gap) that the import tombstoned when it revived the page:
+	// they belonged to the deleted page, not to the imported one.
+	Retired int
 }
 
 // Write prints the report: the counts, then every skipped path and every
@@ -315,6 +319,9 @@ func (r Report) Write(w io.Writer) error {
 	fmt.Fprintf(tw, "daily notes:\t%d\n", r.Daily)
 	fmt.Fprintf(tw, "blocks:\t%d\n", r.Blocks)
 	fmt.Fprintf(tw, "split blocks:\t%d\n", len(r.Splits))
+	if r.Retired > 0 {
+		fmt.Fprintf(tw, "retired blocks:\t%d (left live on a deleted page the import revives)\n", r.Retired)
+	}
 	fmt.Fprintf(tw, "skipped:\t%d (%s)\n", len(r.Skipped), strings.Join(parts, ", "))
 	// Each section aligns on its own, so the counts never move with a path.
 	if err := tw.Flush(); err != nil {
@@ -398,6 +405,12 @@ func DryRun(ctx context.Context, db *store.DB, plan *Plan) (Report, error) {
 		return Report{}, err
 	}
 	t := newTaken(pages)
+	dead := map[string]bool{}
+	for _, p := range pages {
+		if p.DeletedAt != nil {
+			dead[p.ID] = true
+		}
+	}
 	r := plan.base()
 	for _, p := range plan.Pages {
 		if s, hit := t.check(p); hit {
@@ -405,6 +418,13 @@ func DryRun(ctx context.Context, db *store.DB, plan *Plan) (Report, error) {
 			continue
 		}
 		r.add(p)
+		if dead[p.ID] {
+			left, err := db.LiveBlocks(ctx, p.ID)
+			if err != nil {
+				return Report{}, err
+			}
+			r.Retired += len(left)
+		}
 	}
 	r.sort()
 	return r, nil
@@ -433,10 +453,11 @@ func Apply(ctx context.Context, db *store.DB, plan *Plan) (Report, error) {
 		if len(batch) == 0 {
 			return nil
 		}
-		done, skipped, err := applyBatch(ctx, db, batch)
+		done, skipped, retired, err := applyBatch(ctx, db, batch)
 		if err != nil {
 			return err
 		}
+		r.Retired += retired
 		for _, p := range done {
 			r.add(p)
 		}
@@ -463,9 +484,9 @@ func Apply(ctx context.Context, db *store.DB, plan *Plan) (Report, error) {
 	return r, err
 }
 
-func applyBatch(ctx context.Context, db *store.DB, batch []Page) (done []Page, skipped []Skip, err error) {
+func applyBatch(ctx context.Context, db *store.DB, batch []Page) (done []Page, skipped []Skip, retired int, err error) {
 	err = db.Update(ctx, func(tx *store.Tx) error {
-		done, skipped = nil, nil
+		done, skipped, retired = nil, nil, 0
 		pages, err := tx.Pages()
 		if err != nil {
 			return err
@@ -492,6 +513,21 @@ func applyBatch(ctx context.Context, db *store.DB, batch []Page) (done []Page, s
 			}
 			cs = append(cs, changes(p, db, created[p.ID])...)
 			done = append(done, p)
+			if created[p.ID] == "" {
+				continue
+			}
+			// A revived page: blocks still live on the deleted page (an
+			// offline edit that outlived the delete) are tombstoned.
+			left, err := tx.LiveBlocks(p.ID)
+			if err != nil {
+				return err
+			}
+			for _, b := range left {
+				now := db.Clock().Now().String()
+				b.UpdatedAt, b.DeletedAt = now, &now
+				cs = append(cs, store.Change{Kind: store.KindBlock, Block: &b})
+			}
+			retired += len(left)
 		}
 		res, err := tx.Apply(cs)
 		if err != nil {
@@ -505,9 +541,9 @@ func applyBatch(ctx context.Context, db *store.DB, batch []Page) (done []Page, s
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
-	return done, skipped, nil
+	return done, skipped, retired, nil
 }
 
 // changes is one page and its blocks as rows: new UUIDv7 block ids,

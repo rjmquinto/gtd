@@ -1,6 +1,9 @@
 package importsb
 
 import (
+	"fmt"
+	"math/rand"
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -296,5 +299,186 @@ func TestASplitMakesNoEmptyBlock(t *testing.T) {
 	}
 	if got := splitText(text, store.MaxTextRunes); len(got) != 2 {
 		t.Errorf("%d pieces, want 2", len(got))
+	}
+}
+
+// Review round 2.
+
+func TestFencesAndTextOfAParentItemAfterItsChildren(t *testing.T) {
+	src := "- a\n  - b\n\n  ```bash\n  echo [[X|y]]\n  - not an item\n  ```\n\n# Next\n- c [[P#h]]\n"
+	ns, _ := parsePage("P.md", src)
+	want := "a\n  b\n  ```bash⏎echo [[X|y]]⏎- not an item⏎```\nNext\n  c [[P]]\n"
+	if got := dump(ns); got != want {
+		t.Errorf("after a blank:\n%s\nwant\n%s", got, want)
+	}
+	check(t, "no blank", "- a\n  - b\n  ```\n  x\n  ```\n  - c\n", "a\n  b\n  ```⏎x⏎```\n  c\n")
+	check(t, "parent text after a child", "- a\n  - b\n  more of a\n  and more\n\n  again\n  - c\n", "a\n  b⏎more of a⏎and more\n  again\n  c\n")
+	check(t, "lazy goes to the deepest", "- a\n  - b\nlazy\n", "a\n  b⏎lazy\n")
+}
+
+func TestABlockStartLeftOfAnItemEndsIt(t *testing.T) {
+	check(t, "break", "- a\n---\n", "a\n---\n")
+	check(t, "quote", "- a\n> q\n", "a\n> q\n")
+	check(t, "table", "- a\n| t |\n", "a\n| t |\n")
+	check(t, "quote at the column stays", "- a\n  > q\n", "a⏎> q\n")
+}
+
+func TestIndentedCodeIsCode(t *testing.T) {
+	src := "text\n\n    if [[ -f $x ]]; then\n\n      echo [[A|b]]\n    fi\n\nafter [[A|b]]\n"
+	ns, _ := parsePage("P.md", src)
+	want := "text\n[code]    if [[ -f $x ]]; then⏎⏎      echo [[A|b]]⏎    fi\nafter b ([[A]])\n"
+	if got := dump(ns); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+	check(t, "a lazy paragraph line is not code", "text\n    more\n", "text⏎    more\n")
+}
+
+func TestQuotedTagsKeepTheirCommas(t *testing.T) {
+	check(t, "quoted", "---\ntags: [\"a, b\", 'c, d', e]\n---\n", "#[[a, b]] #[[c, d]] #e\n")
+	check(t, "bare quoted", "---\ntags: \"a, b\"\n---\n", "#[[a, b]]\n")
+}
+
+// TestHeadingsAndFencesInGeneratedPages: for random pages mixing headings,
+// paragraphs, nested lists, blank lines and fences (top-level and inside
+// items), every heading line outside a fence becomes a heading block, no
+// fence content becomes a heading, and no code block holds a line from
+// outside a fence.
+func TestHeadingsAndFencesInGeneratedPages(t *testing.T) {
+	rng := rand.New(rand.NewSource(7))
+	for page := 0; page < 3000; page++ {
+		var lines []string
+		tok := 0
+		next := func() string { tok++; return fmt.Sprintf("t%d", tok) }
+		var headings, outside, inside []string
+		fenceOf := map[string]string{} // a fence line's token → its fence's
+		fenceLines := func(col int, char string) {
+			pad := strings.Repeat(" ", col)
+			id := next()
+			lines = append(lines, pad+char+id)
+			for k := rng.Intn(4); k >= 0; k-- {
+				x := next()
+				inside = append(inside, x)
+				fenceOf[x] = id
+				switch rng.Intn(4) {
+				case 0:
+					lines = append(lines, pad+"- "+x)
+				case 1:
+					lines = append(lines, pad+"# "+x)
+				case 2:
+					lines = append(lines, "")
+					inside = inside[:len(inside)-1]
+				default:
+					lines = append(lines, pad+"  1. "+x+" [[A|b]]")
+				}
+			}
+			lines = append(lines, pad+char)
+		}
+		for el := rng.Intn(10) + 1; el > 0; el-- {
+			if rng.Intn(3) == 0 {
+				lines = append(lines, "")
+			}
+			switch rng.Intn(5) {
+			case 0:
+				x := next()
+				headings, outside = append(headings, x), append(outside, x)
+				lines = append(lines, strings.Repeat("#", rng.Intn(3)+1)+" "+x)
+			case 1:
+				x := next()
+				outside = append(outside, x)
+				lines = append(lines, "para "+x)
+			case 2:
+				fenceLines(0, []string{"```", "~~~"}[rng.Intn(2)])
+			default:
+				cols := []int{0} // the content columns of the open items
+				for it := rng.Intn(5) + 1; it > 0; it-- {
+					// cols[d] is where an item at depth d starts: the content
+					// column of the last item one level up.
+					depth := rng.Intn(min(len(cols), 4))
+					cols = cols[:depth+1]
+					x := next()
+					outside = append(outside, x)
+					marker := []string{"- ", "* "}[rng.Intn(2)]
+					lines = append(lines, strings.Repeat(" ", cols[depth])+marker+"item "+x)
+					cols = append(cols, cols[depth]+len(marker))
+					switch rng.Intn(5) {
+					case 0:
+						y := next()
+						outside = append(outside, y)
+						lines = append(lines, strings.Repeat(" ", cols[depth+1])+"more "+y)
+					case 1:
+						if rng.Intn(2) == 0 {
+							lines = append(lines, "")
+						}
+						fenceLines(cols[depth+1], []string{"```", "~~~"}[rng.Intn(2)])
+					case 2:
+						lines = append(lines, "")
+					}
+				}
+			}
+		}
+		src := strings.Join(lines, "\n") + "\n"
+		ns, _ := parsePage("P.md", src)
+		var all []*Node
+		var walk func([]*Node)
+		walk = func(ns []*Node) {
+			for _, n := range ns {
+				all = append(all, n)
+				walk(n.Children)
+			}
+		}
+		walk(ns)
+		has := func(text, x string) bool {
+			return regexp.MustCompile(`\b` + x + `\b`).MatchString(text)
+		}
+		for _, h := range headings {
+			found := false
+			for _, n := range all {
+				if n.Heading > 0 && n.Text == h {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("heading %s is not a heading block in\n%s\ngot\n%s", h, src, dump(ns))
+			}
+		}
+		for _, n := range all {
+			if n.Code {
+				for _, x := range outside {
+					if has(n.Text, x) {
+						t.Fatalf("code block holds %s from outside a fence in\n%s\ngot\n%s", x, src, dump(ns))
+					}
+				}
+			}
+			if n.Heading > 0 {
+				for _, x := range inside {
+					if has(n.Text, x) {
+						t.Fatalf("fence line %s became a heading in\n%s\ngot\n%s", x, src, dump(ns))
+					}
+				}
+			}
+			for _, x := range inside {
+				if has(n.Text, x) && !has(n.Text, fenceOf[x]) {
+					t.Fatalf("fence line %s is not in its fence's block %s in\n%s\ngot\n%s", x, fenceOf[x], src, dump(ns))
+				}
+				if has(n.Text, x) && strings.Contains(n.Text, x+" ([[A]])") {
+					t.Fatalf("a link in a fence was rewritten (%s) in\n%s\ngot\n%s", x, src, dump(ns))
+				}
+			}
+		}
+	}
+}
+
+func TestBacktickFencesAreFoundByLines(t *testing.T) {
+	cases := []struct{ in, want string }{
+		// The fence's backtick count differs from any inline run inside it.
+		{"```\n`` [[A|b]]\n```\n[[C|d]]", "```\n`` [[A|b]]\n```\nd ([[C]])"},
+		{"  ````sh\n  [[A|b]] ```\n  ````\n[[C|d]]", "  ````sh\n  [[A|b]] ```\n  ````\nd ([[C]])"},
+		{"```\nunclosed [[A|b]]", "```\nunclosed [[A|b]]"},
+		{"``` x ` y\n[[A|b]]", "``` x ` y\nb ([[A]])"},
+	}
+	for _, c := range cases {
+		if got := rewriteLinks(c.in); got != c.want {
+			t.Errorf("rewriteLinks(%q) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }
