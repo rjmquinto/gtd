@@ -4,13 +4,15 @@
 The `stratad` executable: the Strata server. It serves Strata's sync API and
 embedded PWA from `strata.db`, and checks logins against the shared `auth.db`
 that `gtdd` creates. Process wiring only — config, construction, the HTTP
-lifecycle and the `backup` / `export` / `version` / `help` subcommands.
+lifecycle and the `backup` / `export` / `import` / `version` / `help`
+subcommands.
 
 ## Ownership
 Owns `main.go` and `main_test.go`. Delegates the HTTP surface to
 `internal/strata/api`, persistence to `internal/strata/store`, the login to
 `internal/platform/auth` + `authhttp`, backups to `internal/platform/backupcli`,
-the export mapping to `internal/strata/export` and the frontend to `web/strata` (package `stratweb`).
+the export mapping to `internal/strata/export`, the SilverBullet import to
+`internal/strata/importsb` and the frontend to `web/strata` (package `stratweb`).
 
 ## Local Contracts
 - **Configuration**, environment only:
@@ -36,6 +38,24 @@ the export mapping to `internal/strata/export` and the frontend to `web/strata` 
   is built in memory first, so a failure writes nothing to stdout. On
   success stdout is empty (unless it is `-`); stderr says how many blocks on deleted or missing
   pages were left out, when any were.
+- **`stratad import [--apply] <dir|zip>`** (M36) imports a SilverBullet
+  space (`internal/strata/importsb`) into `STRATA_DB` and prints the report
+  on stdout (counts, then every skipped path and split block). Without
+  `--apply` it is a dry run: `store.OpenReadOnly`, nothing written. With
+  it, `store.Open`, but only on an existing file (a wrong `STRATA_DB` is
+  exit 1, never a new empty database). `--apply` may come before or after
+  the source; any other flag, a second source or none is a usage error. A
+  failed apply prints the report of the batches written (`STOPPED`), then
+  the error (exit 1). A source with no `.md` files prints the report, then
+  "no pages found … is the right folder or volume mounted?" (exit 1).
+- **Importing while the server runs is safe**, and is the recommended way:
+  WAL, `busy_timeout` and `_txlock=immediate` make each import batch wait
+  for the server's writes (and the server for the batch's, briefly);
+  `store.Open` seeds the import's clock from the greatest stored HLC and
+  each batch moves it past `Tx.MaxHLC` again, so imported rows order after
+  everything stored; the collision check is inside each batch's
+  transaction; the server reads `server_seq` from the database, so devices
+  pull the new rows on their next sync. Take `stratad backup` first.
 - Exit codes: `0` ok · `1` runtime failure · `2` usage error. An unknown first
   argument is a usage error and never starts the server.
 - Each process keeps its own login limiter (`auth.NewLimiter`), as documented in
@@ -53,6 +73,9 @@ the export mapping to `internal/strata/export` and the frontend to `web/strata` 
   `main.go` (`dispatch`).
 - **`stratad export`** — the Markdown zip of `strata.db`. Start: `main.go`
   (`exportZip`). Detail in `../../internal/strata` (`export/`).
+- **`stratad import`** — a SilverBullet space into `strata.db`. Start:
+  `main.go` (`importArgs`, `importSpace`). Detail in
+  `../../internal/strata` (`importsb/`).
 
 ## Child DOX Index
 - (none)

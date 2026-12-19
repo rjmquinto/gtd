@@ -2,11 +2,12 @@
 // API and its embedded PWA from strata.db, with logins checked against the
 // shared auth.db that gtdd also uses.
 //
-//	stratad                          run the server (configured by environment)
-//	stratad backup [path] [--keep N] write a consistent SQLite backup of STRATA_DB
-//	stratad export <out.zip | ->     write every live page of STRATA_DB as Markdown in a zip
-//	stratad version                  print "stratad <commit> <goversion>"
-//	stratad help                     print usage
+//	stratad                            run the server (configured by environment)
+//	stratad backup [path] [--keep N]   write a consistent SQLite backup of STRATA_DB
+//	stratad export <out.zip | ->       write every live page of STRATA_DB as Markdown in a zip
+//	stratad import [--apply] <dir|zip> import a SilverBullet space into STRATA_DB (a dry run without --apply)
+//	stratad version                    print "stratad <commit> <goversion>"
+//	stratad help                       print usage
 package main
 
 import (
@@ -31,6 +32,7 @@ import (
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/backupcli"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/api"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/export"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/importsb"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/store"
 	stratweb "gitea.internal.joshquinto.com/josh/gtd/web/strata"
 	_ "time/tzdata" // TZ works in the alpine image without its tzdata package
@@ -82,6 +84,17 @@ func dispatch(args []string, stdout, stderr io.Writer) (code int, runServer bool
 			return 1, false
 		}
 		return 0, false
+	case "import":
+		apply, src, ok := importArgs(args[1:])
+		if !ok {
+			usage(stderr)
+			return 2, false
+		}
+		if err := importSpace(loadConfig().dbPath, src, apply, stdout); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1, false
+		}
+		return 0, false
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "stratad %s %s\n", commit(), runtime.Version())
 		return 0, false
@@ -103,6 +116,11 @@ usage:
                            [--keep N]  prune old auto-named backups, keeping N
   stratad export <out.zip> write every live page of STRATA_DB as Markdown files
                            in a zip (read-only; never overwrites; - is stdout)
+  stratad import <dir|zip> import a SilverBullet space (a folder of .md files, or
+                           a zip of one) into STRATA_DB; prints a report and
+                           writes nothing unless --apply is given. Pages whose
+                           title Strata already has are skipped, so a re-run
+                           is safe. Take a backup first.
   stratad version          print the build revision and Go version
   stratad help             print this message
 
@@ -235,6 +253,67 @@ func exportZip(dbPath, out string, stdout, stderr io.Writer, now time.Time) erro
 	}
 	reportSkipped(stderr, skipped)
 	return nil
+}
+
+// importArgs reads `import`'s arguments: one source and an optional
+// --apply, in either order. Any other flag is a usage error, never a path.
+func importArgs(args []string) (apply bool, src string, ok bool) {
+	for _, a := range args {
+		switch {
+		case a == "--apply" && !apply:
+			apply = true
+		case a == "" || strings.HasPrefix(a, "-") || src != "":
+			return false, "", false
+		default:
+			src = a
+		}
+	}
+	return apply, src, src != ""
+}
+
+// importSpace reads the SilverBullet space at src and imports it into the
+// database at dbPath, printing the report to stdout. A dry run opens the
+// database read-only and writes nothing; --apply opens it for writing, and
+// never creates it: a wrong STRATA_DB is an error, not a new empty
+// database. A failed apply still prints what the batches written so far
+// did. A source with no .md files at all is an error (exit 1) after the
+// report: most likely the wrong folder or volume is mounted.
+func importSpace(dbPath, src string, apply bool, stdout io.Writer) (err error) {
+	plan, err := importsb.Read(src)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err == nil && plan.Files == 0 {
+			err = fmt.Errorf("import: no pages found in %s (no .md files): is the right folder or volume mounted?", src)
+		}
+	}()
+	ctx := context.Background()
+	if !apply {
+		db, err := store.OpenReadOnly(dbPath)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		r, err := importsb.DryRun(ctx, db, plan)
+		if err != nil {
+			return fmt.Errorf("import: %w", err)
+		}
+		return r.Write(stdout)
+	}
+	if _, err := os.Stat(dbPath); err != nil {
+		return fmt.Errorf("strata db: %w", err)
+	}
+	db, err := store.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	r, err := importsb.Apply(ctx, db, plan)
+	if werr := r.Write(stdout); err == nil {
+		err = werr
+	}
+	return err
 }
 
 // reportSkipped says on stderr how many live blocks were left out because

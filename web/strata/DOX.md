@@ -57,6 +57,10 @@ HLC's normative definition (`../../internal/platform/hlc`).
   order is numeric order. `between(a, null)` (an append) steps one digit
   rather than halving, so the key grows one character per ~61 appends; inserts
   between two blocks halve the gap. 64 characters is the server's bound.
+  The SilverBullet import (M36) mints sibling keys in Go
+  (`../../internal/strata/importsb` `SortKeys`); `domain.test.ts` asserts
+  that `compareKeys` orders them and `between` fits around them, from
+  `../../internal/strata/importsb/testdata/sortkeys_fixture.json`.
 - **The tree is repaired for display only** (`domain/tree.ts`): a block whose
   parent is missing, tombstoned, on another page or in a cycle is drawn at the
   top level. The export draws the same tree with a Go copy

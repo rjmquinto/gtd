@@ -84,9 +84,11 @@ func (db *DB) bootstrapClock(ctx context.Context) (*hlc.Clock, error) {
 }
 
 // MaxHLC returns the greatest updated_at across both tables, or the zero HLC.
-func (db *DB) MaxHLC(ctx context.Context) (hlc.HLC, error) {
+func (db *DB) MaxHLC(ctx context.Context) (hlc.HLC, error) { return maxHLC(ctx, db) }
+
+func maxHLC(ctx context.Context, q querier) (hlc.HLC, error) {
 	var s sql.NullString
-	if err := db.QueryRowContext(ctx, `
+	if err := q.QueryRowContext(ctx, `
 		SELECT MAX(u) FROM (SELECT MAX(updated_at) AS u FROM pages
 		                    UNION ALL SELECT MAX(updated_at) FROM blocks)`).Scan(&s); err != nil {
 		return hlc.HLC{}, err

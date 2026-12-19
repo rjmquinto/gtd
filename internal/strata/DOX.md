@@ -11,13 +11,24 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   `validate.go` (the per-row bounds, mirrored in
   `../../web/strata/src/domain/validate.ts` against
   `store/testdata/validate_fixture.json`), `store.go` (`Open`, the clock),
-  `sync.go` (`Changes`, `Apply`), `snapshot.go` (`Snapshot`, one read
+  `sync.go` (`Changes`, `Apply`), `tx.go` (`Update`, one write transaction
+  whose `Tx` can read `Pages`, `MaxHLC` and `LiveBlocks` before it
+  `Apply`s, for the import's collision check; `DB.Pages`, `DB.LiveBlocks`), `snapshot.go` (`Snapshot`, one read
   transaction over every live page and block; `OpenReadOnly`, `mode=ro`
   with `busy_timeout(5000)` in the DSN (every pooled connection has it), no
   migration and no clock, for `stratad export`).
 - `export/` (M35) — the Markdown export: `Build` (pages → files), `Render`
   (one page's outline), `WriteZip`, `Zip` (snapshot → zip). It imports only
-  `store`, `../platform/hlc` (zip times) and the stdlib, and only reads.
+  `store`, `../platform/hlc` (zip times) and the stdlib, and only reads. It
+  exports the client's title and link helpers (`ParseLinks`,
+  `NormalizeTitle`, `TitleKey`, `PageIDFor`, `IsISODate`, `ValidTitle`,
+  `BareTag`) and the escape inverses (`UnescapeLine`, `UnescapeFirstLine`)
+  for the import.
+- `importsb/` (M36) — the SilverBullet import: `Read`/`ReadFS` (a folder or
+  zip → a `Plan`), `Parse` (`markdown.go`, a page → blocks),
+  `rewriteLinks` (`links.go`), `SortKeys` (`sortkey.go`), `DryRun`,
+  `Apply`, `Report`. It imports only `store`, `export` (the shared
+  helpers), `../platform/ids` (block ids) and the stdlib.
 - `api/` — the HTTP surface: `/healthz` (pings both databases), the shared
   `/api/auth/*` (mounted from `../platform/authhttp`), `GET`/`POST /api/sync`,
   the `/api/` JSON 404 and the PWA (`../platform/webstatic`, with
@@ -52,8 +63,8 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   block is not its own parent; HLCs parse; a `daily-` id is a real ISO date and
   its title equals it.
 
-- **The export mapping (M35)** is the contract M36's SilverBullet import
-  reverses; change it only with the import:
+- **The export mapping (M35)** is the contract the SilverBullet import
+  (M36, below) reverses; change it only with the import:
   - every live page is one file, empty ones too; tombstoned pages and blocks,
     and live blocks whose page is missing or tombstoned, are left out;
   - path: the title split on `/` into folders, each segment cleaned (control
@@ -146,6 +157,137 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     with the newest `updated_at` of the page and its live blocks (All pages'
     "edited"), in the server's local zone (a zip's MS-DOS time is read as
     local time); the same snapshot on the same server gives the same bytes.
+- **The SilverBullet import (M36)** reads a space (SilverBullet 2.12.1: a
+  folder of `.md` files, or a zip of one). A zip whose only top entry
+  (`__MACOSX/` aside) is a wrapper folder — `strata-export-…`, or one
+  holding `index.md`, `CONFIG.md`, `SETTINGS.md`, `PLUGS.md`, `Library/` or
+  `_plug/` — has that folder as the space (`Plan.Root`, reported); any
+  other top folder stays in the titles, as for a folder. A space with no
+  `.md` files at all is warned about (`no pages found`; the CLI exits 1):
+  - **pages:** every `*.md` file, in path order. The title is the path
+    without `.md`, `/`-separated, normalized as the client does; a title
+    that is, or ends in, `/YYYY-MM-DD` (a real date) is that day's daily
+    note (`daily-YYYY-MM-DD`, titled with the date); any other page's id
+    is `PageIDFor(title)`. An empty file is an empty page;
+  - **skipped and reported:** `system` (top-level `Library/`, `_plug/`,
+    `CONFIG.md`, `SETTINGS.md`, `PLUGS.md`, and every dot file or folder),
+    `attachment` (any other file; an embed stays in the text as written),
+    `invalid title` (not 1–500 runes, not a storable page, or not the
+    client's `bracketSafe`: no `[[`/`]]`, no leading `[` or trailing `]`),
+    `duplicate day` (a second file for one day: the first path wins),
+    `symlink` (broken; resolving outside the space's folder, "points outside
+    the space"; a folder link back into its own path; folders over
+    64 deep, "too deep"; a zip's symlink entry, "not followed in a zip";
+    other symlinks are followed, a linked file read as that file),
+    `collision` (a second file with one title key, or a title key or id a
+    live Strata page already has, daily notes included). So a re-run
+    skips everything it imported. A tombstoned page at the id is revived
+    and keeps its `created_at`. In the same transaction any block still
+    live at an imported page's id (on a deleted page, M33's offline gap,
+    or with no page row at all) is tombstoned and counted
+    (`Report.Retired`, "retired blocks", in the dry run too): it was never
+    the imported page's;
+  - **body** (`Parse`, line-based, no Markdown library): a leading
+    `---`…`---` frontmatter is the first block, each line as typed except
+    `tags` (`[a, b]`, `a, b`, `a` or a YAML block list, split at commas
+    outside quotes), written as `#a`
+    or `#[[a b]]` by the export's `BareTag` rule, the block left out when
+    empty; an ATX heading (`#`–`######` then a space or tab, so `#tag` is
+    not one) is a block holding its text and nesting everything up to the
+    next heading of its level or higher (skipped levels nest too); a list
+    item (`-` `*` `+` `1.` `1)`, then a space, a tab or the end) is a
+    block under the current heading, nested under the deepest open item
+    whose content column its marker reaches, its marker dropped (an
+    ordered list's numbers are lost; `[ ]`/`[x]` stay as typed). While
+    text is open (a paragraph, or an item's text with no blank line
+    between) an ordered line starts an item only when it is non-empty and
+    numbered 1, or is the next sibling of an item with the same delimiter
+    (CommonMark), so `1984. Then` stays text; bullets always start one (a
+    bare `-` is the export's empty block); a fenced
+    block (```` ``` ````/`~~~`) outside a list is one block, fences
+    included, its links untouched; any other run of non-blank lines
+    (paragraphs, tables, quotes, HTML, setext headings, thematic breaks)
+    is one block as typed. Blank lines are never blocks;
+  - **list item text** is its first line plus every following line up to
+    the next item, heading or fence left of its content column: lines at
+    or right of the column (and lazy lines left of it, straight after the
+    item's text) are dedented to the column (tabs at 4) and joined; after
+    blank lines, text reaching the column continues the item if it has no
+    children yet, else becomes a new paragraph block under it. The list is
+    a stack of open items: each line belongs to the deepest open item whose
+    content column it reaches (the deeper ones close) and is that item's
+    own text (a paragraph under it once it has children: a run of lines
+    up to a blank line or a child item). Straight after text, with no
+    blank line, a line left of the deepest item's column that does not
+    start a block (heading, fence, thematic break, `>`, `|`) is that
+    item's lazy continuation; anything else left of every item closes the
+    list. A fence
+    (```` ``` ```` or `~~~`) in an item's text whose closing fence is at
+    the same column, before any line left of the item, holds its lines as
+    the item's text, item-like ones included; any other fence line is
+    text and the lines after it are read as usual (so an export's
+    unclosed fence never swallows its children: the export writes a
+    block's own lines at its content column, children's deeper, and
+    escapes every item-like line); the fence is measured against the item
+    whose own text it is. Outside a list, a run of lines indented four or
+    more (not continuing a paragraph) is indented code, one code block.
+    `UnescapeFirstLine` undoes the
+    first line, `UnescapeLine` the rest. Trailing blank lines are dropped
+    (see the round-trip losses below). An empty item (`-` alone) takes no
+    lazy lines, and its empty first line gives way to the first text at
+    its column (the export writes an empty first line with more after it
+    as `&#10;`, so this never meets an export);
+  - **links** (`rewriteLinks`, every block but fenced code, skipping
+    fences on their own lines, ```` ``` ```` or `~~~` at most three columns
+    in from the block's own column (an item's text is dedented to it), found
+    line by line, and backtick code spans and indented code outside them;
+    indented code is a line four or more columns in that opens the text
+    or follows a blank line, which inside an item is code four past its
+    column): `[[Page#Header]]`, `[[Page@pos]]`,
+    `[[Page$anchor]]` → `[[Page]]`; `[[Page|alias]]` → `[[Page]]` when
+    the two have one title key, else `alias ([[Page]])`; a target ending in
+    `/YYYY-MM-DD` → `[[YYYY-MM-DD]]`; `[[#Header]]` → its text; `#tag` and
+    `#[[tag]]` stay, except that a tag (or a frontmatter tag) naming a
+    `…/YYYY-MM-DD` page names the daily note (`#2026-12-16`); an embed
+    (`![[…]]`) stays as written. A link to a skipped (colliding) page still names its
+    title, which is the Strata page with it. An export's `[[Name|old]]`
+    comes back as `old ([[Name]])`;
+  - **round-trip losses:** an export imports back to the same outline
+    (`TestExportImportRoundTrip`, `TestRoundTripOfRandomTexts`) except:
+    - a block whose text ends in a blank line loses it: a list's blank
+      lines cannot be told from a loose list's separators;
+    - a link to a page that does not exist, whose title holds `#`, `@`,
+      `$` or `|`, is exported as typed and read back by SilverBullet's
+      link grammar, as SilverBullet reads it (`[[C# tips]]` → `[[C]]`,
+      `[[a|b]]` → `b ([[a]])`);
+    - a page titled `…/YYYY-MM-DD` becomes that day's daily note (or is
+      skipped as a duplicate day), by the daily-note rule;
+    - a link the export renamed, `[[Name|old]]`, comes back as
+      `old ([[Name]])`; inside code (a code span or fence, or indented
+      code, which includes a block whose first line starts with a tab or
+      four or more spaces) it is not rewritten and comes back as
+      `[[Name|old]]`, a link to a page that does not exist (the export
+      rewrites links without knowing about code).
+    `TestKnownRoundTripLosses` pins all but the first;
+  - **bound:** a block over 20 000 runes is split at blank lines, then
+    line ends, then anywhere, into siblings (children under the last
+    piece; a blank piece is dropped, and a block of only whitespace
+    becomes one empty block that keeps its children); each split is
+    reported;
+  - **writing** (`Apply`): pages in batches of about 500 changes, one
+    `store.Update` each, a page and its blocks never split across two. In
+    each, the live pages are read and colliding pages skipped, the clock
+    is moved past `Tx.MaxHLC`, and rows are stamped from the store's
+    clock: new UUIDv7 block ids and `SortKeys(n)` per sibling set (n keys
+    of one width, digits `1`–`z`, spread evenly; near the width's capacity
+    neighbours can be adjacent, and an insert between them adds a digit;
+    `importsb/testdata/sortkeys_fixture.json` is asserted by Go and the
+    client's `compareKeys`/`between`). A rejected row rolls back its batch
+    and stops the import with `ErrRejected`; earlier batches stay, the
+    report says `STOPPED` with the batches and pages written, and a re-run
+    skips them;
+  - **dry run** (`DryRun`): the same report from `DB.Pages` on an
+    `OpenReadOnly` handle; nothing is written.
 - **`GET /api/export`** (authenticated) builds the zip in memory first, so a
   failure is a JSON 500; `application/zip`, an attachment named
   `strata-export-YYYY-MM-DD.zip` (the server's local date, UTC in the
@@ -157,8 +299,11 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
 - `go test ./internal/strata/...` — the store (migration, LWW, feed paging,
   per-row rejection, drift, daily convergence, the fixture table, the
   snapshot and the read-only open), the export (paths, collisions, bodies,
-  orphans, the tree fixture, the zip) and the API (shared login both ways,
-  revocation, reset, healthz, static, export).
+  orphans, the tree fixture, the zip), the import (`Parse` cases, link
+  rewrites, splits, the sample space in `importsb/testdata/space`,
+  collisions, re-runs, the dry run, zip input, batches and rollback, the
+  export round trip, random round trips, the sort-key fixture) and the API
+  (shared login both ways, revocation, reset, healthz, static, export).
 
 ## Feature Map
 - **Strata sync (M29)** — the change feed and the LWW merge over pages and
@@ -172,6 +317,13 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   (`getExport`), `export/testdata/tree_fixture.json`,
   `export/testdata/links_fixture.json`; the CLI in `../../cmd/stratad`, the
   button in `../../web/strata`.
+
+- **SilverBullet import (M36)** — a SilverBullet space into pages and
+  blocks, from `stratad import`. Start: `importsb/importsb.go`. Files:
+  `importsb/markdown.go` (`Parse`), `importsb/links.go`,
+  `importsb/sortkey.go`, `store/tx.go`, `importsb/testdata/`; the shared
+  helpers in `export/links.go` and `export/export.go`; the CLI in
+  `../../cmd/stratad`.
 
 ## Child DOX Index
 - (none)

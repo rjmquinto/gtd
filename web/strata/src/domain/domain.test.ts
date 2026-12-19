@@ -47,6 +47,34 @@ describe('sortKey', () => {
   it('equal keys order by id', () => {
     expect(compareKeys({ sort_key: 'V', id: 'b' }, { sort_key: 'V', id: 'a' })).toBe(1)
   })
+
+  it('sortKeyOrdersTheImportsKeys', () => {
+    // The SilverBullet import (internal/strata/importsb SortKeys) mints n
+    // sibling keys at once; Go asserts the same fixture
+    // (TestSortKeysMatchTheClientFixture). The client must order them as
+    // generated and be able to insert around and between them.
+    const fx = JSON.parse(readFileSync('../../internal/strata/importsb/testdata/sortkeys_fixture.json', 'utf8')) as {
+      n: number
+      keys: string[]
+    }[]
+    expect(fx.length).toBeGreaterThan(4)
+    for (const { n, keys } of fx) {
+      expect(keys.length).toBe(n)
+      const rows = keys.map((k, i) => ({ sort_key: k, id: String(n - i).padStart(4, '0') }))
+      expect([...rows].reverse().sort(compareKeys).map((r) => r.sort_key)).toEqual(keys)
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i]
+        expect(k.length).toBeLessThanOrEqual(MAX_SORT_KEY_LEN)
+        expect(k.endsWith('0')).toBe(false)
+        for (const c of k) expect(DIGITS.includes(c)).toBe(true)
+        const next = keys[i + 1] ?? null
+        const mid = between(k, next)
+        expect(mid > k).toBe(true)
+        if (next !== null) expect(mid < next).toBe(true)
+      }
+      expect(between(null, keys[0]) < keys[0]).toBe(true)
+    }
+  })
 })
 
 describe('validate', () => {

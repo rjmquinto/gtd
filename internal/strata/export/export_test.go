@@ -275,7 +275,7 @@ func TestListMarkersInBlockTextAreEscapedReversibly(t *testing.T) {
 		t.Fatalf("Render:\n%s\nwant\n%s", got, want)
 	}
 	for _, l := range []string{"- x", "* x", "+", "1. x", "123456789) x", "  - x", "\t* x", "\\- x", "\\\\- x", "1\\. x", "-x", "1.5", "#h", "", "plain"} {
-		if back := unescapeLine(escapeLine(l)); back != l {
+		if back := UnescapeLine(escapeLine(l)); back != l {
 			t.Errorf("%q → %q → %q", l, escapeLine(l), back)
 		}
 	}
@@ -411,7 +411,7 @@ func TestThematicBreaksAndSetextUnderlinesAreEscaped(t *testing.T) {
 		t.Fatalf("Render:\n%s\nwant\n%s", got, want)
 	}
 	for _, l := range []string{"---", "\\---", "\\\\---", "* * *", "___", " _ _ _ ", "=", "==  ", "\\==", "--", "-- x", "==x", "__", "1\\\\) x", "\\1. x"} {
-		if back := unescapeLine(escapeLine(l)); back != l {
+		if back := UnescapeLine(escapeLine(l)); back != l {
 			t.Errorf("%q → %q → %q", l, escapeLine(l), back)
 		}
 	}
@@ -426,7 +426,7 @@ func TestEscapeIsABijectionOnShortLines(t *testing.T) {
 	var walk func(prefix string, n int)
 	walk = func(prefix string, n int) {
 		e := escapeLine(prefix)
-		if back := unescapeLine(e); back != prefix {
+		if back := UnescapeLine(e); back != prefix {
 			t.Fatalf("%q → %q → %q", prefix, e, back)
 		}
 		if other, ok := seen[e]; ok && other != prefix {
@@ -503,7 +503,7 @@ func TestFirstLineEscapeIsABijection(t *testing.T) {
 				continue // an empty block is "-", never a first line
 			}
 			e := escapeFirstLine(prefix, more)
-			if back := unescapeFirstLine(e); back != prefix {
+			if back := UnescapeFirstLine(e); back != prefix {
 				t.Fatalf("%q (more %v) → %q → %q", prefix, more, e, back)
 			}
 			if e != "" && (e[0] == ' ' || e[0] == '\t') {

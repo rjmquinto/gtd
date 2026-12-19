@@ -298,6 +298,53 @@ against `/auth/auth.db`, so there is no second password.
   (or `stratad export /data/<name>.zip` inside the volume; it never
   overwrites). It opens `strata.db` read-only; edits still waiting on a
   device are not in it.
+- **SilverBullet import (M36):** `stratad import <dir|zip>` reads a
+  SilverBullet space into Strata: every page becomes a Strata page (a
+  `Journal/2026-12-16`-style page becomes that day's daily note), headings
+  and lists become nested blocks, and `[[Page|alias]]`, `[[Page#Header]]`
+  links become Strata links. It is a **dry run** unless `--apply` is given:
+  it prints what it would import and every file it skips (SilverBullet's
+  `Library/`, `_plug/`, config pages and dot files; attachments; a title
+  Strata already has, daily notes included), and writes nothing. A re-run
+  skips every page already imported, so it is safe to repeat. The running
+  `strata` container may stay up. In the compose folder:
+
+  ```sh
+  docker exec <strata container> stratad backup          # first, always
+  # The project name: `docker compose ls` lists it (NAME column); by default
+  # it is the compose folder's name, lower-cased (e.g. gtd), unless
+  # COMPOSE_PROJECT_NAME or a top-level `name:` sets another.
+  PROJECT=gtd
+  # The notes volume's real name: compose prefixes it with the project name
+  # (gtd_notes) and labels it with both.
+  NOTES=$(docker volume ls -q --filter label=com.docker.compose.project="$PROJECT" \
+            --filter label=com.docker.compose.volume=notes)
+  echo "$NOTES"                                          # exactly one name
+  # dry run: read the report
+  docker compose run --rm --no-deps -v "$NOTES":/notes:ro strata import /notes
+  # then write
+  docker compose run --rm --no-deps -v "$NOTES":/notes:ro strata import --apply /notes
+  ```
+
+  **Do not write `-v notes:/notes`:** `docker compose run -v` takes the
+  name literally, so a bare `notes` mounts a new, empty volume called
+  `notes` (and leaves it behind) instead of the project's `<project>_notes`.
+  Both filters are needed: another compose stack on the host with a
+  `notes` volume would otherwise match too. If it prints nothing, the
+  project name is wrong (`docker compose ls`, or `docker volume ls` to see
+  every volume). The import catches
+  the mistake anyway: a source with no `.md` files prints `no pages found`
+  and exits 1. Remove a stray empty volume with `docker volume rm notes`.
+  A zip of the space works too (`import /data/notes.zip`); a zip's single
+  top folder is read as the space only when it wraps one (an export's
+  `strata-export-…/`, or a folder holding `index.md`, `CONFIG.md`,
+  `SETTINGS.md`, `PLUGS.md`, `Library/` or `_plug/`), and the report says
+  so. The report goes
+  to stdout; exit 0 is success, 1 a failure (on `--apply` the report then
+  says `STOPPED` and how many pages the finished batches wrote; a re-run
+  finishes the rest), 2 a usage error. Devices receive the pages on their
+  next sync. Known losses: an ordered list's numbers, a block's trailing
+  blank lines, and anything outside `.md` files.
 
 ## Notes hand-off (M26)
 

@@ -263,5 +263,5 @@ ref.ts, fetched for the version compose.yml runs):
   references and mentions on deleted or missing pages).
 
 ## Next
-M36: SilverBullet import (the reverse of this mapping). M37: the GTD
-hand-off.
+M36: SilverBullet import (the reverse of this mapping), done in v1.30.0
+(`docs/m36-strata-import-design.md`). M37: the GTD hand-off.
