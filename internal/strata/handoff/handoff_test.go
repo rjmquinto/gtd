@@ -348,3 +348,28 @@ func TestPrepareInbox(t *testing.T) {
 		}
 	}
 }
+
+func TestAFileReplacedAfterTheReadIsNotMovedButImportedNextPass(t *testing.T) {
+	f := newFixture(t)
+	f.drop("2026-12-19 Swap.md", rendered("Swap", "v1", ""), 0)
+	f.im.afterCommit = func(name string) error {
+		// gtdd renames a rewritten pending file over the same name.
+		tmp := filepath.Join(f.dir, ".gtdd-1.tmp")
+		if err := os.WriteFile(tmp, []byte(rendered("Swap", "v2", "")), 0o664); err != nil {
+			return err
+		}
+		return os.Rename(tmp, filepath.Join(f.dir, name))
+	}
+	if n := f.run(); n != 0 {
+		t.Fatalf("moved %d, want the replaced file left", n)
+	}
+	eq(t, "inbox", f.ls(""), []string{"2026-12-19 Swap.md"})
+	eq(t, "done", f.ls(DoneDir), nil)
+	f.im.afterCommit = nil
+	if n := f.run(); n != 1 {
+		t.Fatalf("second pass moved %d", n)
+	}
+	eq(t, "titles", f.titles(), []string{"20261219 Swap", "20261219 Swap (2)"})
+	eq(t, "v2", f.texts("20261219 Swap (2)"), []string{"#inbox · captured 2026-12-19", "v2"})
+	eq(t, "done", f.ls(DoneDir), []string{"2026-12-19 Swap.md"})
+}

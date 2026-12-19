@@ -226,7 +226,7 @@ var errUnimportable = errors.New("cannot be imported")
 // importFile imports one file and moves it. ok is true when it went into
 // done/; false when it went into failed/ or vanished. err stops the pass.
 func (im *Importer) importFile(ctx context.Context, name string) (bool, error) {
-	raw, err := readCapped(filepath.Join(im.dir, name))
+	raw, read, err := readCapped(filepath.Join(im.dir, name))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return false, nil
@@ -278,7 +278,12 @@ func (im *Importer) importFile(ctx context.Context, name string) (bool, error) {
 			return false, err
 		}
 	}
-	moved, err := moveInto(im.dir, DoneDir, name)
+	moved, err := moveInto(im.dir, DoneDir, name, read)
+	if errors.Is(err, errReplaced) {
+		// gtdd rewrote the file since it was read: the next pass imports
+		// the new bytes.
+		return false, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("move into %s/: %w", DoneDir, err)
 	}
@@ -293,7 +298,10 @@ func (im *Importer) importFile(ctx context.Context, name string) (bool, error) {
 // fail moves an unimportable file into failed/ and logs why. Only an error
 // moving it is returned (it stops the pass).
 func (im *Importer) fail(name string, why error) error {
-	moved, err := moveInto(im.dir, FailedDir, name)
+	moved, err := moveInto(im.dir, FailedDir, name, nil)
+	if errors.Is(err, errReplaced) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("move into %s/ (%v): %w", FailedDir, why, err)
 	}
@@ -301,22 +309,31 @@ func (im *Importer) fail(name string, why error) error {
 	return nil
 }
 
-// readCapped reads at most MaxBytes; a larger file is errUnimportable.
-func readCapped(p string) ([]byte, error) {
+// readCapped reads at most MaxBytes; a larger file is errUnimportable. It
+// also returns the file it read (its identity), so the move can tell when
+// gtdd has replaced it since.
+func readCapped(p string) ([]byte, os.FileInfo, error) {
 	f, err := os.Open(p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
 	b, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(b) > MaxBytes {
-		return nil, fmt.Errorf("%w: over %d bytes", errUnimportable, MaxBytes)
+		return nil, nil, fmt.Errorf("%w: over %d bytes", errUnimportable, MaxBytes)
 	}
-	return b, nil
+	return b, st, nil
 }
+
+// errReplaced: the file at the name is no longer the one that was read.
+var errReplaced = errors.New("replaced since it was read")
 
 func countBlocks(ns []*importsb.Node) int {
 	n := len(ns)
@@ -497,8 +514,10 @@ func freeTitle(base string, taken func(string) bool) (string, error) {
 // there becomes "stem (2).md", "stem (3).md", …. A hard link places it
 // (it fails on an existing name), then the original is removed; where hard
 // links are unsupported, a rename after one more check. It returns the
-// name used.
-func moveInto(dir, sub, name string) (string, error) {
+// name used. With read set, the file must still be the one read: gtdd may
+// rename a rewritten pending file over the name, and that newer version
+// must stay for the next pass (errReplaced; a link made is taken back).
+func moveInto(dir, sub, name string, read os.FileInfo) (string, error) {
 	src := filepath.Join(dir, name)
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
@@ -508,9 +527,23 @@ func moveInto(dir, sub, name string) (string, error) {
 			cand = fmt.Sprintf("%s (%d)%s", stem, n, ext)
 		}
 		dst := filepath.Join(dir, sub, cand)
+		if read != nil {
+			if cur, err := os.Lstat(src); err != nil || !os.SameFile(cur, read) {
+				return "", errReplaced
+			}
+		}
 		err := os.Link(src, dst)
 		switch {
 		case err == nil:
+			if read != nil {
+				if cur, err := os.Lstat(dst); err != nil || !os.SameFile(cur, read) {
+					// Only the link just made is removed; the file stays at src.
+					if err := os.Remove(dst); err != nil {
+						return "", err
+					}
+					return "", errReplaced
+				}
+			}
 			if err := os.Remove(src); err != nil {
 				return "", err
 			}

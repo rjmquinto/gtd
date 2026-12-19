@@ -65,7 +65,9 @@ The full contract is in `internal/strata/DOX.md` ("The GTD hand-off") and
   live blocks at the id retired), plus the meta row.
 - **After the commit:** the file moves into `done/` by hard link plus
   remove (a rename where links are unsupported), never overwriting: a
-  taken name becomes `… (2).md`. A file that cannot be imported (open or
+  taken name becomes `… (2).md`. The file moved must still be the one
+  read (`os.SameFile`): one gtdd renamed over the name since is left for
+  the next pass. A file that cannot be imported (open or
   read error, not UTF-8, over 1 MiB, a title that cannot be made valid, a
   row the store rejects) moves into `failed/` with a log line, and the
   pass goes on. Any other error (database busy, I/O while moving) stops
@@ -88,7 +90,8 @@ The full contract is in `internal/strata/DOX.md` ("The GTD hand-off") and
   rewritten; the project line only with a project; collisions `(2)`,
   `(3)`; a retry after a crash between commit and move writes nothing and
   moves; changed bytes under one name give a new page, the same bytes
-  again do not; dot, temp, symlink and other files ignored; `done/` never
+  again do not; a file replaced after the read stays and is imported next
+  pass; dot, temp, symlink and other files ignored; `done/` never
   overwritten; a bad file to `failed/` and the queue goes on; a database
   error keeps the file; fallbacks for a file with no frontmatter; a
   deleted page at the id revived with its leftover blocks retired;

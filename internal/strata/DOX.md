@@ -334,8 +334,11 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   - **after the commit** the file moves into `done/`: a hard link (never
     over an existing name: a taken one becomes `stem (2).md`, …), then the
     original removed (a rename after one more check where links are
-    unsupported), then both folders fsynced. Logged with the file name,
-    page title and block count;
+    unsupported), then both folders fsynced. The file must still be the
+    one read (`os.SameFile`, before the link and on the link): when gtdd
+    has renamed a rewrite over the name since, the link is taken back and
+    the file stays, so the next pass imports the new bytes. Logged with the
+    file name, page title and block count;
   - **a file that cannot be imported** (an open or read error, not UTF-8,
     over 1 MiB, no valid or free title, a row the store rejects) moves into
     `failed/` the same way, with a log line, and the pass goes on. **Any
@@ -365,7 +368,7 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   collisions, re-runs, the dry run, zip input, batches and rollback, the
   export round trip, random round trips, the sort-key fixture), the
   hand-off (a `notes.Render` page, the project line, title collisions,
-  the crash retry, changed bytes, ignored files, no overwrite in `done/`,
+  the crash retry, changed bytes, a file replaced mid-pass, ignored files, no overwrite in `done/`,
   `failed/` and the queue, a database error, fallbacks, a revived page,
   `PrepareInbox`) and the API
   (shared login both ways, revocation, reset, healthz, static, export).
