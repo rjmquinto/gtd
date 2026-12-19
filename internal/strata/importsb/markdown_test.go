@@ -525,3 +525,18 @@ func TestIndentedCodeInAnItemKeepsItsLinks(t *testing.T) {
 		t.Errorf("an indented continuation is not code: %q", got)
 	}
 }
+
+// Review round 4.
+
+func TestEmbedsAndIndentedFenceLines(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"![[diagram.png|400]] ![[Page#Head]] [[A|b]]", "![[diagram.png|400]] ![[Page#Head]] b ([[A]])"},
+		{"para\n    ```\n[[A|b]]", "para\n    ```\nb ([[A]])"},
+		{"   ```\n[[A|b]]\n   ```\n[[C|d]]", "   ```\n[[A|b]]\n   ```\nd ([[C]])"},
+	}
+	for _, c := range cases {
+		if got := rewriteLinks(c.in); got != c.want {
+			t.Errorf("rewriteLinks(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}

@@ -19,8 +19,8 @@ import (
 //   - #tag and #[[tag]] stay, but a tag naming a "…/YYYY-MM-DD" page names
 //     that day's daily note (#[[Journal/2026-12-16]] → #2026-12-16).
 //
-// Links inside a code fence on its own lines (``` or ~~~, at any indent, as
-// inside a list item) or a code span (`…`) are left as typed.
+// Links inside code (a fence on its own lines, indented code, a code span)
+// and embeds (![[…]]) are left as typed.
 func rewriteLinks(text string) string {
 	toks := export.ParseLinks(text)
 	if len(toks) == 0 {
@@ -30,8 +30,8 @@ func rewriteLinks(text string) string {
 	var b strings.Builder
 	at := 0
 	for _, t := range toks {
-		if inCode(code, t.Start, t.End) {
-			continue
+		if inCode(code, t.Start, t.End) || (t.Start > 0 && text[t.Start-1] == '!') {
+			continue // code, or an embed (![[…]]), which stays as written
 		}
 		var repl string
 		if t.Kind == export.TokLink {
@@ -101,8 +101,9 @@ func tagFor(title string) string {
 	return "#[[" + title + "]]"
 }
 
-// lineFences returns the byte ranges of code fences on their own lines
-// (at any indent, as inside a list item): an opening run of three or more
+// lineFences returns the byte ranges of code fences on their own lines,
+// indented at most three columns from the block's own column (an item's
+// text is dedented to its content column): an opening run of three or more
 // backticks (with no backtick after it) or tildes, to the closing line, a
 // run of at least as many of the same character and nothing else, or to
 // the end.
@@ -117,8 +118,12 @@ func lineFences(text string) [][2]int {
 		} else {
 			end += at
 		}
-		line := strings.TrimLeft(text[at:end], " \t")
+		ind, i := indentOf(text[at:end])
+		line := text[at:end][i:]
 		switch {
+		case ind > 3:
+			// Indented four or more from the block's own column (a block's
+			// text is dedented to it): not a fence line.
 		case start < 0 && len(line) >= 3 && (line[0] == '`' || line[0] == '~'):
 			run := len(line) - len(strings.TrimLeft(line, line[:1]))
 			if run >= 3 && (line[0] == '~' || !strings.Contains(line[run:], "`")) {

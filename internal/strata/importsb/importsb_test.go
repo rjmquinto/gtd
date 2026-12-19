@@ -712,3 +712,82 @@ func TestKnownRoundTripLosses(t *testing.T) {
 		}
 	}
 }
+
+// Review round 4.
+
+func TestOrphanBlocksAtAnImportedPagesIDAreRetired(t *testing.T) {
+	db, _ := openDB(t)
+	ctx := context.Background()
+	h := hlcAt(-time.Minute)
+	orphan := store.Block{ID: "orphan", PageID: export.PageIDFor("Notes"), SortKey: "V", Text: "no page row", CreatedAt: h, UpdatedAt: h}
+	if res, err := db.Apply(ctx, []store.Change{{Kind: store.KindBlock, Block: &orphan}}); err != nil || len(res.Rejected) > 0 {
+		t.Fatal(err, res.Rejected)
+	}
+	if dr, err := DryRun(ctx, db, readSpace(t, space)); err != nil || dr.Retired != 1 {
+		t.Fatalf("dry run retired %d, %v", dr.Retired, err)
+	}
+	r, err := Apply(ctx, db, readSpace(t, space))
+	if err != nil || r.Retired != 1 {
+		t.Fatalf("retired %d, %v", r.Retired, err)
+	}
+	bs, _ := db.LiveBlocks(ctx, orphan.PageID)
+	for _, b := range bs {
+		if b.ID == "orphan" {
+			t.Error("the imported page adopted the orphan")
+		}
+	}
+	if len(bs) != 2 {
+		t.Errorf("Notes has %d live blocks, want its 2", len(bs))
+	}
+}
+
+func TestTitlesStrataCannotLinkAreInvalid(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"Projects/[WIP].md", "a[[b.md", "[draft] notes.md", "fine [x] title.md"} {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte("x"), 0o600)
+	}
+	plan := readSpace(t, dir)
+	if got := titles(plan); got != "fine [x] title" {
+		t.Errorf("pages = %q", got)
+	}
+	n := 0
+	for _, s := range plan.Skipped {
+		if s.Reason == ReasonInvalidTitle && strings.Contains(s.Detail, "cannot link") {
+			n++
+		}
+	}
+	if n != 3 {
+		t.Errorf("skipped = %+v", plan.Skipped)
+	}
+}
+
+func TestTooDeepAndZipSymlinksHaveTheirOwnDetail(t *testing.T) {
+	dir := t.TempDir()
+	deep := filepath.Join(append([]string{dir}, strings.Split(strings.Repeat("d/", maxDepth+2), "/")...)...)
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(deep, "x.md"), []byte("x"), 0o600)
+	plan := readSpace(t, dir)
+	if len(plan.Skipped) != 1 || plan.Skipped[0].Reason != ReasonSymlink || !strings.Contains(plan.Skipped[0].Detail, "too deep") {
+		t.Errorf("skipped = %+v", plan.Skipped)
+	}
+
+	zp := filepath.Join(t.TempDir(), "s.zip")
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, _ := zw.Create("A.md")
+	w.Write([]byte("a"))
+	hdr := &zip.FileHeader{Name: "Link.md"}
+	hdr.SetMode(os.ModeSymlink | 0o777)
+	w, _ = zw.CreateHeader(hdr)
+	w.Write([]byte("A.md"))
+	zw.Close()
+	os.WriteFile(zp, buf.Bytes(), 0o600)
+	plan = readSpace(t, zp)
+	if titles(plan) != "A" || len(plan.Skipped) != 1 || plan.Skipped[0].Reason != ReasonSymlink || plan.Skipped[0].Detail != "not followed in a zip" {
+		t.Errorf("zip: %q %+v", titles(plan), plan.Skipped)
+	}
+}

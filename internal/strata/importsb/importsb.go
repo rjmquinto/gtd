@@ -56,7 +56,7 @@ const (
 	ReasonCollision    Reason = "collision"
 	ReasonInvalidTitle Reason = "invalid title"
 	ReasonDuplicateDay Reason = "duplicate day"
-	ReasonSymlink      Reason = "symlink" // broken, or a folder link back into its own path
+	ReasonSymlink      Reason = "symlink" // broken, a loop, too deep, or in a zip
 )
 
 var reasons = []Reason{ReasonSystem, ReasonAttachment, ReasonCollision, ReasonInvalidTitle, ReasonDuplicateDay, ReasonSymlink}
@@ -197,6 +197,11 @@ func ReadFS(fsys fs.FS) (*Plan, error) {
 					plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonSymlink, Detail: "broken"})
 					continue
 				}
+				if info.Mode()&fs.ModeSymlink != 0 {
+					// A zip's symlink entry: fs.Stat does not resolve it.
+					plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonSymlink, Detail: "not followed in a zip"})
+					continue
+				}
 				isDir, regular = info.IsDir(), info.Mode().IsRegular()
 			}
 			if strings.HasPrefix(name, ".") || (isDir && top && systemDirs[name]) || (!isDir && top && systemFiles[name]) {
@@ -213,7 +218,11 @@ func ReadFS(fsys fs.FS) (*Plan, error) {
 						return err
 					}
 				}
-				loop := len(anc) > maxDepth
+				if len(anc) > maxDepth {
+					plan.Skipped = append(plan.Skipped, Skip{Path: p + "/", Reason: ReasonSymlink, Detail: fmt.Sprintf("too deep (over %d folders)", maxDepth)})
+					continue
+				}
+				loop := false
 				for _, a := range anc {
 					loop = loop || os.SameFile(a, info)
 				}
@@ -251,6 +260,11 @@ func ReadFS(fsys fs.FS) (*Plan, error) {
 			plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonInvalidTitle})
 			continue
 		}
+		if !bracketSafe(pg.Title) {
+			plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonInvalidTitle,
+				Detail: `Strata cannot link to it: no "[[" or "]]", and no "[" first or "]" last`})
+			continue
+		}
 		key := export.TitleKey(pg.Title)
 		if first, ok := keys[key]; ok {
 			r := ReasonCollision
@@ -270,6 +284,13 @@ func ReadFS(fsys fs.FS) (*Plan, error) {
 	}
 	sort.SliceStable(plan.Skipped, func(i, j int) bool { return plan.Skipped[i].Path < plan.Skipped[j].Path })
 	return plan, nil
+}
+
+// bracketSafe is web/strata/src/domain/links.ts bracketSafe: a title a
+// link can carry and wrapping cannot break.
+func bracketSafe(t string) bool {
+	n := export.NormalizeTitle(t)
+	return !strings.Contains(n, "[[") && !strings.Contains(n, "]]") && !strings.HasPrefix(n, "[") && !strings.HasSuffix(n, "]")
 }
 
 // maxDepth bounds folder nesting, so links ReadFS cannot recognize as a
@@ -333,9 +354,9 @@ type Report struct {
 	Blocks  int
 	Skipped []Skip
 	Splits  []Split
-	// Retired counts the live blocks left on a deleted page (M33's
-	// offline gap) that the import tombstoned when it revived the page:
-	// they belonged to the deleted page, not to the imported one.
+	// Retired counts the live blocks already at an imported page's id (on
+	// a deleted page, M33's offline gap, or with no page row at all) that
+	// the import tombstoned: they were never the imported page's.
 	Retired int
 }
 
@@ -371,7 +392,7 @@ func (r Report) Write(w io.Writer) error {
 	fmt.Fprintf(tw, "blocks:\t%d\n", r.Blocks)
 	fmt.Fprintf(tw, "split blocks:\t%d\n", len(r.Splits))
 	if r.Retired > 0 {
-		fmt.Fprintf(tw, "retired blocks:\t%d (left live on a deleted page the import revives)\n", r.Retired)
+		fmt.Fprintf(tw, "retired blocks:\t%d (left live at an imported page's id, on a deleted or missing page)\n", r.Retired)
 	}
 	fmt.Fprintf(tw, "skipped:\t%d (%s)\n", len(r.Skipped), strings.Join(parts, ", "))
 	// Each section aligns on its own, so the counts never move with a path.
@@ -460,12 +481,6 @@ func DryRun(ctx context.Context, db *store.DB, plan *Plan) (Report, error) {
 		return Report{}, err
 	}
 	t := newTaken(pages)
-	dead := map[string]bool{}
-	for _, p := range pages {
-		if p.DeletedAt != nil {
-			dead[p.ID] = true
-		}
-	}
 	r := plan.base()
 	for _, p := range plan.Pages {
 		if s, hit := t.check(p); hit {
@@ -473,13 +488,11 @@ func DryRun(ctx context.Context, db *store.DB, plan *Plan) (Report, error) {
 			continue
 		}
 		r.add(p)
-		if dead[p.ID] {
-			left, err := db.LiveBlocks(ctx, p.ID)
-			if err != nil {
-				return Report{}, err
-			}
-			r.Retired += len(left)
+		left, err := db.LiveBlocks(ctx, p.ID)
+		if err != nil {
+			return Report{}, err
 		}
+		r.Retired += len(left)
 	}
 	r.sort()
 	return r, nil
@@ -568,11 +581,9 @@ func applyBatch(ctx context.Context, db *store.DB, batch []Page) (done []Page, s
 			}
 			cs = append(cs, changes(p, db, created[p.ID])...)
 			done = append(done, p)
-			if created[p.ID] == "" {
-				continue
-			}
-			// A revived page: blocks still live on the deleted page (an
-			// offline edit that outlived the delete) are tombstoned.
+			// Blocks still live at the id belong to no live page: a deleted
+			// page's (an offline edit that outlived the delete), or orphans
+			// with no page row at all. They are tombstoned, never adopted.
 			left, err := tx.LiveBlocks(p.ID)
 			if err != nil {
 				return err
