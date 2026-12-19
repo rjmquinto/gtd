@@ -311,24 +311,32 @@ against `/auth/auth.db`, so there is no second password.
 
   ```sh
   docker exec <strata container> stratad backup          # first, always
+  # The notes volume's real name: compose prefixes it with the project name
+  # (by default the compose folder's name, e.g. gtd_notes) and labels it.
+  NOTES=$(docker volume ls -q --filter label=com.docker.compose.volume=notes)
+  echo "$NOTES"                                          # exactly one name
   # dry run: read the report
-  docker compose run --rm --no-deps -v notes:/notes:ro strata import /notes
+  docker compose run --rm --no-deps -v "$NOTES":/notes:ro strata import /notes
   # then write
-  docker compose run --rm --no-deps -v notes:/notes:ro strata import --apply /notes
+  docker compose run --rm --no-deps -v "$NOTES":/notes:ro strata import --apply /notes
   ```
 
-  `notes` is the compose file's volume key, which compose maps to the real
-  volume, named with the project prefix (`<project>_notes`, e.g.
-  `gtd_notes`; `docker volume ls` lists it). With plain `docker run` you
-  must use those prefixed names:
-  `docker run --rm --entrypoint stratad -e STRATA_DB=/data/strata.db
-  -v gtd_strata-data:/data -v gtd_notes:/notes:ro <image>:<tag> import /notes`.
-  A zip of the space works too (`import /data/notes.zip`). The report goes
-  to stdout; exit 0 is success, 1 a failure (on `--apply`, the report still
-  shows the batches already written; a re-run finishes the rest), 2 a usage
-  error. Devices receive the pages on their next sync. Known losses: an
-  ordered list's numbers, a block's trailing blank lines, and anything
-  outside `.md` files.
+  **Do not write `-v notes:/notes`:** `docker compose run -v` takes the
+  name literally, so a bare `notes` mounts a new, empty volume called
+  `notes` (and leaves it behind) instead of the project's `<project>_notes`.
+  If the filter prints nothing or several names, `docker volume ls` lists
+  them all; `docker compose ls` shows the project name. The import catches
+  the mistake anyway: a source with no `.md` files prints `no pages found`
+  and exits 1. Remove a stray empty volume with `docker volume rm notes`.
+  A zip of the space works too (`import /data/notes.zip`); a zip's single
+  top folder is read as the space only when it wraps one (an export's
+  `strata-export-…/`, or a folder holding `index.md`, `CONFIG.md`,
+  `SETTINGS.md` or `Library/`), and the report says so. The report goes
+  to stdout; exit 0 is success, 1 a failure (on `--apply` the report then
+  says `STOPPED` and how many pages the finished batches wrote; a re-run
+  finishes the rest), 2 a usage error. Devices receive the pages on their
+  next sync. Known losses: an ordered list's numbers, a block's trailing
+  blank lines, and anything outside `.md` files.
 
 ## Notes hand-off (M26)
 

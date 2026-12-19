@@ -101,6 +101,22 @@ import"); this is the shape of it.
   `/api/sync`: every page and daily note present, every link to an
   imported page resolving.
 
+## Review round 1
+- The runbook mounted `-v notes:/notes`, which `docker compose run` reads
+  literally: a new empty volume. It now finds the prefixed name by its
+  compose label, and an import of a source with no `.md` files warns and
+  exits 1.
+- A fence inside a list item now holds its item-like lines when it closes
+  at its own column; `~~~` fences are protected from the link rewrite.
+- Only a non-empty item numbered 1 (or the next sibling of a list with the
+  same delimiter) interrupts open text: `1984. Then` stays.
+- A zip's single top folder is stripped only when it wraps a space, and
+  the report says so.
+- Tags naming a dated page map to the daily note; a split drops blank
+  pieces; a failed apply reports `STOPPED` with what was written.
+- A compiled binary that slipped into a commit was removed from the
+  branch's history; `/cmd/*/<binary>` is ignored.
+
 ## Next
 Manual: a dry run against the real `notes` volume, the report read, then
 `--apply`. M37: the GTD hand-off.

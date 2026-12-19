@@ -45,8 +45,9 @@ the export mapping to `internal/strata/export`, the SilverBullet import to
   it, `store.Open`, but only on an existing file (a wrong `STRATA_DB` is
   exit 1, never a new empty database). `--apply` may come before or after
   the source; any other flag, a second source or none is a usage error. A
-  failed apply prints the report of the batches written, then the error
-  (exit 1).
+  failed apply prints the report of the batches written (`STOPPED`), then
+  the error (exit 1). A source with no `.md` files prints the report, then
+  "no pages found … is the right folder or volume mounted?" (exit 1).
 - **Importing while the server runs is safe**, and is the recommended way:
   WAL, `busy_timeout` and `_txlock=immediate` make each import batch wait
   for the server's writes (and the server for the batch's, briefly);

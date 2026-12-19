@@ -158,8 +158,12 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     "edited"), in the server's local zone (a zip's MS-DOS time is read as
     local time); the same snapshot on the same server gives the same bytes.
 - **The SilverBullet import (M36)** reads a space (SilverBullet 2.12.1: a
-  folder of `.md` files, or a zip of one; a zip whose only top entry is a
-  folder, `__MACOSX/` aside, has that folder as the space):
+  folder of `.md` files, or a zip of one). A zip whose only top entry
+  (`__MACOSX/` aside) is a wrapper folder — `strata-export-…`, or one
+  holding `index.md`, `CONFIG.md`, `SETTINGS.md`, `PLUGS.md`, `Library/` or
+  `_plug/` — has that folder as the space (`Plan.Root`, reported); any
+  other top folder stays in the titles, as for a folder. A space with no
+  `.md` files at all is warned about (`no pages found`; the CLI exits 1):
   - **pages:** every `*.md` file, in path order. The title is the path
     without `.md`, `/`-separated, normalized as the client does; a title
     that is, or ends in, `/YYYY-MM-DD` (a real date) is that day's daily
@@ -184,7 +188,12 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     item (`-` `*` `+` `1.` `1)`, then a space, a tab or the end) is a
     block under the current heading, nested under the deepest open item
     whose content column its marker reaches, its marker dropped (an
-    ordered list's numbers are lost; `[ ]`/`[x]` stay as typed); a fenced
+    ordered list's numbers are lost; `[ ]`/`[x]` stay as typed). While
+    text is open (a paragraph, or an item's text with no blank line
+    between) an ordered line starts an item only when it is non-empty and
+    numbered 1, or is the next sibling of an item with the same delimiter
+    (CommonMark), so `1984. Then` stays text; bullets always start one (a
+    bare `-` is the export's empty block); a fenced
     block (```` ``` ````/`~~~`) outside a list is one block, fences
     included, its links untouched; any other run of non-blank lines
     (paragraphs, tables, quotes, HTML, setext headings, thematic breaks)
@@ -194,24 +203,30 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     or right of the column (and lazy lines left of it, straight after the
     item's text) are dedented to the column (tabs at 4) and joined; after
     blank lines, text reaching the column continues the item if it has no
-    children yet, else becomes a new paragraph block under it. Items are
-    read by lines, as the export's contract says: an item line inside a
-    fence inside an item is still an item. `UnescapeFirstLine` undoes the
+    children yet, else becomes a new paragraph block under it. A fence
+    (```` ``` ```` or `~~~`) in an item's text whose closing fence is at
+    the same column, before any line left of the item, holds its lines as
+    the item's text, item-like ones included; any other fence line is
+    text and the lines after it are read as usual (so an export's
+    unclosed fence never swallows its children: the export writes a
+    block's own lines at its content column, children's deeper, and
+    escapes every item-like line). `UnescapeFirstLine` undoes the
     first line, `UnescapeLine` the rest. Trailing blank lines are dropped:
     a list's blank lines cannot be told from a loose list's separators,
     so a block whose text ends in a blank line is the one round-trip loss
     (`TestRoundTripOfRandomTexts`);
   - **links** (`rewriteLinks`, every block but fenced code, skipping
-    backtick code spans): `[[Page#Header]]`, `[[Page@pos]]`,
+    backtick code spans and `~~~` fences on their own lines): `[[Page#Header]]`, `[[Page@pos]]`,
     `[[Page$anchor]]` → `[[Page]]`; `[[Page|alias]]` → `[[Page]]` when
     the two have one title key, else `alias ([[Page]])`; a target ending in
     `/YYYY-MM-DD` → `[[YYYY-MM-DD]]`; `[[#Header]]` → its text; `#tag` and
-    `#[[tag]]` stay. A link to a skipped (colliding) page still names its
+    `#[[tag]]` stay, except that a tag (or a frontmatter tag) naming a
+    `…/YYYY-MM-DD` page names the daily note (`#2026-12-16`). A link to a skipped (colliding) page still names its
     title, which is the Strata page with it. An export's `[[Name|old]]`
     comes back as `old ([[Name]])`;
   - **bound:** a block over 20 000 runes is split at blank lines, then
     line ends, then anywhere, into siblings (children under the last
-    piece); each split is reported;
+    piece; a blank piece is dropped); each split is reported;
   - **writing** (`Apply`): pages in batches of about 500 changes, one
     `store.Update` each, a page and its blocks never split across two. In
     each, the live pages are read and colliding pages skipped, the clock
@@ -220,8 +235,9 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     of one width, digits `1`–`z`, spread evenly;
     `importsb/testdata/sortkeys_fixture.json` is asserted by Go and the
     client's `compareKeys`/`between`). A rejected row rolls back its batch
-    and stops the import with `ErrRejected`; earlier batches stay, and a
-    re-run skips them;
+    and stops the import with `ErrRejected`; earlier batches stay, the
+    report says `STOPPED` with the batches and pages written, and a re-run
+    skips them;
   - **dry run** (`DryRun`): the same report from `DB.Pages` on an
     `OpenReadOnly` handle; nothing is written.
 - **`GET /api/export`** (authenticated) builds the zip in memory first, so a
