@@ -4,15 +4,16 @@
 The `stratad` executable: the Strata server. It serves Strata's sync API and
 embedded PWA from `strata.db`, and checks logins against the shared `auth.db`
 that `gtdd` creates. Process wiring only — config, construction, the HTTP
-lifecycle and the `backup` / `export` / `import` / `version` / `help`
-subcommands.
+lifecycle, the GTD hand-off goroutine (M37) and the `backup` / `export` /
+`import` / `version` / `help` subcommands.
 
 ## Ownership
 Owns `main.go` and `main_test.go`. Delegates the HTTP surface to
 `internal/strata/api`, persistence to `internal/strata/store`, the login to
 `internal/platform/auth` + `authhttp`, backups to `internal/platform/backupcli`,
 the export mapping to `internal/strata/export`, the SilverBullet import to
-`internal/strata/importsb` and the frontend to `web/strata` (package `stratweb`).
+`internal/strata/importsb`, the GTD hand-off to `internal/strata/handoff`
+and the frontend to `web/strata` (package `stratweb`).
 
 ## Local Contracts
 - **Configuration**, environment only:
@@ -20,7 +21,18 @@ the export mapping to `internal/strata/export`, the SilverBullet import to
   - `STRATA_DB` (default `strata.db`; compose sets `/data/strata.db`);
   - `STRATA_AUTH_DB` — **required, no default**: the `auth.db` gtdd shares
     (compose mounts the `auth` volume at `/auth`);
-  - `STRATA_BACKUP_DIR` (default `<dir(STRATA_DB)>/backups`).
+  - `STRATA_BACKUP_DIR` (default `<dir(STRATA_DB)>/backups`);
+  - `STRATA_HANDOFF` (M37) — **required, no Go default**: the GTD hand-off
+    drop folder, the same folder as gtdd's `GTD_NOTES_INBOX` (the image sets
+    `/handoff/inbox` on the shared `handoff` volume; `make run-strata` uses
+    `make run`'s). `off` disables the hand-off, for test rigs only.
+- **Startup order:** `STRATA_AUTH_DB` set → `handoff.PrepareInbox` (unless
+  `off`; it refuses a missing, relative, unmounted or read-only folder
+  **before `strata.db` is opened**, and creates `done/` and `failed/`) →
+  `store.Open` → `auth.Open` → the account check → the hand-off goroutine
+  (`Importer.Run`) → the listener. On shutdown the goroutine is cancelled
+  and waited for before `strata.db` closes. Do not add a fallback folder: a
+  folder gtdd does not write into would silently import nothing.
 - **Strata never creates or imports an account.** Startup opens `strata.db`,
   then `auth.db`, and exits 1 with "no account in auth.db yet: start gtdd
   first" when there is none — even with `GTD_INITIAL_*` set
@@ -62,13 +74,18 @@ the export mapping to `internal/strata/export`, the SilverBullet import to
   `internal/platform/auth`.
 
 ## Verification
-- `go test ./cmd/stratad/`.
+- `go test ./cmd/stratad/` — including (M37) the hand-off folder checked
+  before `strata.db` is opened, `off`, and the Dockerfile and compose
+  sharing the `handoff` volume.
 - Manual: with a `gtdd` that has run once, `make run-strata`, then
   `curl localhost:8081/healthz`.
 
 ## Feature Map
 - **Server bootstrap** — config, open both databases, require the account,
   serve, shut down on signal. Start: `main.go`.
+- **GTD hand-off wiring (M37)** — `STRATA_HANDOFF`, the startup check, the
+  importer goroutine. Start: `main.go` (`run`). Detail in
+  `../../internal/strata` (`handoff/`).
 - **`stratad backup`** — `backupcli.Run` with the `strata` source. Start:
   `main.go` (`dispatch`).
 - **`stratad export`** — the Markdown zip of `strata.db`. Start: `main.go`

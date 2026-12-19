@@ -13,7 +13,8 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   `store/testdata/validate_fixture.json`), `store.go` (`Open`, the clock),
   `sync.go` (`Changes`, `Apply`), `tx.go` (`Update`, one write transaction
   whose `Tx` can read `Pages`, `MaxHLC` and `LiveBlocks` before it
-  `Apply`s, for the import's collision check; `DB.Pages`, `DB.LiveBlocks`), `snapshot.go` (`Snapshot`, one read
+  `Apply`s, for the import's collision check, and read and write the
+  server-only `meta` rows (`GetMeta`, `SetMeta`) for the hand-off; `DB.Pages`, `DB.LiveBlocks`), `snapshot.go` (`Snapshot`, one read
   transaction over every live page and block; `OpenReadOnly`, `mode=ro`
   with `busy_timeout(5000)` in the DSN (every pooled connection has it), no
   migration and no clock, for `stratad export`).
@@ -27,8 +28,15 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
 - `importsb/` (M36) — the SilverBullet import: `Read`/`ReadFS` (a folder or
   zip → a `Plan`), `Parse` (`markdown.go`, a page → blocks),
   `rewriteLinks` (`links.go`), `SortKeys` (`sortkey.go`), `DryRun`,
-  `Apply`, `Report`. It imports only `store`, `export` (the shared
-  helpers), `../platform/ids` (block ids) and the stdlib.
+  `Apply`, `Report`; and, for the hand-off, `PageFromMarkdown` (one
+  Markdown body → a page, as a file is read), `Taken` (the collision
+  check), `WritePage` (one page written as `Apply` writes it) and
+  `BracketSafe`. It imports only `store`, `export` (the shared helpers),
+  `../platform/ids` (block ids) and the stdlib.
+- `handoff/` (M37) — the GTD hand-off: `PrepareInbox` (the startup check),
+  `Importer` with `Run` (the goroutine) and `RunOnce` (one pass). It
+  imports `store`, `export`, `importsb` and the stdlib; its test also
+  imports `../gtd/notes` (below).
 - `api/` — the HTTP surface: `/healthz` (pings both databases), the shared
   `/api/auth/*` (mounted from `../platform/authhttp`), `GET`/`POST /api/sync`,
   the `/api/` JSON 404 and the PWA (`../platform/webstatic`, with
@@ -37,10 +45,12 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   (`../../web/strata`), the login itself (`../platform/auth`).
 
 ## Local Contracts
-- **Strata imports platform code, never gtd's** — with one test-only
-  exception: `api/api_test.go` builds a gtd handler over the same `auth.db` to
-  prove the cross-app login contract (a gtd token works in Strata; a device
-  revoked in gtd is signed out of Strata at once).
+- **Strata imports platform code, never gtd's** — with two test-only
+  exceptions, each proving a cross-app contract: `api/api_test.go` builds a
+  gtd handler over the same `auth.db` (a gtd token works in Strata; a device
+  revoked in gtd is signed out of Strata at once), and
+  `handoff/handoff_test.go` renders pages with gtd's `notes.Render`, so the
+  file gtdd writes is the file the hand-off reads.
 - **The data model.** Two synced kinds, whole-row last-writer-wins by HLC:
   - `pages (id, title, …)`. A daily note is a page whose id is
     `daily-YYYY-MM-DD` and whose title is that ISO date. The deterministic id
@@ -288,6 +298,57 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     skips them;
   - **dry run** (`DryRun`): the same report from `DB.Pages` on an
     `OpenReadOnly` handle; nothing is written.
+- **The GTD hand-off (M37)** reads the drop folder gtdd writes references
+  into (`../gtd/notes`; `STRATA_HANDOFF` = gtdd's `GTD_NOTES_INBOX`, the
+  shared `handoff` volume). No network link and no credential between the
+  apps:
+  - **startup:** `PrepareInbox` — absolute, parent exists, only the last
+    element created, writable (a probe), `done/` and `failed/` created;
+    any failure refuses the start (`../../cmd/stratad`);
+  - **passes:** at start, then every 30 s (`Interval`), never overlapping;
+    every regular `*.md` file directly in the folder, oldest mtime first
+    (then name); dot files (gtdd's `.gtdd-*.tmp`), symlinks and folders
+    are ignored;
+  - **a file:** read (at most `MaxBytes`, 1 MiB) and hashed (SHA-256). The
+    frontmatter's `title`, `captured` (`YYYY-MM-DD`) and `project` are
+    read (double-quoted scalars `strconv.Unquote`d, as gtdd writes them;
+    single-quoted and plain ones too); everything after it is the note,
+    and a file without one is all note. No title: the file name minus its
+    `YYYY-MM-DD ` prefix; no valid date: the file name's, then today in
+    `TZ`. Other keys (`gtd_id`, `tags`) are dropped;
+  - **title:** `YYYYMMDD <title>`, the title made plain (control and format
+    characters dropped, whitespace collapsed, runs of `[`/`]` cut to one so
+    no `[[`/`]]` is left, trailing `]` trimmed, at most 200 runes,
+    `Untitled` when empty); the first of `T`, `T (2)`, … `T (999)` that no
+    live page has by id or title key (`importsb.Taken`), checked with
+    `ValidTitle` and `BracketSafe`;
+  - **blocks:** `#inbox · captured YYYY-MM-DD`, plus ` · project: <name>`
+    (made plain the same way) when there is a project; then the note
+    through `importsb.PageFromMarkdown`, exactly as the import reads a
+    page (Parse, the link rewrite, the bound);
+  - **one `store.Update`:** a meta row `handoff:<sha256>` means these bytes
+    were imported already (a stop between commit and move): nothing is
+    written. Otherwise `importsb.WritePage` (the clock past every stored
+    HLC, a tombstoned page at the id revived, live blocks left at the id
+    retired) and the meta row, together;
+  - **after the commit** the file moves into `done/`: a hard link (never
+    over an existing name: a taken one becomes `stem (2).md`, …), then the
+    original removed (a rename after one more check where links are
+    unsupported), then both folders fsynced. Logged with the file name,
+    page title and block count;
+  - **a file that cannot be imported** (an open or read error, not UTF-8,
+    over 1 MiB, no valid or free title, a row the store rejects) moves into
+    `failed/` the same way, with a log line, and the pass goes on. **Any
+    other error** (the database busy or closed, I/O while moving) stops the
+    pass, logged by `Run`; the file stays and the next pass retries;
+  - **stratad never deletes a hand-off file** and never overwrites one in
+    `done/` or `failed/`; neither folder is ever emptied by the app;
+  - **accepted, by design:** gtdd rewrites a pending file when the item
+    changed mid-export; if stratad imported the first version, the rewrite
+    has other bytes and becomes a new `(2)` page. Nothing is lost; a
+    near-duplicate page can rarely appear. The same bytes again (gtdd's
+    crash retry after stratad moved the file) write nothing and are moved
+    as `stem (2).md`.
 - **`GET /api/export`** (authenticated) builds the zip in memory first, so a
   failure is a JSON 500; `application/zip`, an attachment named
   `strata-export-YYYY-MM-DD.zip` (the server's local date, UTC in the
@@ -302,7 +363,11 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   orphans, the tree fixture, the zip), the import (`Parse` cases, link
   rewrites, splits, the sample space in `importsb/testdata/space`,
   collisions, re-runs, the dry run, zip input, batches and rollback, the
-  export round trip, random round trips, the sort-key fixture) and the API
+  export round trip, random round trips, the sort-key fixture), the
+  hand-off (a `notes.Render` page, the project line, title collisions,
+  the crash retry, changed bytes, ignored files, no overwrite in `done/`,
+  `failed/` and the queue, a database error, fallbacks, a revived page,
+  `PrepareInbox`) and the API
   (shared login both ways, revocation, reset, healthz, static, export).
 
 ## Feature Map
@@ -324,6 +389,13 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   `importsb/sortkey.go`, `store/tx.go`, `importsb/testdata/`; the shared
   helpers in `export/links.go` and `export/export.go`; the CLI in
   `../../cmd/stratad`.
+
+- **GTD hand-off (M37)** — each reference gtdd drops into the shared
+  folder imported as a `YYYYMMDD <title>` page tagged `#inbox`, then moved
+  into `done/`. Start: `handoff/handoff.go`. Files: `handoff/handoff_test.go`,
+  `importsb/importsb.go` (`PageFromMarkdown`, `Taken`, `WritePage`),
+  `store/tx.go` (`GetMeta`, `SetMeta`); the wiring in `../../cmd/stratad`,
+  the writer in `../gtd/notes`.
 
 ## Child DOX Index
 - (none)

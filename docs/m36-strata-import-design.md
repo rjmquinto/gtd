@@ -158,4 +158,5 @@ import"); this is the shape of it.
 
 ## Next
 Manual: a dry run against the real `notes` volume, the report read, then
-`--apply`. M37: the GTD hand-off.
+`--apply`. M37 (`docs/m37-strata-handoff-design.md`) moved the GTD
+hand-off into Strata, the last v1 item.

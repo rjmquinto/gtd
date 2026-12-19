@@ -84,12 +84,14 @@ here.
     `store.WithMigrationSnapshot` into `store.Open`. `=off` omits the option.
   - `GTD_MIGRATION_SNAPSHOT_MAX_BYTES` — size guard for that snapshot, via the
     new `envInt64` helper (default `1<<30`, 1 GiB).
-  - `GTD_NOTES_INBOX` (M26) — the notes app's inbox folder. **Required, with
-    no Go default**: the Dockerfile sets `/notes/inbox`, `make run` a folder
-    under `dist-local/`. `run` checks it (`notes.PrepareInbox`) **first,
+  - `GTD_NOTES_INBOX` (M26) — the hand-off folder: since M37 Strata's drop
+    folder on the shared `handoff` volume (the name is kept from M26, when it
+    was SilverBullet's inbox). **Required, with no Go default**: the
+    Dockerfile sets `/handoff/inbox`, `make run` `dist-local/handoff/inbox`
+    (the folder `make run-strata` reads). `run` checks it (`notes.PrepareInbox`) **first,
     before `store.Open`**, and exits 1 when it is unset, relative, under a
     missing parent, or not writable. Only the last path element may be
-    created. Do not add a fallback: a folder the notes app cannot see would
+    created. Do not add a fallback: a folder stratad cannot see would
     swallow references once they are tombstoned.
   - `TZ` — the zone a handed-off page's `captured` date is written in. The
     binary embeds `time/tzdata`, so it works in the alpine image.
@@ -116,7 +118,7 @@ here.
   format, and `--keep` pruning (newest-N by mtime, `pre-migration-*` untouched,
   no-path-arg guard), and (M26) the notes-inbox refusals — unset, missing
   parent, read-only, each before the database is opened — plus the
-  Dockerfile's `/notes` default and volume.
+  Dockerfile's `/handoff` default and volume.
 - Manual: `GTD_INITIAL_USER=... GTD_INITIAL_PASSWORD=... make run`, then
   `curl localhost:8080/healthz` returns `{"status":"ok",...}`.
 - Manual: `make run` against a fresh DB with no `GTD_INITIAL_*` set must exit 1
@@ -135,7 +137,7 @@ here.
   the `auth.db` copy beside it, `--keep N` pruning of both kinds, and the
   one-line-path stdout contract — all `internal/platform/backupcli`, driven by
   `backup.go`. Start: `backup.go`. Files: `auth_test.go`, `backup_test.go`.
-- **Notes hand-off wiring (M26)** — `GTD_NOTES_INBOX`, the startup check, the
+- **Reference hand-off wiring (M26, M37)** — `GTD_NOTES_INBOX`, the startup check, the
   exporter goroutine and its poke channel. Start: `main.go`. Files:
   `notes_test.go`. The hand-off itself is `../../internal/gtd/notes`.
 

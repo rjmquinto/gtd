@@ -15,7 +15,7 @@ no config file and no CLI flags.
 | `GTD_BACKUP_DIR` | `<dir(GTD_DB)>/backups` | Output directory for `gtdd backup`'s auto-named file and for the pre-migration snapshot. Created `0o750` only when a file is actually written. |
 | `GTD_MIGRATION_SNAPSHOT` | `on` | Set to `off` to disable the pre-migration snapshot. |
 | `GTD_MIGRATION_SNAPSHOT_MAX_BYTES` | `1073741824` (1 GiB) | Skip the pre-migration snapshot when `GTD_DB` is larger than this. |
-| `GTD_NOTES_INBOX` | *(none; the image sets `/notes/inbox`)* | **Required.** The notes app's inbox folder, where each reference is written as a page (see "Notes hand-off"). Must be absolute, its parent must exist, and it must be writable, or `gtdd` exits 1. |
+| `GTD_NOTES_INBOX` | *(none; the image sets `/handoff/inbox`)* | **Required.** Strata's hand-off drop folder on the shared `handoff` volume, where each reference is written as a page (see "Reference hand-off into Strata"). Must be absolute, its parent must exist, and it must be writable, or `gtdd` exits 1. The name is kept from M26, when this was SilverBullet's inbox. |
 | `TZ` | *(UTC)* | Zone for a handed-off page's `captured` date and file-name date, e.g. `Asia/Manila`. |
 
 ## First run
@@ -278,7 +278,8 @@ against `/auth/auth.db`, so there is no second password.
 | `STRATA_DB` | `strata.db` (compose: `/data/strata.db`) | Strata's database. |
 | `STRATA_AUTH_DB` | *(none — required)* | The shared `auth.db` (compose: `/auth/auth.db`). |
 | `STRATA_BACKUP_DIR` | `<dir(STRATA_DB)>/backups` | Where `stratad backup` writes. |
-| `TZ` | *(UTC)* | Zone for the export's zip name date and file times, e.g. `Asia/Manila` (zone data is built in). |
+| `STRATA_HANDOFF` | *(none — required; the image sets `/handoff/inbox`)* | The GTD hand-off drop folder (M37), the same folder as gtdd's `GTD_NOTES_INBOX`. Must be absolute, its parent must exist, and it must be writable, or `stratad` exits 1 before opening `strata.db`; `done/` and `failed/` are created in it. `off` disables the hand-off (test rigs only: references gtdd writes then pile up unread). |
+| `TZ` | *(UTC)* | Zone for the export's zip name date and file times, and for the hand-off's "today" when a dropped file carries no date, e.g. `Asia/Manila` (zone data is built in). |
 
 - **First start:** `stratad` refuses to start until `gtdd` has created the
   account (`no account in auth.db yet: start gtdd first`). Compose starts it
@@ -346,58 +347,77 @@ against `/auth/auth.db`, so there is no second password.
   next sync. Known losses: an ordered list's numbers, a block's trailing
   blank lines, and anything outside `.md` files.
 
-## Notes hand-off (M26)
+## Reference hand-off into Strata (M26, M37)
 
 GTD keeps no reference library. A reference filed in Clarify (`r`) is
-written by `gtdd` as a Markdown page into SilverBullet's `inbox/` and then
-deleted from GTD, so it shows up in your notes, not in any GTD list.
+written by `gtdd` as a Markdown file into a drop folder and then deleted
+from GTD; `stratad` imports that file as a Strata page tagged `#inbox`, so
+it shows up in Strata, not in any GTD list. (Until 1.31.0 the file went to
+SilverBullet's `inbox/` instead.)
 
-**How it fits together.** `compose.yml` runs `silverbullet` next to `gtdd`.
-They share the named volume `notes`, mounted at `/notes` in `gtdd` and at
-`/data` in SilverBullet. `gtdd` writes into `/notes/inbox`, which
-SilverBullet shows as the `inbox/` folder of your space.
+**How it fits together.** `gtdd` and `strata` share the named volume
+`handoff`, mounted at `/handoff` in both. `gtdd` writes each reference into
+`/handoff/inbox` (`GTD_NOTES_INBOX`); `stratad` (`STRATA_HANDOFF`, the same
+folder) looks every 30 seconds, imports each new `*.md` file and moves it
+into `/handoff/inbox/done/`. A file it cannot import (not UTF-8, or over
+1 MiB) goes to `/handoff/inbox/failed/` with a log line, and the rest carry
+on. Neither app talks to the other: there is no network link and no
+credential between them. Both refuse to start when the folder is missing
+or not writable, so an unmounted volume fails loudly.
 
-**First start.** SilverBullet needs a login, and compose refuses to start
-without one:
+**The page.** Each reference is its own page, titled with its captured date
+and title, `YYYYMMDD <title>` (for example `20261219 This is a note to
+myself`); a title already taken becomes `… (2)`, `… (3)`. Its first block is
+`#inbox · captured 2026-12-19` (plus ` · project: <name>` when it had a
+project), then the note, read as Markdown exactly as `stratad import` reads
+a page. The `#inbox` page's linked references list everything waiting to be
+filed: move or retag a page there to file it.
+
+**Timing.** A reference is sent about two minutes after it was last
+changed, so an Undo straight after filing never races the hand-off, and
+Strata picks it up within 30 seconds; it reaches devices on their next
+sync. More (in GTD) shows "N references waiting to send" while a device
+holds references it has not synced yet.
+
+**What neither app ever does:** delete a hand-off file. `gtdd` never
+overwrites a file it did not write or one changed since; `stratad` never
+overwrites a file in `done/` or `failed/` (a taken name becomes
+`… (2).md`). `gtdd` deletes a reference from GTD only after its file is
+safely on disk; `stratad` moves a file only after its page is committed.
+`done/` and `failed/` grow forever; empty them by hand when you like (a
+file in `failed/` can be fixed and moved back into `inbox/` to retry).
+
+**Ownership.** Both containers run as uid 10001. A fresh `handoff` volume
+takes `/handoff`'s ownership from the image on its first mount. If either
+app exits with "not writable", fix the volume once:
 
 ```sh
-SB_USER='me:a-long-password' GTD_INITIAL_USER=me GTD_INITIAL_PASSWORD='...' docker compose up -d
+docker run --rm -v gtd_handoff:/h alpine chown -R 10001:10001 /h
 ```
 
-Add a tunnel ingress rule `notes.<domain> -> http://silverbullet:3000` and
-uncomment the `tunnel` network on the `silverbullet` service, as for `gtdd`.
+(`gtd_handoff` is `<compose project>_handoff`; check with `docker volume ls`.)
 
-**Ownership.** `gtdd` runs as uid 10001. A fresh `notes` volume takes
-`/notes`'s ownership from the `gtdd` image on its first mount (`silverbullet`
-`depends_on: gtdd` so that `gtdd` mounts it first), and SilverBullet runs as
-the folder's owner, so both can edit every page. If `gtdd` exits with
-"not writable", fix the volume once:
-
-```sh
-docker run --rm -v gtd_notes:/n alpine chown -R 10001:10001 /n
-```
-
-(`gtd_notes` is `<compose project>_notes`; check with `docker volume ls`.)
-
-**Timing.** A reference is sent about two minutes after it was last changed,
-so an Undo straight after filing never races the hand-off. More shows "N
-references waiting to send" while a device holds references it has not
-synced yet; the count drops as the deletions sync back.
-
-**What gtdd never does:** delete a file in the notes folder, overwrite a
-page it did not write, or overwrite one you have edited. It deletes a
-reference from GTD only after its page is safely on disk.
-
-**Duplicates, and when they happen.** You may see a second page named
-`… (2).md` if:
+**Duplicates, and when they happen.** You may see a second page
+`… (2)` if:
 - you pressed Undo after the deletion had already synced, so the item came
-  back to your GTD inbox and was filed again; or
-- you restored a GTD backup taken before some references were sent.
+  back to your GTD inbox and was filed again;
+- you restored a GTD backup taken before some references were sent; or
+- (rarely) the reference changed while `gtdd` was sending it, and Strata
+  imported the first version before `gtdd` rewrote the file.
 
-In both cases the earlier page is untouched; delete whichever you don't want.
+In every case the earlier page is untouched; delete whichever you don't
+want. The same file dropped twice (byte for byte) is imported once.
 
-**The ledger.** `note_exports` in the GTD database records each hand-off
-(file name, state). It is server-only and never synced.
+**The ledgers.** `note_exports` in the GTD database records each hand-off
+(file name, state), and `strata.db`'s `meta` table records each imported
+file's SHA-256. Both are server-only and never synced.
+
+**SilverBullet** keeps running until a later release removes it, but
+nothing writes to it any more. Compose still needs its login while it runs
+(`SB_USER='me:a-long-password' docker compose up -d`), served at
+`notes.<domain> -> http://silverbullet:3000` as before. References handed off before 1.31.0 are in
+its `inbox/` folder; `stratad import` (above) brings them over with the
+rest of the space, as `inbox/…` pages.
 
 ## Cloudflare
 
@@ -594,7 +614,8 @@ Checklist item **M-49** below is the acceptance test.
 1.20.0 requires the notes volume and a SilverBullet login. Before deploying:
 
 1. Pull the new `compose.yml` (it adds the `silverbullet` service and the
-   `notes` volume) and set `SB_USER` (see "Notes hand-off").
+   `notes` volume) and set `SB_USER` (see "Reference hand-off into
+   Strata").
 2. Deploy. Migration `00009` adds one server-only table, `note_exports`; no
    synced row is touched, so no device re-pulls. The pre-migration snapshot
    fires (schema version 8 → 9).
@@ -643,6 +664,28 @@ docker compose logs --tail=20 strata   # expect: "auth database ready", then "li
 
 Open `https://strata.<domain>`, sign in with the GTD account, and install it
 from the browser menu like gtd. SilverBullet keeps running until Strata's v1.
+
+## Upgrading to 1.31.0 (M37): references go to Strata
+
+1.31.0 sends GTD's references to Strata instead of SilverBullet, through a
+new `handoff` volume both services mount. `gtdd` no longer mounts `notes`.
+
+1. Pull the new `compose.yml`: it adds the `handoff` volume to `gtdd` and
+   `strata`. Both must mount it, or they refuse to start.
+2. Deploy as usual. No migration and no client relaunch: there is no wire
+   change. References `gtdd` had begun sending into SilverBullet but not
+   finished are re-sent into the new folder under the same name.
+
+```sh
+SB_USER='me:...' docker compose pull && SB_USER='me:...' docker compose up -d
+docker compose logs --tail=20 gtdd     # expect: "notes hand-off ready" inbox=/handoff/inbox
+docker compose logs --tail=20 strata   # expect: "gtd hand-off ready" dir=/handoff/inbox
+```
+
+File a reference in GTD; about 2.5 minutes later it appears in Strata under
+`#inbox` (`docker compose logs strata` shows `hand-off: imported` with the
+file name, page title and block count). References already in
+SilverBullet's `inbox/` come over with `stratad import` (see "Strata").
 
 ## Release verification
 
