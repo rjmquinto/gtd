@@ -129,17 +129,12 @@ type ApplyResult struct {
 // own; it never fails the batch.
 func (db *DB) Apply(ctx context.Context, in []Change) (ApplyResult, error) {
 	var res ApplyResult
-	tx, err := db.BeginTx(ctx, nil)
+	err := db.Update(ctx, func(tx *Tx) error {
+		var err error
+		res, err = tx.Apply(in)
+		return err
+	})
 	if err != nil {
-		return res, err
-	}
-	defer tx.Rollback() //nolint:errcheck // no-op after Commit
-	for _, c := range in {
-		if err := db.applyOne(ctx, tx, c, &res); err != nil {
-			return ApplyResult{}, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
 		return ApplyResult{}, err
 	}
 	return res, nil
