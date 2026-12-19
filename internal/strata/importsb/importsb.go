@@ -281,7 +281,7 @@ func readFS(fsys fs.FS, rootDir string) (*Plan, error) {
 			plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonInvalidTitle})
 			continue
 		}
-		if !bracketSafe(pg.Title) {
+		if !BracketSafe(pg.Title) {
 			plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonInvalidTitle,
 				Detail: `Strata cannot link to it: no "[[" or "]]", and no "[" first or "]" last`})
 			continue
@@ -307,9 +307,9 @@ func readFS(fsys fs.FS, rootDir string) (*Plan, error) {
 	return plan, nil
 }
 
-// bracketSafe is web/strata/src/domain/links.ts bracketSafe: a title a
+// BracketSafe is web/strata/src/domain/links.ts bracketSafe: a title a
 // link can carry and wrapping cannot break.
-func bracketSafe(t string) bool {
+func BracketSafe(t string) bool {
 	n := export.NormalizeTitle(t)
 	return !strings.Contains(n, "[[") && !strings.Contains(n, "]]") && !strings.HasPrefix(n, "[") && !strings.HasSuffix(n, "]")
 }
@@ -580,19 +580,10 @@ func applyBatch(ctx context.Context, db *store.DB, batch []Page) (done []Page, s
 		if err != nil {
 			return err
 		}
-		max, err := tx.MaxHLC()
-		if err != nil {
+		if err := passStored(tx, db); err != nil {
 			return err
 		}
-		if _, err := db.Clock().Update(max); err != nil {
-			return fmt.Errorf("import: %w", err)
-		}
-		created := map[string]string{} // tombstoned page id → its created_at
-		for _, p := range pages {
-			if p.DeletedAt != nil {
-				created[p.ID] = p.CreatedAt
-			}
-		}
+		created := tombstoned(pages)
 		t := newTaken(pages)
 		var cs []store.Change
 		for _, p := range batch {
@@ -600,37 +591,119 @@ func applyBatch(ctx context.Context, db *store.DB, batch []Page) (done []Page, s
 				skipped = append(skipped, s)
 				continue
 			}
-			cs = append(cs, changes(p, db, created[p.ID])...)
-			done = append(done, p)
-			// Blocks still live at the id belong to no live page: a deleted
-			// page's (an offline edit that outlived the delete), or orphans
-			// with no page row at all. They are tombstoned, never adopted.
-			left, err := tx.LiveBlocks(p.ID)
+			pcs, n, err := pageChanges(tx, db, p, created[p.ID])
 			if err != nil {
 				return err
 			}
-			for _, b := range left {
-				now := db.Clock().Now().String()
-				b.UpdatedAt, b.DeletedAt = now, &now
-				cs = append(cs, store.Change{Kind: store.KindBlock, Block: &b})
-			}
-			retired += len(left)
+			cs = append(cs, pcs...)
+			done = append(done, p)
+			retired += n
 		}
-		res, err := tx.Apply(cs)
-		if err != nil {
-			return err
-		}
-		if len(res.Rejected) > 0 {
-			rj := res.Rejected[0]
-			return fmt.Errorf("%w: %s %s: %s %s (%d rejected in this batch, which was rolled back)",
-				ErrRejected, rj.Kind, rj.ID, rj.Reason, rj.Detail, len(res.Rejected))
-		}
-		return nil
+		return applyAll(tx, cs)
 	})
 	if err != nil {
 		return nil, nil, 0, err
 	}
 	return done, skipped, retired, nil
+}
+
+// passStored moves the store's clock past every HLC stored, so the rows
+// written next order after them.
+func passStored(tx *store.Tx, db *store.DB) error {
+	max, err := tx.MaxHLC()
+	if err != nil {
+		return err
+	}
+	if _, err := db.Clock().Update(max); err != nil {
+		return fmt.Errorf("import: %w", err)
+	}
+	return nil
+}
+
+// tombstoned maps each tombstoned page's id to its created_at, which a
+// revived page keeps.
+func tombstoned(pages []store.Page) map[string]string {
+	created := map[string]string{}
+	for _, p := range pages {
+		if p.DeletedAt != nil {
+			created[p.ID] = p.CreatedAt
+		}
+	}
+	return created
+}
+
+// pageChanges is p's rows (changes) plus a tombstone for every block still
+// live at its id, and how many of those there are. Such blocks belong to no
+// live page: a deleted page's (an offline edit that outlived the delete),
+// or orphans with no page row at all. They are retired, never adopted.
+func pageChanges(tx *store.Tx, db *store.DB, p Page, createdAt string) ([]store.Change, int, error) {
+	cs := changes(p, db, createdAt)
+	left, err := tx.LiveBlocks(p.ID)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, b := range left {
+		now := db.Clock().Now().String()
+		b.UpdatedAt, b.DeletedAt = now, &now
+		cs = append(cs, store.Change{Kind: store.KindBlock, Block: &b})
+	}
+	return cs, len(left), nil
+}
+
+// applyAll applies cs in tx; any rejected row is ErrRejected, so the
+// caller's transaction rolls back.
+func applyAll(tx *store.Tx, cs []store.Change) error {
+	res, err := tx.Apply(cs)
+	if err != nil {
+		return err
+	}
+	if len(res.Rejected) > 0 {
+		rj := res.Rejected[0]
+		return fmt.Errorf("%w: %s %s: %s %s (%d rejected in this batch, which was rolled back)",
+			ErrRejected, rj.Kind, rj.ID, rj.Reason, rj.Detail, len(res.Rejected))
+	}
+	return nil
+}
+
+// PageFromMarkdown reads one Markdown body as the page titled title,
+// exactly as a file of a space is read (Parse, the link rewrite, the
+// bound); path names it in Splits. The title is normalized; the caller
+// checks it (ValidTitle, BracketSafe, Taken) before writing. The M37
+// hand-off (../handoff) uses it.
+func PageFromMarkdown(path, title, body string) Page {
+	title = export.NormalizeTitle(title)
+	pg := Page{Path: path, Title: title, ID: export.PageIDFor(title)}
+	pg.Daily = strings.HasPrefix(pg.ID, store.DailyPrefix)
+	pg.Blocks, pg.Splits = parsePage(path, body)
+	return pg
+}
+
+// Taken returns a check over pages (as Tx.Pages read them): whether a live
+// page already has title's id (PageIDFor) or title key.
+func Taken(pages []store.Page) func(title string) bool {
+	t := newTaken(pages)
+	return func(title string) bool {
+		n := export.NormalizeTitle(title)
+		_, hit := t.check(Page{ID: export.PageIDFor(n), Title: n})
+		return hit
+	}
+}
+
+// WritePage writes p inside tx as Apply writes a page of a space: the
+// clock moved past every stored HLC, a tombstoned page at the id revived
+// with its created_at, blocks still live at the id retired, and any
+// rejected row an ErrRejected error (so tx rolls back). pages is tx.Pages();
+// the caller has already checked that no live page has p's title (Taken).
+// It returns how many blocks it retired.
+func WritePage(tx *store.Tx, db *store.DB, pages []store.Page, p Page) (int, error) {
+	if err := passStored(tx, db); err != nil {
+		return 0, err
+	}
+	cs, retired, err := pageChanges(tx, db, p, tombstoned(pages)[p.ID])
+	if err != nil {
+		return 0, err
+	}
+	return retired, applyAll(tx, cs)
 }
 
 // changes is one page and its blocks as rows: new UUIDv7 block ids,
