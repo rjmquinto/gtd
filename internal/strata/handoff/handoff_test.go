@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -481,6 +482,17 @@ func TestADatabaseThatDoesNotAnswerCountsNothing(t *testing.T) {
 
 func TestALongNameStillGetsANumberedNameWithin255Bytes(t *testing.T) {
 	f := newFixture(t)
+	// The test needs names of up to 255 bytes (NAME_MAX on Linux's usual
+	// file systems); some (eCryptfs, CI runners' temp mounts) allow fewer.
+	probe := filepath.Join(f.dir, strings.Repeat("p", 255))
+	if err := os.WriteFile(probe, nil, 0o600); errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Skip("file system limits names to < 255 bytes")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(probe); err != nil {
+		t.Fatal(err)
+	}
 	name := "2026-12-19 " + strings.Repeat("漢", 80) + ".md" // gtdd's longest: 254 bytes
 	if len(name) != 254 {
 		t.Fatalf("name is %d bytes", len(name))
