@@ -36,8 +36,9 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	f := &fixture{t: t, db: db, items: store.NewItemStore(db), dir: dir}
-	// By default the exporter's wall runs well past the settle delay.
-	f.clock = time.Now().Add(SettleDelay + time.Minute)
+	// By default the exporter's wall runs well past the settle delay and the
+	// skew guard, so a reference filed now is sent on the first pass.
+	f.clock = time.Now().Add(SkewGuard + SettleDelay + time.Minute)
 	f.ex = New(db, dir, slog.New(slog.NewTextHandler(io.Discard, nil)),
 		WithNow(func() time.Time { return f.clock }), WithLocation(time.UTC))
 	return f
@@ -207,6 +208,44 @@ func TestReferenceYoungerThanTheSettleDelayIsNotSent(t *testing.T) {
 	f.clock = next
 	if n := f.run(); n != 1 || f.live(it.Id) {
 		t.Fatalf("sent %d after settling", n)
+	}
+}
+
+// A device whose clock runs 30 s slow pushes a reference whose HLC already
+// looks past the settle delay; it still waits SettleDelay from when gtdd
+// first saw it, so an immediate Undo can't race the hand-off.
+func TestAReferenceFromASlowClockStillWaitsTheSettleDelay(t *testing.T) {
+	f := newFixture(t)
+	f.clock = time.Now().Add(30 * time.Second)
+	it := f.ref("Slow clock", "")
+	if n := f.run(); n != 0 || !f.live(it.Id) {
+		t.Fatalf("sent %d on first sight", n)
+	}
+	_, next, err := f.ex.pass(context.Background())
+	if err != nil || next.IsZero() {
+		t.Fatalf("pass should report when it settles: next=%v err=%v", next, err)
+	}
+	if want := f.clock.Add(SettleDelay); next.After(want) {
+		t.Fatalf("settles at %v, want no later than %v", next, want)
+	}
+	f.clock = next.Add(-time.Second)
+	if n := f.run(); n != 0 {
+		t.Fatalf("sent %d before the delay from first sight", n)
+	}
+	f.clock = next
+	if n := f.run(); n != 1 || f.live(it.Id) {
+		t.Fatalf("sent %d after settling", n)
+	}
+}
+
+// A version whose HLC is older than SkewGuard (an offline edit synced late)
+// is sent on first sight, as before.
+func TestALateSyncedOldReferenceIsSentOnFirstSight(t *testing.T) {
+	f := newFixture(t)
+	f.clock = time.Now().Add(SkewGuard + time.Second)
+	it := f.ref("Offline", "")
+	if n := f.run(); n != 1 || f.live(it.Id) {
+		t.Fatalf("sent %d", n)
 	}
 }
 

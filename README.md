@@ -106,7 +106,7 @@ Config is environment only. gtdd:
 | `GTD_MIGRATION_SNAPSHOT` | `on` | `off` disables the `VACUUM INTO` snapshot taken before each migration |
 | `GTD_MIGRATION_SNAPSHOT_MAX_BYTES` | `1073741824` | skip the snapshot above this size |
 | `GTD_NOTES_INBOX` | image: `/handoff/inbox` | required: the hand-off drop folder Strata reads |
-| `GTD_AUTH_DB` | `<dir(GTD_DB)>/auth.db` | the login database shared with Strata |
+| `GTD_AUTH_DB` | `<dir(GTD_DB)>/auth.db` (image: `/auth/auth.db`) | the login database shared with Strata |
 | `HANDOFF_MOUNT` | image: `/handoff` | when set, refuse to start unless it is a mounted volume |
 | `TZ` | UTC | local day for dates in handed-off references |
 
@@ -120,7 +120,7 @@ Strata:
 | `STRATA_BACKUP_DIR` | `<dir(STRATA_DB)>/backups` | `stratad backup` output |
 | `STRATA_HANDOFF` | image: `/handoff/inbox` | required: the hand-off drop folder; `off` disables it |
 | `HANDOFF_MOUNT` | image: `/handoff` | as for gtdd |
-| `TZ` | UTC | export zip date and file times |
+| `TZ` | UTC | export zip date and file times; hand-off date when a file has none |
 
 On a fresh database gtdd **refuses to start** unless `GTD_INITIAL_USER`
 and `GTD_INITIAL_PASSWORD` are both set; they are ignored once the account

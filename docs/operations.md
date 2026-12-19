@@ -381,7 +381,9 @@ filed: move or retag a page there to file it.
 Undo straight after filing never races the hand-off, and Strata picks it up
 within 30 seconds (under a minute end to end); it reaches devices on their next
 sync. More (in GTD) shows "N references waiting to send" while a device
-holds references it has not synced yet.
+holds references it has not synced yet. An Undo more than 15 seconds after filing (Clarify's
+Undo never expires) brings the item back in GTD but leaves its Strata page:
+delete the page in Strata if you don't want both.
 
 **What neither app ever does:** delete a hand-off file. `gtdd` never
 overwrites a file it did not write or one changed since; `stratad` never
@@ -688,7 +690,7 @@ new `handoff` volume both services mount. `gtdd` no longer mounts `notes`.
 3. **Check for a reference sent twice.** A reference that was mid-send at the
    upgrade has a copy in SilverBullet's `inbox/` too, which `stratad import`
    brings over as an `inbox/<YYYY-MM-DD> <title>` page, next to the hand-off's
-   `YYYY-MM-DD <title>` page. Before importing, list what `gtdd` re-sent after
+   `YYYY-MM-DD <title>` page (`YYYYMMDD <title>` for pages sent by 1.31.0). Before importing, list what `gtdd` re-sent after
    the upgrade (`docker compose logs strata | grep 'hand-off: imported'`,
    in the first minutes) and compare with the dry run's `inbox/` pages; after
    importing, delete the `inbox/…` duplicate (or skip the file in

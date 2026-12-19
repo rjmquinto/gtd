@@ -37,12 +37,18 @@ files outside the database.
 1. `AbandonStaleNoteExports`: a `pending` row whose item is no longer a live
    reference (undone, re-clarified, deleted elsewhere) becomes `abandoned`.
 2. For each live reference, oldest first, whose `updated_at` HLC is at least
-   `SettleDelay` (15 s) old: choose the path → `BeginNoteExport` (path,
+   `SettleDelay` (15 s) old — and, when that HLC claimed to be younger than
+   `SkewGuard` (2 min) at the pass that first saw this version, also 15 s
+   past that first sighting, so a device whose clock lags can't skip the
+   delay (sightings are in memory; a restart just waits once more): choose the path → `BeginNoteExport` (path,
    version HLC, digest) → write → `FinishNoteExport`, which tombstones the item
    and its links **only if** it is still a live reference at that same HLC.
    If not, the row stays pending and the next pass rewrites the same path.
 3. An I/O or DB error stops the pass and is logged by `Run`; the item stays
    live, and the next pass retries.
+
+An Undo after the delay restores the item in GTD while its Strata page
+stays (Clarify's Undo has no expiry): accepted, by design.
 
 `Run` passes at start, on a poke (buffered chan of one, sent without blocking
 by the API after a push that applied an item), every `Interval` (1 min), and

@@ -21,6 +21,11 @@ const (
 	// SettleDelay is how long a reference must sit unchanged before it is
 	// handed off, so an immediate undo or re-clarify never races the export.
 	SettleDelay = 15 * time.Second
+	// SkewGuard bounds how far a device's clock may lag without eating the
+	// settle delay: a version whose HLC claims to be younger than this when
+	// gtdd first sees it also waits SettleDelay from that first sighting.
+	// Older versions (an offline edit synced late) settle by their HLC alone.
+	SkewGuard = 2 * time.Minute
 	// Interval is the safety-net pass period.
 	Interval = time.Minute
 	// batch is how many references one query loads.
@@ -43,6 +48,10 @@ type Exporter struct {
 	loc *time.Location
 
 	mu sync.Mutex // one pass at a time
+	// seen is when a pass first saw each pending reference version
+	// ("id@updated_at"), for SkewGuard. In memory only: after a restart a
+	// young version just waits one more SettleDelay.
+	seen map[string]time.Time
 
 	// beforeFinish is a test hook run between the file write and
 	// FinishNoteExport.
@@ -61,7 +70,7 @@ func WithLocation(l *time.Location) Option { return func(e *Exporter) { e.loc = 
 
 // New returns an Exporter for the inbox folder dir.
 func New(db *store.DB, dir string, log *slog.Logger, opts ...Option) *Exporter {
-	e := &Exporter{db: db, dir: dir, log: log, now: time.Now, loc: time.Local}
+	e := &Exporter{db: db, dir: dir, log: log, now: time.Now, loc: time.Local, seen: map[string]time.Time{}}
 	for _, o := range opts {
 		o(e)
 	}
@@ -150,6 +159,8 @@ func (e *Exporter) pass(ctx context.Context) (int, time.Time, error) {
 	sent := 0
 	var next time.Time
 	skip := map[string]bool{}
+	now := e.now()
+	seen := map[string]time.Time{} // this pass's sightings; replaces e.seen on success
 	for {
 		refs, err := e.db.PendingReferences(ctx, batch+len(skip))
 		if err != nil {
@@ -164,8 +175,17 @@ func (e *Exporter) pass(ctx context.Context) (int, time.Time, error) {
 			if err != nil {
 				return sent, next, fmt.Errorf("item %s: %w", r.ID, err)
 			}
+			key := r.ID + "@" + r.UpdatedAt
+			first, known := e.seen[key]
+			if !known {
+				first = now
+			}
+			seen[key] = first
+			if first.Sub(due) < SkewGuard && first.After(due) {
+				due = first // the device's clock may lag: count from arrival
+			}
 			due = due.Add(SettleDelay)
-			if e.now().Before(due) {
+			if now.Before(due) {
 				skip[r.ID] = true
 				if next.IsZero() || due.Before(next) {
 					next = due
@@ -184,6 +204,7 @@ func (e *Exporter) pass(ctx context.Context) (int, time.Time, error) {
 			progressed = true
 		}
 		if len(refs) < batch+len(skip) || !progressed {
+			e.seen = seen
 			return sent, next, nil
 		}
 	}
