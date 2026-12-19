@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/hlc"
 )
@@ -102,4 +103,24 @@ func pages(ctx context.Context, q querier) ([]Page, error) {
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// GetMeta returns the server-only meta row at key, as this transaction sees
+// it; ok is false when there is none. Meta rows are never synced.
+func (t *Tx) GetMeta(key string) (value string, ok bool, err error) {
+	err = t.tx.QueryRowContext(t.ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return value, true, nil
+}
+
+// SetMeta writes the meta row at key in this transaction, replacing any.
+func (t *Tx) SetMeta(key, value string) error {
+	_, err := t.tx.ExecContext(t.ctx,
+		`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
 }

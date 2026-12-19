@@ -91,3 +91,43 @@ func TestLiveBlocksOfOnePage(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTxMetaIsReadWrittenAndRolledBackWithTheTransaction(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	boom := errors.New("boom")
+	err := db.Update(ctx, func(tx *Tx) error {
+		if _, ok, err := tx.GetMeta("handoff:x"); err != nil || ok {
+			t.Errorf("GetMeta before = %v, %v", ok, err)
+		}
+		if err := tx.SetMeta("handoff:x", "a"); err != nil {
+			return err
+		}
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("Update = %v", err)
+	}
+	err = db.Update(ctx, func(tx *Tx) error {
+		if _, ok, err := tx.GetMeta("handoff:x"); err != nil || ok {
+			t.Errorf("rolled-back meta row is stored: %v, %v", ok, err)
+		}
+		if err := tx.SetMeta("handoff:x", "a"); err != nil {
+			return err
+		}
+		return tx.SetMeta("handoff:x", "b") // replaces
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Update(ctx, func(tx *Tx) error {
+		v, ok, err := tx.GetMeta("handoff:x")
+		if err != nil || !ok || v != "b" {
+			t.Errorf("GetMeta = %q, %v, %v", v, ok, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

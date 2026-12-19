@@ -459,3 +459,82 @@ func mustTime(t *testing.T, h string) time.Time {
 }
 
 func sum(b []byte) string { return sha256Sum(b) }
+
+// M37 moved the inbox from SilverBullet's notes volume to Strata's handoff
+// volume. A ledger path is relative to the inbox, so a row left pending in
+// the old folder is rewritten into the new one under the same name and
+// finished, with no error loop.
+func TestPendingRowFromTheOldFolderIsRewrittenIntoTheNewOne(t *testing.T) {
+	f := newFixture(t)
+	it := f.ref("Moved", "v1")
+	ctx := context.Background()
+	name := today(f) + " Moved.md"
+	page := Render(Page{ID: it.Id, Title: it.Title, Note: it.Note, Captured: mustTime(t, it.CreatedAt)})
+	if err := f.db.BeginNoteExport(ctx, it.Id, name, it.UpdatedAt, sum(page)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(f.dir, name, page, false); err != nil {
+		t.Fatal(err)
+	}
+	// The deploy: a new, empty folder.
+	newDir := filepath.Join(t.TempDir(), "handoff", "inbox")
+	if err := os.Mkdir(filepath.Dir(newDir), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareInbox(newDir); err != nil {
+		t.Fatal(err)
+	}
+	f.ex = New(f.db, newDir, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		WithNow(func() time.Time { return f.clock }), WithLocation(time.UTC))
+	if n := f.run(); n != 1 {
+		t.Fatalf("sent %d", n)
+	}
+	if f.live(it.Id) {
+		t.Fatal("not tombstoned")
+	}
+	b, err := os.ReadFile(filepath.Join(newDir, name))
+	if err != nil || string(b) != string(page) {
+		t.Fatalf("new folder's %s = %q, %v", name, b, err)
+	}
+	if got := f.read(name); got != string(page) {
+		t.Fatalf("old file changed: %q", got)
+	}
+	if n := f.run(); n != 0 {
+		t.Fatalf("second pass sent %d", n)
+	}
+}
+
+// M37: stratad claims a file (renames it away) as soon as it sees it, so a
+// pending row's file can be missing. gtdd then writes it again under the
+// same name and finishes; it never errors or picks a new name.
+func TestPendingFileClaimedAwayIsRewrittenUnderTheSameName(t *testing.T) {
+	f := newFixture(t)
+	it := f.ref("Claimed", "v1")
+	ctx := context.Background()
+	name := today(f) + " Claimed.md"
+	page := Render(Page{ID: it.Id, Title: it.Title, Note: it.Note, Captured: mustTime(t, it.CreatedAt)})
+	if err := f.db.BeginNoteExport(ctx, it.Id, name, it.UpdatedAt, sum(page)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(f.dir, name, page, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(f.dir, ".claimed"), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(f.dir, name), filepath.Join(f.dir, ".claimed", name)); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 1 {
+		t.Fatalf("sent %d", n)
+	}
+	if f.live(it.Id) {
+		t.Fatal("not tombstoned")
+	}
+	if got := f.read(name); got != string(page) {
+		t.Fatalf("rewritten %s = %q", name, got)
+	}
+	if b, err := os.ReadFile(filepath.Join(f.dir, ".claimed", name)); err != nil || string(b) != string(page) {
+		t.Fatalf("claimed file touched: %q, %v", b, err)
+	}
+}

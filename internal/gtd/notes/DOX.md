@@ -1,9 +1,11 @@
 # internal/gtd/notes
 
 ## Purpose
-The notes hand-off (M26): GTD's reference items leave GTD for the user's
-notes app (SilverBullet). Each live `reference` item becomes one Markdown page
-in the notes inbox folder, and only once that page is durably on disk is the
+The reference hand-off (M26, M37): GTD's reference items leave GTD. Each
+live `reference` item becomes one Markdown page in the inbox folder
+(`GTD_NOTES_INBOX`): **Strata's drop folder** on the shared `handoff`
+volume (`/handoff/inbox`), which stratad imports from
+(`../../strata/handoff`). Only once that page is durably on disk is the
 item tombstoned in GTD. This is the only package in the server that writes
 files outside the database.
 
@@ -24,7 +26,7 @@ files outside the database.
   `fsync`, link/rename, `fsync` of the folder, then `store.FinishNoteExport`).
 - **The client never tombstones a reference.** The hand-off is a server-stamped
   soft delete that devices pull like any other change. No wire change.
-- **gtdd never deletes a file** in the notes folder. An abandoned export
+- **gtdd never deletes a file** in the inbox folder. An abandoned export
   leaves its page in place.
 - **gtdd never overwrites a file it did not write, or one changed since.** A
   fresh name is placed with a hard link, which fails on an existing name; only
@@ -58,12 +60,21 @@ when the earliest unsettled reference settles. Passes never overlap
 - Frontmatter keys: `gtd_id`, `title` (the original, unsanitised title),
   `captured`, `project` (only with a live project), `tags: [inbox]`. Free text
   is a double-quoted YAML scalar (`strconv.Quote`), so no title can break it.
-- Files are `0664` in a `0775` folder so the notes app, running as the folder
-  owner or in its group, can edit them.
+- Files are `0664` in a `0775` folder so the reader (stratad, the same uid
+  in the shared image, or another uid in the group) can move them.
+- The reader owns the files once written: stratad claims each by renaming
+  it into `.claimed/`, then moves it into `done/` or `failed/` (it never
+  deletes one either). gtdd never looks inside those folders. A pending
+  row whose file was claimed away is rewritten under the same name
+  (`choosePath`: a missing file is reused), which stratad imports once if
+  the name and bytes match an earlier import, or as a new page if they
+  changed.
+- `note_exports.path` is relative to the folder, so moving the folder
+  carries pending rows over unchanged.
 
 ### Accepted, by design
 - An undo after the tombstone has synced resurrects the item in GTD (a later
-  HLC wins); the page also stays in the notes app.
+  HLC wins); the page also stays in Strata.
 - A backup restore rewinds the ledger, so already-sent references are sent
   again under numbered names. Pages are never lost, only duplicated.
 
@@ -71,13 +82,14 @@ when the earliest unsettled reference settles. Passes never overlap
 - `go test ./internal/gtd/notes/` — rendering, names, every invariant above
   (crash between write and finish, a user edit of a pending page, an edit or
   undo mid-export, resurrection, settle delay, no deletes, mode, poke and
-  non-overlap).
+  non-overlap, a pending row carried over to a new folder, and a pending
+  file claimed away by stratad).
 - `go test ./internal/gtd/api/ -run 'Poke|HandedOff'` — the non-blocking poke and
   the tombstone arriving on pull.
 
 ## Feature Map
-- **Notes hand-off (M26)** — every live reference written as a Markdown page
-  into the notes inbox, then tombstoned in GTD. Start: `exporter.go`. Files:
+- **Reference hand-off (M26, M37)** — every live reference written as a
+  Markdown page into Strata's drop folder, then tombstoned in GTD. Start: `exporter.go`. Files:
   `render.go`, `../store/notes.go`, `../store/migrations/00009_note_exports.sql`,
   `../api/sync.go` (`pokeNotes`), `../../../cmd/gtdd/main.go`.
 

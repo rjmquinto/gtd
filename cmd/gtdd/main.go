@@ -30,6 +30,7 @@ import (
 	"gitea.internal.joshquinto.com/josh/gtd/internal/gtd/notes"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/gtd/store"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/auth"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/mountpoint"
 	gtdweb "gitea.internal.joshquinto.com/josh/gtd/web/gtd"
 )
 
@@ -93,7 +94,8 @@ usage:
 environment:
   GTD_ADDR, GTD_DB, GTD_AUTH_DB, GTD_INITIAL_USER, GTD_INITIAL_PASSWORD,
   GTD_BACKUP_DIR, GTD_MIGRATION_SNAPSHOT, GTD_MIGRATION_SNAPSHOT_MAX_BYTES,
-  GTD_NOTES_INBOX (required: the notes app's inbox folder), TZ
+  GTD_NOTES_INBOX (required: Strata's hand-off drop folder), TZ,
+  HANDOFF_MOUNT (when set, the start is refused unless it is a mount point)
 `)
 }
 
@@ -101,7 +103,14 @@ func run(log *slog.Logger) error {
 	cfg := loadConfig()
 
 	// The notes inbox is checked before anything else: a hand-off that cannot
-	// write must stop the server from starting, not fail quietly later.
+	// write must stop the server from starting, not fail quietly later. In
+	// the image (HANDOFF_MOUNT=/handoff) the shared volume must be mounted:
+	// a folder stratad cannot see would swallow references.
+	if v := os.Getenv("HANDOFF_MOUNT"); v != "" {
+		if err := mountpoint.Require(v, "HANDOFF_MOUNT"); err != nil {
+			return err
+		}
+	}
 	if err := notes.PrepareInbox(cfg.notesInbox); err != nil {
 		return err
 	}
@@ -249,7 +258,8 @@ func loadConfig() config {
 		backupDir:        env("GTD_BACKUP_DIR", defaultBackupDir(dbPath)),
 		snapshotEnabled:  env("GTD_MIGRATION_SNAPSHOT", "on") != "off",
 		snapshotMaxBytes: envInt64("GTD_MIGRATION_SNAPSHOT_MAX_BYTES", 1<<30),
-		// No default: the Dockerfile sets /notes/inbox, and a run without it
+		// No default: the Dockerfile sets /handoff/inbox (Strata's drop
+		// folder, M37), and a run without it
 		// refuses to start (notes.PrepareInbox).
 		notesInbox: os.Getenv("GTD_NOTES_INBOX"),
 	}

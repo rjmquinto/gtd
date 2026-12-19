@@ -27,7 +27,8 @@ const (
 	batch = 100
 	// maxSuffix bounds the " (n)" collision suffix.
 	maxSuffix = 999
-	// fileMode and dirMode let the notes app (another uid in the same group)
+	// fileMode and dirMode let the reader (stratad, or another uid in the
+	// same group)
 	// edit what gtdd writes.
 	fileMode fs.FileMode = 0o664
 	dirMode  fs.FileMode = 0o775
@@ -69,11 +70,11 @@ func New(db *store.DB, dir string, log *slog.Logger, opts ...Option) *Exporter {
 
 // PrepareInbox checks the inbox folder at startup. dir must be absolute and
 // its parent must already exist: only the last path element is created, so an
-// unmounted notes volume fails loudly instead of quietly collecting pages
+// unmounted handoff volume fails loudly instead of quietly collecting pages
 // nobody will see. dir must be writable (a probe file is written and removed).
 func PrepareInbox(dir string) error {
 	if dir == "" {
-		return errors.New("GTD_NOTES_INBOX is not set: set it to the notes app's inbox folder (the Docker image uses /notes/inbox; mount the notes volume at /notes)")
+		return errors.New("GTD_NOTES_INBOX is not set: set it to Strata's hand-off drop folder (the Docker image uses /handoff/inbox; mount the handoff volume at /handoff)")
 	}
 	if !filepath.IsAbs(dir) {
 		return fmt.Errorf("GTD_NOTES_INBOX %q must be an absolute path", dir)
@@ -81,7 +82,7 @@ func PrepareInbox(dir string) error {
 	dir = filepath.Clean(dir)
 	parent := filepath.Dir(dir)
 	if st, err := os.Stat(parent); err != nil || !st.IsDir() {
-		return fmt.Errorf("notes folder %s does not exist: mount the notes volume there (GTD_NOTES_INBOX=%s)", parent, dir)
+		return fmt.Errorf("hand-off folder %s does not exist: mount the handoff volume there (GTD_NOTES_INBOX=%s)", parent, dir)
 	}
 	if err := os.Mkdir(dir, dirMode); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("create notes inbox %s: %w", dir, err)
@@ -265,7 +266,7 @@ func (e *Exporter) choosePath(r store.PendingReference, captured time.Time) (str
 // writeFile writes content to dir/name durably: a temp file in dir, fsync,
 // chmod, then into place, then an fsync of dir. With overwrite false it never
 // replaces an existing file (a hard link fails on an existing name); with
-// overwrite true it renames over the old file atomically. The notes app never
+// overwrite true it renames over the old file atomically. The reader never
 // sees a half-written page either way.
 func writeFile(dir, name string, content []byte, overwrite bool) error {
 	tmp, err := os.CreateTemp(dir, ".gtdd-*.tmp")

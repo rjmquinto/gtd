@@ -25,15 +25,16 @@ services:
       # Ignored once the account row exists; not a password-change mechanism.
       GTD_INITIAL_USER: ${GTD_INITIAL_USER:-}
       GTD_INITIAL_PASSWORD: ${GTD_INITIAL_PASSWORD:-}
-      # The notes hand-off (M26) needs no setting here: the image sets
-      # GTD_NOTES_INBOX=/notes/inbox, and gtdd refuses to start if it cannot
-      # write there. Set TZ (e.g. TZ: Asia/Manila) so a page's `captured` date
+      # The reference hand-off (M26, into Strata since M37) needs no setting
+      # here: the image sets GTD_NOTES_INBOX=/handoff/inbox, and gtdd refuses
+      # to start if it cannot write there. Set TZ (e.g. TZ: Asia/Manila) so a page's `captured` date
       # is your local day rather than UTC's.
     volumes:
       - gtd-data:/data
-      # Shared with silverbullet: gtdd writes each reference as a page into
-      # inbox/ of the same folder SilverBullet serves.
-      - notes:/notes
+      # The hand-off drop folder (M37), shared with strata: gtdd writes each
+      # reference as a Markdown file into inbox/, and stratad imports it as a
+      # page and moves it into inbox/done/.
+      - handoff:/handoff
       # The shared credentials database (M28): the account and device tokens,
       # which Strata will mount too. Never shares gtd.db's volume.
       - auth:/auth
@@ -47,17 +48,13 @@ services:
     # ports:
     #   - "127.0.0.1:8080:8080"
 
-  # The notes app (M26) — the Zettelkasten that GTD's references are handed
-  # off to. It serves the same `notes` volume gtdd writes into, so a reference
-  # filed in Clarify appears as a page under inbox/ about two minutes later.
+  # The notes app (M26). Since M37 GTD's references go to Strata instead and
+  # gtdd no longer mounts `notes`; SilverBullet keeps serving the existing
+  # pages until they are imported into Strata (`stratad import`), and a later
+  # change removes this service.
   silverbullet:
     image: ghcr.io/silverbulletmd/silverbullet:2.12.1
     restart: unless-stopped
-    # Start after gtdd so a fresh `notes` volume is first mounted by gtdd and
-    # takes its /notes ownership (uid 10001). SilverBullet then runs as the
-    # folder's owner, so both containers can edit every page.
-    depends_on:
-      - gtdd
     environment:
       # "user:password", passed through from the shell like the gtdd password:
       #   SB_USER='me:...' docker compose up -d
@@ -75,7 +72,10 @@ services:
 
   # Strata (M29): the outliner, the same image with the stratad entrypoint.
   # It shares gtdd's login through the auth volume (gtdd must have started
-  # once, to create the account) and never sees gtd.db.
+  # once, to create the account) and never sees gtd.db. It imports GTD's
+  # references from the shared handoff volume (M37; the image sets
+  # STRATA_HANDOFF=/handoff/inbox and HANDOFF_MOUNT=/handoff, and stratad,
+  # like gtdd, refuses to start unless /handoff is mounted and writable).
   strata:
     image: ${GTD_IMAGE:-gitea.internal.joshquinto.com/josh/gtd}:${TAG:-latest}
     restart: unless-stopped
@@ -91,6 +91,7 @@ services:
     volumes:
       - strata-data:/data
       - auth:/auth
+      - handoff:/handoff
     networks:
       - default
       # Tunnel ingress rule:  strata.<domain> -> http://strata:8080
@@ -104,6 +105,7 @@ volumes:
   notes:
   auth:
   strata-data:
+  handoff:
 
 networks:
   default:

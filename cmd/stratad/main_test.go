@@ -40,6 +40,7 @@ func TestNoAccountYetExitsOneNamingGtdd(t *testing.T) {
 	t.Setenv("STRATA_DB", filepath.Join(dir, "strata.db"))
 	t.Setenv("STRATA_AUTH_DB", filepath.Join(dir, "auth.db"))
 	t.Setenv("STRATA_ADDR", "127.0.0.1:0")
+	t.Setenv("STRATA_HANDOFF", "off")
 	err := run(quiet)
 	if !errors.Is(err, errNoAccount) || !strings.Contains(err.Error(), "start gtdd first") {
 		t.Fatalf("run = %v", err)
@@ -51,6 +52,7 @@ func TestStratadNeverCreatesAnAccount(t *testing.T) {
 	authPath := filepath.Join(dir, "auth.db")
 	t.Setenv("STRATA_DB", filepath.Join(dir, "strata.db"))
 	t.Setenv("STRATA_AUTH_DB", authPath)
+	t.Setenv("STRATA_HANDOFF", "off")
 	// Even with gtd's initial-credential variables in the environment.
 	t.Setenv("GTD_INITIAL_USER", "me")
 	t.Setenv("GTD_INITIAL_PASSWORD", "pw")
@@ -75,7 +77,7 @@ func TestHelpListsTheEnvironment(t *testing.T) {
 			t.Errorf("help omits %s", c)
 		}
 	}
-	for _, v := range []string{"STRATA_ADDR", "STRATA_DB", "STRATA_AUTH_DB", "STRATA_BACKUP_DIR"} {
+	for _, v := range []string{"STRATA_ADDR", "STRATA_DB", "STRATA_AUTH_DB", "STRATA_BACKUP_DIR", "STRATA_HANDOFF"} {
 		if !strings.Contains(out, v) {
 			t.Errorf("help omits %s", v)
 		}
@@ -290,5 +292,101 @@ func TestImportOfASourceWithNoPagesExitsOne(t *testing.T) {
 		if code != 1 || !strings.Contains(out, "no pages found") || !strings.Contains(stderr, "is the right folder or volume mounted?") {
 			t.Errorf("%q: %d\n%s%s", args, code, out, stderr)
 		}
+	}
+}
+
+// The hand-off folder (M37) is checked before strata.db is opened, so an
+// unmounted handoff volume refuses the start and touches nothing.
+func TestHandoffFolderIsCheckedBeforeTheDatabase(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "strata.db")
+	t.Setenv("STRATA_DB", dbPath)
+	t.Setenv("STRATA_AUTH_DB", filepath.Join(dir, "auth.db"))
+	for _, c := range []struct{ val, want string }{
+		{"", "STRATA_HANDOFF is not set"},
+		{"handoff/inbox", "absolute"},
+		{filepath.Join(dir, "missing", "inbox"), "mount the handoff volume"},
+	} {
+		t.Setenv("STRATA_HANDOFF", c.val)
+		err := run(quiet)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("STRATA_HANDOFF=%q: run = %v, want %q", c.val, err, c.want)
+		}
+		if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+			t.Fatalf("STRATA_HANDOFF=%q: strata.db was opened before the check", c.val)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "missing")); !os.IsNotExist(err) {
+		t.Error("stratad created the missing hand-off parent")
+	}
+}
+
+func TestHandoffOffSkipsTheFolderAndAFolderIsPrepared(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("STRATA_DB", filepath.Join(dir, "strata.db"))
+	t.Setenv("STRATA_AUTH_DB", filepath.Join(dir, "auth.db"))
+	t.Setenv("STRATA_HANDOFF", "off")
+	if err := run(quiet); !errors.Is(err, errNoAccount) {
+		t.Fatalf("off: run = %v, want it past the check (no account)", err)
+	}
+	inbox := filepath.Join(dir, "inbox")
+	t.Setenv("STRATA_HANDOFF", inbox)
+	if err := run(quiet); !errors.Is(err, errNoAccount) {
+		t.Fatalf("folder: run = %v", err)
+	}
+	for _, sub := range []string{"done", "failed"} {
+		if st, err := os.Stat(filepath.Join(inbox, sub)); err != nil || !st.IsDir() {
+			t.Errorf("%s/ not prepared: %v", sub, err)
+		}
+	}
+}
+
+func TestDockerfileAndComposeShareTheHandoffVolume(t *testing.T) {
+	df, err := os.ReadFile("../../Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"STRATA_HANDOFF=/handoff/inbox", "GTD_NOTES_INBOX=/handoff/inbox", "HANDOFF_MOUNT=/handoff", "chown gtd:gtd /data /handoff /auth"} {
+		if !strings.Contains(string(df), want) {
+			t.Errorf("Dockerfile lacks %q", want)
+		}
+	}
+	// No VOLUME for /handoff: an anonymous volume would let a container run
+	// without the shared one (HANDOFF_MOUNT refuses that instead).
+	for _, l := range strings.Split(string(df), "\n") {
+		if strings.HasPrefix(l, "VOLUME") && strings.Contains(l, "/handoff") {
+			t.Errorf("Dockerfile declares /handoff a VOLUME: %q", l)
+		}
+	}
+	cf, err := os.ReadFile("../../compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(cf), "- handoff:/handoff"); n != 2 {
+		t.Errorf("compose.yml mounts handoff:/handoff %d times, want 2 (gtdd and strata)", n)
+	}
+}
+
+func TestHandoffMountThatIsNotAMountPointIsRefusedBeforeTheDatabase(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "strata.db")
+	mount := filepath.Join(dir, "handoff")
+	if err := os.Mkdir(mount, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("STRATA_DB", dbPath)
+	t.Setenv("STRATA_AUTH_DB", filepath.Join(dir, "auth.db"))
+	t.Setenv("STRATA_HANDOFF", filepath.Join(mount, "inbox"))
+	t.Setenv("HANDOFF_MOUNT", mount)
+	if err := run(quiet); err == nil || !strings.Contains(err.Error(), "not a mounted volume") {
+		t.Fatalf("run = %v", err)
+	}
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		t.Fatal("strata.db was opened before the mount check")
+	}
+	// off skips the hand-off, and with it the mount check.
+	t.Setenv("STRATA_HANDOFF", "off")
+	if err := run(quiet); !errors.Is(err, errNoAccount) {
+		t.Fatalf("off: run = %v", err)
 	}
 }

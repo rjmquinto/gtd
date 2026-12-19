@@ -28,6 +28,7 @@ may import this folder. A future app keeps its backend in its own
   shape, embedded-PWA serving (cache rules, ETags, SPA fallback), and the poke
   to the notes exporter.
 - notes/ — the notes hand-off (M26): each live reference written as a
-  Markdown page into the notes inbox (`GTD_NOTES_INBOX`), then tombstoned; its
+  Markdown page into the inbox folder (`GTD_NOTES_INBOX`, Strata's drop
+  folder on the `handoff` volume), then tombstoned; its
   four no-loss invariants. The only server code that writes files outside the
   database.

@@ -277,8 +277,9 @@ prompt, no cold start. Full design rationale and milestones:
   more apps share lives only in `internal/platform/`, and **platform code never
   imports an app package** (`TestPlatformNeverImportsAnApp`). The apps are gtd
   and (M29) Strata, a self-hosted outliner; one app never imports another's
-  code (Strata's API test, which builds a gtd handler to prove the shared login,
-  is the one test-only exception). The repo keeps one `VERSION`, one image
+  code (two test-only exceptions prove cross-app contracts: Strata's API test
+  builds a gtd handler to prove the shared login, and its hand-off test renders
+  gtd's hand-off pages). The repo keeps one `VERSION`, one image
   (both binaries) and one release.
 - One Go binary (`gtdd`) serves the JSON API and the embedded PWA from a single
   SQLite file. Deployed via Docker behind an existing Cloudflare tunnel — no
@@ -334,7 +335,13 @@ built by `stratad` from `strata.db` for an "Export" button on All pages and
 `stratad export`; plus five M34 search and References fixes) and M36 (the
 SilverBullet import: `stratad import [--apply] <dir|zip>` reads a
 SilverBullet space into pages and blocks, the reverse of M35's mapping, as a
-dry run unless `--apply`, skipping titles Strata already has) are all in. The server has
+dry run unless `--apply`, skipping titles Strata already has) and M37 (the GTD
+hand-off moves into Strata: gtdd writes each reference into a drop folder on a
+`handoff` volume both services mount, and `stratad` imports it as a
+`YYYYMMDD <title>` page tagged `#inbox` and moves the file into `done/`;
+SilverBullet still runs but nothing writes to it) are all in. **With M37
+Strata's v1 is complete**, and so is the plan's v1: SilverBullet retires once
+its space has been imported. The server has The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -1025,13 +1032,16 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   `web/gtd/src/db/queries.ts`, `web/gtd/src/db/mutate.ts`, `web/gtd/src/routes.ts`,
   `web/gtd/src/nav.ts`, `internal/gtd/api/sync_convergence_test.go`. Detail in ./web/gtd,
   ./web/gtd/src/ui, ./internal/gtd/api.
-- **Notes hand-off (M26)** — GTD keeps no reference library: a reference
-  filed in Clarify is written by the server as a Markdown page into the notes
-  app's inbox (SilverBullet, sharing a Docker volume), and tombstoned in GTD
-  only once the page is on disk. More shows how many wait to send. Start:
-  `internal/gtd/notes/exporter.go`. Files: `internal/gtd/store/notes.go`,
-  `internal/gtd/api/sync.go`, `cmd/gtdd/main.go`, `compose.yml`,
-  `web/gtd/src/ui/more/More.tsx`. Detail in ./internal/gtd/notes.
+- **Reference hand-off (M26, M37)** — GTD keeps no reference library: a
+  reference filed in Clarify is written by gtdd as a Markdown page into a drop
+  folder on the `handoff` volume, and tombstoned in GTD only once the page is
+  on disk; `stratad` imports each file as a `YYYYMMDD <title>` page tagged
+  `#inbox` and moves it into `done/` (no network link between the apps).
+  More shows how many wait to send. Start: `internal/gtd/notes/exporter.go`.
+  Files: `internal/gtd/store/notes.go`, `internal/gtd/api/sync.go`,
+  `cmd/gtdd/main.go`, `internal/strata/handoff/`, `cmd/stratad/main.go`,
+  `compose.yml`, `Dockerfile`, `web/gtd/src/ui/more/More.tsx`. Detail in
+  ./internal/gtd/notes, ./internal/strata.
 - **Creating a project (M20)** — one form, used by Clarify's Project step and
   the Projects tab's `/projects/new`. It holds the title, the outcome (which
   follows the title until edited), the project description, and an optional
@@ -1333,11 +1343,12 @@ When date); and a second way to refuse a navigation besides
 - internal/gtd/ — the gtd backend: its domain rules, SQLite store and sync
   engine, HTTP API, and the notes hand-off. Each has its own child doc.
 - internal/strata/ — Strata's backend (M29): its store (pages, blocks, the
-  feed and the LWW merge), API, (M35) Markdown export and (M36) SilverBullet
-  import.
+  feed and the LWW merge), API, (M35) Markdown export, (M36) SilverBullet
+  import and (M37) the GTD hand-off importer.
 - internal/platform/ — code shared by every app in this repo: the hybrid
   logical clock, UUIDv7 ids, SQLite plumbing, the auth library with the shared
-  `auth.db`, its HTTP layer, PWA serving and the backup subcommand. It imports
+  `auth.db`, its HTTP layer, PWA serving, the backup subcommand and (M37) the
+  mount-point check. It imports
   no app package.
 - web/ — the frontends, one npm project per app: `gtd/` and (M29) `strata/`,
   each a sub-root.

@@ -46,7 +46,7 @@ func TestNotesInboxUnsetExitsOne(t *testing.T) {
 func TestNotesInboxParentMissingExitsOne(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "notes")
 	err, db := runWithInbox(t, filepath.Join(missing, "inbox"))
-	assertRefused(t, err, db, "mount the notes volume")
+	assertRefused(t, err, db, "mount the handoff volume")
 	if _, statErr := os.Stat(missing); statErr == nil {
 		t.Error("gtdd created the missing notes folder")
 	}
@@ -89,21 +89,23 @@ func TestHelpListsGTD_NOTES_INBOX(t *testing.T) {
 	}
 }
 
-func TestDockerfileDefaultsNotesInboxOnAVolume(t *testing.T) {
+// Since M37 the inbox is Strata's drop folder on the handoff volume.
+func TestDockerfileDefaultsNotesInboxOnTheHandoffMount(t *testing.T) {
 	b, err := os.ReadFile("../../Dockerfile")
 	if err != nil {
 		t.Fatal(err)
 	}
 	df := string(b)
-	for _, want := range []string{"GTD_NOTES_INBOX=/notes/inbox", "VOLUME /data /notes /auth", "chown gtd:gtd /data /notes /auth"} {
+	for _, want := range []string{"GTD_NOTES_INBOX=/handoff/inbox", "VOLUME /data /auth", "chown gtd:gtd /data /handoff /auth"} {
 		if !strings.Contains(df, want) {
 			t.Errorf("Dockerfile lacks %q", want)
 		}
 	}
-	// Only /notes itself comes from the image; inbox is created by gtdd under
-	// the mounted volume, so it lands in the shared space and not the layer.
-	if strings.Contains(df, "/notes/inbox &&") || strings.Contains(df, "mkdir -p /notes/inbox") {
-		t.Error("the image must not create /notes/inbox")
+	// Only /handoff itself comes from the image; inbox is created by gtdd (or
+	// stratad) under the mounted volume, so it lands in the shared volume and
+	// not the layer.
+	if strings.Contains(df, "/handoff/inbox &&") || strings.Contains(df, "mkdir -p /handoff/inbox") {
+		t.Error("the image must not create /handoff/inbox")
 	}
 }
 
@@ -118,4 +120,17 @@ func TestStartupWithoutAccountOrInitialCredsNamesGtdSettings(t *testing.T) {
 	if err.Error() != want {
 		t.Fatalf("message = %q, want %q", err, want)
 	}
+}
+
+// M37: in the image HANDOFF_MOUNT=/handoff, and a /handoff that is not a
+// mount point (the shared volume forgotten) refuses the start, before the
+// database is opened, even though the folder itself is usable.
+func TestHandoffMountThatIsNotAMountPointExitsOne(t *testing.T) {
+	mount := filepath.Join(t.TempDir(), "handoff")
+	if err := os.Mkdir(mount, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HANDOFF_MOUNT", mount)
+	err, db := runWithInbox(t, filepath.Join(mount, "inbox"))
+	assertRefused(t, err, db, "not a mounted volume")
 }
