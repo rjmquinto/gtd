@@ -6,8 +6,10 @@ package importsb
 const keyDigits = "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 // SortKeys returns n base-62 sort keys in strictly increasing order, all of
-// one width (the fewest digits that hold n), spread evenly over that width
-// so the client can insert between any two without growing them. ASCII
+// one width (the fewest digits that hold n), spread evenly over that width.
+// When n is close to what the width holds, neighbours can be adjacent
+// values, and an insert between them (the client's between) adds a digit;
+// otherwise it fits without growing them. ASCII
 // order is their order, so the client's compareKeys (a string compare) and
 // Go agree; testdata/sortkeys_fixture.json is asserted by both.
 func SortKeys(n int) []string {

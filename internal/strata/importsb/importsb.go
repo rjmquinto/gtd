@@ -38,6 +38,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -120,7 +121,14 @@ func Read(p string) (*Plan, error) {
 		return nil, fmt.Errorf("import: %w", err)
 	}
 	if st.IsDir() {
-		return ReadFS(os.DirFS(p))
+		abs, err := filepath.Abs(p)
+		if err == nil {
+			abs, err = filepath.EvalSymlinks(abs)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("import: %w", err)
+		}
+		return readFS(os.DirFS(abs), abs)
 	}
 	zr, err := zip.OpenReader(p)
 	if err != nil {
@@ -170,7 +178,12 @@ func wrapper(fsys fs.FS, dir string) bool {
 }
 
 // ReadFS reads and parses every page of the space fsys.
-func ReadFS(fsys fs.FS) (*Plan, error) {
+func ReadFS(fsys fs.FS) (*Plan, error) { return readFS(fsys, "") }
+
+// readFS is ReadFS; rootDir, when set, is the real path fsys is a DirFS
+// of, and a symlink that resolves outside it is skipped, never followed
+// (in a container, "up -> .." would otherwise walk the whole file system).
+func readFS(fsys fs.FS, rootDir string) (*Plan, error) {
 	plan := &Plan{}
 	var files []string
 	root, err := fs.Stat(fsys, ".")
@@ -193,6 +206,14 @@ func ReadFS(fsys fs.FS) (*Plan, error) {
 			isDir, regular := e.IsDir(), e.Type().IsRegular()
 			var info fs.FileInfo
 			if e.Type()&fs.ModeSymlink != 0 {
+				if rootDir != "" {
+					if real, err := filepath.EvalSymlinks(filepath.Join(rootDir, filepath.FromSlash(p))); err == nil {
+						if rel, err := filepath.Rel(rootDir, real); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+							plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonSymlink, Detail: "points outside the space"})
+							continue
+						}
+					}
+				}
 				if info, err = fs.Stat(fsys, p); err != nil {
 					plan.Skipped = append(plan.Skipped, Skip{Path: p, Reason: ReasonSymlink, Detail: "broken"})
 					continue

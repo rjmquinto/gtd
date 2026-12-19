@@ -655,7 +655,8 @@ func TestASpaceWithNoPagesWarns(t *testing.T) {
 
 func TestSymlinksAreFollowedAndLoopsSkipped(t *testing.T) {
 	dir := t.TempDir()
-	other := t.TempDir()
+	other := filepath.Join(dir, "real") // targets inside the space: followed
+	os.MkdirAll(other, 0o755)
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -671,7 +672,7 @@ func TestSymlinksAreFollowedAndLoopsSkipped(t *testing.T) {
 	must(os.Symlink(dir, filepath.Join(dir, "A", "loop")))
 	must(os.Symlink(filepath.Join(dir, "nowhere.md"), filepath.Join(dir, "Broken.md")))
 	plan := readSpace(t, dir)
-	if got := titles(plan); got != "Linked|Shared/Deep" {
+	if got := titles(plan); got != "Linked|Shared/Deep|real/Real|real/Shared/Deep" {
 		t.Errorf("pages = %q", got)
 	}
 	got := map[string]Reason{}
@@ -685,8 +686,10 @@ func TestSymlinksAreFollowedAndLoopsSkipped(t *testing.T) {
 
 // TestKnownRoundTripLosses pins the losses internal/strata/DOX.md lists, so
 // the random round trip can leave them out honestly: a link to a missing
-// page whose title holds # @ $ or | is read by SilverBullet's grammar, and a
-// page titled …/YYYY-MM-DD becomes the daily note.
+// page whose title holds # @ $ or | is read by SilverBullet's grammar, a
+// page titled …/YYYY-MM-DD becomes the daily note, and a renamed link in
+// code (a span, or a first line starting with a tab or four spaces) comes
+// back unrewritten.
 func TestKnownRoundTripLosses(t *testing.T) {
 	h := hlcAt(0)
 	pages := []store.Page{
@@ -700,13 +703,27 @@ func TestKnownRoundTripLosses(t *testing.T) {
 		os.MkdirAll(filepath.Dir(p), 0o755)
 		os.WriteFile(p, f.Body, 0o600)
 	}
+	// Renamed links in code: the export rewrites them, the import leaves
+	// code alone, so they come back as broken [[Name|old]] links.
+	pages = append(pages, store.Page{ID: export.PageIDFor("Meeting: Q1"), Title: "Meeting: Q1", CreatedAt: h, UpdatedAt: h})
+	blocks = append(blocks,
+		store.Block{ID: "c1", PageID: pages[0].ID, SortKey: "W", Text: "`[[Meeting: Q1]]`", CreatedAt: h, UpdatedAt: h},
+		store.Block{ID: "c2", PageID: pages[0].ID, SortKey: "X", Text: "    [[Meeting: Q1]]", CreatedAt: h, UpdatedAt: h},
+		store.Block{ID: "c3", PageID: pages[0].ID, SortKey: "Y", Text: "\t[[Meeting: Q1]]", CreatedAt: h, UpdatedAt: h})
+	dir = t.TempDir()
+	for _, f := range export.Build(pages, blocks) {
+		p := filepath.Join(dir, filepath.FromSlash(f.Path))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, f.Body, 0o600)
+	}
 	plan := readSpace(t, dir)
-	if got := titles(plan); got != "2026-12-16|P" {
+	if got := titles(plan); got != "2026-12-16|Meeting Q1|P" {
 		t.Errorf("titles = %q, want the dated page as the daily note", got)
 	}
 	for _, p := range plan.Pages {
 		if p.Title == "P" {
-			if got := dump(p.Blocks); got != "[[C]] [[me]] 5 plan b ([[a]])\n" {
+			want := "[[C]] [[me]] 5 plan b ([[a]])\n`[[Meeting Q1|Meeting: Q1]]`\n    [[Meeting Q1|Meeting: Q1]]\n\t[[Meeting Q1|Meeting: Q1]]\n"
+			if got := dump(p.Blocks); got != want {
 				t.Errorf("links = %q", got)
 			}
 		}
@@ -789,5 +806,30 @@ func TestTooDeepAndZipSymlinksHaveTheirOwnDetail(t *testing.T) {
 	plan = readSpace(t, zp)
 	if titles(plan) != "A" || len(plan.Skipped) != 1 || plan.Skipped[0].Reason != ReasonSymlink || plan.Skipped[0].Detail != "not followed in a zip" {
 		t.Errorf("zip: %q %+v", titles(plan), plan.Skipped)
+	}
+}
+
+// Final touches.
+
+func TestSymlinksOutsideTheSpaceAreNotFollowed(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "space")
+	os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
+	os.WriteFile(filepath.Join(parent, "Sibling.md"), []byte("outside"), 0o600)
+	os.WriteFile(filepath.Join(dir, "In.md"), []byte("in"), 0o600)
+	os.Symlink("..", filepath.Join(dir, "up"))
+	os.Symlink(filepath.Join(parent, "Sibling.md"), filepath.Join(dir, "Sibling.md"))
+	os.Symlink(filepath.Join(dir, "In.md"), filepath.Join(dir, "sub", "Inside.md")) // inside: followed
+	plan := readSpace(t, dir)
+	if got := titles(plan); got != "In|sub/Inside" {
+		t.Errorf("pages = %q", got)
+	}
+	got := map[string]string{}
+	for _, s := range plan.Skipped {
+		got[s.Path] = string(s.Reason) + ": " + s.Detail
+	}
+	want := map[string]string{"up": "symlink: points outside the space", "Sibling.md": "symlink: points outside the space"}
+	if len(got) != len(want) || got["up"] != want["up"] || got["Sibling.md"] != want["Sibling.md"] {
+		t.Errorf("skipped = %v", got)
 	}
 }
