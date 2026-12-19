@@ -32,6 +32,7 @@ import (
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/backupcli"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/api"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/export"
+	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/handoff"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/importsb"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/store"
 	stratweb "gitea.internal.joshquinto.com/josh/gtd/web/strata"
@@ -127,6 +128,8 @@ usage:
 environment:
   STRATA_ADDR, STRATA_DB, STRATA_BACKUP_DIR,
   STRATA_AUTH_DB (required: the auth.db gtdd shares; gtdd creates the account)
+  STRATA_HANDOFF (required: the GTD hand-off drop folder gtdd writes references
+                  into, an absolute path whose parent exists; "off" disables it)
 `)
 }
 
@@ -137,6 +140,13 @@ func run(log *slog.Logger) error {
 	cfg := loadConfig()
 	if cfg.authDBPath == "" {
 		return errors.New("STRATA_AUTH_DB is not set: point it at the auth.db gtdd uses (the compose file mounts it at /auth/auth.db)")
+	}
+	// Checked before the database is opened, so an unmounted handoff volume
+	// fails loudly and touches nothing.
+	if cfg.handoff != handoff.Off {
+		if err := handoff.PrepareInbox(cfg.handoff); err != nil {
+			return err
+		}
 	}
 	db, err := store.Open(cfg.dbPath)
 	if err != nil {
@@ -167,6 +177,17 @@ func run(log *slog.Logger) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if cfg.handoff == handoff.Off {
+		log.Info("gtd hand-off disabled (STRATA_HANDOFF=off)")
+	} else {
+		log.Info("gtd hand-off ready", "dir", cfg.handoff)
+		im := handoff.New(db, cfg.handoff, log)
+		hctx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); im.Run(hctx) }()
+		// Stopped and waited for before the database closes.
+		defer func() { cancel(); <-done }()
+	}
 	errCh := make(chan error, 1)
 	go func() {
 		log.Info("listening", "addr", cfg.addr)
@@ -326,6 +347,7 @@ func reportSkipped(stderr io.Writer, n int) {
 
 type config struct {
 	addr, dbPath, authDBPath, backupDir string
+	handoff                             string // STRATA_HANDOFF: a folder, or handoff.Off
 }
 
 func loadConfig() config {
@@ -335,6 +357,7 @@ func loadConfig() config {
 		dbPath:     dbPath,
 		authDBPath: os.Getenv("STRATA_AUTH_DB"),
 		backupDir:  env("STRATA_BACKUP_DIR", backupcli.DefaultDir(dbPath)),
+		handoff:    os.Getenv("STRATA_HANDOFF"),
 	}
 }
 
