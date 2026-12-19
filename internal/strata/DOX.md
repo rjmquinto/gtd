@@ -172,16 +172,20 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   - **skipped and reported:** `system` (top-level `Library/`, `_plug/`,
     `CONFIG.md`, `SETTINGS.md`, `PLUGS.md`, and every dot file or folder),
     `attachment` (any other file; an embed stays in the text as written),
-    `invalid title` (not 1–500 runes, or not a storable page),
+    `invalid title` (not 1–500 runes, not a storable page, or not the
+    client's `bracketSafe`: no `[[`/`]]`, no leading `[` or trailing `]`),
     `duplicate day` (a second file for one day: the first path wins),
-    `symlink` (a broken one, or a folder link back into its own path;
+    `symlink` (broken; a folder link back into its own path; folders over
+    64 deep, "too deep"; a zip's symlink entry, "not followed in a zip";
     other symlinks are followed, a linked file read as that file),
     `collision` (a second file with one title key, or a title key or id a
     live Strata page already has, daily notes included). So a re-run
     skips everything it imported. A tombstoned page at the id is revived
-    and keeps its `created_at`, and in the same transaction any block still
-    live on it (M33's offline gap) is tombstoned and counted
-    (`Report.Retired`, "retired blocks"): it belonged to the deleted page;
+    and keeps its `created_at`. In the same transaction any block still
+    live at an imported page's id (on a deleted page, M33's offline gap,
+    or with no page row at all) is tombstoned and counted
+    (`Report.Retired`, "retired blocks", in the dry run too): it was never
+    the imported page's;
   - **body** (`Parse`, line-based, no Markdown library): a leading
     `---`…`---` frontmatter is the first block, each line as typed except
     `tags` (`[a, b]`, `a, b`, `a` or a YAML block list, split at commas
@@ -233,7 +237,8 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     its column (the export writes an empty first line with more after it
     as `&#10;`, so this never meets an export);
   - **links** (`rewriteLinks`, every block but fenced code, skipping
-    fences on their own lines, ```` ``` ```` or `~~~` at any indent, found
+    fences on their own lines, ```` ``` ```` or `~~~` at most three columns
+    in from the block's own column (an item's text is dedented to it), found
     line by line, and backtick code spans and indented code outside them;
     indented code is a line four or more columns in that opens the text
     or follows a blank line, which inside an item is code four past its
@@ -242,7 +247,8 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     the two have one title key, else `alias ([[Page]])`; a target ending in
     `/YYYY-MM-DD` → `[[YYYY-MM-DD]]`; `[[#Header]]` → its text; `#tag` and
     `#[[tag]]` stay, except that a tag (or a frontmatter tag) naming a
-    `…/YYYY-MM-DD` page names the daily note (`#2026-12-16`). A link to a skipped (colliding) page still names its
+    `…/YYYY-MM-DD` page names the daily note (`#2026-12-16`); an embed
+    (`![[…]]`) stays as written. A link to a skipped (colliding) page still names its
     title, which is the Strata page with it. An export's `[[Name|old]]`
     comes back as `old ([[Name]])`;
   - **round-trip losses:** an export imports back to the same outline

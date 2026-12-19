@@ -140,6 +140,13 @@ import"); this is the shape of it.
   indented code inside an item keeps its links; symlinks are followed,
   with broken links and loops skipped as `symlink`.
 
+## Review round 4
+- Embeds (`![[…]]`) stay as written; live blocks at an imported page's id
+  with no page row (orphans) are retired like a deleted page's; titles the
+  client's `bracketSafe` refuses are invalid; a fence line indented four
+  or more from its block's column is text; "too deep" and a zip's
+  symlink entries have their own skip details.
+
 ## Next
 Manual: a dry run against the real `notes` volume, the report read, then
 `--apply`. M37: the GTD hand-off.
