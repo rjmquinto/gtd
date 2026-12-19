@@ -1,10 +1,12 @@
 package export
 
 // The export rewrites links whose target page is written under another name
-// (see rewriteLinks). To find them it must read links exactly as the client
+// (see linkRewriter). To find them it must read links exactly as the client
 // does: this file is a Go copy of web/strata/src/domain/links.ts parseLinks,
-// normalizeTitle, titleKey and pageIdFor. testdata/links_fixture.json is
-// asserted by both sides.
+// normalizeTitle, titleKey and pageIdFor (ParseLinks, NormalizeTitle,
+// TitleKey, PageIDFor). testdata/links_fixture.json is asserted by both
+// sides. They are exported for the SilverBullet import (../importsb), which
+// reads titles and links the same way.
 
 import (
 	"crypto/sha256"
@@ -29,8 +31,8 @@ func jsSpace(r rune) bool {
 	return r >= 0x2000 && r <= 0x200A
 }
 
-// normalizeTitle trims and collapses JavaScript whitespace.
-func normalizeTitle(t string) string {
+// NormalizeTitle trims and collapses JavaScript whitespace.
+func NormalizeTitle(t string) string {
 	return strings.Join(strings.FieldsFunc(t, jsSpace), " ")
 }
 
@@ -90,19 +92,20 @@ func finalSigma(rs []rune, i int) bool {
 	return k == len(rs) || !cased(rs[k])
 }
 
-// titleKey is how titles match: normalized, lowercased.
-func titleKey(t string) string { return jsLower(normalizeTitle(t)) }
+// TitleKey is how titles match: normalized, lowercased.
+func TitleKey(t string) string { return jsLower(NormalizeTitle(t)) }
 
-func validTitle(t string) bool {
-	n := utf8.RuneCountInString(normalizeTitle(t))
+// ValidTitle reports a title of 1–500 runes once normalized.
+func ValidTitle(t string) bool {
+	n := utf8.RuneCountInString(NormalizeTitle(t))
 	return n >= 1 && n <= maxTitleRunes
 }
 
 var isoDate = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
-// isISODate is the client's: a real date in YYYY-MM-DD. JavaScript's
+// IsISODate is the client's: a real date in YYYY-MM-DD. JavaScript's
 // Date.UTC reads years 0–99 as 1900–1999, so the client rejects them.
-func isISODate(s string) bool {
+func IsISODate(s string) bool {
 	if !isoDate.MatchString(s) || s < "0100" {
 		return false
 	}
@@ -110,26 +113,27 @@ func isISODate(s string) bool {
 	return err == nil
 }
 
-// pageIDFor is the client's deterministic page id for a title.
-func pageIDFor(title string) string {
-	n := normalizeTitle(title)
-	if isISODate(n) {
+// PageIDFor is the client's deterministic page id for a title.
+func PageIDFor(title string) string {
+	n := NormalizeTitle(title)
+	if IsISODate(n) {
 		return "daily-" + n
 	}
-	sum := sha256.Sum256([]byte(titleKey(n)))
+	sum := sha256.Sum256([]byte(TitleKey(n)))
 	return "t-" + hex.EncodeToString(sum[:])[:32]
 }
 
-type tokenKind int
+// TokenKind tells a link from a tag.
+type TokenKind int
 
 const (
-	tokLink tokenKind = iota + 1 // [[Title]]
-	tokTag                       // #tag or #[[Multi word]]
+	TokLink TokenKind = iota + 1 // [[Title]]
+	TokTag                       // #tag or #[[Multi word]]
 )
 
-// token is one link or tag; Start and End are byte offsets into the text.
-type token struct {
-	Kind       tokenKind
+// Token is one link or tag; Start and End are byte offsets into the text.
+type Token struct {
+	Kind       TokenKind
 	Title      string
 	Raw        string
 	Start, End int
@@ -137,22 +141,29 @@ type token struct {
 
 var tagWord = regexp.MustCompile(`^[\p{L}\p{N}_\-/]+`)
 
+// BareTag reports whether name can be written as "#name": it is all tag
+// characters (letters, digits, _ - /) and a valid title. Any other name needs
+// "#[[name]]".
+func BareTag(name string) bool {
+	return tagWord.FindString(name) == name && ValidTitle(name)
+}
+
 func tagBefore(r rune) bool { return jsSpace(r) || r == '(' || r == '[' || r == '{' }
 
-// parseLinks returns the links and tags in text, as the client's parseLinks
+// ParseLinks returns the links and tags in text, as the client's parseLinks
 // does: [[…]] with a valid title and no newline or "[[" inside; "#[[…]]"
 // likewise; "#word" (letters, digits, _ - /) at the start or after
 // whitespace or an opening bracket. Malformed syntax stays text.
-func parseLinks(text string) []token {
-	var out []token
+func ParseLinks(text string) []Token {
+	var out []Token
 	prev := rune(-1) // the character before i, or -1 at the start
 	for i := 0; i < len(text); {
 		if strings.HasPrefix(text[i:], "[[") {
 			if close := strings.Index(text[i+2:], "]]"); close != -1 {
 				inner := text[i+2 : i+2+close]
-				if !strings.Contains(inner, "\n") && !strings.Contains(inner, "[[") && validTitle(inner) {
+				if !strings.Contains(inner, "\n") && !strings.Contains(inner, "[[") && ValidTitle(inner) {
 					end := i + 2 + close + 2
-					out = append(out, token{tokLink, normalizeTitle(inner), text[i:end], i, end})
+					out = append(out, Token{TokLink, NormalizeTitle(inner), text[i:end], i, end})
 					prev, _ = utf8.DecodeLastRuneInString(text[:end])
 					i = end
 					continue
@@ -162,17 +173,17 @@ func parseLinks(text string) []token {
 			if strings.HasPrefix(text[i+1:], "[[") {
 				if close := strings.Index(text[i+3:], "]]"); close != -1 {
 					inner := text[i+3 : i+3+close]
-					if !strings.Contains(inner, "\n") && !strings.Contains(inner, "[[") && validTitle(inner) {
+					if !strings.Contains(inner, "\n") && !strings.Contains(inner, "[[") && ValidTitle(inner) {
 						end := i + 3 + close + 2
-						out = append(out, token{tokTag, normalizeTitle(inner), text[i:end], i, end})
+						out = append(out, Token{TokTag, NormalizeTitle(inner), text[i:end], i, end})
 						prev, _ = utf8.DecodeLastRuneInString(text[:end])
 						i = end
 						continue
 					}
 				}
-			} else if m := tagWord.FindString(text[i+1:]); m != "" && validTitle(m) {
+			} else if m := tagWord.FindString(text[i+1:]); m != "" && ValidTitle(m) {
 				end := i + 1 + len(m)
-				out = append(out, token{tokTag, m, text[i:end], i, end})
+				out = append(out, Token{TokTag, m, text[i:end], i, end})
 				prev, _ = utf8.DecodeLastRuneInString(text[:end])
 				i = end
 				continue
@@ -187,7 +198,7 @@ func parseLinks(text string) []token {
 
 // linkRewriter returns the rewrite Build applies to every block's text. A
 // link or tag is resolved to a live page as the client's pageForTitle does:
-// the live page at pageIDFor(title), else the oldest live page (pages are in
+// the live page at PageIDFor(title), else the oldest live page (pages are in
 // (created_at, id) order) whose title has the same key. When that page's
 // exported name — its path without ".md" — is not what the link says, the
 // link is rewritten so SilverBullet opens the file:
@@ -202,19 +213,19 @@ func linkRewriter(live []store.Page, names map[string]string) func(string) strin
 	byKey := map[string]string{} // title key → oldest live page id
 	for _, p := range live {
 		byID[p.ID] = true
-		if k := titleKey(p.Title); byKey[k] == "" {
+		if k := TitleKey(p.Title); byKey[k] == "" {
 			byKey[k] = p.ID
 		}
 	}
 	resolve := func(title string) (string, bool) {
-		if id := pageIDFor(title); byID[id] {
+		if id := PageIDFor(title); byID[id] {
 			return names[id], true
 		}
-		id, ok := byKey[titleKey(title)]
+		id, ok := byKey[TitleKey(title)]
 		return names[id], ok
 	}
 	return func(text string) string {
-		toks := parseLinks(text)
+		toks := ParseLinks(text)
 		if len(toks) == 0 {
 			return text
 		}
@@ -227,7 +238,7 @@ func linkRewriter(live []store.Page, names map[string]string) func(string) strin
 			}
 			var shown, repl string
 			switch {
-			case t.Kind == tokLink:
+			case t.Kind == TokLink:
 				shown = t.Raw[2 : len(t.Raw)-2]
 				repl = "[[" + name + "|" + shown + "]]"
 			case strings.HasPrefix(t.Raw, "#[["):

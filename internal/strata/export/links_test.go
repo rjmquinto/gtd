@@ -30,27 +30,27 @@ func TestLinksMatchTheClientFixture(t *testing.T) {
 		t.Fatal("fixture too small")
 	}
 	for _, c := range fx.Parse {
-		got := parseLinks(c.Text)
+		got := ParseLinks(c.Text)
 		if len(got) != len(c.Tokens) {
 			t.Errorf("%q: %d tokens, want %d (%+v)", c.Text, len(got), len(c.Tokens), got)
 			continue
 		}
 		for i, w := range c.Tokens {
-			ty := map[tokenKind]string{tokLink: "link", tokTag: "tag"}[got[i].Kind]
+			ty := map[TokenKind]string{TokLink: "link", TokTag: "tag"}[got[i].Kind]
 			if ty != w.Type || got[i].Title != w.Title || got[i].Raw != w.Raw || c.Text[got[i].Start:got[i].End] != w.Raw {
 				t.Errorf("%q token %d: %+v, want %+v", c.Text, i, got[i], w)
 			}
 		}
 	}
 	for _, k := range fx.Keys {
-		if titleKey(k.Title) != k.Key || pageIDFor(k.Title) != k.ID {
-			t.Errorf("%q: key %q id %q, want %q %q", k.Title, titleKey(k.Title), pageIDFor(k.Title), k.Key, k.ID)
+		if TitleKey(k.Title) != k.Key || PageIDFor(k.Title) != k.ID {
+			t.Errorf("%q: key %q id %q, want %q %q", k.Title, TitleKey(k.Title), PageIDFor(k.Title), k.Key, k.ID)
 		}
 	}
 }
 
 func TestLinksToRenamedFilesAreRewritten(t *testing.T) {
-	page := func(title string, created int) store.Page { return pg(pageIDFor(title), title, created) }
+	page := func(title string, created int) store.Page { return pg(PageIDFor(title), title, created) }
 	pages := []store.Page{
 		page("Meeting: Q1", 0),     // file "Meeting Q1"
 		page("Deep Learning", 1),   // same name
@@ -67,7 +67,7 @@ func TestLinksToRenamedFilesAreRewritten(t *testing.T) {
 		"[[Deep Learning]] [[deep learning]] #CON #[[con]] [[CON]]\n" +
 		"[[Notes]] [[notes]] [[2026-12-16]] [[Projects/Strata]] #Projects/Strata\n" +
 		"[[C# tips]] [[Nowhere]] #nowhere - [[Meeting: Q1]]"
-	blocks := []store.Block{blk("b", pageIDFor("Deep Learning"), nil, "a0", text)}
+	blocks := []store.Block{blk("b", PageIDFor("Deep Learning"), nil, "a0", text)}
 	var body string
 	for _, f := range Build(pages, blocks) {
 		if f.Path == "Deep Learning.md" {

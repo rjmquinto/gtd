@@ -250,7 +250,7 @@ func folderSafe(seg string) string {
 
 // basePath is a page's path before collision handling, without ".md".
 func basePath(p store.Page) string {
-	if d, ok := strings.CutPrefix(p.ID, "daily-"); ok && isISODate(d) {
+	if d, ok := strings.CutPrefix(p.ID, "daily-"); ok && IsISODate(d) {
 		return d
 	}
 	var segs []string
@@ -436,7 +436,7 @@ func startsWithEntity(s string) bool {
 //     gets k+1 backslashes, so it reads as text and is told apart;
 //   - any other line is escapeLine's.
 //
-// unescapeFirstLine undoes it; the pair is a bijection (tested exhaustively).
+// UnescapeFirstLine undoes it; the pair is a bijection (tested exhaustively).
 func escapeFirstLine(l string, more bool) string {
 	switch {
 	case l == "":
@@ -455,8 +455,8 @@ func escapeFirstLine(l string, more bool) string {
 	return escapeLine(l)
 }
 
-// unescapeFirstLine is escapeFirstLine's inverse, for the import (M36).
-func unescapeFirstLine(e string) string {
+// UnescapeFirstLine is escapeFirstLine's inverse, for the import (M36).
+func UnescapeFirstLine(e string) string {
 	switch {
 	case e == "&#10;":
 		return ""
@@ -468,7 +468,7 @@ func unescapeFirstLine(e string) string {
 	if _, slashes, rest := splitLine(e); slashes != "" && startsWithEntity(rest) {
 		return slashes[1:] + rest
 	}
-	return unescapeLine(e)
+	return UnescapeLine(e)
 }
 
 // escapeLine keeps a line of block text from being read as Markdown
@@ -485,7 +485,7 @@ func unescapeFirstLine(e string) string {
 // before an ordered marker's "." or ")". To be undone, the rule counts
 // backslashes already there: a line that would be dangerous without the k
 // backslashes it has at that spot gets k+1 ("\- x" → "\\- x"), and
-// unescapeLine removes one from any line with k ≥ 1 there.
+// UnescapeLine removes one from any line with k ≥ 1 there.
 var orderedLine = regexp.MustCompile(`^([0-9]{1,9})(\\*)([.)](?:[ \t]|$))`)
 
 func isBullet(s string) bool {
@@ -548,8 +548,8 @@ func escapeLine(l string) string {
 	return l
 }
 
-// unescapeLine is escapeLine's inverse, for the import (M36) and the tests.
-func unescapeLine(l string) string {
+// UnescapeLine is escapeLine's inverse, for the import (M36) and the tests.
+func UnescapeLine(l string) string {
 	ws, slashes, rest := splitLine(l)
 	if slashes != "" && dangerousStart(rest) {
 		return ws + slashes[1:] + rest
