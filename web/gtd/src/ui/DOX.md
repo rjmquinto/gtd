@@ -797,8 +797,9 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `HANDOFF_UNDO_WINDOW_MS` (10 s, `SettleDelay` minus a 5 s margin for the
   Undo's own push) has passed since the earlier of its first push attempt
   of the filed version (the outbox entry's `first_push_at`, which a new
-  version or a push the server did not apply drops) and its ack (when the
-  hook first sees the entry gone). The hook keeps a stamp once seen, since
+  version or a push the server did not apply drops, or after the ack
+  deleted the entry, `meta.reference_pushes` for the row's version) and its
+  ack (when the hook first sees the entry gone). The hook keeps a stamp once seen, since
   the ack or a new version clears it, and forgets it only when it comes off
   while the entry stays at the version it was stamped on: a definite
   refusal. The window counts from the earlier of the saved and the current
@@ -811,13 +812,17 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   either), and a `role="status"` line reads "Undo expired — it may already
   be in Strata." until the next decision replaces the entry. The wording
   hedges on purpose: the window can lapse while a push hangs, and a refusal
-  (401, 413) then brings Undo back. An Undo of a
+  (any 4xx) then brings Undo back. `doUndo` reads `undoRef`, which every
+  decision sets together with the state, so a `u` pressed before the
+  re-render undoes that decision, not the one before it; an entry the hook
+  has not rendered with yet counts as open. An Undo of a
   reference calls `syncSoon()` instead of waiting out `scheduleSync`'s
   debounce, which every mutation restarts: it syncs at once, or right after
-  the cycle already in flight. Accepted: an Undo pressed in time but pushed after 15 s (the
+  the in-flight cycle's push, cutting its pull short. Accepted: an Undo pressed in time but pushed after 15 s (the
   device drops offline) still races the hand-off; see
   `../../../../internal/gtd/notes/DOX.md`. Pinned by
-  `clarify/useHandoffUndo.test.tsx` and `../db/handoff.test.ts`.
+  `clarify/useHandoffUndo.test.tsx`, `clarify/ClarifyUndoRace.test.tsx` and
+  `../db/handoff.test.ts`.
 - **Project detail.** The next action is **derived**, never a stored flag: it is
   whatever `queries.leadingNextActionId` returns. Promoting writes one row's
   `sort_key`; the incumbent is not written and must not be. Completing,

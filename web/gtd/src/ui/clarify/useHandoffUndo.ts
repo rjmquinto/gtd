@@ -39,10 +39,12 @@ function windowStart(s: ReferenceSighting, m: Marks | undefined): number | null 
 export interface HandoffUndo {
   // As of the last render: the Undo has expired.
   expired: boolean
-  // Re-checks with the latest sightings and the current time — for the moment
-  // Undo is pressed, which can fall between the window ending and the timer's
-  // re-render. Re-renders when it finds the Undo expired.
-  expiredNow: () => boolean
+  // Re-checks `entry` with the latest sightings and the current time — for
+  // the moment Undo is pressed, which can fall between the window ending and
+  // the timer's re-render. Re-renders when it finds the Undo expired. An entry
+  // the hook has not rendered with yet (recorded by a decision a moment ago)
+  // is open: nothing it filed can have been pushed yet.
+  expiredNow: (entry: UndoEntry) => boolean
 }
 
 // What the hook has seen of one reference: its outbox entry's first push
@@ -140,8 +142,8 @@ export function useHandoffExpiry(
     firstPushAt: windowStart(s, of[s.id]),
     ackedAt: of[s.id]?.ackedAt ?? null,
   }))
-  const latest = useRef(observations)
-  latest.current = observations
+  const latest = useRef({ entry, observations })
+  latest.current = { entry, observations }
 
   const [, setTick] = useState(0)
   const state = handoffUndoState(Date.now(), observations)
@@ -155,8 +157,10 @@ export function useHandoffExpiry(
     return () => clearTimeout(t)
   }, [changesAt])
 
-  const expiredNow = useCallback(() => {
-    const expired = handoffUndoState(Date.now(), latest.current).state === 'expired'
+  const expiredNow = useCallback((e: UndoEntry) => {
+    if (e !== latest.current.entry) return false
+    const expired =
+      handoffUndoState(Date.now(), latest.current.observations).state === 'expired'
     if (expired) setTick((n) => n + 1)
     return expired
   }, [])

@@ -595,6 +595,8 @@ describe('loop.test.ts / first_push_at records the first push attempt of the cur
   it.each([
     ['401', 401],
     ['413', 413],
+    ['400 (a malformed batch, applied by nothing)', 400],
+    ['422', 422],
   ])('a push refused with %s drops the stamp it set', async (_n, status) => {
     await signIn()
     const id = await mutate('item', { title: 'x' })
@@ -655,5 +657,121 @@ describe('loop.test.ts / first_push_at records the first push attempt of the cur
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     expect(await syncOnce()).toBe('skipped')
     expect((await entryOf(id))!.first_push_at).toBeUndefined()
+  })
+})
+
+describe('loop.test.ts / meta.reference_pushes keeps a reference version\'s first push', () => {
+  const pushes = async () => (await getMeta<Record<string, number>>('reference_pushes')) ?? {}
+
+  it('is written with the stamp, outlives compare-and-clear, and is pruned once the item is not a reference', async () => {
+    await signIn()
+    const ref = await mutate('item', { title: 'leaflet', status: 'reference' })
+    const other = await mutate('item', { title: 'plain' })
+    installFetch({
+      POST: (l) => jsonResponse(echoApplied(l.body!)),
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+    const before = Date.now()
+    expect(await syncOnce()).toBe('ok')
+    expect(await db.outbox.count()).toBe(0) // both entries cleared
+
+    const row = (await db.items.get(ref))!
+    const p = await pushes()
+    expect(Object.keys(p)).toEqual([`${ref}@${row.updated_at}`]) // only the reference
+    expect(p[`${ref}@${row.updated_at}`]).toBeGreaterThanOrEqual(before)
+    expect(Object.keys(p).some((k) => k.startsWith(other))).toBe(false)
+
+    // Undone (or handed off): the next write prunes it.
+    await mutate('item', { id: ref, status: 'inbox' })
+    await syncOnce()
+    expect(await getMeta('reference_pushes')).toBeUndefined()
+  })
+
+  it('a definite refusal removes the record it wrote; a lost response keeps it', async () => {
+    await signIn()
+    const ref = await mutate('item', { title: 'leaflet', status: 'reference' })
+    let mode: 'refuse' | 'lost' = 'refuse'
+    installFetch({
+      POST: () => {
+        if (mode === 'lost') throw new TypeError('lost')
+        return jsonResponse({ error: 'no' }, 401)
+      },
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+    await syncOnce()
+    expect(await getMeta('reference_pushes')).toBeUndefined()
+
+    await signIn('fresh-token')
+    mode = 'lost'
+    await syncOnce()
+    const row = (await db.items.get(ref))!
+    expect((await pushes())[`${ref}@${row.updated_at}`]).toBe(
+      (await db.outbox.where('[kind+id]').equals(['item', ref]).first())!.first_push_at,
+    )
+  })
+
+  it.each(['missing_parent', 'clock_drift', 'invalid'] as const)(
+    'a %s rejection removes the record its attempt wrote',
+    async (reason) => {
+      await signIn()
+      const id = await mutate('item', { title: 'leaflet', status: 'reference' })
+      installFetch({
+        POST: () =>
+          jsonResponse({
+            applied: [],
+            rejected: [{ kind: 'item', id, reason, row: null }],
+            server_hlc: serverHlc(),
+          }),
+        GET: () => jsonResponse(emptyPull(0)),
+      })
+      await syncOnce()
+      expect(await getMeta('reference_pushes')).toBeUndefined()
+    },
+  )
+})
+
+describe('loop.test.ts / a queued syncSoon cuts a long pull short', () => {
+  it('pushes the Undo before the running pull fetches its remaining pages', async () => {
+    await signIn()
+    const pages = [0, 1, 2].map((p) =>
+      Array.from({ length: 3 }, (_, i) => ({
+        kind: 'item' as const,
+        row: wireItem({ title: `p${p}-${i}` }),
+      })),
+    )
+    let undoId = ''
+    const events: string[] = []
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((r) => (release = r))
+    installFetch({
+      POST: (l) => {
+        events.push(l.body!.includes(undoId) && undoId ? 'POST undo' : 'POST')
+        return jsonResponse(echoApplied(l.body!))
+      },
+      GET: async (_l, since) => {
+        events.push(`GET ${since}`)
+        if (since === 0) {
+          await gate // the first page is in flight when Undo is pressed
+          return jsonResponse(pullPage(pages[0], 3, true))
+        }
+        if (since === 3) return jsonResponse(pullPage(pages[1], 6, true))
+        return jsonResponse(pullPage(pages[2], 9, false))
+      },
+    })
+
+    const running = syncOnce()
+    await vi.waitFor(() => expect(events).toContain('GET 0'))
+    undoId = await mutate('item', { title: 'undo' })
+    const soon = syncSoon()
+    release()
+    await running
+    expect(await soon).toBe('ok')
+
+    const undoAt = events.indexOf('POST undo')
+    expect(undoAt).toBeGreaterThan(-1)
+    expect(undoAt).toBeLessThan(events.indexOf('GET 3')) // before the rest of the pull
+    // Nothing is lost: the queued cycle pulls on from the saved cursor.
+    expect(await getMeta('cursor')).toBe(9)
+    expect(await db.items.count()).toBe(10)
   })
 })

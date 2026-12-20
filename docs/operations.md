@@ -390,16 +390,16 @@ server's acknowledgement, if the app saw that first), and for as long as the
 device has not tried to push it (offline). An attempt counts even if it
 fails or its answer is lost, since the server may have received it, so on a
 weak signal Undo can expire before the filing has visibly synced. An attempt
-the server refused (signed out, batch too large, or the item rejected) does
+the server refused (signed out, any other 4xx, or the item rejected) does
 not count, and neither does an earlier attempt to push the item before it
 was filed. After that, or as soon as the hand-off reaches the device, Undo
 disappears and Clarify shows "Undo expired — it may already be in Strata."
 until the next decision. (If the push that started the window turns out to
 have been refused, Undo comes back.)
-An Undo of a reference is pushed at once (right after a sync already under
-way), so it reaches the server inside its 15 seconds and cancels the
-hand-off cleanly: the item is back in the inbox and nothing appears in
-Strata. File the page in Strata
+An Undo of a reference is pushed at once (right after the push of a sync
+already under way, which cuts that sync's download short), so it reaches
+the server inside its 15 seconds and cancels the hand-off cleanly: the item
+is back in the inbox and nothing appears in Strata. File the page in Strata
 instead once it has been sent.
 
 Rarely, an Undo pressed in time is pushed late (the device drops offline

@@ -450,6 +450,19 @@ describe('db/queries — M7 action kinds', () => {
       first_push_at: 1234,
     })
 
+    // r2's entry is gone (acknowledged); its push time survives in meta,
+    // keyed by its current version. r1's entry stamp is the earlier of the two.
+    await addItem({ id: 'r2', status: 'reference' })
+    const r1 = (await db.items.get('r1'))!
+    const r2 = (await db.items.get('r2'))!
+    await db.meta.put({
+      key: 'reference_pushes',
+      value: { [`r1@${r1.updated_at}`]: 2000, [`r2@${r2.updated_at}`]: 999, 'r2@older': 5 },
+    })
+    expect(await referenceHandoffs(['r2'])).toEqual([
+      { id: 'r2', live: true, status: 'reference', outboxPresent: false, entryUpdatedAt: null, firstPushAt: 999 },
+    ])
+
     expect(await referenceHandoffs(['missing', 'gone', 'r1'])).toEqual([
       { id: 'missing', live: false, status: null, outboxPresent: false, entryUpdatedAt: null, firstPushAt: null },
       { id: 'gone', live: false, status: 'reference', outboxPresent: false, entryUpdatedAt: null, firstPushAt: null },

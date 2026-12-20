@@ -1141,7 +1141,10 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   `setInterval` backstop. `syncSoon()` is for a write that must go out
   promptly (Clarify's Undo of a reference): with a cycle in flight, whose push
   may already have read the outbox, it queues **one** more cycle to start
-  when that one ends (further calls share it); otherwise it is `syncOnce()`.
+  when that one ends (further calls share it), and the running cycle's pull
+  stops after its current committed page so the queued push goes out next
+  (the queued cycle pulls the rest from the saved cursor); otherwise it is
+  `syncOnce()`.
 - **`first_push_at`** (wall ms) is the first push attempt of the entry's
   **current version**. `pushPhase` stamps it just before the request, only on
   an entry still at the version the batch carries. For that version a later
@@ -1150,10 +1153,16 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   version drops it (`upsertOutboxEntry`, when `updated_at` changes; an edit
   mid-flight stays unstamped through compare-and-clear's keep branch, so the
   next push stamps it). A push the server definitely did not apply undoes the
-  stamps that attempt set: a 401 or 413 for the batch, and a
-  `missing_parent`, `clock_drift` or `invalid` rejection for its row. Compare-and-clear ignores it. Unindexed, so no Dexie
-  version. Clarify's hand-off Undo counts from it, because a push the server
-  applied may still leave its entry (`src/ui/DOX.md`).
+  stamps that attempt set: any 4xx for the batch (401, 413, a malformed
+  batch), and a `missing_parent`, `clock_drift` or `invalid` rejection for
+  its row. Compare-and-clear ignores it. Unindexed, so no Dexie version.
+  Clarify's hand-off Undo counts from it, because a push the server applied
+  may still leave its entry (`src/ui/DOX.md`).
+- **`meta.reference_pushes`** keeps the same stamp for each `reference` item
+  version (`"id@updated_at"` → ms), written in the stamping transaction and
+  removed by the same refusals, because compare-and-clear deletes the entry
+  and with it the stamp. Every write prunes it to live references.
+  `queries.referenceHandoffs` reads it for the row's current version.
 - Failure handling, by case:
   - **offline** (`navigator.onLine === false`) — return `skipped`, issue **zero**
     fetches, leave the outbox untouched.
@@ -1163,7 +1172,8 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   - **network error / 5xx** — exponential backoff 2 s → 4 s → … capped at 5 min,
     reset on success.
   - **413** — halve the push batch size (floor 50) and retry; the attempt's
-    `first_push_at` stamps are undone.
+    `first_push_at` stamps are undone, as for any other 4xx (the batch was
+    applied by nothing).
   - **`stale` / `duplicate`** — adopt the authoritative row, clear the entry.
   - **`missing_parent` / `clock_drift` / `invalid`** — the server did not apply
     the row, so besides the handling below, `bumpAttempts` removes

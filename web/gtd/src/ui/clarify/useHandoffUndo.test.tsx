@@ -54,7 +54,7 @@ describe('useHandoffExpiry', () => {
     rerender({ s: [sighting({ id: 'r1' })] }) // the push is acknowledged
     act(() => vi.advanceTimersByTime(HANDOFF_UNDO_WINDOW_MS - 100))
     expect(result.current.expired).toBe(false)
-    expect(result.current.expiredNow()).toBe(false)
+    expect(result.current.expiredNow(entry)).toBe(false)
     act(() => vi.advanceTimersByTime(100))
     expect(result.current.expired).toBe(true)
   })
@@ -87,7 +87,7 @@ describe('useHandoffExpiry', () => {
     rerender({ s: [sighting({ ...at, firstPushAt: Date.now() })] }) // stamped
     act(() => vi.advanceTimersByTime(1_000))
     rerender({ s: [sighting(at)] }) // 401: the stamp comes off, same version
-    expect(result.current.expiredNow()).toBe(false)
+    expect(result.current.expiredNow(entry)).toBe(false)
     act(() => vi.advanceTimersByTime(60_000))
     expect(result.current.expired).toBe(false)
 
@@ -141,7 +141,7 @@ describe('useHandoffExpiry', () => {
       ],
     })
     expect(result.current.expired).toBe(true)
-    expect(result.current.expiredNow()).toBe(true)
+    expect(result.current.expiredNow(entry)).toBe(true)
   })
 
   it('aTombstoneExpiresItAtOnce', () => {
@@ -169,11 +169,12 @@ describe('useHandoffExpiry', () => {
   })
 
   it('anotherEntrysSightingsCountAsLoadingAndKeepItOpen', () => {
+    const entry = entryFor(['r2'])
     const { result } = renderHook(() =>
-      useHandoffExpiry(entryFor(['r2']), [sighting({ id: 'r1', live: false })]),
+      useHandoffExpiry(entry, [sighting({ id: 'r1', live: false })]),
     )
     expect(result.current.expired).toBe(false)
-    expect(result.current.expiredNow()).toBe(false)
+    expect(result.current.expiredNow(entry)).toBe(false)
   })
 
   it('anEntryWithNoReferencesNeverExpires', () => {
@@ -350,6 +351,30 @@ describe('Clarify — a reference Undo expires once handed off', () => {
     expect(sentLine()).toBeNull()
     await userEvent.keyboard('u')
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('inbox'))
+    await settle()
+  })
+
+  it('aStampTheHookNeverSawStillStartsTheWindowAfterTheEntryIsCleared', async () => {
+    await fileReference()
+    // The page froze: the push was stamped 8 s ago and acknowledged, and the
+    // entry cleared, all before the liveQuery ran again. Only the sync loop's
+    // meta.reference_pushes record remains.
+    const row = (await db.items.get('x'))!
+    await act(async () => {
+      await db.transaction('rw', db.outbox, db.meta, async () => {
+        await db.meta.put({
+          key: 'reference_pushes',
+          value: { [`x@${row.updated_at}`]: Date.now() - 8_000 },
+        })
+        await db.outbox.where('[kind+id]').equals(['item', 'x']).delete()
+      })
+    })
+    await settle()
+    expect(undoButton()).not.toBeNull()
+    // From the push, not from the late ack sighting: 2 s left, not 10.
+    await jump(2_000)
+    await waitFor(() => expect(undoButton()).toBeNull())
+    expect(sentLine()).not.toBeNull()
     await settle()
   })
 

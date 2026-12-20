@@ -51,7 +51,15 @@ export function Clarify() {
   const curId = current?.id ?? null
 
   const [level, setLevel] = useState<Level>('l1')
-  const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null)
+  const [undoEntry, setUndoState] = useState<UndoEntry | null>(null)
+  // undoRef is the entry as of the latest decision, set together with the
+  // state: a `u` pressed after a decision but before the re-render must undo
+  // that decision, not the one before it.
+  const undoRef = useRef<UndoEntry | null>(null)
+  const setUndoEntry = useCallback((e: UndoEntry | null) => {
+    undoRef.current = e
+    setUndoState(e)
+  }, [])
   const [orgBranch, setOrgBranch] = useState<'n' | 'w'>('n')
   const [who, setWho] = useState('')
   const [draftChildren, setDraftChildren] = useState<DecomposeChild[]>([])
@@ -163,7 +171,7 @@ export function Clarify() {
       await run()
       setUndoEntry(entry)
     },
-    [makeEntry],
+    [makeEntry, setUndoEntry],
   )
 
   // Do-it-now is a completion: if the item was recurring, clarifyDoNow minted
@@ -176,7 +184,7 @@ export function Clarify() {
       const { spawned } = await clarifyDoNow(item.id)
       setUndoEntry(makeEntry(item, spawned))
     },
-    [makeEntry],
+    [makeEntry, setUndoEntry],
   )
 
   // A filed reference's Undo expires once it is handed off (useHandoffUndo).
@@ -185,18 +193,15 @@ export function Clarify() {
   // after the cycle already running, if any) rather than after scheduleSync's
   // debounce, so it reaches gtdd inside the window's margin.
   const handoff = useHandoffUndo(undoEntry)
-  const undoRef = useRef(undoEntry)
-  undoRef.current = undoEntry
   const { expiredNow } = handoff
   const doUndo = useCallback(() => {
     const entry = undoRef.current
-    if (!entry || expiredNow()) return
-    undoRef.current = null
+    if (!entry || expiredNow(entry)) return
     setUndoEntry(null)
     void undoClarify(entry).then(() => {
       if (entry.referenceIds.length > 0) void syncSoon()
     })
-  }, [expiredNow])
+  }, [expiredNow, setUndoEntry])
 
   // flushEdit commits the title/note fields if the user changed them — called
   // before every verb that moves forward, mouse or keyboard, so "type a
