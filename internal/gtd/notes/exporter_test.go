@@ -260,6 +260,37 @@ func TestMoreThanABatchAllSettleTogether(t *testing.T) {
 	}
 }
 
+// The clock is read at each sighting, not once per pass: a version first
+// seen after slow exports earlier in the same pass waits a full SettleDelay
+// from its own sighting.
+func TestAVersionFirstSeenMidPassWaitsFromItsOwnSighting(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	a := f.ref("A", "")
+	f.ex.RunOnce(ctx)   // sees A
+	c := f.ref("C", "") // created after A, so a pass reaches it after A
+	f.clock = f.clock.Add(SettleDelay)
+	const slow = 20 * time.Second
+	f.ex.beforeFinish = func(string) { f.clock = f.clock.Add(slow) } // A's export is slow
+	n, next, err := f.ex.pass(ctx)
+	f.ex.beforeFinish = nil
+	if err != nil || n != 1 || f.live(a.Id) || !f.live(c.Id) {
+		t.Fatalf("pass: sent %d, err %v", n, err)
+	}
+	sighted := f.clock // C was first seen after A's export
+	if want := sighted.Add(SettleDelay); !next.Equal(want) {
+		t.Fatalf("C settles at %v, want %v (a full SettleDelay after its sighting)", next, want)
+	}
+	f.clock = sighted.Add(SettleDelay - time.Second)
+	if n, _ := f.ex.RunOnce(ctx); n != 0 || !f.live(c.Id) {
+		t.Fatalf("sent %d a second before C settled", n)
+	}
+	f.clock = sighted.Add(SettleDelay)
+	if n, _ := f.ex.RunOnce(ctx); n != 1 || f.live(c.Id) {
+		t.Fatalf("sent %d once C settled", n)
+	}
+}
+
 // An edit is a new version: its wait starts again from when gtdd sees it.
 func TestAnEditRestartsTheWait(t *testing.T) {
 	f := newFixture(t)
@@ -306,6 +337,16 @@ func TestAFailedPassKeepsItsSightings(t *testing.T) {
 		t.Fatal("the pass should fail")
 	}
 	os.Chmod(f.dir, 0o755)
+	// Kept: A's sighting and B's new version. Dropped: B's old version, so a
+	// long run of failing passes cannot grow the map.
+	if len(f.ex.seen) != 2 {
+		t.Fatalf("seen after the failed pass = %v, want A and B's new version only", f.ex.seen)
+	}
+	for k := range f.ex.seen {
+		if k == b.Id+"@"+b.UpdatedAt {
+			t.Fatalf("B's old version %s survived the failed pass", k)
+		}
+	}
 	f.clock = f.clock.Add(SettleDelay)
 	if n, err := f.ex.RunOnce(ctx); err != nil || n != 2 || f.live(a.Id) || f.live(b.Id) {
 		t.Fatalf("sent %d (err %v): B's sighting was lost with the failed pass", n, err)

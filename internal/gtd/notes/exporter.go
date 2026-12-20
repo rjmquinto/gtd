@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,11 +20,11 @@ import (
 
 const (
 	// SettleDelay is how long a reference version must sit unchanged, on
-	// gtdd's own clock from the pass that first saw it, before it is handed
-	// off, so an immediate undo or re-clarify never races the export. The
-	// item's HLC is not used: a device's clock may run slow or fast.
+	// gtdd's own clock from the moment a pass first saw it, before it is
+	// handed off, so an immediate undo or re-clarify never races the export.
+	// The item's HLC is not used: a device's clock may run slow or fast.
 	// Clarify's Undo for a reference expires HANDOFF_UNDO_WINDOW_MS (10 s)
-	// after the filing's push is acknowledged, this minus a 5 s margin
+	// after the device first tries to push the filing, this minus a 5 s margin
 	// (web/gtd/src/db/handoff.ts): change both together.
 	SettleDelay = 15 * time.Second
 	// Interval is the safety-net pass period.
@@ -159,11 +160,21 @@ func (e *Exporter) pass(ctx context.Context) (int, time.Time, error) {
 	sent := 0
 	var next time.Time
 	skip := map[string]bool{}
-	now := e.now()
 	seen := map[string]time.Time{} // this pass's sightings
-	// fail keeps every sighting (old and new) so a pass that keeps failing
-	// never restarts a version's wait; success prunes to what is pending.
+	// fail keeps every sighting so a pass that keeps failing never restarts
+	// a version's wait, but drops an older version of an id this pass saw
+	// at a new one, so a long run of failures cannot grow the map; success
+	// prunes to what is pending.
 	fail := func(err error) (int, time.Time, error) {
+		ids := map[string]bool{}
+		for k := range seen {
+			ids[sightingID(k)] = true
+		}
+		for k := range e.seen {
+			if _, cur := seen[k]; !cur && ids[sightingID(k)] {
+				delete(e.seen, k)
+			}
+		}
 		for k, v := range seen {
 			e.seen[k] = v
 		}
@@ -183,13 +194,16 @@ func (e *Exporter) pass(ctx context.Context) (int, time.Time, error) {
 				continue
 			}
 			key := r.ID + "@" + r.UpdatedAt
+			// The clock is read per reference, not once per pass: a version
+			// first seen after slow exports earlier in this pass waits a full
+			// SettleDelay from its own sighting.
 			first, known := e.seen[key]
 			if !known {
-				first = now
+				first = e.now()
 			}
 			seen[key] = first
 			due := first.Add(SettleDelay)
-			if now.Before(due) {
+			if e.now().Before(due) {
 				skip[r.ID] = true
 				if next.IsZero() || due.Before(next) {
 					next = due
@@ -211,6 +225,12 @@ func (e *Exporter) pass(ctx context.Context) (int, time.Time, error) {
 			return sent, next, nil
 		}
 	}
+}
+
+// sightingID is the item id of a seen key ("id@updated_at").
+func sightingID(key string) string {
+	id, _, _ := strings.Cut(key, "@")
+	return id
 }
 
 // settledAt is the wall time of an HLC (used for created_at, the captured

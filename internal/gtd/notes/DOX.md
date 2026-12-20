@@ -38,10 +38,12 @@ files outside the database.
    reference (undone, re-clarified, deleted elsewhere) becomes `abandoned`.
 2. For each live reference, oldest first, whose current version
    (`id@updated_at`) a pass first saw at least `SettleDelay` (15 s) ago on
-   gtdd's own clock (the HLC is not trusted for this: a device's clock may
-   run slow or fast; an edit is a new version and starts again; sightings
-   are in memory, kept across a failed pass, and a restart waits once
-   more): choose the path → `BeginNoteExport` (path,
+   gtdd's own clock, read at each sighting and each due check (not once per
+   pass, so a version first seen after slow exports waits a full delay; the
+   HLC is not trusted for this: a device's clock may run slow or fast; an
+   edit is a new version and starts again; sightings are in memory, kept
+   across a failed pass minus older versions of ids it saw anew, and a
+   restart waits once more): choose the path → `BeginNoteExport` (path,
    version HLC, digest) → write → `FinishNoteExport`, which tombstones the item
    and its links **only if** it is still a live reference at that same HLC.
    If not, the row stays pending and the next pass rewrites the same path.
@@ -49,7 +51,7 @@ files outside the database.
    live, and the next pass retries.
 
 Clarify's Undo for a reference expires `HANDOFF_UNDO_WINDOW_MS` (10 s)
-after the device's push of the filing is acknowledged, `SettleDelay` minus a
+after the device's first attempt to push the filing, `SettleDelay` minus a
 5 s margin for the Undo's own push (`web/gtd/src/db/handoff.ts`; change the
 two together). Accepted, by design: an Undo pressed in time but pushed after
 the delay (the device drops offline) meets a handed-off item. Its Strata
