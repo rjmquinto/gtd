@@ -80,6 +80,7 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
         priorStatus: row.status,
         priorCompletedAt: row.completed_at ?? null,
         spawnedIds: spawned,
+        referenceIds: [],
       },
     })
   }
@@ -93,6 +94,7 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
         priorStatus: row.status,
         priorCompletedAt: row.completed_at ?? null,
         spawnedIds: [],
+        referenceIds: [],
       },
     })
   }

@@ -22,6 +22,9 @@ const (
 	// gtdd's own clock from the pass that first saw it, before it is handed
 	// off, so an immediate undo or re-clarify never races the export. The
 	// item's HLC is not used: a device's clock may run slow or fast.
+	// Clarify's Undo for a reference expires HANDOFF_UNDO_WINDOW_MS (10 s)
+	// after the filing's push is acknowledged, this minus a 5 s margin
+	// (web/gtd/src/db/handoff.ts): change both together.
 	SettleDelay = 15 * time.Second
 	// Interval is the safety-net pass period.
 	Interval = time.Minute

@@ -947,7 +947,8 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   `openInstancesOfSeries`, `seriesOpenCounts`,
   `duplicateSeriesIds`, `projectActions`, `leadingNextActionId`,
   `projectSummaries`, `contextsForItems`, `liveContexts`, M11's
-  `pendingItemIds`, M13's `untaggedCount`, and M23's `liveTemplates` (by name,
+  `pendingItemIds`, M13's `untaggedCount`, `referenceHandoffs` (Clarify's
+  hand-off Undo: each item's liveness, status and outbox entry), and M23's `liveTemplates` (by name,
   ties by id) and `liveTemplate(id)` (the row while live, else `null`). There is no overdue or due-today
   predicate and no overdue count (`queriesExportsNoOverduePredicate`), and
   **M12's `showFromDay` / `isUpcoming` are gone** — M14 rescoped that
@@ -1652,7 +1653,9 @@ listener — that writes nothing, stamps no HLC, touches no Dexie table and issu
 no fetch. It lives in `src/ui/dates/` rather than `src/db/` because it is a React
 hook: `src/db/` owns the mirror and its read/write paths, not component state.
 **The undo bar has no timer either** — it is not a toast; it expires on the next
-undoable mutation, on Dismiss, on Undo or on unmount. See `src/ui/DOX.md`.
+undoable mutation, on Dismiss, on Undo or on unmount. Clarify's Undo of a filed
+reference is the one undo with a timer: it expires once the reference is handed
+off to Strata. See `src/ui/DOX.md`.
 
 Explicitly **not** built in the recurrence grammar: `COUNT`, `UNTIL`,
 `BYSETPOS`, `EXDATE`, `BYWEEKNO`, `BYYEARDAY`, `WKST`, hourly/minutely

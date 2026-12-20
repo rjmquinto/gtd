@@ -48,10 +48,13 @@ files outside the database.
 3. An I/O or DB error stops the pass and is logged by `Run`; the item stays
    live, and the next pass retries.
 
-Accepted, by design: Clarify's Undo has no expiry, so an Undo that reaches
-the server after the delay meets a handed-off item. Its Strata page stays;
-in GTD the item comes back, or, when the Undo is stamped before the
-tombstone it races (last-writer-wins), stays gone.
+Clarify's Undo for a reference expires `HANDOFF_UNDO_WINDOW_MS` (10 s)
+after the device's push of the filing is acknowledged, `SettleDelay` minus a
+5 s margin for the Undo's own push (`web/gtd/src/db/handoff.ts`; change the
+two together). Accepted, by design: an Undo pressed in time but pushed after
+the delay (the device drops offline) meets a handed-off item. Its Strata
+page stays; in GTD the item comes back, or, when the Undo is stamped before
+the tombstone it races (last-writer-wins), stays gone.
 
 `Run` passes at start, on a poke (buffered chan of one, sent without blocking
 by the API after a push that applied an item), every `Interval` (1 min), and
@@ -82,8 +85,9 @@ when the earliest unsettled reference settles. Passes never overlap
   carries pending rows over unchanged.
 
 ### Accepted, by design
-- An undo after the tombstone has synced resurrects the item in GTD (a later
-  HLC wins); the page also stays in Strata.
+- An undo that reaches the server after the tombstone (the rare late push
+  above) resurrects the item in GTD (a later HLC wins); the page also stays
+  in Strata.
 - A backup restore rewinds the ledger, so already-sent references are sent
   again under numbered names. Pages are never lost, only duplicated.
 

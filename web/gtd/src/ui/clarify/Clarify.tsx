@@ -32,6 +32,8 @@ import { useClarifyQueue } from './useClarifyQueue'
 import { useToday } from '../dates/useToday'
 import { isTyping } from '../keys'
 import { clearDraft, readDraft } from './draft'
+import { useHandoffUndo } from './useHandoffUndo'
+import { syncOnce } from '../../sync/loop'
 
 type Level = 'l1' | 'l2' | 'delegate' | 'organize' | 'project' | 'decompose'
 
@@ -137,19 +139,27 @@ export function Clarify() {
     }
   }, [curId, today])
 
+  // referenceIds: the items this decision files as `reference`. gtdd hands
+  // those off to Strata, so their Undo expires (useHandoffUndo); [] for every
+  // other decision, whose Undo never expires.
   const makeEntry = useCallback(
-    (item: ItemRow, spawnedIds: { kind: Kind; id: string }[] = []): UndoEntry => ({
+    (
+      item: ItemRow,
+      spawnedIds: { kind: Kind; id: string }[] = [],
+      referenceIds: string[] = [],
+    ): UndoEntry => ({
       sourceId: item.id,
       priorStatus: item.status,
       priorCompletedAt: item.completed_at ?? null,
       spawnedIds,
+      referenceIds,
     }),
     [],
   )
 
   const decideSingle = useCallback(
-    async (item: ItemRow, run: () => Promise<void>) => {
-      const entry = makeEntry(item)
+    async (item: ItemRow, run: () => Promise<void>, referenceIds: string[] = []) => {
+      const entry = makeEntry(item, [], referenceIds)
       await run()
       setUndoEntry(entry)
     },
@@ -169,12 +179,23 @@ export function Clarify() {
     [makeEntry],
   )
 
-  const doUndo = useCallback(async () => {
-    setUndoEntry((entry) => {
-      if (entry) void undoClarify(entry)
-      return null
+  // A filed reference's Undo expires once it is handed off (useHandoffUndo).
+  // doUndo re-checks at the moment it is pressed, and an expired Undo writes
+  // nothing. An Undo that un-files a reference syncs at once rather than after
+  // scheduleSync's 2 s debounce, so it reaches gtdd inside the window's margin.
+  const handoff = useHandoffUndo(undoEntry)
+  const undoRef = useRef(undoEntry)
+  undoRef.current = undoEntry
+  const { expiredNow } = handoff
+  const doUndo = useCallback(() => {
+    const entry = undoRef.current
+    if (!entry || expiredNow()) return
+    undoRef.current = null
+    setUndoEntry(null)
+    void undoClarify(entry).then(() => {
+      if (entry.referenceIds.length > 0) void syncOnce()
     })
-  }, [])
+  }, [expiredNow])
 
   // flushEdit commits the title/note fields if the user changed them — called
   // before every verb that moves forward, mouse or keyboard, so "type a
@@ -258,6 +279,7 @@ export function Clarify() {
 
   async function onDecomposeCommitted(item: ItemRow, spawnedIds: string[]) {
     const projRows = await db.projects.bulkGet(spawnedIds)
+    const itemRows = await db.items.bulkGet(spawnedIds)
     setUndoEntry(
       makeEntry(
         item,
@@ -265,6 +287,7 @@ export function Clarify() {
           kind: (projRows[i] ? 'project' : 'item') as Kind,
           id,
         })),
+        spawnedIds.filter((_, i) => itemRows[i]?.status === 'reference'),
       ),
     )
   }
@@ -292,7 +315,7 @@ export function Clarify() {
           break
         case 'r':
           if (!(await flushEdit())) return
-          await decideSingle(current, () => clarifyToReference(current.id))
+          await decideSingle(current, () => clarifyToReference(current.id), [current.id])
           break
         case 't':
           if (!(await flushEdit())) return
@@ -304,7 +327,7 @@ export function Clarify() {
           break
         case 'u':
         case 'Escape':
-          void doUndo()
+          doUndo()
           break
       }
     } else if (level === 'l2') {
@@ -386,10 +409,16 @@ export function Clarify() {
         />
       )}
 
+      {(level === 'l1' || level === 'l2') && undoEntry !== null && handoff.expired && (
+        <p role="status" className="text-sm text-gray-600">
+          Sent to Strata — it can&apos;t be undone here.
+        </p>
+      )}
+
       {(level === 'l1' || level === 'l2') && (
         <ClarifyItem
           level={level}
-          canUndo={undoEntry !== null}
+          canUndo={undoEntry !== null && !handoff.expired}
           onVerb={(key) => void handleVerb(key)}
         />
       )}

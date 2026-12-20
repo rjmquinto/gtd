@@ -446,7 +446,7 @@ describe('mutate.test.ts / M4 status + clarify', () => {
     await clarifyDoNow(id)
     expect((await db.items.get(id))!.status).toBe('done')
 
-    const entry: UndoEntry = { sourceId: id, priorStatus: 'inbox', priorCompletedAt: null, spawnedIds: [] }
+    const entry: UndoEntry = { sourceId: id, priorStatus: 'inbox', priorCompletedAt: null, spawnedIds: [], referenceIds: [] }
     await undoClarify(entry)
 
     const row = await db.items.get(id)
@@ -469,6 +469,7 @@ describe('mutate.test.ts / M4 status + clarify', () => {
         { kind: 'project', id: projectId },
         { kind: 'item', id: actionId },
       ],
+      referenceIds: [],
     }
     await undoClarify(entry)
 
@@ -1432,6 +1433,7 @@ describe('mutate.test.ts / M5 recurrence mint on completion', () => {
         { kind: 'item', id: mintedId! },
         ...linkIds.map((id) => ({ kind: 'item_context' as const, id })),
       ],
+      referenceIds: [],
     }
     await undoComplete(entry)
 
@@ -1456,6 +1458,7 @@ describe('mutate.test.ts / M5 recurrence mint on completion', () => {
       priorStatus: 'next_action',
       priorCompletedAt: null,
       spawnedIds: [],
+      referenceIds: [],
     })
     expect((await db.items.get('b-open'))!.live).toBe(1) // untouched
   })
@@ -1522,6 +1525,7 @@ describe('mutate.test.ts / M10 one-off completion', () => {
       priorStatus: 'next_action',
       priorCompletedAt: null,
       spawnedIds: result.spawned,
+      referenceIds: [],
     })
     expect(await db.items.count()).toBe(1) // its own undo tombstones nothing
   })
@@ -1544,6 +1548,7 @@ describe('mutate.test.ts / M10 one-off completion', () => {
       priorStatus: 'next_action',
       priorCompletedAt: null,
       spawnedIds: spawned,
+      referenceIds: [],
     })
 
     const row = await db.items.get('x')
@@ -2017,6 +2022,7 @@ describe('mutate.test.ts / M8 setItemStatus reports every minted row', () => {
       priorStatus: 'next_action',
       priorCompletedAt: null,
       spawnedIds: spawned,
+      referenceIds: [],
     })
 
     expect((await db.items.get(mintedId!))!.live).toBe(0)
@@ -2040,6 +2046,7 @@ describe('mutate.test.ts / M8 setItemStatus reports every minted row', () => {
       priorStatus: 'waiting_for',
       priorCompletedAt: null,
       spawnedIds: [],
+      referenceIds: [],
     })
 
     const w = await db.items.get('w')
@@ -2064,6 +2071,7 @@ describe('mutate.test.ts / M8 setItemStatus reports every minted row', () => {
       priorStatus: 'next_action',
       priorCompletedAt: null,
       spawnedIds: [] as SpawnedRef[],
+      referenceIds: [],
     })
 
     expect((await db.items.get('x'))!.updated_at > completedAt).toBe(true)
@@ -2091,6 +2099,7 @@ describe('mutate.test.ts / M8 setItemStatus reports every minted row', () => {
         priorStatus: 'next_action',
         priorCompletedAt: null,
         spawnedIds: [] as SpawnedRef[],
+        referenceIds: [],
       }),
     ).resolves.toBeUndefined()
 
@@ -3330,7 +3339,7 @@ describe('M20 mutate.test.ts / createProject(draft)', () => {
       { ...emptyDraft, title: 'P', actions: [{ title: 'a', status: 'next_action', contextIds: ['c1'] }] },
       { sourceItemId: src },
     )
-    await undoClarify({ sourceId: src, priorStatus: 'inbox', priorCompletedAt: null, spawnedIds: spawned })
+    await undoClarify({ sourceId: src, priorStatus: 'inbox', priorCompletedAt: null, spawnedIds: spawned, referenceIds: [] })
     expect((await db.projects.get(spawned[0].id))!.live).toBe(0)
     expect((await db.items.get(spawned[1].id))!.live).toBe(0)
     expect((await db.item_contexts.get(spawned[2].id))!.live).toBe(0)

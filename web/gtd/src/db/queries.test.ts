@@ -26,6 +26,7 @@ import {
   pendingItemIds,
   projectActions,
   projectSummaries,
+  referenceHandoffs,
   untaggedCount,
 } from './queries'
 import {
@@ -437,6 +438,24 @@ describe('db/queries — M7 action kinds', () => {
     expect(await liveReferenceCount()).toBe(2)
   })
 
+  it('referenceHandoffsReportsLivenessStatusAndOutboxInIdOrder', async () => {
+    await addItem({ id: 'r1', status: 'reference' })
+    await addItem({ id: 'gone', status: 'reference', deleted_at: ts(99), live: 0 })
+    await db.outbox.add({
+      kind: 'item',
+      id: 'r1',
+      updated_at: ts(5),
+      attempts: 0,
+      last_error: null,
+    })
+
+    expect(await referenceHandoffs(['missing', 'gone', 'r1'])).toEqual([
+      { id: 'missing', live: false, status: null, outboxPresent: false },
+      { id: 'gone', live: false, status: 'reference', outboxPresent: false },
+      { id: 'r1', live: true, status: 'reference', outboxPresent: true },
+    ])
+  })
+
   it('projectOfOnlySomedayRowsIsStalled', async () => {
     await addProject({ id: 'P', status: 'active' })
     await addItem({ id: 's1', status: 'someday', project_id: 'P', sort_key: 1 })
@@ -520,6 +539,7 @@ describe('db/queries — M7 action kinds', () => {
       priorStatus: 'next_action',
       priorCompletedAt: null,
       spawnedIds: spawned,
+      referenceIds: [],
     })
     expect(await list()).toEqual(['x'])
   })
@@ -560,6 +580,7 @@ describe('db/queries — M7 action kinds', () => {
       priorStatus: 'next_action',
       priorCompletedAt: null,
       spawnedIds: spawned,
+      referenceIds: [],
     })
 
     expect(await leadingNextActionId('P')).toBe('X')

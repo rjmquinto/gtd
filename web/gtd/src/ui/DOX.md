@@ -517,7 +517,9 @@ Both working lists render one fixed row, built from the class strings in
   redo and no stack.
 - **A timed toast was rejected, with reasons — do not add a snackbar.** This app
   has no timer-driven state anywhere except `useToday`'s midnight `setTimeout`
-  (which writes nothing) and the sync loop's debounce; a timer that mutates
+  (which writes nothing), the sync loop's debounce, and Clarify's hand-off
+  expiry (`clarify/useHandoffUndo.ts`, which writes nothing and is cleared on
+  unmount); a timer that mutates
   React state is a fire-after-unmount hazard against a suite that fails on one
   `act()` warning. And a 5-second window loses exactly the user who needs it —
   the mis-tap is noticed when you look back and the row is not there, which is
@@ -777,11 +779,35 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `meta.clarify_draft` on a 500 ms debounce, restored only if the source is
   still a live `inbox` item, and cleared inside the commit transaction. Undo is
   single-level and session-only, and is a **new forward mutation**, never a
-  rollback. **A do-now undo entry takes `spawned` straight from `clarifyDoNow`**
+  rollback. It has no timer, except for references (below). **A do-now undo entry takes `spawned` straight from `clarifyDoNow`**
   — never `mintedId` alone. Building it by hand from `mintedId` left the minted
   *context links* out of `spawnedIds`, so undoing a do-now on a recurring item
   with contexts left live `item_contexts` rows pointing at a tombstoned item.
   Any future caller of a completion entry point inherits the same rule.
+- **Clarify's Undo and the hand-off.** gtdd hands a reference off to Strata
+  (page written, item tombstoned) once its version has sat `SettleDelay`
+  (15 s) on gtdd's clock, so an Undo of a filed reference expires before
+  that. `UndoEntry.referenceIds` lists the items a decision files as
+  `reference` — the source for `r`, the reference pieces of a decompose —
+  and is `[]` for every other decision, whose Undo keeps no timer.
+  `useHandoffUndo(entry)` feeds the pure `handoffUndoState`
+  (`../db/handoff.ts`) from a liveQuery (`queries.referenceHandoffs`): the
+  Undo has **expired** once any reference is no longer a live `reference`
+  (the tombstone or another device's change arrived), or its `item` outbox
+  entry has been gone for `HANDOFF_UNDO_WINDOW_MS` (10 s, `SettleDelay` minus
+  a 5 s margin for the Undo's own push; the ack time is when the hook first
+  sees the entry gone). While the outbox entry is present the server has not
+  seen the filing, so the Undo stays open indefinitely. Expired: the `u` verb
+  is hidden, `u`/`Esc` write nothing (`doUndo` re-checks at the press, so a
+  press between the window's end and the timer's re-render writes nothing
+  either), and a `role="status"` line reads "Sent to Strata — it can't be
+  undone here." until the next decision replaces the entry. An Undo of a
+  reference calls `syncOnce()` at once instead of waiting out
+  `scheduleSync`'s 2 s debounce (if a sync is already in flight, the debounce
+  pushes it). Accepted: an Undo pressed in time but pushed after 15 s (the
+  device drops offline) still races the hand-off; see
+  `../../../../internal/gtd/notes/DOX.md`. Pinned by
+  `clarify/useHandoffUndo.test.tsx` and `../db/handoff.test.ts`.
 - **Project detail.** The next action is **derived**, never a stored flag: it is
   whatever `queries.leadingNextActionId` returns. Promoting writes one row's
   `sort_key`; the incumbent is not written and must not be. Completing,
@@ -1902,9 +1928,10 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   formatter (M12). Start: `inbox/Inbox.tsx`. Files: `dates/dateLabel.ts`.
 - **Clarify flow** — the GTD decision tree one item at a time, the organize
   panel, the decomposition sub-flow and its resumable draft, and single-level
-  undo; the title and note stay editable through Organize, and every step past
-  L2 has a Back (M19). Start: `clarify/Clarify.tsx`. Files:
-  `clarify/ClarifyItem.tsx`, `clarify/ClarifyText.tsx`,
+  undo, which expires for a reference once it is handed off; the title and
+  note stay editable through Organize, and every step past L2 has a Back
+  (M19). Start: `clarify/Clarify.tsx`. Files: `clarify/ClarifyItem.tsx`,
+  `clarify/ClarifyText.tsx`, `clarify/useHandoffUndo.ts`, `../db/handoff.ts`,
   `clarify/Decompose.tsx`, `clarify/OrganizePanel.tsx`,
   `clarify/useClarifyQueue.ts`, `clarify/draft.ts`, `item/ContextPicker.tsx`
   (the organize panel's contexts block), `item/TaskHeading.tsx` (the task's name

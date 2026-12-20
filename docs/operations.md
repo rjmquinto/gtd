@@ -384,12 +384,20 @@ filing reaches the server. It reaches devices on their next sync. More (in
 GTD) shows "N references waiting to send" while a device holds references
 it has not synced yet.
 
-**Undo after filing.** An Undo that reaches the server within those 15
-seconds cancels the hand-off cleanly. Clarify's Undo never expires, though:
-a later Undo (or one pushed late on a weak signal) finds the reference
-already in Strata. Its Strata page stays; in GTD the item either comes back
-or stays gone, depending on which write is newer. Delete or keep the
-Strata page as you like.
+**Undo after filing.** Clarify offers Undo for a filed reference for about
+10 seconds after the device's push of the filing is acknowledged, and for
+as long as the filing is still unsynced (offline, or the push in flight).
+After that, or as soon as the hand-off reaches the device, Undo disappears
+and Clarify shows "Sent to Strata — it can't be undone here." until the
+next decision. An Undo of a reference is pushed at once, so it reaches the
+server inside its 15 seconds and cancels the hand-off cleanly: the item is
+back in the inbox and nothing appears in Strata. File the page in Strata
+instead once it has been sent.
+
+Rarely, an Undo pressed in time is pushed late (the device drops offline
+right then) and reaches the server after the hand-off. Then the Strata page
+stays, and in GTD the item either comes back or stays gone, depending on
+which write is newer. Delete or keep the Strata page as you like.
 
 **What neither app ever does:** delete a hand-off file. `gtdd` never
 overwrites a file it did not write or one changed since; `stratad` never

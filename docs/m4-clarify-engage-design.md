@@ -623,7 +623,11 @@ the item title and note pinned at the top. Font size ≥16 px on every input so
 Android does not zoom. No key handling on touch.
 
 **Undo.** Single level, session-only. Each committed decision pushes an
-`UndoEntry { sourceId, priorStatus, priorCompletedAt, spawnedIds: [{kind,id}] }`.
+`UndoEntry { sourceId, priorStatus, priorCompletedAt, spawnedIds: [{kind,id}],
+referenceIds }`. It has no timer, except for a decision that files a
+reference (`r`, or a decompose with reference pieces; `referenceIds` lists
+them): gtdd hands those off to Strata, so that Undo expires once they are
+handed off — see `web/gtd/src/ui/DOX.md`, "Clarify's Undo and the hand-off".
 `undoClarify` is a **new forward mutation**, never a rollback: tombstone every
 spawned entity and restore the source's status. If the source is now `done`, the
 restore is written as **two ops in one transaction** — `done -> next_action`, then

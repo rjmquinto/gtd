@@ -8,7 +8,9 @@
 // the mutation. It lives until the user undoes it, dismisses it, performs the
 // next undoable mutation on that screen (record() replaces it), or navigates
 // away (the screen unmounts and the state goes with it). No timer, no expiry,
-// single level — matching Clarify's undo (design §3.5).
+// single level — like Clarify's undo, except that Clarify's Undo of a filed
+// reference expires once gtdd hands it off (clarify/useHandoffUndo.ts); no
+// screen using this hook files a reference.
 
 import { useCallback, useState } from 'react'
 import {
