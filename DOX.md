@@ -1040,8 +1040,11 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   More shows how many wait to send. Start: `internal/gtd/notes/exporter.go`.
   Files: `internal/gtd/store/notes.go`, `internal/gtd/api/sync.go`,
   `cmd/gtdd/main.go`, `internal/strata/handoff/`, `cmd/stratad/main.go`,
-  `compose.yml`, `Dockerfile`, `web/gtd/src/ui/more/More.tsx`. Detail in
-  ./internal/gtd/notes, ./internal/strata.
+  `compose.yml`, `Dockerfile`, `web/gtd/src/ui/more/More.tsx`, and the
+  client's hand-off Undo expiry: `web/gtd/src/db/handoff.ts`,
+  `web/gtd/src/ui/clarify/useHandoffUndo.ts`, `web/gtd/src/sync/loop.ts`
+  (`first_push_at`, `syncSoon`). Detail in ./internal/gtd/notes,
+  ./internal/strata, ./web/gtd/src/ui.
 - **Creating a project (M20)** — one form, used by Clarify's Project step and
   the Projects tab's `/projects/new`. It holds the title, the outcome (which
   follows the title until edited), the project description, and an optional

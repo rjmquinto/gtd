@@ -42,8 +42,9 @@ files outside the database.
    pass, so a version first seen after slow exports waits a full delay; the
    HLC is not trusted for this: a device's clock may run slow or fast; an
    edit is a new version and starts again; sightings are in memory, kept
-   across a failed pass minus older versions of ids it saw anew, and a
-   restart waits once more): choose the path → `BeginNoteExport` (path,
+   across a failed pass minus older versions of ids it saw anew and
+   sightings it did not repeat that are over an hour old, and a restart
+   waits once more): choose the path → `BeginNoteExport` (path,
    version HLC, digest) → write → `FinishNoteExport`, which tombstones the item
    and its links **only if** it is still a live reference at that same HLC.
    If not, the row stays pending and the next pass rewrites the same path.

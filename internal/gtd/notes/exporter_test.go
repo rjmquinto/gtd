@@ -353,6 +353,40 @@ func TestAFailedPassKeepsItsSightings(t *testing.T) {
 	}
 }
 
+// A failing pass also drops a sighting it did not repeat once it is older
+// than staleSighting, so ids that stopped being pending cannot pile up
+// while every pass fails.
+func TestAFailedPassDropsStaleSightingsItDidNotRepeat(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newFixture(t)
+	ctx := context.Background()
+	x := f.ref("X", "") // created first; it stops being pending below
+	a := f.ref("A", "")
+	f.ex.RunOnce(ctx) // sees both
+	next := domain.StatusNextAction
+	if _, err := f.items.Update(ctx, x.Id, store.ItemPatch{Status: &next}); err != nil {
+		t.Fatal(err)
+	}
+	f.clock = f.clock.Add(2 * staleSighting)
+	if err := os.Chmod(f.dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(f.dir, 0o755) })
+	if _, err := f.ex.RunOnce(ctx); err == nil { // A is due; its write fails
+		t.Fatal("the pass should fail")
+	}
+	if len(f.ex.seen) != 1 {
+		t.Fatalf("seen after the failed pass = %v, want only A", f.ex.seen)
+	}
+	for k := range f.ex.seen {
+		if sightingID(k) != a.Id {
+			t.Fatalf("kept %s, want only A's sighting", k)
+		}
+	}
+}
+
 func TestWriteFailureLeavesTheItemLive(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")

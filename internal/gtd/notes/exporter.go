@@ -31,6 +31,9 @@ const (
 	Interval = time.Minute
 	// batch is how many references one query loads.
 	batch = 100
+	// staleSighting is how old a sighting a failing pass did not repeat may
+	// be before that pass drops it.
+	staleSighting = time.Hour
 	// maxSuffix bounds the " (n)" collision suffix.
 	maxSuffix = 999
 	// fileMode and dirMode let the reader (stratad, or another uid in the
@@ -161,17 +164,21 @@ func (e *Exporter) pass(ctx context.Context) (int, time.Time, error) {
 	var next time.Time
 	skip := map[string]bool{}
 	seen := map[string]time.Time{} // this pass's sightings
-	// fail keeps every sighting so a pass that keeps failing never restarts
-	// a version's wait, but drops an older version of an id this pass saw
-	// at a new one, so a long run of failures cannot grow the map; success
+	// fail keeps the sightings a failing pass may still need, so a pass that
+	// keeps failing never restarts a recent version's wait. It drops an older
+	// version of an id this pass saw at a new one, and any sighting this pass
+	// did not repeat that is older than staleSighting (a pass that fails
+	// early cannot tell whether that id is still pending; if it is, its wait
+	// restarts once), so a long run of failures cannot grow the map. Success
 	// prunes to what is pending.
 	fail := func(err error) (int, time.Time, error) {
 		ids := map[string]bool{}
 		for k := range seen {
 			ids[sightingID(k)] = true
 		}
-		for k := range e.seen {
-			if _, cur := seen[k]; !cur && ids[sightingID(k)] {
+		now := e.now()
+		for k, v := range e.seen {
+			if _, cur := seen[k]; !cur && (ids[sightingID(k)] || now.Sub(v) > staleSighting) {
 				delete(e.seen, k)
 			}
 		}
