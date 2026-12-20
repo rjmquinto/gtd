@@ -32,6 +32,8 @@ import { useClarifyQueue } from './useClarifyQueue'
 import { useToday } from '../dates/useToday'
 import { isTyping } from '../keys'
 import { clearDraft, readDraft } from './draft'
+import { useHandoffUndo } from './useHandoffUndo'
+import { syncSoon } from '../../sync/loop'
 
 type Level = 'l1' | 'l2' | 'delegate' | 'organize' | 'project' | 'decompose'
 
@@ -49,7 +51,15 @@ export function Clarify() {
   const curId = current?.id ?? null
 
   const [level, setLevel] = useState<Level>('l1')
-  const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null)
+  const [undoEntry, setUndoState] = useState<UndoEntry | null>(null)
+  // undoRef is the entry as of the latest decision, set together with the
+  // state: a `u` pressed after a decision but before the re-render must undo
+  // that decision, not the one before it.
+  const undoRef = useRef<UndoEntry | null>(null)
+  const setUndoEntry = useCallback((e: UndoEntry | null) => {
+    undoRef.current = e
+    setUndoState(e)
+  }, [])
   const [orgBranch, setOrgBranch] = useState<'n' | 'w'>('n')
   const [who, setWho] = useState('')
   const [draftChildren, setDraftChildren] = useState<DecomposeChild[]>([])
@@ -137,23 +147,31 @@ export function Clarify() {
     }
   }, [curId, today])
 
+  // referenceIds: the items this decision files as `reference`. gtdd hands
+  // those off to Strata, so their Undo expires (useHandoffUndo); [] for every
+  // other decision, whose Undo never expires.
   const makeEntry = useCallback(
-    (item: ItemRow, spawnedIds: { kind: Kind; id: string }[] = []): UndoEntry => ({
+    (
+      item: ItemRow,
+      spawnedIds: { kind: Kind; id: string }[] = [],
+      referenceIds: string[] = [],
+    ): UndoEntry => ({
       sourceId: item.id,
       priorStatus: item.status,
       priorCompletedAt: item.completed_at ?? null,
       spawnedIds,
+      referenceIds,
     }),
     [],
   )
 
   const decideSingle = useCallback(
-    async (item: ItemRow, run: () => Promise<void>) => {
-      const entry = makeEntry(item)
+    async (item: ItemRow, run: () => Promise<void>, referenceIds: string[] = []) => {
+      const entry = makeEntry(item, [], referenceIds)
       await run()
       setUndoEntry(entry)
     },
-    [makeEntry],
+    [makeEntry, setUndoEntry],
   )
 
   // Do-it-now is a completion: if the item was recurring, clarifyDoNow minted
@@ -166,15 +184,24 @@ export function Clarify() {
       const { spawned } = await clarifyDoNow(item.id)
       setUndoEntry(makeEntry(item, spawned))
     },
-    [makeEntry],
+    [makeEntry, setUndoEntry],
   )
 
-  const doUndo = useCallback(async () => {
-    setUndoEntry((entry) => {
-      if (entry) void undoClarify(entry)
-      return null
+  // A filed reference's Undo expires once it is handed off (useHandoffUndo).
+  // doUndo re-checks at the moment it is pressed, and an expired Undo writes
+  // nothing. An Undo that un-files a reference syncs at once (syncSoon: right
+  // after the cycle already running, if any) rather than after scheduleSync's
+  // debounce, so it reaches gtdd inside the window's margin.
+  const handoff = useHandoffUndo(undoEntry)
+  const { expiredNow } = handoff
+  const doUndo = useCallback(() => {
+    const entry = undoRef.current
+    if (!entry || expiredNow(entry)) return
+    setUndoEntry(null)
+    void undoClarify(entry).then(() => {
+      if (entry.referenceIds.length > 0) void syncSoon()
     })
-  }, [])
+  }, [expiredNow, setUndoEntry])
 
   // flushEdit commits the title/note fields if the user changed them — called
   // before every verb that moves forward, mouse or keyboard, so "type a
@@ -258,6 +285,7 @@ export function Clarify() {
 
   async function onDecomposeCommitted(item: ItemRow, spawnedIds: string[]) {
     const projRows = await db.projects.bulkGet(spawnedIds)
+    const itemRows = await db.items.bulkGet(spawnedIds)
     setUndoEntry(
       makeEntry(
         item,
@@ -265,6 +293,7 @@ export function Clarify() {
           kind: (projRows[i] ? 'project' : 'item') as Kind,
           id,
         })),
+        spawnedIds.filter((_, i) => itemRows[i]?.status === 'reference'),
       ),
     )
   }
@@ -292,7 +321,7 @@ export function Clarify() {
           break
         case 'r':
           if (!(await flushEdit())) return
-          await decideSingle(current, () => clarifyToReference(current.id))
+          await decideSingle(current, () => clarifyToReference(current.id), [current.id])
           break
         case 't':
           if (!(await flushEdit())) return
@@ -304,7 +333,7 @@ export function Clarify() {
           break
         case 'u':
         case 'Escape':
-          void doUndo()
+          doUndo()
           break
       }
     } else if (level === 'l2') {
@@ -386,10 +415,16 @@ export function Clarify() {
         />
       )}
 
+      {(level === 'l1' || level === 'l2') && undoEntry !== null && handoff.expired && (
+        <p role="status" className="text-sm text-gray-600">
+          Undo expired — it may already be in Strata.
+        </p>
+      )}
+
       {(level === 'l1' || level === 'l2') && (
         <ClarifyItem
           level={level}
-          canUndo={undoEntry !== null}
+          canUndo={undoEntry !== null && !handoff.expired}
           onVerb={(key) => void handleVerb(key)}
         />
       )}

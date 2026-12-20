@@ -338,10 +338,10 @@ SilverBullet space into pages and blocks, the reverse of M35's mapping, as a
 dry run unless `--apply`, skipping titles Strata already has) and M37 (the GTD
 hand-off moves into Strata: gtdd writes each reference into a drop folder on a
 `handoff` volume both services mount, and `stratad` imports it as a
-`YYYYMMDD <title>` page tagged `#inbox` and moves the file into `done/`;
+`YYYY-MM-DD <title>` page tagged `#inbox` and moves the file into `done/`;
 SilverBullet still runs but nothing writes to it) are all in. **With M37
 Strata's v1 is complete**, and so is the plan's v1: SilverBullet retires once
-its space has been imported. The server has The server has
+its space has been imported. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -1035,13 +1035,16 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
 - **Reference hand-off (M26, M37)** — GTD keeps no reference library: a
   reference filed in Clarify is written by gtdd as a Markdown page into a drop
   folder on the `handoff` volume, and tombstoned in GTD only once the page is
-  on disk; `stratad` imports each file as a `YYYYMMDD <title>` page tagged
+  on disk; `stratad` imports each file as a `YYYY-MM-DD <title>` page tagged
   `#inbox` and moves it into `done/` (no network link between the apps).
   More shows how many wait to send. Start: `internal/gtd/notes/exporter.go`.
   Files: `internal/gtd/store/notes.go`, `internal/gtd/api/sync.go`,
   `cmd/gtdd/main.go`, `internal/strata/handoff/`, `cmd/stratad/main.go`,
-  `compose.yml`, `Dockerfile`, `web/gtd/src/ui/more/More.tsx`. Detail in
-  ./internal/gtd/notes, ./internal/strata.
+  `compose.yml`, `Dockerfile`, `web/gtd/src/ui/more/More.tsx`, and the
+  client's hand-off Undo expiry: `web/gtd/src/db/handoff.ts`,
+  `web/gtd/src/ui/clarify/useHandoffUndo.ts`, `web/gtd/src/sync/loop.ts`
+  (`first_push_at`, `syncSoon`). Detail in ./internal/gtd/notes,
+  ./internal/strata, ./web/gtd/src/ui.
 - **Creating a project (M20)** — one form, used by Clarify's Project step and
   the Projects tab's `/projects/new`. It holds the title, the outcome (which
   follows the title until edited), the project description, and an optional

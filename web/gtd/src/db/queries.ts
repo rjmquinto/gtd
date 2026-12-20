@@ -475,6 +475,44 @@ export async function liveReferenceCount(): Promise<number> {
   return db.items.where('[live+status]').equals([1, 'reference']).count()
 }
 
+// referenceHandoffs — for each id, what Clarify's hand-off Undo rule needs:
+// whether the row is live, its status (null when missing), whether it still
+// has an `item` outbox entry (the filing is not yet acknowledged), that
+// entry's version (`updated_at`), and the first push attempt of the row's
+// current version: the entry's `first_push_at`, or after compare-and-clear
+// has deleted the entry, the time kept in meta.reference_pushes (the earlier
+// of the two when both exist). Order follows `ids`.
+export async function referenceHandoffs(ids: readonly string[]): Promise<
+  {
+    id: string
+    live: boolean
+    status: string | null
+    outboxPresent: boolean
+    entryUpdatedAt: string | null
+    firstPushAt: number | null
+  }[]
+> {
+  const rows = await db.items.bulkGet([...ids])
+  const pushes = ((await db.meta.get('reference_pushes'))?.value ?? {}) as Record<string, number>
+  const out = []
+  for (let i = 0; i < ids.length; i++) {
+    const row = rows[i]
+    const entry = await db.outbox.where('[kind+id]').equals(['item', ids[i]]).first()
+    const kept = row ? pushes[`${ids[i]}@${row.updated_at}`] : undefined
+    const stamp = entry?.first_push_at
+    out.push({
+      id: ids[i],
+      live: row?.live === 1,
+      status: row?.status ?? null,
+      outboxPresent: entry !== undefined,
+      entryUpdatedAt: entry?.updated_at ?? null,
+      firstPushAt:
+        stamp === undefined ? (kept ?? null) : kept === undefined ? stamp : Math.min(stamp, kept),
+    })
+  }
+  return out
+}
+
 // liveItem — one item for the task editor (M18): the row while it is live, null
 // once it is missing or tombstoned. useLiveQuery's own `undefined` is "still
 // loading", so the three cases stay distinct.

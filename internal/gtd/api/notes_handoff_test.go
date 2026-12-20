@@ -70,7 +70,8 @@ func TestApplyWithAnItemPokesTheExporterWithoutBlocking(t *testing.T) {
 func TestHandedOffReferenceArrivesAsATombstoneOnPull(t *testing.T) {
 	db := openStoreAt(t, filepath.Join(t.TempDir(), "gtd.db"))
 	a := serverOn(t, db)
-	// Filed by a client three minutes ago, so it is past the settle delay.
+	// Filed by a client three minutes ago; the settle delay still runs from
+	// when gtdd first sees it.
 	ua := clientHLC(-3*time.Minute, 0)
 	postSync(t, a, refEnvelope("r1", "reference", ua))
 	cursor := int64(getSync(t, a, "?since=0")["cursor"].(float64))
@@ -79,7 +80,13 @@ func TestHandedOffReferenceArrivesAsATombstoneOnPull(t *testing.T) {
 	if err := notes.PrepareInbox(dir); err != nil {
 		t.Fatal(err)
 	}
-	ex := notes.New(db, dir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	clock := time.Now()
+	ex := notes.New(db, dir, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		notes.WithNow(func() time.Time { return clock }))
+	if n, err := ex.RunOnce(context.Background()); err != nil || n != 0 {
+		t.Fatalf("first sight: RunOnce = %d, %v", n, err)
+	}
+	clock = clock.Add(notes.SettleDelay)
 	if n, err := ex.RunOnce(context.Background()); err != nil || n != 1 {
 		t.Fatalf("RunOnce = %d, %v", n, err)
 	}

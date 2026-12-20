@@ -153,7 +153,7 @@ func TestAGtddPageImportsWithTheInboxBlockAndItsNoteAsBlocks(t *testing.T) {
 	if n := f.run(); n != 1 {
 		t.Fatalf("imported %d", n)
 	}
-	const title = "20261219 This is a note to myself"
+	const title = "2026-12-19 This is a note to myself"
 	eq(t, "titles", f.titles(), []string{title})
 	eq(t, "blocks", f.texts(title), []string{
 		"#inbox · captured 2026-12-19",
@@ -167,13 +167,29 @@ func TestAGtddPageImportsWithTheInboxBlockAndItsNoteAsBlocks(t *testing.T) {
 	eq(t, "failed", f.ls(FailedDir), nil)
 }
 
+// The title starts with an ISO date, and a bare date is a daily page's
+// title: an empty title must still never land on the daily page.
+func TestAnUntitledReferenceNeverBecomesTheDailyPage(t *testing.T) {
+	f := newFixture(t)
+	f.drop("2026-12-19 x.md", "---\ntitle: \"  ]] \"\ncaptured: 2026-12-19\n---\nbody\n", 0)
+	if n := f.run(); n != 1 {
+		t.Fatalf("imported %d", n)
+	}
+	const title = "2026-12-19 Untitled"
+	eq(t, "titles", f.titles(), []string{title})
+	if id := export.PageIDFor(title); strings.HasPrefix(id, "daily-") {
+		t.Fatalf("page id %q is a daily page", id)
+	}
+	eq(t, "blocks", f.texts(title), []string{"#inbox · captured 2026-12-19", "body"})
+}
+
 func TestTheProjectLineAppearsOnlyWithAProject(t *testing.T) {
 	f := newFixture(t)
 	f.drop("2026-12-19 With.md", rendered("With", "", "Garage [[shelves]]\nphase 2 #urgent (#q3) C#"), 0)
 	f.drop("2026-12-19 Without.md", rendered("Without", "", ""), 1)
 	f.run()
-	eq(t, "with", f.texts("20261219 With"), []string{"#inbox · captured 2026-12-19 · project: Garage [shelves] phase 2 # urgent (# q3) C#"})
-	eq(t, "without", f.texts("20261219 Without"), []string{"#inbox · captured 2026-12-19"})
+	eq(t, "with", f.texts("2026-12-19 With"), []string{"#inbox · captured 2026-12-19 · project: Garage [shelves] phase 2 # urgent (# q3) C#"})
+	eq(t, "without", f.texts("2026-12-19 Without"), []string{"#inbox · captured 2026-12-19"})
 }
 
 func TestTitleCollisionsAreNumbered(t *testing.T) {
@@ -185,8 +201,8 @@ func TestTitleCollisionsAreNumbered(t *testing.T) {
 		t.Fatalf("imported %d", n)
 	}
 	// Titles collide by title key (case-insensitively), as links do.
-	eq(t, "titles", f.titles(), []string{"20261219 Same", "20261219 same (2)", "20261219 Same (3)"})
-	eq(t, "third", f.texts("20261219 Same (3)"), []string{"#inbox · captured 2026-12-19", "c"})
+	eq(t, "titles", f.titles(), []string{"2026-12-19 Same", "2026-12-19 same (2)", "2026-12-19 Same (3)"})
+	eq(t, "third", f.texts("2026-12-19 Same (3)"), []string{"#inbox · captured 2026-12-19", "c"})
 }
 
 func TestARetryAfterACrashBetweenCommitAndMoveWritesNothingAndMoves(t *testing.T) {
@@ -206,7 +222,7 @@ func TestARetryAfterACrashBetweenCommitAndMoveWritesNothingAndMoves(t *testing.T
 	if after, _ := f.db.MaxSeq(context.Background()); after != seq {
 		t.Fatalf("retry wrote rows: server_seq %d -> %d", seq, after)
 	}
-	eq(t, "titles", f.titles(), []string{"20261219 Crash"})
+	eq(t, "titles", f.titles(), []string{"2026-12-19 Crash"})
 	eq(t, "done", f.ls(DoneDir), []string{"2026-12-19 Crash.md"})
 }
 
@@ -217,14 +233,14 @@ func TestChangedBytesUnderTheSameNameGiveANewPage(t *testing.T) {
 	// gtdd rewrote its pending path after an edit mid-export.
 	f.drop("2026-12-19 Racy.md", rendered("Racy", "v2", ""), 1)
 	f.run()
-	eq(t, "titles", f.titles(), []string{"20261219 Racy", "20261219 Racy (2)"})
-	eq(t, "v2", f.texts("20261219 Racy (2)"), []string{"#inbox · captured 2026-12-19", "v2"})
+	eq(t, "titles", f.titles(), []string{"2026-12-19 Racy", "2026-12-19 Racy (2)"})
+	eq(t, "v2", f.texts("2026-12-19 Racy (2)"), []string{"#inbox · captured 2026-12-19", "v2"})
 	eq(t, "done", f.ls(DoneDir), []string{"2026-12-19 Racy (2).md", "2026-12-19 Racy.md"})
 	// The same bytes again (gtdd re-sending after its own crash) write
 	// nothing, and the file still moves, under a third name.
 	f.drop("2026-12-19 Racy.md", rendered("Racy", "v2", ""), 2)
 	f.run()
-	eq(t, "titles after resend", f.titles(), []string{"20261219 Racy", "20261219 Racy (2)"})
+	eq(t, "titles after resend", f.titles(), []string{"2026-12-19 Racy", "2026-12-19 Racy (2)"})
 	eq(t, "done after resend", f.ls(DoneDir), []string{"2026-12-19 Racy (2).md", "2026-12-19 Racy (3).md", "2026-12-19 Racy.md"})
 }
 
@@ -268,7 +284,7 @@ func TestABadFileGoesToFailedAndTheQueueContinues(t *testing.T) {
 	if n := f.run(); n != 1 {
 		t.Fatalf("imported %d", n)
 	}
-	eq(t, "titles", f.titles(), []string{"20261219 Good"})
+	eq(t, "titles", f.titles(), []string{"2026-12-19 Good"})
 	eq(t, "failed", f.ls(FailedDir), []string{"2026-12-19 Bad utf8.md", "2026-12-19 Huge.md"})
 	eq(t, "done", f.ls(DoneDir), []string{"2026-12-19 Good.md"})
 }
@@ -291,15 +307,15 @@ func TestFallbacksForAFileWithoutFrontmatter(t *testing.T) {
 	f.drop("No date.md", "", 1)
 	f.drop("2026-11-03 Bad captured.md", "---\ncaptured: soon\ntitle: 'It''s [[odd]]]'\n---\nx\n", 2)
 	f.run()
-	eq(t, "titles", f.titles(), []string{"20261102 From the name", "20261219 No date", "20261103 It's [odd"})
-	eq(t, "named", f.texts("20261102 From the name"), []string{"#inbox · captured 2026-11-02", "just a note"})
-	eq(t, "empty", f.texts("20261219 No date"), []string{"#inbox · captured 2026-12-19"})
+	eq(t, "titles", f.titles(), []string{"2026-11-02 From the name", "2026-12-19 No date", "2026-11-03 It's [odd"})
+	eq(t, "named", f.texts("2026-11-02 From the name"), []string{"#inbox · captured 2026-11-02", "just a note"})
+	eq(t, "empty", f.texts("2026-12-19 No date"), []string{"#inbox · captured 2026-12-19"})
 }
 
 func TestAPageLeftDeletedAtTheIdIsRevivedAndItsBlocksRetired(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	const title = "20261219 Again"
+	const title = "2026-12-19 Again"
 	id := export.PageIDFor(title)
 	now := f.db.Clock().Now().String()
 	del := f.db.Clock().Now().String()
@@ -367,14 +383,14 @@ func TestARewriteDuringTheImportLandsAtTheFreedNameForTheNextPass(t *testing.T) 
 	if n := f.run(); n != 1 {
 		t.Fatalf("moved %d", n)
 	}
-	eq(t, "v1", f.texts("20261219 Swap"), []string{"#inbox · captured 2026-12-19", "v1"})
+	eq(t, "v1", f.texts("2026-12-19 Swap"), []string{"#inbox · captured 2026-12-19", "v1"})
 	eq(t, "inbox", f.ls(""), []string{"2026-12-19 Swap.md"})
 	f.im.afterClaim = nil
 	if n := f.run(); n != 1 {
 		t.Fatalf("second pass moved %d", n)
 	}
-	eq(t, "titles", f.titles(), []string{"20261219 Swap", "20261219 Swap (2)"})
-	eq(t, "v2", f.texts("20261219 Swap (2)"), []string{"#inbox · captured 2026-12-19", "v2"})
+	eq(t, "titles", f.titles(), []string{"2026-12-19 Swap", "2026-12-19 Swap (2)"})
+	eq(t, "v2", f.texts("2026-12-19 Swap (2)"), []string{"#inbox · captured 2026-12-19", "v2"})
 	eq(t, "done", f.ls(DoneDir), []string{"2026-12-19 Swap (2).md", "2026-12-19 Swap.md"})
 	if b, _ := os.ReadFile(filepath.Join(f.dir, DoneDir, "2026-12-19 Swap.md")); !strings.Contains(string(b), "v1") {
 		t.Fatalf("done/ holds %q, want v1", b)
@@ -399,7 +415,7 @@ func TestACrashAfterTheClaimIsFinishedByTheNextPass(t *testing.T) {
 	if n := f.run(); n != 2 {
 		t.Fatalf("moved %d, want the claim and the resend", n)
 	}
-	eq(t, "titles", f.titles(), []string{"20261219 Claimed"})
+	eq(t, "titles", f.titles(), []string{"2026-12-19 Claimed"})
 	eq(t, "done", f.ls(DoneDir), []string{"2026-12-19 Claimed (2).md", "2026-12-19 Claimed.md"})
 	eq(t, "claimed", f.ls(ClaimDir), nil)
 }
@@ -424,7 +440,7 @@ func TestAReadErrorKeepsTheFileClaimedForTheNextPass(t *testing.T) {
 	if n := f.run(); n != 1 {
 		t.Fatalf("retry moved %d", n)
 	}
-	eq(t, "titles", f.titles(), []string{"20261219 Locked"})
+	eq(t, "titles", f.titles(), []string{"2026-12-19 Locked"})
 }
 
 func TestSameBytesUnderTwoNamesAreTwoPages(t *testing.T) {
@@ -434,7 +450,7 @@ func TestSameBytesUnderTwoNamesAreTwoPages(t *testing.T) {
 	if n := f.run(); n != 2 {
 		t.Fatalf("moved %d", n)
 	}
-	eq(t, "titles", f.titles(), []string{"20261219 First", "20261219 Second"})
+	eq(t, "titles", f.titles(), []string{"2026-12-19 First", "2026-12-19 Second"})
 }
 
 func TestAStuckFileNeverBlocksTheOthersAndGoesToFailedInTheEnd(t *testing.T) {
@@ -451,7 +467,7 @@ func TestAStuckFileNeverBlocksTheOthersAndGoesToFailedInTheEnd(t *testing.T) {
 	if err == nil || n != 1 {
 		t.Fatalf("RunOnce = %d, %v; want the other file imported and the stuck one reported", n, err)
 	}
-	eq(t, "titles", f.titles(), []string{"20261219 Next"})
+	eq(t, "titles", f.titles(), []string{"2026-12-19 Next"})
 	for i := 2; i < MaxAttempts; i++ {
 		f.im.RunOnce(context.Background()) //nolint:errcheck // fails on the stuck file by design
 	}
@@ -577,8 +593,8 @@ func TestTheSameFileAfterItsPageWasDeletedIsImportedAgain(t *testing.T) {
 	if n := f.run(); n != 1 {
 		t.Fatalf("moved %d", n)
 	}
-	eq(t, "titles", f.titles(), []string{"20261219 Gone"})
-	eq(t, "blocks", f.texts("20261219 Gone"), []string{"#inbox · captured 2026-12-19", "body"})
+	eq(t, "titles", f.titles(), []string{"2026-12-19 Gone"})
+	eq(t, "blocks", f.texts("2026-12-19 Gone"), []string{"#inbox · captured 2026-12-19", "body"})
 	// While the page is live, the same file again still writes nothing.
 	seq, _ := f.db.MaxSeq(ctx)
 	f.drop("2026-12-19 Gone.md", page, 2)
@@ -622,9 +638,9 @@ func TestAnImportedFileThatCannotMoveIntoDoneSaysSoInFailed(t *testing.T) {
 	for i := 0; i < MaxAttempts; i++ {
 		f.im.RunOnce(context.Background()) //nolint:errcheck // the move fails by design
 	}
-	eq(t, "titles", f.titles(), []string{"20261219 Stuck move"})
+	eq(t, "titles", f.titles(), []string{"2026-12-19 Stuck move"})
 	eq(t, "failed", f.ls(FailedDir), []string{"2026-12-19 Stuck move.md"})
-	if !strings.Contains(logs.String(), `imported, but could not move into done/`) || !strings.Contains(logs.String(), `title="20261219 Stuck move"`) {
+	if !strings.Contains(logs.String(), `imported, but could not move into done/`) || !strings.Contains(logs.String(), `title="2026-12-19 Stuck move"`) {
 		t.Fatalf("log does not say it was imported:\n%s", logs.String())
 	}
 	if strings.Contains(logs.String(), "file not imported") {

@@ -872,7 +872,7 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   inside a Dexie transaction leaves the zone and aborts it; this ordering is not
   optional.
 - The outbox stores a **reference** (`kind`, `id`, `updated_at`, `attempts`,
-  `last_error`), never a payload. Repeated edits to one row coalesce into one
+  `last_error`, and the unindexed `first_push_at`), never a payload. Repeated edits to one row coalesce into one
   entry; the push reads the current mirror row at push time.
 - **`upsertOutboxEntry` preserves an existing entry's `seq`**, so a row's push
   position is fixed by its *first* enqueue. That is what keeps a minted item
@@ -947,7 +947,8 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   `openInstancesOfSeries`, `seriesOpenCounts`,
   `duplicateSeriesIds`, `projectActions`, `leadingNextActionId`,
   `projectSummaries`, `contextsForItems`, `liveContexts`, M11's
-  `pendingItemIds`, M13's `untaggedCount`, and M23's `liveTemplates` (by name,
+  `pendingItemIds`, M13's `untaggedCount`, `referenceHandoffs` (Clarify's
+  hand-off Undo: each item's liveness, status and outbox entry), and M23's `liveTemplates` (by name,
   ties by id) and `liveTemplate(id)` (the row while live, else `null`). There is no overdue or due-today
   predicate and no overdue count (`queriesExportsNoOverduePredicate`), and
   **M12's `showFromDay` / `isUpcoming` are gone** — M14 rescoped that
@@ -1137,16 +1138,47 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   pull would compare against a mirror the pull may already have replaced.
 - Triggers, all funnelled through one single-flight guard: `online` event,
   post-`mutate()` 2 s debounce, `visibilitychange` → visible, and a 60 s
-  `setInterval` backstop.
+  `setInterval` backstop. `syncSoon()` is for a write that must go out
+  promptly (Clarify's Undo of a reference): with a cycle in flight, whose push
+  may already have read the outbox, it queues **one** more cycle to start
+  when that one ends (further calls share it), and the running cycle's pull
+  stops after its current committed page so the queued push goes out next
+  (the queued cycle pulls the rest from the saved cursor); otherwise it is
+  `syncOnce()`.
+- **`first_push_at`** (wall ms) is the first push attempt of the entry's
+  **current version**. `pushPhase` stamps it just before the request, only on
+  an entry still at the version the batch carries. For that version a later
+  attempt, a network error or 5xx (the server may have applied it) and the
+  `attempts`/`last_error` bump of an earlier attempt's stamp keep it. A new
+  version drops it (`upsertOutboxEntry`, when `updated_at` changes; an edit
+  mid-flight stays unstamped through compare-and-clear's keep branch, so the
+  next push stamps it). A push the server definitely did not apply undoes the
+  stamps that attempt set: any 4xx for the batch (401, 413, a malformed
+  batch), and a `missing_parent`, `clock_drift` or `invalid` rejection for
+  its row. Compare-and-clear ignores it. Unindexed, so no Dexie version.
+  Clarify's hand-off Undo counts from it, because a push the server applied
+  may still leave its entry (`src/ui/DOX.md`).
+- **`meta.reference_pushes`** keeps the same stamp for each `reference` item
+  version (`"id@updated_at"` → ms), written in the stamping transaction and
+  removed by the same refusals, because compare-and-clear deletes the entry
+  and with it the stamp. Every write prunes it to live references.
+  `queries.referenceHandoffs` reads it for the row's current version.
 - Failure handling, by case:
   - **offline** (`navigator.onLine === false`) — return `skipped`, issue **zero**
     fetches, leave the outbox untouched.
   - **401** — stop the loop, set `meta.auth_state = 'signed_out'`, and **keep the
-    outbox intact**. Never clear the outbox on an auth failure.
+    outbox intact** (byte-identical: the refused attempt's `first_push_at` stamp
+  is undone). Never clear the outbox on an auth failure.
   - **network error / 5xx** — exponential backoff 2 s → 4 s → … capped at 5 min,
     reset on success.
-  - **413** — halve the push batch size (floor 50) and retry.
+  - **413** — halve the push batch size (floor 50) and retry; the attempt's
+    `first_push_at` stamps are undone, as for any other 4xx (the batch was
+    applied by nothing).
   - **`stale` / `duplicate`** — adopt the authoritative row, clear the entry.
+  - **`missing_parent` / `clock_drift` / `invalid`** — the server did not apply
+    the row, so besides the handling below, `bumpAttempts` removes
+    `first_push_at` when it is this attempt's stamp (an earlier attempt's,
+    possibly applied, stays).
   - **`missing_parent`** — bump `attempts` and retry next cycle (the parent may
     be arriving from another device). Transient by nature, so retrying is right.
   - **`invalid`** — bump `attempts` and **keep the entry, forever**. Unlike
@@ -1652,7 +1684,9 @@ listener — that writes nothing, stamps no HLC, touches no Dexie table and issu
 no fetch. It lives in `src/ui/dates/` rather than `src/db/` because it is a React
 hook: `src/db/` owns the mirror and its read/write paths, not component state.
 **The undo bar has no timer either** — it is not a toast; it expires on the next
-undoable mutation, on Dismiss, on Undo or on unmount. See `src/ui/DOX.md`.
+undoable mutation, on Dismiss, on Undo or on unmount. Clarify's Undo of a filed
+reference is the one undo with a timer: it expires once the reference is handed
+off to Strata. See `src/ui/DOX.md`.
 
 Explicitly **not** built in the recurrence grammar: `COUNT`, `UNTIL`,
 `BYSETPOS`, `EXDATE`, `BYWEEKNO`, `BYYEARDAY`, `WKST`, hourly/minutely

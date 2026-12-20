@@ -5,7 +5,7 @@
 // side, STRATA_HANDOFF here) and then tombstones it in GTD; see
 // internal/gtd/notes. stratad claims each file (renames it into the
 // private .claimed/ folder, so gtdd can never replace what it reads), writes
-// it as one page titled "YYYYMMDD <title>" whose first block is
+// it as one page titled "YYYY-MM-DD <title>" whose first block is
 // "#inbox · captured …", and moves it into done/ (or failed/, when it
 // cannot be imported). There
 // is no network link and no credential between the apps. internal/strata/
@@ -577,9 +577,11 @@ func scalar(v string) string {
 	return v
 }
 
-// base is the page title before any " (n)": "YYYYMMDD <title>".
+// base is the page title before any " (n)": "YYYY-MM-DD <title>". The
+// title is never empty (safeTitle), so base is never a bare date, which
+// would be a daily page's title.
 func (r reference) base() string {
-	return strings.ReplaceAll(r.captured, "-", "") + " " + safeTitle(r.title)
+	return r.captured + " " + safeTitle(r.title)
 }
 
 // firstBlock is "#inbox · captured YYYY-MM-DD", plus " · project: <name>"

@@ -46,13 +46,14 @@ How each race resolves:
 | Write fails | Nothing tombstoned; retried next pass. |
 | Crash between write and tombstone | The ledger row is `pending`; the next pass reuses that path (replacing it only while its SHA-256 matches) and tombstones. |
 | Item edited or undone before the tombstone | `FinishNoteExport` tombstones only at the exported HLC, so nothing is deleted. Still a reference: rewritten. Not one: `abandoned`, page left in place. |
-| Undo after the tombstone synced | A later HLC resurrects it in GTD; the page stays. Seen in both places, nothing lost. |
+| Undo reaching the server after the tombstone | Clarify stops offering Undo before the hand-off (`internal/gtd/notes/DOX.md`); an Undo pushed late anyway resurrects it in GTD with a later HLC, and the page stays. Seen in both places, nothing lost. |
 | Offline conflict on another device | Last-writer-wins, as everywhere. |
 | Backup restore | Already-sent references are re-sent as numbered duplicates. |
 | The notes app reads a half-written page | Impossible: temp file + link/rename. |
 
-A two-minute **settle delay** keeps the common undo (right after pressing
-`r`) from ever reaching the export.
+A **settle delay** keeps the common undo (right after pressing `r`) from
+ever reaching the export; its length and rules live in
+`internal/gtd/notes/DOX.md`.
 
 ## Configuration
 `GTD_NOTES_INBOX` is required by the binary, with no Go default, and checked

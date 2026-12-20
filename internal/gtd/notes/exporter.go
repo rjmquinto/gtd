@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,13 +19,21 @@ import (
 )
 
 const (
-	// SettleDelay is how long a reference must sit unchanged before it is
+	// SettleDelay is how long a reference version must sit unchanged, on
+	// gtdd's own clock from the moment a pass first saw it, before it is
 	// handed off, so an immediate undo or re-clarify never races the export.
-	SettleDelay = 2 * time.Minute
+	// The item's HLC is not used: a device's clock may run slow or fast.
+	// Clarify's Undo for a reference expires HANDOFF_UNDO_WINDOW_MS (10 s)
+	// after the device first tries to push the filing, this minus a 5 s margin
+	// (web/gtd/src/db/handoff.ts): change both together.
+	SettleDelay = 15 * time.Second
 	// Interval is the safety-net pass period.
 	Interval = time.Minute
 	// batch is how many references one query loads.
 	batch = 100
+	// staleSighting is how old a sighting a failing pass did not repeat may
+	// be before that pass drops it.
+	staleSighting = time.Hour
 	// maxSuffix bounds the " (n)" collision suffix.
 	maxSuffix = 999
 	// fileMode and dirMode let the reader (stratad, or another uid in the
@@ -43,6 +52,10 @@ type Exporter struct {
 	loc *time.Location
 
 	mu sync.Mutex // one pass at a time
+	// seen is when a pass first saw each pending reference version
+	// ("id@updated_at"); it settles SettleDelay later. In memory only:
+	// after a restart every pending version waits one SettleDelay.
+	seen map[string]time.Time
 
 	// beforeFinish is a test hook run between the file write and
 	// FinishNoteExport.
@@ -61,7 +74,7 @@ func WithLocation(l *time.Location) Option { return func(e *Exporter) { e.loc = 
 
 // New returns an Exporter for the inbox folder dir.
 func New(db *store.DB, dir string, log *slog.Logger, opts ...Option) *Exporter {
-	e := &Exporter{db: db, dir: dir, log: log, now: time.Now, loc: time.Local}
+	e := &Exporter{db: db, dir: dir, log: log, now: time.Now, loc: time.Local, seen: map[string]time.Time{}}
 	for _, o := range opts {
 		o(e)
 	}
@@ -150,21 +163,53 @@ func (e *Exporter) pass(ctx context.Context) (int, time.Time, error) {
 	sent := 0
 	var next time.Time
 	skip := map[string]bool{}
-	for {
-		refs, err := e.db.PendingReferences(ctx, batch+len(skip))
-		if err != nil {
-			return sent, next, err
+	seen := map[string]time.Time{} // this pass's sightings
+	// fail keeps the sightings a failing pass may still need, so a pass that
+	// keeps failing never restarts a recent version's wait. It drops an older
+	// version of an id this pass saw at a new one, and any sighting this pass
+	// did not repeat that is older than staleSighting (a pass that fails
+	// early cannot tell whether that id is still pending; if it is, its wait
+	// restarts once), so a long run of failures cannot grow the map. Success
+	// prunes to what is pending.
+	fail := func(err error) (int, time.Time, error) {
+		ids := map[string]bool{}
+		for k := range seen {
+			ids[sightingID(k)] = true
 		}
-		progressed := false
+		now := e.now()
+		for k, v := range e.seen {
+			if _, cur := seen[k]; !cur && (ids[sightingID(k)] || now.Sub(v) > staleSighting) {
+				delete(e.seen, k)
+			}
+		}
+		for k, v := range seen {
+			e.seen[k] = v
+		}
+		return sent, next, err
+	}
+	// Page until every pending reference has been examined, so each gets its
+	// first sighting now. Every full page holds at least batch rows not yet
+	// in skip (all handled rows are exported or skipped), so this ends.
+	for {
+		limit := batch + len(skip)
+		refs, err := e.db.PendingReferences(ctx, limit)
+		if err != nil {
+			return fail(err)
+		}
 		for _, r := range refs {
 			if skip[r.ID] {
 				continue
 			}
-			due, err := settledAt(r.UpdatedAt)
-			if err != nil {
-				return sent, next, fmt.Errorf("item %s: %w", r.ID, err)
+			key := r.ID + "@" + r.UpdatedAt
+			// The clock is read per reference, not once per pass: a version
+			// first seen after slow exports earlier in this pass waits a full
+			// SettleDelay from its own sighting.
+			first, known := e.seen[key]
+			if !known {
+				first = e.now()
 			}
-			due = due.Add(SettleDelay)
+			seen[key] = first
+			due := first.Add(SettleDelay)
 			if e.now().Before(due) {
 				skip[r.ID] = true
 				if next.IsZero() || due.Before(next) {
@@ -174,22 +219,29 @@ func (e *Exporter) pass(ctx context.Context) (int, time.Time, error) {
 			}
 			ok, err := e.export(ctx, r)
 			if err != nil {
-				return sent, next, fmt.Errorf("item %s: %w", r.ID, err)
+				return fail(fmt.Errorf("item %s: %w", r.ID, err))
 			}
 			if ok {
 				sent++
 			} else {
 				skip[r.ID] = true // moved on mid-export; the next pass retries
 			}
-			progressed = true
 		}
-		if len(refs) < batch+len(skip) || !progressed {
+		if len(refs) < limit {
+			e.seen = seen // every pending reference was examined: prune
 			return sent, next, nil
 		}
 	}
 }
 
-// settledAt is the wall time an item last changed, from its HLC.
+// sightingID is the item id of a seen key ("id@updated_at").
+func sightingID(key string) string {
+	id, _, _ := strings.Cut(key, "@")
+	return id
+}
+
+// settledAt is the wall time of an HLC (used for created_at, the captured
+// date).
 func settledAt(updatedAt string) (time.Time, error) {
 	h, err := hlc.ParseHLC(updatedAt)
 	if err != nil {

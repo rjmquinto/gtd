@@ -26,6 +26,7 @@ import {
   pendingItemIds,
   projectActions,
   projectSummaries,
+  referenceHandoffs,
   untaggedCount,
 } from './queries'
 import {
@@ -437,6 +438,38 @@ describe('db/queries — M7 action kinds', () => {
     expect(await liveReferenceCount()).toBe(2)
   })
 
+  it('referenceHandoffsReportsLivenessStatusAndOutboxInIdOrder', async () => {
+    await addItem({ id: 'r1', status: 'reference' })
+    await addItem({ id: 'gone', status: 'reference', deleted_at: ts(99), live: 0 })
+    await db.outbox.add({
+      kind: 'item',
+      id: 'r1',
+      updated_at: ts(5),
+      attempts: 0,
+      last_error: null,
+      first_push_at: 1234,
+    })
+
+    // r2's entry is gone (acknowledged); its push time survives in meta,
+    // keyed by its current version. r1's entry stamp is the earlier of the two.
+    await addItem({ id: 'r2', status: 'reference' })
+    const r1 = (await db.items.get('r1'))!
+    const r2 = (await db.items.get('r2'))!
+    await db.meta.put({
+      key: 'reference_pushes',
+      value: { [`r1@${r1.updated_at}`]: 2000, [`r2@${r2.updated_at}`]: 999, 'r2@older': 5 },
+    })
+    expect(await referenceHandoffs(['r2'])).toEqual([
+      { id: 'r2', live: true, status: 'reference', outboxPresent: false, entryUpdatedAt: null, firstPushAt: 999 },
+    ])
+
+    expect(await referenceHandoffs(['missing', 'gone', 'r1'])).toEqual([
+      { id: 'missing', live: false, status: null, outboxPresent: false, entryUpdatedAt: null, firstPushAt: null },
+      { id: 'gone', live: false, status: 'reference', outboxPresent: false, entryUpdatedAt: null, firstPushAt: null },
+      { id: 'r1', live: true, status: 'reference', outboxPresent: true, entryUpdatedAt: ts(5), firstPushAt: 1234 },
+    ])
+  })
+
   it('projectOfOnlySomedayRowsIsStalled', async () => {
     await addProject({ id: 'P', status: 'active' })
     await addItem({ id: 's1', status: 'someday', project_id: 'P', sort_key: 1 })
@@ -520,6 +553,7 @@ describe('db/queries — M7 action kinds', () => {
       priorStatus: 'next_action',
       priorCompletedAt: null,
       spawnedIds: spawned,
+      referenceIds: [],
     })
     expect(await list()).toEqual(['x'])
   })
@@ -560,6 +594,7 @@ describe('db/queries — M7 action kinds', () => {
       priorStatus: 'next_action',
       priorCompletedAt: null,
       spawnedIds: spawned,
+      referenceIds: [],
     })
 
     expect(await leadingNextActionId('P')).toBe('X')

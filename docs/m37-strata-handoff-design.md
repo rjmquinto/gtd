@@ -13,7 +13,7 @@ once the user has run M36's import, SilverBullet can retire.
   `done/`. No network link and no credential between the apps.
 - **Each reference is its own page, tagged `#inbox`.** The `#inbox` page's
   linked references list everything waiting to be filed.
-- **Titles carry the captured date:** `YYYYMMDD <title>`; a taken title
+- **Titles carry the captured date:** `YYYY-MM-DD <title>`; a taken title
   becomes `… (2)`, `… (3)`, ….
 - **SilverBullet keeps running for now.** gtdd stops writing to it; a later
   small change removes the service.
@@ -59,7 +59,7 @@ The full contract is in `internal/strata/DOX.md` ("The GTD hand-off") and
   too), the rest is the note. No title: the file name minus its
   `YYYY-MM-DD ` prefix; no valid captured date: the file name's, then
   today in `TZ`.
-- **Title:** `YYYYMMDD <title>`, the title made plain (control and format
+- **Title:** `YYYY-MM-DD <title>`, the title made plain (control and format
   characters dropped, whitespace collapsed, `[[`/`]]` runs cut to one
   bracket, trailing `]` trimmed, at most 200 runes, `Untitled` when empty),
   checked with `ValidTitle` and `BracketSafe`.
@@ -129,7 +129,7 @@ The full contract is in `internal/strata/DOX.md` ("The GTD hand-off") and
 
 ## Tests
 - Go `internal/strata/handoff`: a `notes.Render` page imports as
-  `YYYYMMDD Title` with the `#inbox` block and its note as blocks, links
+  `YYYY-MM-DD Title` with the `#inbox` block and its note as blocks, links
   rewritten; the project line only with a project; collisions `(2)`,
   `(3)`; a retry after a crash between commit and move writes nothing and
   moves; changed bytes under one name give a new page, the same bytes

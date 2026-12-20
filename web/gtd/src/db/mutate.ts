@@ -947,6 +947,11 @@ export interface UndoEntry {
   priorStatus: string
   priorCompletedAt: string | null
   spawnedIds: SpawnedRef[]
+  // The items this decision filed as `reference` (Clarify's `r`, or a
+  // decompose's reference pieces). gtdd hands those off to Strata, so the
+  // Undo expires once they are handed off (src/db/handoff.ts). [] for every
+  // other decision.
+  referenceIds: string[]
 }
 
 // undoClarify is a NEW forward transaction, never a rollback: tombstone every

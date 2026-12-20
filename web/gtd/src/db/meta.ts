@@ -25,6 +25,11 @@
 //                      split, debounced; cleared inside the commit transaction.
 //                      Writing it stamps no HLC and enqueues nothing — it is not
 //                      a mutation and must not be routed through writeOp.
+//   reference_pushes   { "itemId@updated_at": ms } — the first push attempt of
+//                      each live reference version, written by the sync loop
+//                      with the outbox entry's first_push_at and kept after
+//                      compare-and-clear deletes the entry; pruned to live
+//                      references on every write. Read by referenceHandoffs.
 
 import { Clock, HLC, newNodeId, parseHLC } from '../sync/hlc'
 import { db } from './schema'
@@ -43,6 +48,7 @@ export type MetaKey =
   | 'persist_granted'
   | 'last_share'
   | 'clarify_draft'
+  | 'reference_pushes'
 
 export async function getMeta<T = unknown>(key: MetaKey): Promise<T | undefined> {
   const row = await db.meta.get(key)

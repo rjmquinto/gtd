@@ -20,7 +20,9 @@
 import {
   db,
   deleteOutboxEntry,
+  type ItemRow,
   type MirrorRow,
+  type OutboxEntry,
   tableFor,
   toMirrorRow,
   toWireRow,
@@ -51,6 +53,7 @@ const BACKSTOP_MS = 60_000
 const PUSH_LIMIT_DEFAULT = 500
 
 let inFlight: Promise<SyncOutcome> | null = null
+let queued: Promise<SyncOutcome> | null = null
 let backoffMs = BACKOFF_BASE_MS
 let retryTimer: ReturnType<typeof setTimeout> | undefined
 let debounceTimer: ReturnType<typeof setTimeout> | undefined
@@ -79,6 +82,27 @@ export function syncOnce(): Promise<SyncOutcome> {
     inFlight = null
   })
   return inFlight
+}
+
+// syncSoon is syncOnce for a write that must reach the server promptly
+// (Clarify's Undo of a filed reference). With no cycle running it starts one.
+// With one running, whose push may have read the outbox before the write, it
+// queues ONE more cycle to start as soon as that one ends; further calls while
+// it is queued share it. Unlike scheduleSync's debounce, which every mutation
+// restarts, it waits only for the running cycle to end, and that cycle's pull
+// stops after its current page when one is queued (however long a single
+// request takes: fetch has no timeout here).
+export function syncSoon(): Promise<SyncOutcome> {
+  if (!inFlight) return syncOnce()
+  if (!queued) {
+    queued = inFlight
+      .catch(() => undefined)
+      .then(() => {
+        queued = null
+        return syncOnce()
+      })
+  }
+  return queued
 }
 
 async function doSync(): Promise<SyncOutcome> {
@@ -163,6 +187,7 @@ async function pushPhase(): Promise<PushOutcome> {
 
   const batch: ChangeEnvelope[] = []
   const pushedAt = new Map<string, string>()
+  const references = new Set<string>() // item ids pushed as `reference`
   for (const e of entries.slice(0, pushLimit)) {
     const row = (await tableFor(e.kind).get(e.id)) as MirrorRow | undefined
     if (!row) {
@@ -173,29 +198,89 @@ async function pushPhase(): Promise<PushOutcome> {
     }
     batch.push({ kind: e.kind, row: toWireRow(row) })
     pushedAt.set(mapKey(e.kind, e.id), row.updated_at)
+    if (e.kind === 'item' && (row as ItemRow).status === 'reference') references.add(e.id)
   }
   if (batch.length === 0) return 'ok'
+
+  // Stamp each entry's first push attempt of its current version (wall ms)
+  // before sending, so it survives a failed push or a lost response: the
+  // server may have applied it. Only an entry still at the version this batch
+  // carries is stamped (an edit since then is a version not yet sent). A later
+  // attempt keeps it; a new version (upsertOutboxEntry) and a definite refusal
+  // (401, 413, or a missing_parent/clock_drift/invalid rejection) drop the
+  // stamp this attempt set; compare-and-clear
+  // ignores it. Clarify's hand-off Undo counts its window from here
+  // (src/db/handoff.ts).
+  //
+  // A reference's stamp is also kept in meta.reference_pushes, keyed by item
+  // version, because compare-and-clear deletes the outbox entry: the Undo
+  // must still know when that version was first pushed even if it never saw
+  // the entry's stamp (src/db/queries.ts, referenceHandoffs).
+  const attempt = Date.now()
+  const stamped: number[] = []
+  const stampedRefs: string[] = [] // reference_pushes keys this attempt set
+  await db.transaction('rw', db.outbox, db.meta, db.items, async () => {
+    await db.outbox
+      .where('seq')
+      .anyOf(entries.slice(0, pushLimit).map((e) => e.seq as number))
+      .modify((e) => {
+        if (
+          e.first_push_at === undefined &&
+          pushedAt.get(mapKey(e.kind, e.id)) === e.updated_at
+        ) {
+          e.first_push_at = attempt
+          stamped.push(e.seq as number)
+          if (e.kind === 'item' && references.has(e.id)) {
+            stampedRefs.push(referencePushKey(e.id, e.updated_at))
+          }
+        }
+      })
+    await recordReferencePushes(stampedRefs, attempt)
+  })
+  // A push refused outright (any 4xx: 401, 413, a malformed batch) was not
+  // applied: undo this attempt's stamps. A network error or 5xx may have been
+  // applied, so those keep them. Per-row rejections the server did not apply
+  // are undone in reconcile.
+  const unstamp = () =>
+    db.transaction('rw', db.outbox, db.meta, async () => {
+      await db.outbox
+        .where('seq')
+        .anyOf(stamped)
+        .modify((e) => {
+          if (e.first_push_at === attempt) delete e.first_push_at
+        })
+      await forgetReferencePushes(stampedRefs, attempt)
+    })
 
   let resp: PostSyncResponse
   try {
     resp = await push({ changes: batch })
   } catch (err) {
-    if (err instanceof AuthError) return 'signed_out'
-    if (err instanceof HttpError && err.status === 413) {
-      pushLimit = Math.max(50, Math.floor(pushLimit / 2))
+    if (err instanceof AuthError) {
+      await unstamp()
+      return 'signed_out'
+    }
+    if (err instanceof HttpError && err.status >= 400 && err.status < 500) {
+      await unstamp()
+      if (err.status === 413) pushLimit = Math.max(50, Math.floor(pushLimit / 2))
       return 'retry'
     }
     return 'retry'
   }
 
   await absorbServerHlc(resp.server_hlc)
-  await reconcile(resp, pushedAt)
+  await reconcile(resp, pushedAt, attempt)
   return 'ok'
 }
 
+// reconcile applies a push response. `attempt` is this push's first_push_at
+// stamp: a missing_parent, clock_drift or invalid rejection means the server
+// did not apply that row, so the stamp this attempt set comes off again (an
+// earlier attempt's stamp stays: that push may have been applied).
 async function reconcile(
   resp: PostSyncResponse,
   pushedAt: Map<string, string>,
+  attempt: number,
 ): Promise<void> {
   await db.transaction('rw', allTables(), async () => {
     for (const env of resp.applied) {
@@ -212,14 +297,14 @@ async function reconcile(
           }
           break
         case 'missing_parent':
-          await bumpAttempts(rej.kind, rej.id, 'missing_parent')
+          await bumpAttempts(rej.kind, rej.id, 'missing_parent', attempt)
           break
         case 'clock_drift':
           await setMeta('sync_state', 'clock_blocked')
-          await bumpAttempts(rej.kind, rej.id, 'clock_drift')
+          await bumpAttempts(rej.kind, rej.id, 'clock_drift', attempt)
           break
         case 'invalid':
-          await bumpAttempts(rej.kind, rej.id, 'invalid')
+          await bumpAttempts(rej.kind, rej.id, 'invalid', attempt)
           break
       }
     }
@@ -255,11 +340,61 @@ async function compareAndClear(
   }
 }
 
-async function bumpAttempts(kind: Kind, id: string, err: string): Promise<void> {
+// bumpAttempts records a rejection the server did not apply, and removes the
+// rejected attempt's own first_push_at stamp.
+async function bumpAttempts(
+  kind: Kind,
+  id: string,
+  err: string,
+  attempt: number,
+): Promise<void> {
   const entry = await db.outbox.where('[kind+id]').equals([kind, id]).first()
   if (entry) {
-    await db.outbox.put({ ...entry, attempts: entry.attempts + 1, last_error: err })
+    const next: OutboxEntry = { ...entry, attempts: entry.attempts + 1, last_error: err }
+    if (next.first_push_at === attempt) delete next.first_push_at
+    await db.outbox.put(next)
+    if (kind === 'item') await forgetReferencePushes([referencePushKey(id, entry.updated_at)], attempt)
   }
+}
+
+// --- reference_pushes ------------------------------------------------------
+//
+// meta.reference_pushes maps "itemId@updated_at" to the wall ms of that
+// reference version's first push attempt. It outlives the outbox entry so
+// Clarify's hand-off Undo can count from the push even when it only sees the
+// item after compare-and-clear. Each write prunes it to live references, so
+// it stays as small as the set of references not yet handed off.
+
+function referencePushKey(id: string, updatedAt: string): string {
+  return `${id}@${updatedAt}`
+}
+
+async function recordReferencePushes(keys: string[], attempt: number): Promise<void> {
+  const cur = (await getMeta<Record<string, number>>('reference_pushes')) ?? {}
+  const next: Record<string, number> = {}
+  for (const [k, v] of Object.entries(cur)) {
+    const row = await db.items.get(k.slice(0, k.indexOf('@')))
+    if (row?.live === 1 && row.status === 'reference') next[k] = v
+  }
+  for (const k of keys) next[k] ??= attempt
+  if (Object.keys(next).length === 0) await deleteMeta('reference_pushes')
+  else await setMeta('reference_pushes', next)
+}
+
+async function forgetReferencePushes(keys: string[], attempt: number): Promise<void> {
+  const cur = await getMeta<Record<string, number>>('reference_pushes')
+  if (!cur) return
+  const next = { ...cur }
+  let changed = false
+  for (const k of keys) {
+    if (next[k] === attempt) {
+      delete next[k]
+      changed = true
+    }
+  }
+  if (!changed) return
+  if (Object.keys(next).length === 0) await deleteMeta('reference_pushes')
+  else await setMeta('reference_pushes', next)
 }
 
 // --- pull --------------------------------------------------------------
@@ -305,6 +440,10 @@ async function pullPhase(): Promise<PullOutcome> {
     await maybeUnblockClock(resp.server_hlc)
 
     if (!resp.has_more) return 'ok'
+    // A syncSoon() is waiting to push (Clarify's Undo of a reference): stop
+    // here, after a committed page, so its cycle starts now. That cycle, or
+    // the next, pulls the rest from the saved cursor.
+    if (queued) return 'ok'
   }
   return 'ok'
 }
@@ -398,6 +537,7 @@ export function startSync(): void {
 // __resetSyncStateForTests clears all module-level loop state between tests.
 export function __resetSyncStateForTests(): void {
   inFlight = null
+  queued = null
   backoffMs = BACKOFF_BASE_MS
   pushLimit = PUSH_LIMIT_DEFAULT
   started = false

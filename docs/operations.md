@@ -370,18 +370,42 @@ or not writable, and (in the image, `HANDOFF_MOUNT=/handoff`) when
 loudly; the image declares no anonymous volume for it.
 
 **The page.** Each reference is its own page, titled with its captured date
-and title, `YYYYMMDD <title>` (for example `20261219 This is a note to
+and title, `YYYY-MM-DD <title>` (for example `2026-12-19 This is a note to
 myself`); a title already taken becomes `… (2)`, `… (3)`. Its first block is
 `#inbox · captured 2026-12-19` (plus ` · project: <name>` when it had a
 project), then the note, read as Markdown exactly as `stratad import` reads
 a page. The `#inbox` page's linked references list everything waiting to be
 filed: move or retag a page there to file it.
 
-**Timing.** A reference is sent about two minutes after it was last
-changed, so an Undo straight after filing never races the hand-off, and
-Strata picks it up within 30 seconds; it reaches devices on their next
-sync. More (in GTD) shows "N references waiting to send" while a device
-holds references it has not synced yet.
+**Timing.** A reference is sent 15 seconds after the server received its
+last change (timed on the server's clock, whatever the device's clock
+says), and Strata picks it up within 30 seconds: under a minute after the
+filing reaches the server. It reaches devices on their next sync. More (in
+GTD) shows "N references waiting to send" while a device holds references
+it has not synced yet.
+
+**Undo after filing.** Clarify offers Undo for a filed reference for about
+10 seconds from the device's first attempt to push the filing (or from the
+server's acknowledgement, if the app saw that first), and for as long as the
+device has not tried to push it (offline). An attempt counts even if it
+fails or its answer is lost, since the server may have received it, so on a
+weak signal Undo can expire before the filing has visibly synced. An attempt
+the server refused (signed out, any other 4xx, or the item rejected) does
+not count, and neither does an earlier attempt to push the item before it
+was filed. After that, or as soon as the hand-off reaches the device, Undo
+disappears and Clarify shows "Undo expired — it may already be in Strata."
+until the next decision. (If the push that started the window turns out to
+have been refused, Undo comes back.)
+An Undo of a reference is pushed at once (right after the push of a sync
+already under way, which cuts that sync's download short), so it reaches
+the server inside its 15 seconds and cancels the hand-off cleanly: the item
+is back in the inbox and nothing appears in Strata. File the page in Strata
+instead once it has been sent.
+
+Rarely, an Undo pressed in time is pushed late (the device drops offline
+right then) and reaches the server after the hand-off. Then the Strata page
+stays, and in GTD the item either comes back or stays gone, depending on
+which write is newer. Delete or keep the Strata page as you like.
 
 **What neither app ever does:** delete a hand-off file. `gtdd` never
 overwrites a file it did not write or one changed since; `stratad` never
@@ -688,7 +712,7 @@ new `handoff` volume both services mount. `gtdd` no longer mounts `notes`.
 3. **Check for a reference sent twice.** A reference that was mid-send at the
    upgrade has a copy in SilverBullet's `inbox/` too, which `stratad import`
    brings over as an `inbox/<YYYY-MM-DD> <title>` page, next to the hand-off's
-   `YYYYMMDD <title>` page. Before importing, list what `gtdd` re-sent after
+   `YYYY-MM-DD <title>` page (`YYYYMMDD <title>` for pages sent by 1.31.0). Before importing, list what `gtdd` re-sent after
    the upgrade (`docker compose logs strata | grep 'hand-off: imported'`,
    in the first minutes) and compare with the dry run's `inbox/` pages; after
    importing, delete the `inbox/…` duplicate (or skip the file in
@@ -700,10 +724,26 @@ docker compose logs --tail=20 gtdd     # expect: "notes hand-off ready" inbox=/h
 docker compose logs --tail=20 strata   # expect: "gtd hand-off ready" dir=/handoff/inbox
 ```
 
-File a reference in GTD; about 2.5 minutes later it appears in Strata under
+File a reference in GTD; normally within a minute it appears in Strata under
 `#inbox` (`docker compose logs strata` shows `hand-off: imported` with the
 file name, page title and block count). References already in
 SilverBullet's `inbox/` come over with `stratad import` (see "Strata").
+
+## Upgrading to 1.32.0: references sent after 15 seconds
+
+1.32.0 sends a reference to Strata 15 seconds after the server first sees
+it (it was 2 minutes), and the GTD app's Undo for a filed reference expires
+before that (see "Undo after filing"). The expiry is in the new app build,
+so a device still running an older build offers Undo after the server has
+already sent the reference.
+
+1. Deploy as usual. No migration, no wire change.
+2. **Relaunch the GTD app on each device, twice** (see *Installing the PWA*).
+   The service worker installs a new build without reloading an open page:
+   the first launch (or, in an app left open, the hourly update check when
+   it comes to the foreground) fetches the new worker, and the next launch
+   or reload runs the new build. Until then, don't undo a reference filed
+   more than a few seconds ago.
 
 ## Release verification
 

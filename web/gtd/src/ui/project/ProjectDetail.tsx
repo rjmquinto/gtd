@@ -91,6 +91,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
         priorStatus: item.status,
         priorCompletedAt: item.completed_at ?? null,
         spawnedIds: spawned,
+        referenceIds: [],
       },
     })
   }
