@@ -793,18 +793,21 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `useHandoffUndo(entry)` feeds the pure `handoffUndoState`
   (`../db/handoff.ts`) from a liveQuery (`queries.referenceHandoffs`): the
   Undo has **expired** once any reference is no longer a live `reference`
-  (the tombstone or another device's change arrived), or its `item` outbox
-  entry has been gone for `HANDOFF_UNDO_WINDOW_MS` (10 s, `SettleDelay` minus
-  a 5 s margin for the Undo's own push; the ack time is when the hook first
-  sees the entry gone). While the outbox entry is present the server has not
-  seen the filing, so the Undo stays open indefinitely. Expired: the `u` verb
+  (the tombstone or another device's change arrived), or
+  `HANDOFF_UNDO_WINDOW_MS` (10 s, `SettleDelay` minus a 5 s margin for the
+  Undo's own push) has passed since the earlier of its first push attempt
+  (the outbox entry's `first_push_at`, which the hook keeps once seen because
+  the ack clears the entry) and its ack (when the hook first sees the entry
+  gone). The attempt counts because a push the server applied can lose its
+  response and keep the entry. A reference never pushed (offline) keeps the
+  Undo open indefinitely. Expired: the `u` verb
   is hidden, `u`/`Esc` write nothing (`doUndo` re-checks at the press, so a
   press between the window's end and the timer's re-render writes nothing
   either), and a `role="status"` line reads "Sent to Strata — it can't be
   undone here." until the next decision replaces the entry. An Undo of a
-  reference calls `syncOnce()` at once instead of waiting out
-  `scheduleSync`'s 2 s debounce (if a sync is already in flight, the debounce
-  pushes it). Accepted: an Undo pressed in time but pushed after 15 s (the
+  reference calls `syncSoon()` instead of waiting out `scheduleSync`'s
+  debounce, which every mutation restarts: it syncs at once, or right after
+  the cycle already in flight. Accepted: an Undo pressed in time but pushed after 15 s (the
   device drops offline) still races the hand-off; see
   `../../../../internal/gtd/notes/DOX.md`. Pinned by
   `clarify/useHandoffUndo.test.tsx` and `../db/handoff.test.ts`.

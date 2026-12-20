@@ -30,6 +30,10 @@ export interface OutboxEntry {
   updated_at: string
   attempts: number
   last_error: string | null
+  // Wall ms of the sync loop's first push attempt of this entry; absent until
+  // then. Not indexed, so no schema version. Kept by every later write to the
+  // entry (they spread it); read by Clarify's hand-off Undo (src/db/handoff.ts).
+  first_push_at?: number
 }
 
 export interface MetaRow {

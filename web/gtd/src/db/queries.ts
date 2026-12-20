@@ -476,12 +476,18 @@ export async function liveReferenceCount(): Promise<number> {
 }
 
 // referenceHandoffs — for each id, what Clarify's hand-off Undo rule needs:
-// whether the row is live, its status (null when missing), and whether it
-// still has an `item` outbox entry (the filing is not yet acknowledged).
-// Order follows `ids`.
-export async function referenceHandoffs(
-  ids: readonly string[],
-): Promise<{ id: string; live: boolean; status: string | null; outboxPresent: boolean }[]> {
+// whether the row is live, its status (null when missing), whether it still
+// has an `item` outbox entry (the filing is not yet acknowledged), and that
+// entry's first push attempt (null when none, or no entry). Order follows `ids`.
+export async function referenceHandoffs(ids: readonly string[]): Promise<
+  {
+    id: string
+    live: boolean
+    status: string | null
+    outboxPresent: boolean
+    firstPushAt: number | null
+  }[]
+> {
   const rows = await db.items.bulkGet([...ids])
   const out = []
   for (let i = 0; i < ids.length; i++) {
@@ -492,6 +498,7 @@ export async function referenceHandoffs(
       live: row?.live === 1,
       status: row?.status ?? null,
       outboxPresent: entry !== undefined,
+      firstPushAt: entry?.first_push_at ?? null,
     })
   }
   return out

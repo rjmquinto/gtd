@@ -8,7 +8,7 @@ import {
 const T = 1_800_000_000_000
 
 function ref(over: Partial<HandoffObservation> = {}): HandoffObservation {
-  return { outboxPresent: false, live: true, status: 'reference', ackedAt: T, ...over }
+  return { live: true, status: 'reference', firstPushAt: null, ackedAt: T, ...over }
 }
 
 describe('handoffUndoState', () => {
@@ -20,8 +20,8 @@ describe('handoffUndoState', () => {
     expect(handoffUndoState(T, [])).toEqual({ state: 'open', changesAt: null })
   })
 
-  it('staysOpenWhileTheOutboxEntryIsPresentWhateverTheTime', () => {
-    const r = ref({ outboxPresent: true, ackedAt: null })
+  it('staysOpenWhileNothingWasPushedWhateverTheTime', () => {
+    const r = ref({ firstPushAt: null, ackedAt: null })
     expect(handoffUndoState(T, [r])).toEqual({ state: 'open', changesAt: null })
     expect(handoffUndoState(T + 24 * 3600_000, [r])).toEqual({
       state: 'open',
@@ -29,14 +29,7 @@ describe('handoffUndoState', () => {
     })
   })
 
-  it('isOpenBeforeTheAckIsRecorded', () => {
-    expect(handoffUndoState(T, [ref({ ackedAt: null })])).toEqual({
-      state: 'open',
-      changesAt: null,
-    })
-  })
-
-  it('isOpenJustBeforeTheWindowEndsAndExpiredAtIt', () => {
+  it('isOpenJustBeforeTenSecondsAfterTheAckAndExpiredAtIt', () => {
     expect(handoffUndoState(T + 9_900, [ref()])).toEqual({
       state: 'open',
       changesAt: T + HANDOFF_UNDO_WINDOW_MS,
@@ -47,16 +40,34 @@ describe('handoffUndoState', () => {
     })
   })
 
-  it('expiresAtOnceWhenTheItemIsTombstoned', () => {
-    expect(handoffUndoState(T, [ref({ live: false, outboxPresent: true })]).state).toBe(
+  it('aLostResponseExpiresTenSecondsAfterThePushAttempt', () => {
+    const r = ref({ firstPushAt: T, ackedAt: null }) // entry kept, never acked
+    expect(handoffUndoState(T + 9_900, [r])).toEqual({
+      state: 'open',
+      changesAt: T + HANDOFF_UNDO_WINDOW_MS,
+    })
+    expect(handoffUndoState(T + 10_000, [r]).state).toBe('expired')
+  })
+
+  it('countsFromTheEarlierOfTheAttemptAndTheAck', () => {
+    // A slow push: attempted at T, acknowledged 8 s later.
+    const r = ref({ firstPushAt: T, ackedAt: T + 8_000 })
+    expect(handoffUndoState(T + 10_000, [r]).state).toBe('expired')
+    // An ack seen before the recorded attempt cannot happen, but the rule is
+    // symmetric: the earlier time wins.
+    expect(handoffUndoState(T + 10_000, [ref({ firstPushAt: T + 5_000, ackedAt: T })]).state).toBe(
       'expired',
     )
   })
 
+  it('expiresAtOnceWhenTheItemIsTombstoned', () => {
+    expect(handoffUndoState(T, [ref({ live: false, ackedAt: null })]).state).toBe('expired')
+  })
+
   it('expiresAtOnceWhenTheStatusChangedRemotely', () => {
-    expect(
-      handoffUndoState(T, [ref({ status: 'next_action', outboxPresent: true })]).state,
-    ).toBe('expired')
+    expect(handoffUndoState(T, [ref({ status: 'next_action', ackedAt: null })]).state).toBe(
+      'expired',
+    )
   })
 
   it('expiresWhenTheRowIsMissing', () => {
@@ -65,13 +76,13 @@ describe('handoffUndoState', () => {
 
   it('withSeveralReferencesItExpiresWhenAnyOneDoes', () => {
     const early = ref({ ackedAt: T })
-    const late = ref({ ackedAt: T + 4_000 })
-    const pending = ref({ outboxPresent: true, ackedAt: null })
-    expect(handoffUndoState(T + 1_000, [late, pending, early])).toEqual({
+    const late = ref({ firstPushAt: T + 4_000, ackedAt: null })
+    const unpushed = ref({ ackedAt: null })
+    expect(handoffUndoState(T + 1_000, [late, unpushed, early])).toEqual({
       state: 'open',
       changesAt: T + HANDOFF_UNDO_WINDOW_MS,
     })
-    expect(handoffUndoState(T + 10_000, [late, pending, early]).state).toBe('expired')
-    expect(handoffUndoState(T, [pending, ref({ live: false })]).state).toBe('expired')
+    expect(handoffUndoState(T + 10_000, [late, unpushed, early]).state).toBe('expired')
+    expect(handoffUndoState(T, [unpushed, ref({ live: false })]).state).toBe('expired')
   })
 })

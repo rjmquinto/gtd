@@ -33,7 +33,7 @@ import { useToday } from '../dates/useToday'
 import { isTyping } from '../keys'
 import { clearDraft, readDraft } from './draft'
 import { useHandoffUndo } from './useHandoffUndo'
-import { syncOnce } from '../../sync/loop'
+import { syncSoon } from '../../sync/loop'
 
 type Level = 'l1' | 'l2' | 'delegate' | 'organize' | 'project' | 'decompose'
 
@@ -181,8 +181,9 @@ export function Clarify() {
 
   // A filed reference's Undo expires once it is handed off (useHandoffUndo).
   // doUndo re-checks at the moment it is pressed, and an expired Undo writes
-  // nothing. An Undo that un-files a reference syncs at once rather than after
-  // scheduleSync's 2 s debounce, so it reaches gtdd inside the window's margin.
+  // nothing. An Undo that un-files a reference syncs at once (syncSoon: right
+  // after the cycle already running, if any) rather than after scheduleSync's
+  // debounce, so it reaches gtdd inside the window's margin.
   const handoff = useHandoffUndo(undoEntry)
   const undoRef = useRef(undoEntry)
   undoRef.current = undoEntry
@@ -193,7 +194,7 @@ export function Clarify() {
     undoRef.current = null
     setUndoEntry(null)
     void undoClarify(entry).then(() => {
-      if (entry.referenceIds.length > 0) void syncOnce()
+      if (entry.referenceIds.length > 0) void syncSoon()
     })
   }, [expiredNow])
 

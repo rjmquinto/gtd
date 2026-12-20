@@ -3,7 +3,7 @@ import { db } from '../db/schema'
 import { getMeta, setMeta } from '../db/meta'
 import { mutate } from '../db/mutate'
 import { applyPage } from '../db/applyRemote'
-import { syncOnce } from './loop'
+import { syncOnce, syncSoon } from './loop'
 import { HLC, parseHLC } from './hlc'
 import {
   echoApplied,
@@ -366,7 +366,13 @@ describe('E17 loop.test.ts / 401 stops the loop and preserves the outbox', () =>
 
     expect(await syncOnce()).toBe('signed_out')
     expect(await getMeta('auth_state')).toBe('signed_out')
-    expect(await db.outbox.where('[kind+id]').equals(['item', id]).first()).toEqual(entryBefore)
+    // Kept as it was, except for the stamp of the push it attempted.
+    const { first_push_at, ...entryAfter } = (await db.outbox
+      .where('[kind+id]')
+      .equals(['item', id])
+      .first())!
+    expect(entryAfter).toEqual(entryBefore)
+    expect(typeof first_push_at).toBe('number')
 
     const calls = log.length
     await syncOnce()
@@ -455,5 +461,104 @@ describe('E20 loop.test.ts / backoff on 5xx', () => {
     expect(await syncOnce()).toBe('error') // 500 -> retry back at base
 
     expect(delays).toEqual([2000, 4000, 2000])
+  })
+})
+
+describe('loop.test.ts / syncSoon runs again after an in-flight cycle', () => {
+  it('a write made while a cycle is pushing goes out in the next cycle, not after the debounce', async () => {
+    await signIn()
+    await mutate('item', { title: 'first' })
+    let undoId = ''
+    const bodies: string[] = []
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((r) => (release = r))
+    installFetch({
+      POST: async (l) => {
+        bodies.push(l.body!)
+        if (bodies.length === 1) await gate // the first push is in flight
+        return jsonResponse(echoApplied(l.body!))
+      },
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+
+    const running = syncOnce()
+    await vi.waitFor(() => expect(bodies).toHaveLength(1))
+    // The Undo's write lands after that push read the outbox.
+    undoId = await mutate('item', { title: 'undo' })
+    const soon = syncSoon()
+    expect(syncSoon()).toBe(soon) // a second request shares the queued cycle
+    release()
+    await running
+    expect(await soon).toBe('ok')
+
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1]).toContain(undoId)
+    expect(await db.outbox.count()).toBe(0)
+  })
+
+  it('with no cycle running it is syncOnce', async () => {
+    await signIn()
+    await mutate('item', { title: 'x' })
+    const log = installFetch({
+      POST: (l) => jsonResponse(echoApplied(l.body!)),
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+    expect(await syncSoon()).toBe('ok')
+    expect(log.filter((l) => l.method === 'POST')).toHaveLength(1)
+  })
+})
+
+describe('loop.test.ts / first_push_at records the first push attempt', () => {
+  it('is set before sending, survives a failed push and later attempts, and is never reset', async () => {
+    await signIn()
+    const id = await mutate('item', { title: 'x' })
+    const entryOf = () => db.outbox.where('[kind+id]').equals(['item', id]).first()
+    expect((await entryOf())!.first_push_at).toBeUndefined()
+
+    let mode: 'fail' | 'missing_parent' | 'ok' = 'fail'
+    const seenAtSend: (number | undefined)[] = []
+    installFetch({
+      POST: async (l) => {
+        seenAtSend.push((await entryOf())?.first_push_at)
+        if (mode === 'fail') throw new TypeError('network down') // a lost response
+        if (mode === 'missing_parent') {
+          return jsonResponse({
+            applied: [],
+            rejected: [{ kind: 'item', id, reason: 'missing_parent', row: null }],
+            server_hlc: serverHlc(),
+          })
+        }
+        return jsonResponse(echoApplied(l.body!))
+      },
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+
+    const before = Date.now()
+    expect(await syncOnce()).toBe('error')
+    const first = (await entryOf())!.first_push_at!
+    expect(first).toBeGreaterThanOrEqual(before)
+    expect(seenAtSend[0]).toBe(first) // stamped BEFORE the request went out
+
+    mode = 'missing_parent' // attempts/last_error update
+    await syncOnce()
+    const e = (await entryOf())!
+    expect(e.attempts).toBe(1)
+    expect(e.first_push_at).toBe(first)
+
+    await mutate('item', { id, title: 'edited' }) // a coalesced edit
+    expect((await entryOf())!.first_push_at).toBe(first)
+
+    mode = 'ok'
+    expect(await syncOnce()).toBe('ok') // compare-and-clear ignores the field
+    expect(await entryOf()).toBeUndefined()
+  })
+
+  it('an offline device never attempts, so nothing is stamped', async () => {
+    await signIn()
+    const id = await mutate('item', { title: 'x' })
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    expect(await syncOnce()).toBe('skipped')
+    const e = await db.outbox.where('[kind+id]').equals(['item', id]).first()
+    expect(e!.first_push_at).toBeUndefined()
   })
 })

@@ -872,7 +872,7 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   inside a Dexie transaction leaves the zone and aborts it; this ordering is not
   optional.
 - The outbox stores a **reference** (`kind`, `id`, `updated_at`, `attempts`,
-  `last_error`), never a payload. Repeated edits to one row coalesce into one
+  `last_error`, and the unindexed `first_push_at`), never a payload. Repeated edits to one row coalesce into one
   entry; the push reads the current mirror row at push time.
 - **`upsertOutboxEntry` preserves an existing entry's `seq`**, so a row's push
   position is fixed by its *first* enqueue. That is what keeps a minted item
@@ -1138,12 +1138,22 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   pull would compare against a mirror the pull may already have replaced.
 - Triggers, all funnelled through one single-flight guard: `online` event,
   post-`mutate()` 2 s debounce, `visibilitychange` → visible, and a 60 s
-  `setInterval` backstop.
+  `setInterval` backstop. `syncSoon()` is for a write that must go out
+  promptly (Clarify's Undo of a reference): with a cycle in flight, whose push
+  may already have read the outbox, it queues **one** more cycle to start
+  when that one ends (further calls share it); otherwise it is `syncOnce()`.
+- **`first_push_at`** (wall ms) is stamped on each outbox entry just before
+  its first push request, once: a failed push, a lost response, the
+  `attempts`/`last_error` bump and a coalesced edit (`upsertOutboxEntry`
+  spreads the entry) all keep it, and compare-and-clear ignores it. Unindexed,
+  so no Dexie version. Clarify's hand-off Undo counts from it, because a push
+  the server applied may still leave its entry (`src/ui/DOX.md`).
 - Failure handling, by case:
   - **offline** (`navigator.onLine === false`) — return `skipped`, issue **zero**
     fetches, leave the outbox untouched.
   - **401** — stop the loop, set `meta.auth_state = 'signed_out'`, and **keep the
-    outbox intact**. Never clear the outbox on an auth failure.
+    outbox intact** (a `first_push_at` stamped by that attempt stays). Never
+  clear the outbox on an auth failure.
   - **network error / 5xx** — exponential backoff 2 s → 4 s → … capped at 5 min,
     reset on success.
   - **413** — halve the push batch size (floor 50) and retry.

@@ -385,13 +385,17 @@ GTD) shows "N references waiting to send" while a device holds references
 it has not synced yet.
 
 **Undo after filing.** Clarify offers Undo for a filed reference for about
-10 seconds after the device's push of the filing is acknowledged, and for
-as long as the filing is still unsynced (offline, or the push in flight).
-After that, or as soon as the hand-off reaches the device, Undo disappears
-and Clarify shows "Sent to Strata — it can't be undone here." until the
-next decision. An Undo of a reference is pushed at once, so it reaches the
-server inside its 15 seconds and cancels the hand-off cleanly: the item is
-back in the inbox and nothing appears in Strata. File the page in Strata
+10 seconds from the device's first attempt to push the filing (or from the
+server's acknowledgement, if the app saw that first), and for as long as the
+device has not tried to push it (offline). A push attempt counts even if it
+fails or its answer is lost: the server may have received it, so on a weak
+signal Undo can expire before the filing has visibly synced. After that,
+or as soon as the hand-off reaches the device, Undo disappears and Clarify
+shows "Sent to Strata — it can't be undone here." until the next decision.
+An Undo of a reference is pushed at once (right after a sync already under
+way), so it reaches the server inside its 15 seconds and cancels the
+hand-off cleanly: the item is back in the inbox and nothing appears in
+Strata. File the page in Strata
 instead once it has been sent.
 
 Rarely, an Undo pressed in time is pushed late (the device drops offline
@@ -720,6 +724,22 @@ File a reference in GTD; normally within a minute it appears in Strata under
 `#inbox` (`docker compose logs strata` shows `hand-off: imported` with the
 file name, page title and block count). References already in
 SilverBullet's `inbox/` come over with `stratad import` (see "Strata").
+
+## Upgrading to 1.32.0: references sent after 15 seconds
+
+1.32.0 sends a reference to Strata 15 seconds after the server first sees
+it (it was 2 minutes), and the GTD app's Undo for a filed reference expires
+before that (see "Undo after filing"). The expiry is in the new app build,
+so a device still running an older build offers Undo after the server has
+already sent the reference.
+
+1. Deploy as usual. No migration, no wire change.
+2. **Relaunch the GTD app on each device, twice** (see *Installing the PWA*).
+   The service worker installs a new build without reloading an open page:
+   the first launch (or, in an app left open, the hourly update check when
+   it comes to the foreground) fetches the new worker, and the next launch
+   or reload runs the new build. Until then, don't undo a reference filed
+   more than a few seconds ago.
 
 ## Release verification
 

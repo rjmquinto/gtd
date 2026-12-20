@@ -2,8 +2,10 @@
 // it would un-file have been (or are about to be) handed off to Strata. The
 // rule itself is the pure handoffUndoState (src/db/handoff.ts); this hook
 // feeds it: a liveQuery over the entry's reference items and their outbox
-// entries, the moment each outbox entry was first seen gone (component state,
-// like the undo entry itself), and one timer for the moment it expires.
+// entries, what it has seen of each (the entry's first push attempt, which is
+// lost when the entry is cleared, and the moment the entry was first seen
+// gone; component state, like the undo entry itself), and one timer for the
+// moment it expires.
 //
 // An entry with no referenceIds never expires, and costs no query.
 
@@ -18,6 +20,7 @@ export interface ReferenceSighting {
   live: boolean
   status: string | null
   outboxPresent: boolean
+  firstPushAt: number | null
 }
 
 export interface HandoffUndo {
@@ -29,7 +32,13 @@ export interface HandoffUndo {
   expiredNow: () => boolean
 }
 
-const NO_ACKS: Readonly<Record<string, number>> = {}
+// What the hook has seen of one reference: its outbox entry's first push
+// attempt, and when it first saw the entry gone.
+interface Marks {
+  firstPushAt?: number
+  ackedAt?: number
+}
+const NO_MARKS: Readonly<Record<string, Marks>> = {}
 
 export function useHandoffUndo(entry: UndoEntry | null): HandoffUndo {
   const sightings = useLiveQuery(
@@ -58,31 +67,42 @@ export function useHandoffExpiry(
       ? sightings
       : undefined
 
-  // When each outbox entry was first seen gone, per entry: a new entry starts
-  // with none. The first sighting with no entry counts as the ack — at most a
-  // few milliseconds late, which only shortens the window.
-  const [acks, setAcks] = useState<{ entry: UndoEntry | null; at: Record<string, number> }>({
+  // Per entry (a new entry starts with none): each reference's first push
+  // attempt, kept once seen because clearing the entry loses it, and when its
+  // outbox entry was first seen gone. The first sighting with no entry counts
+  // as the ack — at most a few milliseconds late, which only shortens the
+  // window.
+  const [marks, setMarks] = useState<{ entry: UndoEntry | null; of: Record<string, Marks> }>({
     entry: null,
-    at: NO_ACKS,
+    of: NO_MARKS,
   })
-  const at = acks.entry === entry ? acks.at : NO_ACKS
+  const of = marks.entry === entry ? marks.of : NO_MARKS
   useEffect(() => {
     if (!entry || !current) return
-    const fresh = current.filter((s) => !s.outboxPresent && at[s.id] === undefined)
+    const fresh = current.filter(
+      (s) =>
+        (s.firstPushAt !== null && of[s.id]?.firstPushAt === undefined) ||
+        (!s.outboxPresent && of[s.id]?.ackedAt === undefined),
+    )
     if (fresh.length === 0) return
     const now = Date.now()
-    setAcks((prev) => {
-      const next = { ...(prev.entry === entry ? prev.at : NO_ACKS) }
-      for (const s of fresh) next[s.id] ??= now
-      return { entry, at: next }
+    setMarks((prev) => {
+      const next = { ...(prev.entry === entry ? prev.of : NO_MARKS) }
+      for (const s of fresh) {
+        const m = { ...next[s.id] }
+        if (s.firstPushAt !== null) m.firstPushAt ??= s.firstPushAt
+        if (!s.outboxPresent) m.ackedAt ??= now
+        next[s.id] = m
+      }
+      return { entry, of: next }
     })
-  }, [entry, current, at])
+  }, [entry, current, of])
 
   const observations: HandoffObservation[] = (current ?? []).map((s) => ({
-    outboxPresent: s.outboxPresent,
     live: s.live,
     status: s.status,
-    ackedAt: at[s.id] ?? null,
+    firstPushAt: s.firstPushAt ?? of[s.id]?.firstPushAt ?? null,
+    ackedAt: of[s.id]?.ackedAt ?? null,
   }))
   const latest = useRef(observations)
   latest.current = observations

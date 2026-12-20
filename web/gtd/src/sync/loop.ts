@@ -51,6 +51,7 @@ const BACKSTOP_MS = 60_000
 const PUSH_LIMIT_DEFAULT = 500
 
 let inFlight: Promise<SyncOutcome> | null = null
+let queued: Promise<SyncOutcome> | null = null
 let backoffMs = BACKOFF_BASE_MS
 let retryTimer: ReturnType<typeof setTimeout> | undefined
 let debounceTimer: ReturnType<typeof setTimeout> | undefined
@@ -79,6 +80,25 @@ export function syncOnce(): Promise<SyncOutcome> {
     inFlight = null
   })
   return inFlight
+}
+
+// syncSoon is syncOnce for a write that must reach the server promptly
+// (Clarify's Undo of a filed reference). With no cycle running it starts one.
+// With one running, whose push may have read the outbox before the write, it
+// queues ONE more cycle to start as soon as that one ends; further calls while
+// it is queued share it. Unlike scheduleSync's debounce, which every mutation
+// restarts, its delay is bounded by the running cycle.
+export function syncSoon(): Promise<SyncOutcome> {
+  if (!inFlight) return syncOnce()
+  if (!queued) {
+    queued = inFlight
+      .catch(() => undefined)
+      .then(() => {
+        queued = null
+        return syncOnce()
+      })
+  }
+  return queued
 }
 
 async function doSync(): Promise<SyncOutcome> {
@@ -175,6 +195,22 @@ async function pushPhase(): Promise<PushOutcome> {
     pushedAt.set(mapKey(e.kind, e.id), row.updated_at)
   }
   if (batch.length === 0) return 'ok'
+
+  // Stamp each entry's first push attempt (wall ms) before sending, so it
+  // survives a failed push or a lost response. Set once: a later attempt, a
+  // coalesced edit (upsertOutboxEntry spreads the entry) and the
+  // attempts/last_error update all keep it, and compare-and-clear ignores it.
+  // Clarify's hand-off Undo counts its window from here (src/db/handoff.ts).
+  const attempt = Date.now()
+  const sent = new Set(pushedAt.keys())
+  await db.outbox
+    .where('seq')
+    .anyOf(entries.slice(0, pushLimit).map((e) => e.seq as number))
+    .modify((e) => {
+      if (e.first_push_at === undefined && sent.has(mapKey(e.kind, e.id))) {
+        e.first_push_at = attempt
+      }
+    })
 
   let resp: PostSyncResponse
   try {
@@ -398,6 +434,7 @@ export function startSync(): void {
 // __resetSyncStateForTests clears all module-level loop state between tests.
 export function __resetSyncStateForTests(): void {
   inFlight = null
+  queued = null
   backoffMs = BACKOFF_BASE_MS
   pushLimit = PUSH_LIMIT_DEFAULT
   started = false

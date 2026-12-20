@@ -447,12 +447,13 @@ describe('db/queries — M7 action kinds', () => {
       updated_at: ts(5),
       attempts: 0,
       last_error: null,
+      first_push_at: 1234,
     })
 
     expect(await referenceHandoffs(['missing', 'gone', 'r1'])).toEqual([
-      { id: 'missing', live: false, status: null, outboxPresent: false },
-      { id: 'gone', live: false, status: 'reference', outboxPresent: false },
-      { id: 'r1', live: true, status: 'reference', outboxPresent: true },
+      { id: 'missing', live: false, status: null, outboxPresent: false, firstPushAt: null },
+      { id: 'gone', live: false, status: 'reference', outboxPresent: false, firstPushAt: null },
+      { id: 'r1', live: true, status: 'reference', outboxPresent: true, firstPushAt: 1234 },
     ])
   })
 

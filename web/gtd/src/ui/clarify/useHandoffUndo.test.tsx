@@ -6,12 +6,12 @@ import { useHandoffExpiry, type ReferenceSighting } from './useHandoffUndo'
 import { HANDOFF_UNDO_WINDOW_MS } from '../../db/handoff'
 import type { UndoEntry } from '../../db/mutate'
 import { db } from '../../db/schema'
-import { syncOnce } from '../../sync/loop'
+import { syncSoon } from '../../sync/loop'
 import { seedItem, settle, ts } from '../../test/seed'
 
 vi.mock('../../sync/loop', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../sync/loop')>()),
-  syncOnce: vi.fn(),
+  syncSoon: vi.fn(),
 }))
 
 function entryFor(referenceIds: string[]): UndoEntry {
@@ -25,7 +25,7 @@ function entryFor(referenceIds: string[]): UndoEntry {
 }
 
 function sighting(over: Partial<ReferenceSighting> & { id: string }): ReferenceSighting {
-  return { live: true, status: 'reference', outboxPresent: false, ...over }
+  return { live: true, status: 'reference', outboxPresent: false, firstPushAt: null, ...over }
 }
 
 // The hook's timer, without Dexie: every timer is fake, so the window can be
@@ -49,6 +49,24 @@ describe('useHandoffExpiry', () => {
     expect(result.current.expired).toBe(false)
     expect(result.current.expiredNow()).toBe(false)
     act(() => vi.advanceTimersByTime(100))
+    expect(result.current.expired).toBe(true)
+  })
+
+  it('theFirstPushAttemptIsKeptAfterTheEntryIsClearedAndStartsTheWindow', () => {
+    const entry = entryFor(['r1'])
+    const attempt = Date.now()
+    const { result, rerender } = renderHook(
+      ({ s }: { s: ReferenceSighting[] }) => useHandoffExpiry(entry, s),
+      { initialProps: { s: [sighting({ id: 'r1', outboxPresent: true })] } },
+    )
+    // The push is attempted; its response is slow.
+    rerender({ s: [sighting({ id: 'r1', outboxPresent: true, firstPushAt: attempt })] })
+    act(() => vi.advanceTimersByTime(8_000))
+    // Acknowledged 8 s later: the entry (and its first_push_at) is gone.
+    rerender({ s: [sighting({ id: 'r1' })] })
+    act(() => vi.advanceTimersByTime(HANDOFF_UNDO_WINDOW_MS - 8_000 - 1))
+    expect(result.current.expired).toBe(false)
+    act(() => vi.advanceTimersByTime(1))
     expect(result.current.expired).toBe(true)
   })
 
@@ -144,7 +162,7 @@ describe('Clarify — a reference Undo expires once handed off', () => {
     await userEvent.keyboard('u')
 
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('inbox'))
-    await waitFor(() => expect(syncOnce).toHaveBeenCalled())
+    await waitFor(() => expect(syncSoon).toHaveBeenCalled())
     await settle()
   })
 
@@ -164,7 +182,7 @@ describe('Clarify — a reference Undo expires once handed off', () => {
     await settle()
     expect((await db.items.get('x'))!.status).toBe('reference')
     expect(await db.outbox.count()).toBe(0)
-    expect(syncOnce).not.toHaveBeenCalled()
+    expect(syncSoon).not.toHaveBeenCalled()
     expect(sentLine()).not.toBeNull()
   })
 
@@ -178,6 +196,26 @@ describe('Clarify — a reference Undo expires once handed off', () => {
     await settle()
     expect((await db.items.get('x'))!.status).toBe('reference')
     expect(sentLine()).not.toBeNull()
+  })
+
+  it('aPushWhoseResponseIsLostExpiresTenSecondsAfterTheAttempt', async () => {
+    await fileReference()
+    // What pushPhase does before sending; the response never arrives, so
+    // the entry stays.
+    await act(async () => {
+      await db.outbox
+        .where('[kind+id]')
+        .equals(['item', 'x'])
+        .modify({ first_push_at: Date.now() })
+    })
+    await settle()
+    await jump(HANDOFF_UNDO_WINDOW_MS - 500)
+    expect(undoButton()).not.toBeNull()
+    await jump(500)
+    await waitFor(() => expect(undoButton()).toBeNull())
+    expect(sentLine()).not.toBeNull()
+    expect(await db.outbox.where('[kind+id]').equals(['item', 'x']).count()).toBe(1)
+    await settle()
   })
 
   it('aPulledTombstoneExpiresItAtOnce', async () => {
@@ -238,7 +276,7 @@ describe('Clarify — a reference Undo expires once handed off', () => {
     expect(sentLine()).toBeNull()
     await userEvent.keyboard('u')
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('inbox'))
-    expect(syncOnce).not.toHaveBeenCalled()
+    expect(syncSoon).not.toHaveBeenCalled()
     await settle()
   })
 
@@ -285,7 +323,7 @@ describe('Clarify — a reference Undo expires once handed off', () => {
     expect(sentLine()).toBeNull()
     await userEvent.keyboard('u')
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('inbox'))
-    expect(syncOnce).not.toHaveBeenCalled()
+    expect(syncSoon).not.toHaveBeenCalled()
     await settle()
   })
 })
