@@ -1142,18 +1142,23 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   promptly (Clarify's Undo of a reference): with a cycle in flight, whose push
   may already have read the outbox, it queues **one** more cycle to start
   when that one ends (further calls share it); otherwise it is `syncOnce()`.
-- **`first_push_at`** (wall ms) is stamped on each outbox entry just before
-  its first push request, once: a failed push, a lost response, the
-  `attempts`/`last_error` bump and a coalesced edit (`upsertOutboxEntry`
-  spreads the entry) all keep it, and compare-and-clear ignores it. Unindexed,
-  so no Dexie version. Clarify's hand-off Undo counts from it, because a push
-  the server applied may still leave its entry (`src/ui/DOX.md`).
+- **`first_push_at`** (wall ms) is the first push attempt of the entry's
+  **current version**. `pushPhase` stamps it just before the request, only on
+  an entry still at the version the batch carries. For that version a later
+  attempt, a network error or 5xx (the server may have applied it) and the
+  `attempts`/`last_error` bump keep it. A new version drops it
+  (`upsertOutboxEntry`, when `updated_at` changes; an edit mid-flight stays
+  unstamped through compare-and-clear's keep branch, so the next push stamps
+  it), and so does a push refused outright (401, 413), which undoes that
+  attempt's stamps. Compare-and-clear ignores it. Unindexed, so no Dexie
+  version. Clarify's hand-off Undo counts from it, because a push the server
+  applied may still leave its entry (`src/ui/DOX.md`).
 - Failure handling, by case:
   - **offline** (`navigator.onLine === false`) — return `skipped`, issue **zero**
     fetches, leave the outbox untouched.
   - **401** — stop the loop, set `meta.auth_state = 'signed_out'`, and **keep the
-    outbox intact** (a `first_push_at` stamped by that attempt stays). Never
-  clear the outbox on an auth failure.
+    outbox intact** (byte-identical: the refused attempt's `first_push_at` stamp
+  is undone). Never clear the outbox on an auth failure.
   - **network error / 5xx** — exponential backoff 2 s → 4 s → … capped at 5 min,
     reset on success.
   - **413** — halve the push batch size (floor 50) and retry.

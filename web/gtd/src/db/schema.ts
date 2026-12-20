@@ -30,9 +30,11 @@ export interface OutboxEntry {
   updated_at: string
   attempts: number
   last_error: string | null
-  // Wall ms of the sync loop's first push attempt of this entry; absent until
-  // then. Not indexed, so no schema version. Kept by every later write to the
-  // entry (they spread it); read by Clarify's hand-off Undo (src/db/handoff.ts).
+  // Wall ms of the sync loop's first push attempt of this entry's CURRENT
+  // version; absent until then. Not indexed, so no schema version. Kept for
+  // the same version (a failed push, an attempts bump); dropped by a new
+  // version (upsertOutboxEntry) and by a push the server definitely refused
+  // (401, 413). Read by Clarify's hand-off Undo (src/db/handoff.ts).
   first_push_at?: number
 }
 
@@ -333,8 +335,10 @@ export function emptyRow(kind: Kind, id: string): MirrorRow {
 // with no import cycle) ----------------------------------------------------
 
 // upsertOutboxEntry coalesces repeated edits: one reference per [kind+id], its
-// updated_at refreshed and its retry state reset. Must run inside a rw
-// transaction that includes db.outbox.
+// updated_at refreshed and its retry state reset. A new version also drops
+// first_push_at: an earlier attempt carried an older version, and the next
+// push stamps this one before sending. Must run inside a rw transaction that
+// includes db.outbox.
 export async function upsertOutboxEntry(
   kind: Kind,
   id: string,
@@ -342,7 +346,9 @@ export async function upsertOutboxEntry(
 ): Promise<void> {
   const existing = await db.outbox.where('[kind+id]').equals([kind, id]).first()
   if (existing) {
-    await db.outbox.put({ ...existing, updated_at: updatedAt, attempts: 0, last_error: null })
+    const next: OutboxEntry = { ...existing, updated_at: updatedAt, attempts: 0, last_error: null }
+    if (existing.updated_at !== updatedAt) delete next.first_push_at
+    await db.outbox.put(next)
   } else {
     await db.outbox.add({ kind, id, updated_at: updatedAt, attempts: 0, last_error: null })
   }

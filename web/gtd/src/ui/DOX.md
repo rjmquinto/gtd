@@ -796,7 +796,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   (the tombstone or another device's change arrived), or
   `HANDOFF_UNDO_WINDOW_MS` (10 s, `SettleDelay` minus a 5 s margin for the
   Undo's own push) has passed since the earlier of its first push attempt
-  (the outbox entry's `first_push_at`, which the hook keeps once seen because
+  of the filed version (the outbox entry's `first_push_at`, which a new
+  version or an outright refusal drops, and which the hook keeps once seen because
   the ack clears the entry) and its ack (when the hook first sees the entry
   gone). The attempt counts because a push the server applied can lose its
   response and keep the entry. A reference never pushed (offline) keeps the

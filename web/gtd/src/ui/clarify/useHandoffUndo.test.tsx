@@ -218,6 +218,43 @@ describe('Clarify — a reference Undo expires once handed off', () => {
     await settle()
   })
 
+  it('aCaptureWhosePushFailedEarlierKeepsUndoOpenUntilTheFilingIsPushed', async () => {
+    // The capture's push was attempted long ago and its entry kept.
+    await seedItem({ id: 'x', title: 'file me', created_at: ts(1), updated_at: ts(1) })
+    await seedItem({ id: 'y', title: 'next one', created_at: ts(2) })
+    await db.outbox.add({
+      kind: 'item',
+      id: 'x',
+      updated_at: ts(1),
+      attempts: 0,
+      last_error: null,
+      first_push_at: Date.now() - 5 * 60_000,
+    })
+    render(<Clarify />)
+    await screen.findByDisplayValue('file me')
+    await userEvent.keyboard('r')
+    await screen.findByDisplayValue('next one')
+    await settle()
+
+    // The filing is a new version: the old attempt does not count.
+    expect(sentLine()).toBeNull()
+    await jump(60_000)
+    expect(undoButton()).not.toBeNull()
+
+    // Its own first push attempt starts the window.
+    await act(async () => {
+      await db.outbox
+        .where('[kind+id]')
+        .equals(['item', 'x'])
+        .modify({ first_push_at: Date.now() })
+    })
+    await settle()
+    await jump(HANDOFF_UNDO_WINDOW_MS)
+    await waitFor(() => expect(undoButton()).toBeNull())
+    expect(sentLine()).not.toBeNull()
+    await settle()
+  })
+
   it('aPulledTombstoneExpiresItAtOnce', async () => {
     await fileReference()
     await act(async () => {

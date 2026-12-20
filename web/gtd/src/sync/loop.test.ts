@@ -366,13 +366,8 @@ describe('E17 loop.test.ts / 401 stops the loop and preserves the outbox', () =>
 
     expect(await syncOnce()).toBe('signed_out')
     expect(await getMeta('auth_state')).toBe('signed_out')
-    // Kept as it was, except for the stamp of the push it attempted.
-    const { first_push_at, ...entryAfter } = (await db.outbox
-      .where('[kind+id]')
-      .equals(['item', id])
-      .first())!
-    expect(entryAfter).toEqual(entryBefore)
-    expect(typeof first_push_at).toBe('number')
+    // Byte-identical: the refused attempt's first_push_at stamp is undone too.
+    expect(await db.outbox.where('[kind+id]').equals(['item', id]).first()).toEqual(entryBefore)
 
     const calls = log.length
     await syncOnce()
@@ -508,19 +503,21 @@ describe('loop.test.ts / syncSoon runs again after an in-flight cycle', () => {
   })
 })
 
-describe('loop.test.ts / first_push_at records the first push attempt', () => {
-  it('is set before sending, survives a failed push and later attempts, and is never reset', async () => {
+describe('loop.test.ts / first_push_at records the first push attempt of the current version', () => {
+  const entryOf = (id: string) => db.outbox.where('[kind+id]').equals(['item', id]).first()
+
+  it('is set before sending and survives a failed push and an attempts bump for the same version', async () => {
     await signIn()
     const id = await mutate('item', { title: 'x' })
-    const entryOf = () => db.outbox.where('[kind+id]').equals(['item', id]).first()
-    expect((await entryOf())!.first_push_at).toBeUndefined()
+    expect((await entryOf(id))!.first_push_at).toBeUndefined()
 
-    let mode: 'fail' | 'missing_parent' | 'ok' = 'fail'
+    let mode: 'fail' | '5xx' | 'missing_parent' | 'ok' = 'fail'
     const seenAtSend: (number | undefined)[] = []
     installFetch({
       POST: async (l) => {
-        seenAtSend.push((await entryOf())?.first_push_at)
+        seenAtSend.push((await entryOf(id))?.first_push_at)
         if (mode === 'fail') throw new TypeError('network down') // a lost response
+        if (mode === '5xx') return jsonResponse({ error: 'boom' }, 502)
         if (mode === 'missing_parent') {
           return jsonResponse({
             applied: [],
@@ -535,22 +532,99 @@ describe('loop.test.ts / first_push_at records the first push attempt', () => {
 
     const before = Date.now()
     expect(await syncOnce()).toBe('error')
-    const first = (await entryOf())!.first_push_at!
+    const first = (await entryOf(id))!.first_push_at!
     expect(first).toBeGreaterThanOrEqual(before)
     expect(seenAtSend[0]).toBe(first) // stamped BEFORE the request went out
 
-    mode = 'missing_parent' // attempts/last_error update
+    mode = '5xx' // may have been applied: kept, not re-stamped
+    expect(await syncOnce()).toBe('error')
+    expect((await entryOf(id))!.first_push_at).toBe(first)
+
+    mode = 'missing_parent' // the attempts/last_error update
     await syncOnce()
-    const e = (await entryOf())!
+    const e = (await entryOf(id))!
     expect(e.attempts).toBe(1)
     expect(e.first_push_at).toBe(first)
 
-    await mutate('item', { id, title: 'edited' }) // a coalesced edit
-    expect((await entryOf())!.first_push_at).toBe(first)
-
     mode = 'ok'
     expect(await syncOnce()).toBe('ok') // compare-and-clear ignores the field
-    expect(await entryOf()).toBeUndefined()
+    expect(await entryOf(id)).toBeUndefined()
+  })
+
+  it('a new version drops it, and the next push stamps that version', async () => {
+    await signIn()
+    const id = await mutate('item', { title: 'capture' })
+    installFetch({
+      POST: () => {
+        throw new TypeError('network down')
+      },
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+    await syncOnce()
+    expect((await entryOf(id))!.first_push_at).toBeTypeOf('number')
+
+    await mutate('item', { id, title: 'filed' }) // e.g. Clarify's `r`
+    expect((await entryOf(id))!.first_push_at).toBeUndefined()
+
+    await syncOnce()
+    expect((await entryOf(id))!.first_push_at).toBeTypeOf('number')
+  })
+
+  it('an edit made while a push is in flight leaves the new version unstamped', async () => {
+    await signIn()
+    const id = await mutate('item', { title: 'v1' })
+    installFetch({
+      POST: async (l) => {
+        await mutate('item', { id, title: 'v2' }) // mid-flight
+        const pushed = (JSON.parse(l.body!) as { changes: ChangeEnvelope[] }).changes[0].row
+        return jsonResponse({
+          applied: [{ kind: 'item', row: { ...pushed, server_seq: 7 } }],
+          rejected: [],
+          server_hlc: serverHlc(),
+        })
+      },
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+    await syncOnce()
+    // compare-and-clear kept the entry for v2, which no push has carried yet.
+    const e = (await entryOf(id))!
+    expect(e.updated_at).toBe((await db.items.get(id))!.updated_at)
+    expect(e.first_push_at).toBeUndefined()
+  })
+
+  it.each([
+    ['401', 401],
+    ['413', 413],
+  ])('a push refused with %s drops the stamp it set', async (_n, status) => {
+    await signIn()
+    const id = await mutate('item', { title: 'x' })
+    installFetch({
+      POST: () => jsonResponse({ error: 'no' }, status),
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+    await syncOnce()
+    const e = (await entryOf(id))!
+    expect(e).toBeDefined()
+    expect(e.first_push_at).toBeUndefined()
+  })
+
+  it('a refusal keeps a stamp from an earlier attempt at the same version', async () => {
+    await signIn()
+    const id = await mutate('item', { title: 'x' })
+    let status = 0
+    installFetch({
+      POST: () => {
+        if (status === 0) throw new TypeError('lost') // may have been applied
+        return jsonResponse({ error: 'no' }, status)
+      },
+      GET: () => jsonResponse(emptyPull(0)),
+    })
+    await syncOnce()
+    const first = (await entryOf(id))!.first_push_at
+    expect(first).toBeTypeOf('number')
+    status = 413
+    await syncOnce()
+    expect((await entryOf(id))!.first_push_at).toBe(first)
   })
 
   it('an offline device never attempts, so nothing is stamped', async () => {
@@ -558,7 +632,6 @@ describe('loop.test.ts / first_push_at records the first push attempt', () => {
     const id = await mutate('item', { title: 'x' })
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     expect(await syncOnce()).toBe('skipped')
-    const e = await db.outbox.where('[kind+id]').equals(['item', id]).first()
-    expect(e!.first_push_at).toBeUndefined()
+    expect((await entryOf(id))!.first_push_at).toBeUndefined()
   })
 })

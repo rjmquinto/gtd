@@ -196,28 +196,48 @@ async function pushPhase(): Promise<PushOutcome> {
   }
   if (batch.length === 0) return 'ok'
 
-  // Stamp each entry's first push attempt (wall ms) before sending, so it
-  // survives a failed push or a lost response. Set once: a later attempt, a
-  // coalesced edit (upsertOutboxEntry spreads the entry) and the
-  // attempts/last_error update all keep it, and compare-and-clear ignores it.
-  // Clarify's hand-off Undo counts its window from here (src/db/handoff.ts).
+  // Stamp each entry's first push attempt of its current version (wall ms)
+  // before sending, so it survives a failed push or a lost response: the
+  // server may have applied it. Only an entry still at the version this batch
+  // carries is stamped (an edit since then is a version not yet sent). A later
+  // attempt and the attempts/last_error update keep it; a new version
+  // (upsertOutboxEntry) and a definite refusal below drop it; compare-and-clear
+  // ignores it. Clarify's hand-off Undo counts its window from here
+  // (src/db/handoff.ts).
   const attempt = Date.now()
-  const sent = new Set(pushedAt.keys())
+  const stamped: number[] = []
   await db.outbox
     .where('seq')
     .anyOf(entries.slice(0, pushLimit).map((e) => e.seq as number))
     .modify((e) => {
-      if (e.first_push_at === undefined && sent.has(mapKey(e.kind, e.id))) {
+      if (
+        e.first_push_at === undefined &&
+        pushedAt.get(mapKey(e.kind, e.id)) === e.updated_at
+      ) {
         e.first_push_at = attempt
+        stamped.push(e.seq as number)
       }
     })
+  // A push refused outright (401, 413) was not applied: undo this attempt's
+  // stamps. A network error or 5xx may have been applied, so those keep them.
+  const unstamp = () =>
+    db.outbox
+      .where('seq')
+      .anyOf(stamped)
+      .modify((e) => {
+        if (e.first_push_at === attempt) delete e.first_push_at
+      })
 
   let resp: PostSyncResponse
   try {
     resp = await push({ changes: batch })
   } catch (err) {
-    if (err instanceof AuthError) return 'signed_out'
+    if (err instanceof AuthError) {
+      await unstamp()
+      return 'signed_out'
+    }
     if (err instanceof HttpError && err.status === 413) {
+      await unstamp()
       pushLimit = Math.max(50, Math.floor(pushLimit / 2))
       return 'retry'
     }
