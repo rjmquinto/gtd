@@ -9,8 +9,9 @@
 
 // HANDOFF_UNDO_WINDOW_MS is how long after the device first tries to push a
 // filed reference (or sees the push acknowledged, if that is earlier as the
-// client sees it) Clarify still offers Undo: the server's SettleDelay (15 s) minus a 5 s margin for the Undo's own
-// push. Tied to SettleDelay in internal/gtd/notes/exporter.go: change both.
+// client sees it) Clarify still offers Undo: the server's SettleDelay (15 s)
+// minus a 5 s margin for the Undo's own push. Tied to SettleDelay in
+// internal/gtd/notes/exporter.go: change both.
 export const HANDOFF_UNDO_WINDOW_MS = 10_000
 
 // HandoffObservation is what the client knows about one filed reference.

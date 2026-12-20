@@ -803,10 +803,10 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   while the entry stays at the version it was stamped on: a definite
   refusal. The window counts from the earlier of the saved and the current
   stamp, so once set it never moves later except through that refusal rule
-  (a newer version's later stamp does not restart it). The attempt counts because a push the server applied can lose its
-  response and keep the entry. A reference never pushed (offline) keeps the
-  Undo open indefinitely. Expired: the `u` verb
-  is hidden, `u`/`Esc` write nothing (`doUndo` re-checks at the press, so a
+  (a newer version's later stamp does not restart it). The attempt counts
+  because a push the server applied can lose its response and keep the
+  entry. A reference never pushed (offline) keeps the Undo open
+  indefinitely. Expired: the `u` verb is hidden, `u`/`Esc` write nothing (`doUndo` re-checks at the press, so a
   press between the window's end and the timer's re-render writes nothing
   either), and a `role="status"` line reads "Undo expired — it may already
   be in Strata." until the next decision replaces the entry. The wording

@@ -336,11 +336,14 @@ describe('Clarify — a reference Undo expires once handed off', () => {
       await entryX().modify({ first_push_at: Date.now() }) // pushPhase stamps
     })
     await settle() // the hook has seen the stamp
+    await jump(HANDOFF_UNDO_WINDOW_MS)
+    await waitFor(() => expect(undoButton()).toBeNull()) // the stamp counted
     await act(async () => {
       await entryX().modify((e) => {
         delete e.first_push_at // the 401's unstamp, entry kept at its version
       })
     })
+    await waitFor(() => expect(undoButton()).not.toBeNull()) // forgotten
     await settle()
     await jump(60_000)
     expect(undoButton()).not.toBeNull()
