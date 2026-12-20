@@ -25,7 +25,14 @@ function entryFor(referenceIds: string[]): UndoEntry {
 }
 
 function sighting(over: Partial<ReferenceSighting> & { id: string }): ReferenceSighting {
-  return { live: true, status: 'reference', outboxPresent: false, firstPushAt: null, ...over }
+  return {
+    live: true,
+    status: 'reference',
+    outboxPresent: false,
+    entryUpdatedAt: null,
+    firstPushAt: null,
+    ...over,
+  }
 }
 
 // The hook's timer, without Dexie: every timer is fake, so the window can be
@@ -67,6 +74,42 @@ describe('useHandoffExpiry', () => {
     act(() => vi.advanceTimersByTime(HANDOFF_UNDO_WINDOW_MS - 8_000 - 1))
     expect(result.current.expired).toBe(false)
     act(() => vi.advanceTimersByTime(1))
+    expect(result.current.expired).toBe(true)
+  })
+
+  it('aStampRemovedAtTheSameVersionIsARefusalAndIsForgotten', () => {
+    const entry = entryFor(['r1'])
+    const at = { id: 'r1', outboxPresent: true, entryUpdatedAt: 'v1' }
+    const { result, rerender } = renderHook(
+      ({ s }: { s: ReferenceSighting[] }) => useHandoffExpiry(entry, s),
+      { initialProps: { s: [sighting(at)] } },
+    )
+    rerender({ s: [sighting({ ...at, firstPushAt: Date.now() })] }) // stamped
+    act(() => vi.advanceTimersByTime(1_000))
+    rerender({ s: [sighting(at)] }) // 401: the stamp comes off, same version
+    expect(result.current.expiredNow()).toBe(false)
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(result.current.expired).toBe(false)
+
+    // The next attempt stamps again, and its window runs.
+    rerender({ s: [sighting({ ...at, firstPushAt: Date.now() })] })
+    act(() => vi.advanceTimersByTime(HANDOFF_UNDO_WINDOW_MS))
+    expect(result.current.expired).toBe(true)
+  })
+
+  it('aStampClearedByANewVersionIsKept', () => {
+    const entry = entryFor(['r1'])
+    const { result, rerender } = renderHook(
+      ({ s }: { s: ReferenceSighting[] }) => useHandoffExpiry(entry, s),
+      {
+        initialProps: {
+          s: [sighting({ id: 'r1', outboxPresent: true, entryUpdatedAt: 'v1', firstPushAt: Date.now() })],
+        },
+      },
+    )
+    // An edit makes v2 and drops the stamp; v1 may have been applied.
+    rerender({ s: [sighting({ id: 'r1', outboxPresent: true, entryUpdatedAt: 'v2' })] })
+    act(() => vi.advanceTimersByTime(HANDOFF_UNDO_WINDOW_MS))
     expect(result.current.expired).toBe(true)
   })
 
@@ -252,6 +295,27 @@ describe('Clarify — a reference Undo expires once handed off', () => {
     await jump(HANDOFF_UNDO_WINDOW_MS)
     await waitFor(() => expect(undoButton()).toBeNull())
     expect(sentLine()).not.toBeNull()
+    await settle()
+  })
+
+  it('aPushRefusedWith401AfterItsStampWasSeenKeepsUndoOpen', async () => {
+    await fileReference()
+    const entryX = () => db.outbox.where('[kind+id]').equals(['item', 'x'])
+    await act(async () => {
+      await entryX().modify({ first_push_at: Date.now() }) // pushPhase stamps
+    })
+    await settle() // the hook has seen the stamp
+    await act(async () => {
+      await entryX().modify((e) => {
+        delete e.first_push_at // the 401's unstamp, entry kept at its version
+      })
+    })
+    await settle()
+    await jump(60_000)
+    expect(undoButton()).not.toBeNull()
+    expect(sentLine()).toBeNull()
+    await userEvent.keyboard('u')
+    await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('inbox'))
     await settle()
   })
 

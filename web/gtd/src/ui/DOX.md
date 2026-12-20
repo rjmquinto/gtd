@@ -797,9 +797,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `HANDOFF_UNDO_WINDOW_MS` (10 s, `SettleDelay` minus a 5 s margin for the
   Undo's own push) has passed since the earlier of its first push attempt
   of the filed version (the outbox entry's `first_push_at`, which a new
-  version or an outright refusal drops, and which the hook keeps once seen because
-  the ack clears the entry) and its ack (when the hook first sees the entry
-  gone). The attempt counts because a push the server applied can lose its
+  version or a push the server did not apply drops) and its ack (when the
+  hook first sees the entry gone). The hook keeps a stamp once seen, since
+  the ack or a new version clears it, and forgets it only when it comes off
+  while the entry stays at the version it was stamped on: a definite
+  refusal. The attempt counts because a push the server applied can lose its
   response and keep the entry. A reference never pushed (offline) keeps the
   Undo open indefinitely. Expired: the `u` verb
   is hidden, `u`/`Esc` write nothing (`doUndo` re-checks at the press, so a

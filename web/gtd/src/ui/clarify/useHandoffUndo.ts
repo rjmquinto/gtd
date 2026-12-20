@@ -20,6 +20,8 @@ export interface ReferenceSighting {
   live: boolean
   status: string | null
   outboxPresent: boolean
+  // The outbox entry's version (`updated_at`), or null with no entry.
+  entryUpdatedAt: string | null
   firstPushAt: number | null
 }
 
@@ -33,10 +35,25 @@ export interface HandoffUndo {
 }
 
 // What the hook has seen of one reference: its outbox entry's first push
-// attempt, and when it first saw the entry gone.
+// attempt and the entry version it was stamped on, and when it first saw the
+// entry gone.
 interface Marks {
   firstPushAt?: number
+  stampedAt?: string
   ackedAt?: number
+}
+
+// refused: the saved stamp came off while the entry stayed at the version it
+// was stamped on, which the sync loop does only when the server definitely
+// did not apply that push (401, 413, a per-row rejection). A new version
+// clearing it is not a refusal: the old version may have been applied.
+function refused(s: ReferenceSighting, m: Marks | undefined): boolean {
+  return (
+    m?.firstPushAt !== undefined &&
+    s.outboxPresent &&
+    s.firstPushAt === null &&
+    s.entryUpdatedAt === m.stampedAt
+  )
 }
 const NO_MARKS: Readonly<Record<string, Marks>> = {}
 
@@ -68,10 +85,10 @@ export function useHandoffExpiry(
       : undefined
 
   // Per entry (a new entry starts with none): each reference's first push
-  // attempt, kept once seen because clearing the entry loses it, and when its
-  // outbox entry was first seen gone. The first sighting with no entry counts
-  // as the ack — at most a few milliseconds late, which only shortens the
-  // window.
+  // attempt, kept once seen because clearing the entry (the ack, or a new
+  // version) loses it, and forgotten when refused(); and when its outbox entry
+  // was first seen gone. The first sighting with no entry counts as the ack —
+  // at most a few milliseconds late, which lengthens the window by that much.
   const [marks, setMarks] = useState<{ entry: UndoEntry | null; of: Record<string, Marks> }>({
     entry: null,
     of: NO_MARKS,
@@ -82,6 +99,7 @@ export function useHandoffExpiry(
     const fresh = current.filter(
       (s) =>
         (s.firstPushAt !== null && of[s.id]?.firstPushAt === undefined) ||
+        refused(s, of[s.id]) ||
         (!s.outboxPresent && of[s.id]?.ackedAt === undefined),
     )
     if (fresh.length === 0) return
@@ -90,7 +108,14 @@ export function useHandoffExpiry(
       const next = { ...(prev.entry === entry ? prev.of : NO_MARKS) }
       for (const s of fresh) {
         const m = { ...next[s.id] }
-        if (s.firstPushAt !== null) m.firstPushAt ??= s.firstPushAt
+        if (refused(s, m)) {
+          delete m.firstPushAt
+          delete m.stampedAt
+        }
+        if (s.firstPushAt !== null && m.firstPushAt === undefined) {
+          m.firstPushAt = s.firstPushAt
+          m.stampedAt = s.entryUpdatedAt ?? undefined
+        }
         if (!s.outboxPresent) m.ackedAt ??= now
         next[s.id] = m
       }
@@ -101,7 +126,9 @@ export function useHandoffExpiry(
   const observations: HandoffObservation[] = (current ?? []).map((s) => ({
     live: s.live,
     status: s.status,
-    firstPushAt: s.firstPushAt ?? of[s.id]?.firstPushAt ?? null,
+    // A refusal counts from this render, before the effect forgets the mark.
+    firstPushAt:
+      s.firstPushAt ?? (refused(s, of[s.id]) ? null : (of[s.id]?.firstPushAt ?? null)),
     ackedAt: of[s.id]?.ackedAt ?? null,
   }))
   const latest = useRef(observations)

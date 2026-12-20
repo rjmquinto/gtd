@@ -390,8 +390,9 @@ server's acknowledgement, if the app saw that first), and for as long as the
 device has not tried to push it (offline). An attempt counts even if it
 fails or its answer is lost, since the server may have received it, so on a
 weak signal Undo can expire before the filing has visibly synced. An attempt
-the server refused outright (signed out, batch too large) does not count,
-and neither does an earlier attempt to push the item before it was filed. After that,
+the server refused (signed out, batch too large, or the item rejected) does
+not count, and neither does an earlier attempt to push the item before it
+was filed. After that,
 or as soon as the hand-off reaches the device, Undo disappears and Clarify
 shows "Sent to Strata — it can't be undone here." until the next decision.
 An Undo of a reference is pushed at once (right after a sync already under

@@ -21,6 +21,7 @@ import {
   db,
   deleteOutboxEntry,
   type MirrorRow,
+  type OutboxEntry,
   tableFor,
   toMirrorRow,
   toWireRow,
@@ -87,7 +88,8 @@ export function syncOnce(): Promise<SyncOutcome> {
 // With one running, whose push may have read the outbox before the write, it
 // queues ONE more cycle to start as soon as that one ends; further calls while
 // it is queued share it. Unlike scheduleSync's debounce, which every mutation
-// restarts, its delay is bounded by the running cycle.
+// restarts, it waits only for the running cycle to end (however long that
+// takes: fetch has no timeout here).
 export function syncSoon(): Promise<SyncOutcome> {
   if (!inFlight) return syncOnce()
   if (!queued) {
@@ -200,8 +202,9 @@ async function pushPhase(): Promise<PushOutcome> {
   // before sending, so it survives a failed push or a lost response: the
   // server may have applied it. Only an entry still at the version this batch
   // carries is stamped (an edit since then is a version not yet sent). A later
-  // attempt and the attempts/last_error update keep it; a new version
-  // (upsertOutboxEntry) and a definite refusal below drop it; compare-and-clear
+  // attempt keeps it; a new version (upsertOutboxEntry) and a definite refusal
+  // (401, 413, or a missing_parent/clock_drift/invalid rejection) drop the
+  // stamp this attempt set; compare-and-clear
   // ignores it. Clarify's hand-off Undo counts its window from here
   // (src/db/handoff.ts).
   const attempt = Date.now()
@@ -220,6 +223,7 @@ async function pushPhase(): Promise<PushOutcome> {
     })
   // A push refused outright (401, 413) was not applied: undo this attempt's
   // stamps. A network error or 5xx may have been applied, so those keep them.
+  // Per-row rejections the server did not apply are undone in reconcile.
   const unstamp = () =>
     db.outbox
       .where('seq')
@@ -245,13 +249,18 @@ async function pushPhase(): Promise<PushOutcome> {
   }
 
   await absorbServerHlc(resp.server_hlc)
-  await reconcile(resp, pushedAt)
+  await reconcile(resp, pushedAt, attempt)
   return 'ok'
 }
 
+// reconcile applies a push response. `attempt` is this push's first_push_at
+// stamp: a missing_parent, clock_drift or invalid rejection means the server
+// did not apply that row, so the stamp this attempt set comes off again (an
+// earlier attempt's stamp stays: that push may have been applied).
 async function reconcile(
   resp: PostSyncResponse,
   pushedAt: Map<string, string>,
+  attempt: number,
 ): Promise<void> {
   await db.transaction('rw', allTables(), async () => {
     for (const env of resp.applied) {
@@ -268,14 +277,14 @@ async function reconcile(
           }
           break
         case 'missing_parent':
-          await bumpAttempts(rej.kind, rej.id, 'missing_parent')
+          await bumpAttempts(rej.kind, rej.id, 'missing_parent', attempt)
           break
         case 'clock_drift':
           await setMeta('sync_state', 'clock_blocked')
-          await bumpAttempts(rej.kind, rej.id, 'clock_drift')
+          await bumpAttempts(rej.kind, rej.id, 'clock_drift', attempt)
           break
         case 'invalid':
-          await bumpAttempts(rej.kind, rej.id, 'invalid')
+          await bumpAttempts(rej.kind, rej.id, 'invalid', attempt)
           break
       }
     }
@@ -311,10 +320,19 @@ async function compareAndClear(
   }
 }
 
-async function bumpAttempts(kind: Kind, id: string, err: string): Promise<void> {
+// bumpAttempts records a rejection the server did not apply, and removes the
+// rejected attempt's own first_push_at stamp.
+async function bumpAttempts(
+  kind: Kind,
+  id: string,
+  err: string,
+  attempt: number,
+): Promise<void> {
   const entry = await db.outbox.where('[kind+id]').equals([kind, id]).first()
   if (entry) {
-    await db.outbox.put({ ...entry, attempts: entry.attempts + 1, last_error: err })
+    const next: OutboxEntry = { ...entry, attempts: entry.attempts + 1, last_error: err }
+    if (next.first_push_at === attempt) delete next.first_push_at
+    await db.outbox.put(next)
   }
 }
 

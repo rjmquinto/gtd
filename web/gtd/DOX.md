@@ -1146,11 +1146,12 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   **current version**. `pushPhase` stamps it just before the request, only on
   an entry still at the version the batch carries. For that version a later
   attempt, a network error or 5xx (the server may have applied it) and the
-  `attempts`/`last_error` bump keep it. A new version drops it
-  (`upsertOutboxEntry`, when `updated_at` changes; an edit mid-flight stays
-  unstamped through compare-and-clear's keep branch, so the next push stamps
-  it), and so does a push refused outright (401, 413), which undoes that
-  attempt's stamps. Compare-and-clear ignores it. Unindexed, so no Dexie
+  `attempts`/`last_error` bump of an earlier attempt's stamp keep it. A new
+  version drops it (`upsertOutboxEntry`, when `updated_at` changes; an edit
+  mid-flight stays unstamped through compare-and-clear's keep branch, so the
+  next push stamps it). A push the server definitely did not apply undoes the
+  stamps that attempt set: a 401 or 413 for the batch, and a
+  `missing_parent`, `clock_drift` or `invalid` rejection for its row. Compare-and-clear ignores it. Unindexed, so no Dexie
   version. Clarify's hand-off Undo counts from it, because a push the server
   applied may still leave its entry (`src/ui/DOX.md`).
 - Failure handling, by case:
@@ -1161,8 +1162,13 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   is undone). Never clear the outbox on an auth failure.
   - **network error / 5xx** — exponential backoff 2 s → 4 s → … capped at 5 min,
     reset on success.
-  - **413** — halve the push batch size (floor 50) and retry.
+  - **413** — halve the push batch size (floor 50) and retry; the attempt's
+    `first_push_at` stamps are undone.
   - **`stale` / `duplicate`** — adopt the authoritative row, clear the entry.
+  - **`missing_parent` / `clock_drift` / `invalid`** — the server did not apply
+    the row, so besides the handling below, `bumpAttempts` removes
+    `first_push_at` when it is this attempt's stamp (an earlier attempt's,
+    possibly applied, stays).
   - **`missing_parent`** — bump `attempts` and retry next cycle (the parent may
     be arriving from another device). Transient by nature, so retrying is right.
   - **`invalid`** — bump `attempts` and **keep the entry, forever**. Unlike

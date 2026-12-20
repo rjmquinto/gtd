@@ -540,11 +540,11 @@ describe('loop.test.ts / first_push_at records the first push attempt of the cur
     expect(await syncOnce()).toBe('error')
     expect((await entryOf(id))!.first_push_at).toBe(first)
 
-    mode = 'missing_parent' // the attempts/last_error update
+    mode = 'missing_parent' // not applied: drops only its own stamp
     await syncOnce()
     const e = (await entryOf(id))!
     expect(e.attempts).toBe(1)
-    expect(e.first_push_at).toBe(first)
+    expect(e.first_push_at).toBe(first) // the lost attempt's stamp stays
 
     mode = 'ok'
     expect(await syncOnce()).toBe('ok') // compare-and-clear ignores the field
@@ -626,6 +626,28 @@ describe('loop.test.ts / first_push_at records the first push attempt of the cur
     await syncOnce()
     expect((await entryOf(id))!.first_push_at).toBe(first)
   })
+
+  it.each(['missing_parent', 'clock_drift', 'invalid'] as const)(
+    'a %s rejection was not applied, so its own stamp comes off',
+    async (reason) => {
+      await signIn()
+      const id = await mutate('item', { title: 'x' })
+      installFetch({
+        POST: () =>
+          jsonResponse({
+            applied: [],
+            rejected: [{ kind: 'item', id, reason, row: null }],
+            server_hlc: serverHlc(),
+          }),
+        GET: () => jsonResponse(emptyPull(0)),
+      })
+      await syncOnce()
+      const e = (await entryOf(id))!
+      expect(e.attempts).toBe(1)
+      expect(e.last_error).toBe(reason)
+      expect(e.first_push_at).toBeUndefined()
+    },
+  )
 
   it('an offline device never attempts, so nothing is stamped', async () => {
     await signIn()
