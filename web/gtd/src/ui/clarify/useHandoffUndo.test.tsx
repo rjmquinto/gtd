@@ -113,6 +113,37 @@ describe('useHandoffExpiry', () => {
     expect(result.current.expired).toBe(true)
   })
 
+  it('aLaterStampOnANewVersionNeverMovesTheWindowLater', () => {
+    const entry = entryFor(['r1'])
+    const a = Date.now()
+    const v1 = { id: 'r1', outboxPresent: true, entryUpdatedAt: 'v1', firstPushAt: a }
+    const { result, rerender } = renderHook(
+      ({ s }: { s: ReferenceSighting[] }) => useHandoffExpiry(entry, s),
+      { initialProps: { s: [sighting(v1)] } },
+    )
+    // v1's response is lost; an edit in another tab makes v2, unstamped.
+    rerender({ s: [sighting({ id: 'r1', outboxPresent: true, entryUpdatedAt: 'v2' })] })
+    act(() => vi.advanceTimersByTime(HANDOFF_UNDO_WINDOW_MS - 1_000))
+    // v2 is stamped later, at B < A + 10 s: the window still ends at A + 10 s.
+    const b = Date.now()
+    rerender({
+      s: [sighting({ id: 'r1', outboxPresent: true, entryUpdatedAt: 'v2', firstPushAt: b })],
+    })
+    expect(result.current.expired).toBe(false)
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(result.current.expired).toBe(true)
+    expect(Date.now()).toBe(a + HANDOFF_UNDO_WINDOW_MS)
+
+    // And a v2 stamp after A + 10 s does not bring the Undo back.
+    rerender({
+      s: [
+        sighting({ id: 'r1', outboxPresent: true, entryUpdatedAt: 'v2', firstPushAt: Date.now() }),
+      ],
+    })
+    expect(result.current.expired).toBe(true)
+    expect(result.current.expiredNow()).toBe(true)
+  })
+
   it('aTombstoneExpiresItAtOnce', () => {
     const entry = entryFor(['r1'])
     const { result, rerender } = renderHook(
@@ -197,7 +228,7 @@ describe('Clarify — a reference Undo expires once handed off', () => {
   }
 
   const undoButton = () => screen.queryByRole('button', { name: 'Undo' })
-  const sentLine = () => screen.queryByText("Sent to Strata — it can't be undone here.")
+  const sentLine = () => screen.queryByText('Undo expired — it may already be in Strata.')
 
   it('undoWhileTheFilingIsUnsyncedUnfilesItAndSyncsAtOnce', async () => {
     await fileReference()
@@ -218,7 +249,7 @@ describe('Clarify — a reference Undo expires once handed off', () => {
 
     await waitFor(() => expect(undoButton()).toBeNull())
     expect(screen.getByRole('status')).toHaveTextContent(
-      "Sent to Strata — it can't be undone here.",
+      'Undo expired — it may already be in Strata.',
     )
     await userEvent.keyboard('u')
     await userEvent.keyboard('{Escape}')

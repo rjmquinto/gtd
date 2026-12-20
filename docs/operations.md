@@ -392,9 +392,10 @@ fails or its answer is lost, since the server may have received it, so on a
 weak signal Undo can expire before the filing has visibly synced. An attempt
 the server refused (signed out, batch too large, or the item rejected) does
 not count, and neither does an earlier attempt to push the item before it
-was filed. After that,
-or as soon as the hand-off reaches the device, Undo disappears and Clarify
-shows "Sent to Strata — it can't be undone here." until the next decision.
+was filed. After that, or as soon as the hand-off reaches the device, Undo
+disappears and Clarify shows "Undo expired — it may already be in Strata."
+until the next decision. (If the push that started the window turns out to
+have been refused, Undo comes back.)
 An Undo of a reference is pushed at once (right after a sync already under
 way), so it reaches the server inside its 15 seconds and cancels the
 hand-off cleanly: the item is back in the inbox and nothing appears in

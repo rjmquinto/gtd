@@ -25,6 +25,17 @@ export interface ReferenceSighting {
   firstPushAt: number | null
 }
 
+// windowStart: the first push attempt the window counts from — the earlier
+// of the entry's current stamp and the one the hook saved, so a later
+// version's later stamp never moves it. The only way it moves later is a
+// refusal of the saved stamp's own version, which counts from this render,
+// before the effect forgets the mark.
+function windowStart(s: ReferenceSighting, m: Marks | undefined): number | null {
+  const saved = refused(s, m) ? undefined : m?.firstPushAt
+  if (s.firstPushAt === null) return saved ?? null
+  return saved === undefined ? s.firstPushAt : Math.min(s.firstPushAt, saved)
+}
+
 export interface HandoffUndo {
   // As of the last render: the Undo has expired.
   expired: boolean
@@ -126,9 +137,7 @@ export function useHandoffExpiry(
   const observations: HandoffObservation[] = (current ?? []).map((s) => ({
     live: s.live,
     status: s.status,
-    // A refusal counts from this render, before the effect forgets the mark.
-    firstPushAt:
-      s.firstPushAt ?? (refused(s, of[s.id]) ? null : (of[s.id]?.firstPushAt ?? null)),
+    firstPushAt: windowStart(s, of[s.id]),
     ackedAt: of[s.id]?.ackedAt ?? null,
   }))
   const latest = useRef(observations)

@@ -801,13 +801,17 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   hook first sees the entry gone). The hook keeps a stamp once seen, since
   the ack or a new version clears it, and forgets it only when it comes off
   while the entry stays at the version it was stamped on: a definite
-  refusal. The attempt counts because a push the server applied can lose its
+  refusal. The window counts from the earlier of the saved and the current
+  stamp, so once set it never moves later except through that refusal rule
+  (a newer version's later stamp does not restart it). The attempt counts because a push the server applied can lose its
   response and keep the entry. A reference never pushed (offline) keeps the
   Undo open indefinitely. Expired: the `u` verb
   is hidden, `u`/`Esc` write nothing (`doUndo` re-checks at the press, so a
   press between the window's end and the timer's re-render writes nothing
-  either), and a `role="status"` line reads "Sent to Strata — it can't be
-  undone here." until the next decision replaces the entry. An Undo of a
+  either), and a `role="status"` line reads "Undo expired — it may already
+  be in Strata." until the next decision replaces the entry. The wording
+  hedges on purpose: the window can lapse while a push hangs, and a refusal
+  (401, 413) then brings Undo back. An Undo of a
   reference calls `syncSoon()` instead of waiting out `scheduleSync`'s
   debounce, which every mutation restarts: it syncs at once, or right after
   the cycle already in flight. Accepted: an Undo pressed in time but pushed after 15 s (the

@@ -412,7 +412,7 @@ export function Clarify() {
 
       {(level === 'l1' || level === 'l2') && undoEntry !== null && handoff.expired && (
         <p role="status" className="text-sm text-gray-600">
-          Sent to Strata — it can&apos;t be undone here.
+          Undo expired — it may already be in Strata.
         </p>
       )}
 
