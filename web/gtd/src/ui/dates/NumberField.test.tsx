@@ -73,16 +73,25 @@ describe('NumberField', () => {
     expect(spy).not.toHaveBeenCalled()
   })
 
-  it('outOfRangeRevertsToLastValid', async () => {
+  it('outOfRangeRevertsToTheValueBeforeTheEdit', async () => {
+    const { spy, input } = mount(1)
+    await userEvent.clear(input)
+    await userEvent.type(input, '400') // "4" and "40" commit live; 400 > 366
+    expect(input.value).toBe('400')
+    expect(stored()).toBe('40')
+    fireEvent.blur(input)
+    expect(input.value).toBe('1')
+    expect(spy).toHaveBeenLastCalledWith(1)
+    expect(stored()).toBe('1')
+  })
+
+  it('aValidEditSurvivesBlur', async () => {
     const { input } = mount(1, 1, 31)
     await userEvent.clear(input)
-    await userEvent.type(input, '3')
-    expect(stored()).toBe('3')
-    await userEvent.type(input, '2') // "32" > 31: not reported
-    expect(input.value).toBe('32')
-    expect(stored()).toBe('3')
+    await userEvent.type(input, '12')
     fireEvent.blur(input)
-    expect(input.value).toBe('3')
+    expect(input.value).toBe('12')
+    expect(stored()).toBe('12')
   })
 
   it('nonDigitKeysAreBlocked', async () => {
