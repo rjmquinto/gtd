@@ -270,6 +270,20 @@ describe('links review fixes', () => {
     expect(suggestionsFor(all, 'Deep Learning').map((s) => s.title)).toEqual(['deep learning', 'Deep Learning Book'])
   })
 
+  it('a picked tag with no bare form (C++, Q&A) becomes #[[…]]', async () => {
+    await open([['a', 'x']])
+    await tagged('#[[C++]] and #[[Q&A]]')
+    editAt('a', 1)
+    await userEvent.keyboard(' #C')
+    await screen.findByRole('option', { name: '#C++' })
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(box('a').value).toBe('x #[[C++]]'))
+    await userEvent.keyboard(' #q')
+    await screen.findByRole('option', { name: '#Q&A' })
+    await userEvent.keyboard('{Tab}')
+    await waitFor(() => expect(box('a').value).toBe('x #[[C++]] #[[Q&A]]'))
+  })
+
   it('Enter after a fully typed tag takes it, not an older longer tag', async () => {
     await open([['a', 'x']])
     await tagged('#errands #errands-2 #errand')

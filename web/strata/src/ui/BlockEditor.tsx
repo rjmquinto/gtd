@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { openLinkAt, titleKey } from '../domain/links'
+import { bareTag, openLinkAt, titleKey } from '../domain/links'
 import { setBlockText } from '../db/mutate'
 import { trackSave, useEditing, type ActiveEditor, type Command } from './editing'
 import { BlockView } from './BlockView'
@@ -164,9 +164,10 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
     let to = caret
     let insert: string
     if (open.kind === 'tag' && v[open.start - 1] === '#') {
-      // A plain #tag: a title with spaces becomes #[[Title]].
+      // A plain #tag: a name that is not all tag-word characters (a space,
+      // "C++", "Q&A") becomes #[[Name]].
       while (to < v.length && /[\p{L}\p{N}_\-/]/u.test(v[to])) to++
-      if (/\s/.test(s.title)) {
+      if (!bareTag(s.title)) {
         from = open.start - 1
         insert = `#[[${s.title}]]`
       } else insert = s.title
@@ -292,7 +293,7 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
               // left as typed: it is the same tag.
               const sameTag =
                 open!.kind === 'tag' && valueRef.current[open!.start - 1] === '#' &&
-                !/\s/.test(s.title) && titleKey(s.title) === titleKey(open!.query)
+                bareTag(s.title) && titleKey(s.title) === titleKey(open!.query)
               if (r && !sameTag && (r.next !== valueRef.current || r.at !== caret)) {
                 e.preventDefault()
                 pick(s)

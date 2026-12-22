@@ -46,6 +46,10 @@ export function pageIdFor(title: string): string {
 
 // A tag word: letters, digits and _ - / (so #reading-list and #2026/q4 work).
 const TAG_WORD = /^[\p{L}\p{N}_\-/]+/u
+// bareTag: whether a tag name can be written as "#name" — all tag-word
+// characters. Any other ("C++", "Q&A", "a b") needs "#[[name]]".
+export const bareTag = (name: string): boolean => TAG_WORD.exec(name)?.[0] === name
+
 // Where a #tag may begin: the text's start, whitespace, or an opening bracket.
 const TAG_BEFORE = /[\s([{]/
 

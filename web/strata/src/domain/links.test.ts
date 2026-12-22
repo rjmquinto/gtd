@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { findMentions, linkMentions, linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, refKeys, retitleLinks, tagKeys, titleKey } from './links'
+import { bareTag, findMentions, linkMentions, linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, refKeys, retitleLinks, tagKeys, titleKey } from './links'
 import { sha256Hex } from './sha256'
 
 const kinds = (s: string) => parseLinks(s).map((t) => (t.type === 'text' ? `text:${t.text}` : `${t.type}:${t.title}`))
@@ -127,6 +127,11 @@ describe('links', () => {
     expect(openLinkAt('tag #pap', 8)).toEqual({ kind: 'tag', query: 'pap', start: 5 })
     expect(openLinkAt('#[[two wo', 9)).toEqual({ kind: 'tag', query: 'two wo', start: 3 })
     expect(openLinkAt('url.com#x', 9)).toBeNull()
+  })
+
+  it('bareTagTellsWhichNamesNeedBrackets', () => {
+    expect(['inbox', 'reading-list', '2026/q4', 'déjà_vu'].every(bareTag)).toBe(true)
+    expect(['C++', 'Q&A', 'foo.bar', 'a b', ''].some(bareTag)).toBe(false)
   })
 
   it('retitleLinksRewritesLinksToTheOldKeyOnlyAndLeavesTags', () => {
