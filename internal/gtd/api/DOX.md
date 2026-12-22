@@ -109,7 +109,10 @@ every row they touch comes from `../store`.
   that changes it without a strictly newer `pin_at` (a clear, an older
   HLC, or flipping `pinned` alone) is **422**, because sync merges the
   marker as a register (greater `pin_at` wins, see ../store) and any
-  device holding the newer marker would undo it. The server enforces no
+  device holding the newer marker would undo it. The check runs in
+  `ItemStore.Update`'s transaction, against the row it reads. A `pin_at`
+  more than the HLC max drift (10 min) ahead of the server clock is
+  **422** on create and patch, and a sync `invalid`. The server enforces no
   "one pin" or Next-membership rule; the client does, at read time.
   `pin_test.go` covers the sync round trip (pin, then a later unpin), the
   register merge (a winning row with an older or missing marker keeps the

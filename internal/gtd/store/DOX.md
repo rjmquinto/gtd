@@ -36,6 +36,14 @@ and the merge-apply). This is the only package that issues SQL.
   `internal/platform/hlc`. `validateChange` and `../api`'s item create and
   patch call it; a failure wraps `domain.ErrValidation`. `PinMarkerNewer(a,
   b)` is the marker's merge rule: the greater `pin_at` wins, nil lowest.
+  `checkPinAhead` rejects a `pin_at` more than the clock's max drift ahead
+  of the server's wall clock (`hlc.Clock.CheckAhead`), since such a marker
+  would outrank every later pin or unpin: a per-row `invalid` in `one`
+  (after `validateChange`), and `ErrValidation` from `ItemStore.Create` /
+  `Update`. **`ItemStore.Update` enforces forward-only inside its own
+  transaction**: a patch that changes the marker must carry a strictly
+  newer `pin_at` than the row it just read, so a sync push landing between
+  the caller's read and the write cannot be overwritten by an older one.
 - `templates.go` (M23) — `projectTemplateCols` and `scanProjectTemplate`, the
   column list and scanner the feed and `Apply` share. There is **no
   `TemplateStore`**: templates have no REST CRUD and are written only through

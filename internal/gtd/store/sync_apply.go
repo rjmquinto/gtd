@@ -83,6 +83,13 @@ func (ap *applier) one(ctx context.Context, c Change) error {
 	if detail := validateChange(c); detail != "" {
 		return ap.rejectWithStored(ctx, c, "invalid", detail)
 	}
+	// M38: a pin marker ahead of the server clock would outrank every later
+	// pin or unpin until the clock caught up; it is that row's invalid.
+	if c.Kind == KindItem {
+		if err := checkPinAhead(ap.db.clock, c.Item.PinAt); err != nil {
+			return ap.rejectWithStored(ctx, c, "invalid", "pin_at is ahead of the server clock")
+		}
+	}
 
 	if _, err := ap.db.clock.Update(remoteHLC); err != nil {
 		if errors.Is(err, hlc.ErrClockDrift) {
