@@ -252,13 +252,16 @@ async function pinBeforeBatch(ops: LocalOp[]): Promise<PinBefore | null> {
 //   - it was the effective pin before and is no longer in Next (an edit took
 //     it out), or
 //   - it was hidden before (outside Next — moved out by a REST call or a
-//     pulled edit this sweep never saw), this batch wrote that row, and it
-//     is back in Next: leaving Next unpinned it, so it must not return.
+//     pulled edit this sweep never saw, including a pulled edit to a
+//     sibling that took its project's lead) and this batch put it back in
+//     Next, whether by writing that row or another (completing the sibling
+//     that led): leaving Next unpinned it, so it must not return.
 // A row this batch pinned (an undo's repin) that did not land in Next is
 // unpinned too. The unpin marker goes onto a row this batch wrote: the
 // pinned row itself when the batch wrote it, otherwise the batch's first
-// item row (a sibling promoted over a project leader). A hidden pin the
-// batch had nothing to do with is left alone. Returns the HLC it stamped,
+// item row (a sibling promoted over a project leader, or completed so the
+// pinned row leads again). A hidden pin that stays hidden after the batch is
+// left alone. Returns the HLC it stamped,
 // or null.
 async function sweepPin(
   clock: Clock,
@@ -274,7 +277,7 @@ async function sweepPin(
   const pinnedHere = itemOps.some((op) => (op.pin || op.repin) && op.id === top.id)
   const sameTop = before !== null && before.id === top.id
   const leftNext = !inNext && (pinnedHere || (sameTop && before.inNext))
-  const cameBack = inNext && !pinnedHere && wroteTop && sameTop && !before.inNext
+  const cameBack = inNext && !pinnedHere && sameTop && !before.inNext
   if (!leftNext && !cameBack) return null
   const target = wroteTop ? top.id : itemOps[0].id
   return writeOp(clock, { kind: 'item', id: target, unpin: true })

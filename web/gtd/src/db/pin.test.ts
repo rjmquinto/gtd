@@ -312,6 +312,26 @@ describe('M38 db / changes the sweep never saw, and undo', () => {
     expect((await db.outbox.toArray()).map((e) => e.id)).toEqual(['a'])
   })
 
+  it('aSiblingsCompletionDoesNotResurfaceAHiddenPin', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'X', status: 'next_action', project_id: 'P', sort_key: 2 })
+    await seedItem({ id: 'Y', status: 'next_action', project_id: 'P', sort_key: 3 })
+    await pinItem('X')
+    const x = (await db.items.get('X'))!
+    // Another device that never saw the pin moves Y ahead of X (a pull).
+    await db.items.update('Y', { sort_key: 1 })
+    expect(await pinnedNextId()).toBeNull()
+    await db.outbox.clear()
+    // Completing Y makes X the leader again: still unpinned, and X itself
+    // is not rewritten — the unpin marker goes onto Y.
+    await setItemStatus('Y', 'done')
+    expect(await nextIds()).toEqual(['X'])
+    expect(await pinnedNextId()).toBeNull()
+    expect(await db.items.get('X')).toEqual(x)
+    expect(await marker('Y')).toEqual([expect.any(String), false])
+    expect((await db.outbox.toArray()).map((e) => e.id)).toEqual(['Y'])
+  })
+
   it('undoDoesNotStealAPinMadeAfterwards', async () => {
     await seedItem({ id: 'a', status: 'next_action' })
     await seedItem({ id: 'b', status: 'next_action' })
