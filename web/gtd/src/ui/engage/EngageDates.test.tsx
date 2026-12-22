@@ -450,4 +450,30 @@ describe('Engage — M12 defer picks start tomorrow', () => {
     )
     expect((await db.items.get('x'))!.defer_date).toBeNull()
   })
+
+  // M38: the repeat numbers can be cleared and retyped, and Save works
+  // without the field losing focus first.
+  it('whenFieldsIntervalAcceptsAReplacedNumber', async () => {
+    await seedItem({
+      id: 'x',
+      title: 'weekly report',
+      status: 'next_action',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      series_id: 'x',
+      occurrence_date: '2026-03-09T14:00',
+    })
+    renderEngage({ list: 'scheduled', contextIds: [], untagged: false })
+    await screen.findByText('weekly report')
+
+    await openDates('weekly report')
+    const interval = screen.getByLabelText('Interval') as HTMLInputElement
+    await userEvent.clear(interval)
+    expect(interval.value).toBe('')
+    await userEvent.type(interval, '7')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(async () =>
+      expect((await db.items.get('x'))!.rrule).toBe('FREQ=WEEKLY;INTERVAL=7;BYDAY=MO'),
+    )
+  })
 })

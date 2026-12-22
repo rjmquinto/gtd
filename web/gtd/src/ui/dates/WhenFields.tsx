@@ -23,6 +23,7 @@
 
 import { useEffect, useId, useMemo, useState } from 'react'
 import { makeDateTime } from '../../domain/dates'
+import { NumberField } from './NumberField'
 import {
   parseRule,
   ruleToString,
@@ -409,16 +410,13 @@ export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
 
           <label className="flex items-center gap-2 text-sm">
             Every
-            <input
-              type="number"
+            <NumberField
               min={1}
               max={366}
               aria-label="Interval"
               className="w-20 rounded border px-2 py-2 text-base"
               value={s.interval}
-              onChange={(e) =>
-                set({ interval: Math.max(1, Number(e.target.value) || 1) })
-              }
+              onChange={(n) => set({ interval: n })}
             />
             {s.freq === 'DAILY'
               ? 'day(s)'
@@ -472,22 +470,14 @@ export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
               </div>
               {s.monthlyKind === 'day' ? (
                 <div className="flex items-center gap-2 text-sm">
-                  <input
-                    type="number"
+                  <NumberField
                     min={1}
                     max={31}
                     aria-label="Day of month"
                     disabled={s.monthLastDay}
                     className="w-20 rounded border px-2 py-2 text-base disabled:opacity-40"
                     value={s.monthDay}
-                    onChange={(e) =>
-                      set({
-                        monthDay: Math.min(
-                          31,
-                          Math.max(1, Number(e.target.value) || 1),
-                        ),
-                      })
-                    }
+                    onChange={(n) => set({ monthDay: n })}
                   />
                   <button
                     type="button"
@@ -559,19 +549,14 @@ export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
                   </option>
                 ))}
               </select>
-              <input
-                type="number"
+              <NumberField
                 min={1}
                 max={31}
                 aria-label="Day of year"
                 disabled={s.yearLastDay}
                 className="w-20 rounded border px-2 py-2 text-base disabled:opacity-40"
                 value={s.yearDay}
-                onChange={(e) =>
-                  set({
-                    yearDay: Math.min(31, Math.max(1, Number(e.target.value) || 1)),
-                  })
-                }
+                onChange={(n) => set({ yearDay: n })}
               />
               <button
                 type="button"
@@ -605,16 +590,13 @@ export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
         <div className="space-y-2">
           <label className="flex items-center gap-2 text-sm">
             Repeat
-            <input
-              type="number"
+            <NumberField
               min={1}
               max={366}
               aria-label="After"
               className="w-20 rounded border px-2 py-2 text-base"
               value={s.after}
-              onChange={(e) =>
-                set({ after: Math.max(1, Number(e.target.value) || 1) })
-              }
+              onChange={(n) => set({ after: n })}
             />
             <select
               aria-label="Unit"
