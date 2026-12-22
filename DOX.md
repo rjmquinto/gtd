@@ -917,10 +917,11 @@ M38 answered two requests from daily use. `VERSION` 1.35.0.
   and context chips never hide it. Items carry a synced, nullable
   `pinned_at` (the HLC of the pin; migration `00010`, Dexie v8). The server
   checks its shape only. "At most one pin, only while in Next" is the
-  client's: `pinItem` clears every other pin in its transaction, any local
-  edit that takes the pinned task out of Next unpins it in the same
-  transaction (`applyLocal`'s sweep), and at read time a pin outside Next
-  is ignored and two offline pins resolve to the later one.
+  client's, and it never rewrites a row the user did not act on (whole-row
+  LWW): the pin is the newest stamp anywhere, shown only while that task is
+  in Next. A task that leaves Next is unpinned in effect (undo brings the
+  pin back). Moving it back into Next by hand clears its stamp, and Unpin
+  clears every stamp.
 - **Repeat numbers can be cleared.** Interval, Day of month, Day of year and
   After are one `NumberField`: the field may be empty while typing, and a
   blank, zero or out-of-range value reverts on blur with no message.
@@ -1083,9 +1084,10 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
 - **Pinning a Next task (M38)** — at most one task pinned to the top of
   Engage's Next list, synced across devices. A nullable `pinned_at` HLC on
   items, shape-checked by the server and stored verbatim; the one-pin and
-  only-in-Next rules are the client's — `pinItem` / `unpinItem`, the
-  auto-unpin sweep inside `applyLocal`, and the read-time pin in
-  `engageList` (found before context narrowing, later pin wins). Start:
+  only-in-Next rules are the client's — the newest stamp is the pin, shown
+  only while in Next (`engageList`, before context narrowing), with
+  `pinItem` / `unpinItem` and a sweep inside `applyLocal` that writes only
+  rows the batch already wrote. Start:
   `web/gtd/src/db/mutate.ts`. Files: `web/gtd/src/db/queries.ts`,
   `web/gtd/src/db/schema.ts`, `web/gtd/src/ui/engage/ActionList.tsx`,
   `internal/gtd/store/pinned.go`,
