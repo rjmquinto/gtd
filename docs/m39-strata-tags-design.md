@@ -51,7 +51,8 @@ link rewrite: no server, wire or validation change.
   `ui/BlockEditor.tsx`): when `openLinkAt` says `kind: 'tag'` the list
   ("Tag suggestions") offers the **existing tags** (`tagNames()`, in the
   chips' order, shown as `#name`) and has **no "New page: …" row**: typing a
-  tag creates it. A picked tag with a space still becomes `#[[…]]`. `[[`
+  tag creates it. A picked tag that is not all tag-word characters (a space,
+  `C++`, `Q&A`; `bareTag`) becomes `#[[…]]`. `[[`
   keeps offering pages.
 - **The tag filter** (`ui/SearchView.tsx`, `db/queries.ts`, `nav.ts`):
   - URL: `/search?q=…&tag=inbox&tag=work` — a repeated `tag`, so a key with

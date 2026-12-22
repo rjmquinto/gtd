@@ -183,7 +183,8 @@ HLC's normative definition (`../../internal/platform/hlc`).
   ("Tag suggestions") offers existing tags instead (`tagNames()`, the tag
   filter's order, shown as `#name`), with no "New page" row: typing a tag
   creates it. While open, ↑/↓, Enter/Tab and
-  Esc belong to it. A tag with spaces becomes `#[[…]]`. A pick or Esc closes
+  Esc belong to it. A tag that is not all tag-word characters (a space, `C++`;
+  `bareTag`) becomes `#[[…]]`. A pick or Esc closes
   the list until the text next changes (moving the caret keeps it closed;
   editing the query reopens it). When taking the selection would change
   nothing — the tag is typed in full, case ignored — Enter/Tab close it and
@@ -336,8 +337,9 @@ HLC's normative definition (`../../internal/platform/hlc`).
     `readRoute` keys them with `titleKey`, drops empty ones and repeats), so
     a key with `,` or `/` stays whole. A pick replaces the history entry at
     once, with the box's current query; the flushes below write both.
-  - `search(q, tags)`: blocks carrying every picked key by their own text,
-    read through the `tags` index on the first key, live and on live pages;
+  - `search(q, tags)`: blocks carrying every picked key by their own text
+    (`tagKeys`, as `tagCounts` reads them), narrowed through the `tags` index
+    on the first key, live and on live pages;
     with words, they must match too and are marked. Grouped by `groupRefs`
     with nesting, as under References (children shown, a nested match drawn
     in its parent with its marks, `RefRow` `childMarks`), newest 100. No
