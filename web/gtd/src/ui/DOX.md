@@ -556,6 +556,9 @@ Both working lists render one fixed row, built from the class strings in
   `spawnedIds`**, which reduces to "write `priorStatus` back at a fresh HLC".
   Zero lines of `mutate.ts`, no new `UndoEntry` shape, and `useUndo`'s import
   set is unchanged, so `useUndoImportsOnlyMutate` still holds.
+  M38 added one optional field to that shape, `wasPinned`, and one optional
+  `repinId` to the delete variant, so an undo re-pins a row that was the Next
+  pin; the import set is still React plus `../db/mutate`.
 - `UndoBar` takes a string and two callbacks. Giving it any knowledge of Dexie,
   `mutate` or the item shape breaks the entry-chunk rule below.
 
@@ -1191,7 +1194,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   puts it there) and shows a 📌 at the start of its title line, an `img`
   named "Pinned", inside the Edit button so the row's three-control line is
   unchanged. Which row is pinned comes from `pinnedNextId()`, never a row's
-  own `pinned_at`, so an outranked stamp never shows. A pinned deferred row
+  own pin marker, so an outranked marker never shows. Leaving Next by a
+  menu verb or the checkbox unpins the row, and the UndoBar's Undo re-pins
+  it (`UndoEntry.wasPinned`, read from the same `pinnedId`); project
+  detail's complete and delete do the same (`pinnedNextId()` before the
+  write, `repinId` on a delete). A pinned deferred row
   keeps its grey title. Pinned by `engage/EngagePin.test.tsx`.
 - **Make it a project (`engage/TaskToProjectScreen.tsx`, M21) — Engage.** The
   row menu's last entry, **Make it a project…**, on every tab and every row

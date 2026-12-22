@@ -5,6 +5,7 @@ import { navigate } from '../../nav'
 import {
   contextsForItems,
   leadingNextActionId,
+  pinnedNextId,
   projectActions,
   seriesOpenCounts,
 } from '../../db/queries'
@@ -81,7 +82,10 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   }
   const [confirmDeleteProject, setConfirmDeleteProject] = useState(false)
 
+  // M38: an undo re-pins a row that was the Next pin (leaving Next unpinned
+  // it), so each record reads the pin before the write.
   async function completeRow(item: ItemRow) {
+    const wasPinned = (await pinnedNextId()) === item.id
     const { spawned } = await setItemStatus(item.id, 'done')
     recordUndo({
       kind: 'complete',
@@ -92,13 +96,15 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
         priorCompletedAt: item.completed_at ?? null,
         spawnedIds: spawned,
         referenceIds: [],
+        wasPinned,
       },
     })
   }
 
   async function deleteRow(item: ItemRow) {
+    const repinId = (await pinnedNextId()) === item.id ? item.id : null
     const refs = await deleteItem(item.id)
-    recordUndo({ kind: 'delete', label: `Deleted “${item.title}”`, refs })
+    recordUndo({ kind: 'delete', label: `Deleted “${item.title}”`, refs, repinId })
   }
   // Focus is id-based, not index-based (§4.4): a status change reorders the list
   // under the cursor, so an index would delete/park the wrong row.

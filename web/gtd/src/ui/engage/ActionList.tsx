@@ -71,6 +71,17 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
   const ids = rows.map((r) => r.id)
   const undo = useUndo()
 
+  // M38: the one task pinned to the top of Next (null on the other tabs). The
+  // marker and the menu's Pin / Unpin read this, never a row's own marker,
+  // so a stale second pin from another device never shows as pinned. Each
+  // undo record below carries wasPinned from this render's value: leaving
+  // Next unpins the row, and the undo re-pins it.
+  const pinnedId = useLiveQuery(
+    () => (filters.list === 'next' ? pinnedNextId() : Promise.resolve(null)),
+    [filters.list],
+    null,
+  )
+
   async function completeRow(row: ItemRow) {
     const { spawned } = await setItemStatus(row.id, 'done')
     undo.record({
@@ -82,6 +93,7 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
         priorCompletedAt: row.completed_at ?? null,
         spawnedIds: spawned,
         referenceIds: [],
+        wasPinned: row.id === pinnedId,
       },
     })
   }
@@ -96,6 +108,7 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
         priorCompletedAt: row.completed_at ?? null,
         spawnedIds: [],
         referenceIds: [],
+        wasPinned: row.id === pinnedId,
       },
     })
   }
@@ -130,15 +143,6 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
   // pendingItemIds (not an inline outbox query) so a context-only edit — which
   // writes no `item` outbox entry — still flips this badge (M11 §2.8).
   const pending = useLiveQuery(pendingItemIds, [], new Set<string>())
-
-  // M38: the one task pinned to the top of Next (null on the other tabs). The
-  // marker and the menu's Pin / Unpin read this, never a row's own pinned_at,
-  // so a stale second pin from another device never shows as pinned.
-  const pinnedId = useLiveQuery(
-    () => (filters.list === 'next' ? pinnedNextId() : Promise.resolve(null)),
-    [filters.list],
-    null,
-  )
 
   const [focus, setFocus] = useState(0)
   const [expanded, setExpanded] = useState<ExpandedPanel>(null)

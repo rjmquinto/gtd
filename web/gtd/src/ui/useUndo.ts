@@ -22,7 +22,8 @@ import {
 
 export type PendingUndo =
   | { kind: 'complete'; label: string; entry: UndoEntry }
-  | { kind: 'delete'; label: string; refs: SpawnedRef[] }
+  // repinId (M38): the deleted item, when it was the Next pin.
+  | { kind: 'delete'; label: string; refs: SpawnedRef[]; repinId?: string | null }
   | { kind: 'status'; label: string; entry: UndoEntry }
 
 export interface UseUndo {
@@ -43,7 +44,7 @@ export function useUndo(): UseUndo {
   const run = useCallback(() => {
     setPending((p) => {
       if (p?.kind === 'complete' || p?.kind === 'status') void undoComplete(p.entry)
-      else if (p?.kind === 'delete') void undoDelete(p.refs)
+      else if (p?.kind === 'delete') void undoDelete(p.refs, p.repinId)
       return null
     })
   }, [])

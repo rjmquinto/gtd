@@ -239,13 +239,13 @@ export class GtdDB extends Dexie {
       meta: 'key',
       project_templates: 'id, live',
     })
-    // Version 8 (M38): items gain `pinned_at`, the HLC stamped when a task
-    // was pinned to the top of Next, or null. It gets an index because the
-    // write path (pinItem and applyLocal's auto-unpin sweep) reads every
-    // pinned row inside the transaction, and IndexedDB does not index null,
-    // so the index holds ONLY pinned rows: a sweep reads 0-2 rows, never a
-    // scan. Every v7 key is carried forward. The upgrade backfills the one
-    // key to null on every items row and touches nothing else: same
+    // Version 8 (M38): items gain the pin marker — `pin_at`, the HLC of the
+    // row's last pin or unpin (null if never), and `pinned`, which it was.
+    // pin_at gets an index because the read path and applyLocal's pin sweep
+    // read the row with the newest marker (orderBy('pin_at').last()), and
+    // IndexedDB does not index null, so the index holds ONLY stamped rows.
+    // Every v7 key is carried forward. The upgrade backfills the two keys to
+    // null / false on every items row and touches nothing else: same
     // prohibitions as v2-v6 — it MUST NOT touch updated_at / created_at /
     // deleted_at / live / server_seq, MUST NOT add/remove/modify any outbox
     // entry, MUST NOT call ensureClock / writeOp / anything in mutate.ts,
@@ -253,7 +253,7 @@ export class GtdDB extends Dexie {
     this.version(8)
       .stores({
         items:
-          'id, live, status, [live+status], project_id, [live+project_id], [live+status+project_id], series_id, pinned_at',
+          'id, live, status, [live+status], project_id, [live+project_id], [live+status+project_id], series_id, pin_at',
         projects: 'id, live, status, [live+status]',
         contexts: 'id, live, name',
         item_contexts:
@@ -267,7 +267,8 @@ export class GtdDB extends Dexie {
           .table('items')
           .toCollection()
           .modify((r: Record<string, unknown>) => {
-            if (r.pinned_at === undefined) r.pinned_at = null
+            if (r.pin_at === undefined) r.pin_at = null
+            if (r.pinned === undefined) r.pinned = false
           })
       })
   }
@@ -350,7 +351,8 @@ export function emptyRow(kind: Kind, id: string): MirrorRow {
         series_id: null,
         occurrence_date: null,
         occurrence_minutes: null,
-        pinned_at: null,
+        pin_at: null,
+        pinned: false,
       }
     case 'project':
       return { ...common, title: '', outcome: '', note: '', status: 'active', source_item_id: null, completed_at: null }

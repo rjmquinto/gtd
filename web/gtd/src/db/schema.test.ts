@@ -869,8 +869,8 @@ describe('db/schema — v6 upgrade (M20: projects.note)', () => {
         expect(after).toEqual({ ...before, note: '' })
       }
       const it0 = await v6.items.get(items[0].id as string)
-      // Opening GtdDB runs every later upgrade too: v8 (M38) adds pinned_at.
-      expect(it0).toEqual({ ...items[0], pinned_at: null })
+      // Opening GtdDB runs every later upgrade too: v8 (M38) adds the pin marker.
+      expect(it0).toEqual({ ...items[0], pin_at: null, pinned: false })
       expect(await v6.outbox.orderBy('seq').toArray()).toEqual(outboxBefore)
       expect((await v6.meta.get('hlc'))!.value).toBe('000000000005-0000-00000000000000AA')
     } finally {
@@ -938,8 +938,8 @@ describe('db/schema — v7 (M23: project_templates)', () => {
   })
 })
 
-// M38: v8 adds a pinned_at index on items and backfills the key to null.
-describe('db/schema — v8 (M38: pinned_at)', () => {
+// M38: v8 adds a pin_at index on items and backfills the pin marker.
+describe('db/schema — v8 (M38: the pin marker)', () => {
   function storesBlock(version: number): string {
     const re = new RegExp(`this\\.version\\(${version}\\)\\s*\\.stores\\(\\{([\\s\\S]*?)\\}\\)`)
     const m = schemaSource.match(re)
@@ -947,13 +947,13 @@ describe('db/schema — v8 (M38: pinned_at)', () => {
     return m[1].replace(/\s+/g, ' ').trim()
   }
 
-  it('v8CarriesV7ForwardAndAddsOnlyThePinnedAtIndex', () => {
+  it('v8CarriesV7ForwardAndAddsOnlyThePinAtIndex', () => {
     expect(storesBlock(8)).toBe(
-      storesBlock(7).replace("series_id',", "series_id, pinned_at',"),
+      storesBlock(7).replace("series_id',", "series_id, pin_at',"),
     )
   })
 
-  it('v8UpgradeBackfillsPinnedAtWithoutTouchingOutbox', async () => {
+  it('v8UpgradeBackfillsThePinMarkerWithoutTouchingOutbox', async () => {
     const name = freshName()
     const v7 = new Dexie(name)
     v7.version(1).stores(V1_STORES)
@@ -968,7 +968,10 @@ describe('db/schema — v8 (M38: pinned_at)', () => {
       makeItem({ id: 'a', status: 'next_action', server_seq: 51 }),
       makeItem({ id: 'b', deleted_at: '000000000009-0000-00000000000000AA', live: 0, server_seq: 52 }),
     ]
-    for (const r of items) delete (r as unknown as Record<string, unknown>).pinned_at
+    for (const r of items) {
+      delete (r as unknown as Record<string, unknown>).pin_at
+      delete (r as unknown as Record<string, unknown>).pinned
+    }
     const project: Record<string, unknown> = { ...v1Project({ server_seq: 53 }), note: '' }
     await v7.table('items').bulkAdd(items)
     await v7.table('projects').add(project)
@@ -984,21 +987,22 @@ describe('db/schema — v8 (M38: pinned_at)', () => {
     await v8.open()
     try {
       for (const before of items) {
-        expect(await v8.items.get(before.id)).toEqual({ ...before, pinned_at: null })
+        expect(await v8.items.get(before.id)).toEqual({ ...before, pin_at: null, pinned: false })
       }
       expect(await v8.projects.get(project.id as string)).toEqual(project)
       expect(await v8.outbox.orderBy('seq').toArray()).toEqual(outboxBefore)
       expect((await v8.meta.get('hlc'))!.value).toBe('000000000005-0000-00000000000000AA')
-      // IndexedDB does not index null: the index holds only pinned rows.
-      expect(await v8.items.orderBy('pinned_at').count()).toBe(0)
-      await v8.items.update('a', { pinned_at: '000000000006-0000-00000000000000AA' })
-      expect((await v8.items.orderBy('pinned_at').toArray()).map((r) => r.id)).toEqual(['a'])
+      // IndexedDB does not index null: the index holds only stamped rows.
+      expect(await v8.items.orderBy('pin_at').count()).toBe(0)
+      await v8.items.update('a', { pin_at: '000000000006-0000-00000000000000AA', pinned: true })
+      expect((await v8.items.orderBy('pin_at').toArray()).map((r) => r.id)).toEqual(['a'])
     } finally {
       v8.close()
     }
   })
 
-  it('emptyRowForAnItemCarriesPinnedAtNull', () => {
-    expect((emptyRow('item', 'i') as ItemRow).pinned_at).toBeNull()
+  it('emptyRowForAnItemCarriesAnEmptyPinMarker', () => {
+    const r = emptyRow('item', 'i') as ItemRow
+    expect([r.pin_at, r.pinned]).toEqual([null, false])
   })
 })

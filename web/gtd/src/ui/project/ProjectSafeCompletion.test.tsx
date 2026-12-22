@@ -7,6 +7,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { ProjectDetail } from './ProjectDetail'
 import { db } from '../../db/schema'
+import { pinItem } from '../../db/mutate'
+import { pinnedNextId } from '../../db/queries'
 import { seedContext, seedItem, seedLink, seedProject, settle } from '../../test/seed'
 
 let fetchMock: ReturnType<typeof vi.fn>
@@ -406,6 +408,32 @@ describe('ProjectDetail — Delete project confirm', () => {
     await waitFor(async () => expect((await db.items.get('X'))!.status).toBe('next_action'))
 
     expect(fetchMock).not.toHaveBeenCalled()
+    await settle()
+  })
+})
+
+// M38: completing or deleting the pinned leader from project detail unpins it,
+// and the UndoBar's Undo re-pins it.
+describe('ProjectDetail — undo restores the Next pin', () => {
+  it('undoingACompleteOrDeleteOfThePinnedLeaderRepinsIt', async () => {
+    await seedProject({ id: 'P' })
+    await seedItem({ id: 'L', title: 'the lead', status: 'next_action', project_id: 'P', sort_key: 1 })
+    await pinItem('L')
+
+    render(<ProjectDetail projectId="P" />)
+    const slot = await screen.findByLabelText('Current next action')
+    await userEvent.click(within(slot).getByRole('checkbox', { name: 'Complete the lead' }))
+    await waitFor(async () => expect((await db.items.get('L'))!.status).toBe('done'))
+    expect(await pinnedNextId()).toBeNull()
+    await userEvent.click(await screen.findByRole('button', { name: 'Undo' }))
+    await waitFor(async () => expect(await pinnedNextId()).toBe('L'))
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Actions for the lead' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await waitFor(async () => expect((await db.items.get('L'))!.deleted_at).not.toBeNull())
+    expect(await pinnedNextId()).toBeNull()
+    await userEvent.click(await screen.findByRole('button', { name: 'Undo' }))
+    await waitFor(async () => expect(await pinnedNextId()).toBe('L'))
     await settle()
   })
 })
