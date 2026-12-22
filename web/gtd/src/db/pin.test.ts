@@ -298,6 +298,56 @@ describe('M38 db / the auto-unpin sweep', () => {
   })
 })
 
+describe('M38 db / changes the sweep never saw, and undo', () => {
+  it('aPinHiddenByARemoteMoveStaysUnpinnedWhenMovedBack', async () => {
+    await seedItem({ id: 'a', status: 'next_action' })
+    await pinItem('a')
+    // A pulled edit (or a REST PATCH) moves it to Someday: no sweep runs.
+    await db.items.update('a', { status: 'someday' })
+    expect(await pinnedNextId()).toBeNull()
+    await db.outbox.clear()
+    await setItemStatus('a', 'next_action')
+    expect(await marker('a')).toEqual([expect.any(String), false])
+    expect(await pinnedNextId()).toBeNull()
+    expect((await db.outbox.toArray()).map((e) => e.id)).toEqual(['a'])
+  })
+
+  it('undoDoesNotStealAPinMadeAfterwards', async () => {
+    await seedItem({ id: 'a', status: 'next_action' })
+    await seedItem({ id: 'b', status: 'next_action' })
+    await pinItem('a')
+    const { spawned } = await setItemStatus('a', 'done')
+    await pinItem('b')
+    await undoComplete({
+      sourceId: 'a', priorStatus: 'next_action', priorCompletedAt: null,
+      spawnedIds: spawned, referenceIds: [], wasPinned: true,
+    })
+    expect(await pinnedNextId()).toBe('b')
+    expect(await nextIds()).toEqual(['b', 'a'])
+
+    // The delete undo too.
+    await pinItem('a')
+    const refs = await deleteItem('a')
+    await pinItem('b')
+    await undoDelete(refs, 'a')
+    expect(await pinnedNextId()).toBe('b')
+  })
+
+  it('undoRepinsWhenThePinWasOnlyUnpinnedSince', async () => {
+    await seedItem({ id: 'a', status: 'next_action' })
+    await seedItem({ id: 'b', status: 'next_action' })
+    await pinItem('a')
+    const { spawned } = await setItemStatus('a', 'done')
+    await pinItem('b')
+    await unpinItem('b')
+    await undoComplete({
+      sourceId: 'a', priorStatus: 'next_action', priorCompletedAt: null,
+      spawnedIds: spawned, referenceIds: [], wasPinned: true,
+    })
+    expect(await pinnedNextId()).toBe('a')
+  })
+})
+
 describe('M38 db / unpinning after an offline double pin', () => {
   it('unpinningTheWinnerDoesNotSurfaceTheStalePin', async () => {
     await seedItem({ id: 'a', status: 'next_action', pin_at: H1, pinned: true })

@@ -427,9 +427,19 @@ describe('ProjectDetail — undo restores the Next pin', () => {
     expect(await pinnedNextId()).toBeNull()
     await userEvent.click(await screen.findByRole('button', { name: 'Undo' }))
     await waitFor(async () => expect(await pinnedNextId()).toBe('L'))
-
-    await userEvent.click(await screen.findByRole('button', { name: 'Actions for the lead' }))
-    await userEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    // Wait for the row to be back in the leader slot, unchecked, before
+    // opening its menu: a click on the Done group's copy of the row, which
+    // is about to unmount, opens nothing.
+    await waitFor(() =>
+      expect(
+        within(screen.getByLabelText('Current next action')).getByRole('checkbox', { name: 'Complete the lead' }),
+      ).not.toBeChecked(),
+    )
+    await settle()
+    await userEvent.click(
+      within(screen.getByLabelText('Current next action')).getByRole('button', { name: 'Actions for the lead' }),
+    )
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete' }))
     await waitFor(async () => expect((await db.items.get('L'))!.deleted_at).not.toBeNull())
     expect(await pinnedNextId()).toBeNull()
     await userEvent.click(await screen.findByRole('button', { name: 'Undo' }))
