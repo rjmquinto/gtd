@@ -231,11 +231,13 @@ export async function pinItem(id: string): Promise<void> {
   ])
 }
 
-// unpinItem (M38) clears a task's pin. A row that is not pinned writes nothing.
+// unpinItem (M38) clears the task's pin, and with it any stale second pin a
+// device left offline: otherwise that older pin would surface as the new pin
+// the moment this one went. Nothing pinned writes nothing.
 export async function unpinItem(id: string): Promise<void> {
-  const row = await db.items.get(id)
-  if (!row || row.pinned_at === null || row.pinned_at === undefined) return
-  await applyLocal([{ kind: 'item', id, set: { pinned_at: null } }])
+  const pinned = await db.items.orderBy('pinned_at').toArray()
+  if (!pinned.some((r) => r.id === id)) return
+  await applyLocal(pinned.map((r) => ({ kind: 'item' as const, id: r.id, set: { pinned_at: null } })))
 }
 
 // mutate is the general entry point used by tests and callers that already hold

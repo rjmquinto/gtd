@@ -797,7 +797,9 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
     ONE `applyLocal` clears `pinned_at` on every other pinned row (read from
     the `pinned_at` index) and pins this one with the `pin` op flag, which
     `writeOp` turns into `pinned_at = <this op's HLC>`, the way `complete`
-    stamps `completed_at`. `unpinItem` writes `pinned_at: null` and writes
+    stamps `completed_at`. `unpinItem` clears `pinned_at` on this row **and on
+    any other pinned row** (a stale second pin left by an offline device would
+    otherwise surface as the pin the moment this one went), and writes
     nothing for a row that is not pinned.
   - **`assertStorable` lets an op only clear `pinned_at`**; a value comes
     from the `pin` flag alone, so it is always a canonical HLC, the shape
