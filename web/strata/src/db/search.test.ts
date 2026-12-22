@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { applyLocal, saveBlock, setBlockText } from './mutate'
-import { MAX_PAGE_RESULTS, MAX_RESULTS, search } from './queries'
+import { MAX_PAGE_RESULTS, MAX_RESULTS, search, tagCounts, tagNames } from './queries'
 import { db } from './schema'
 import { pageIdFor } from '../domain/links'
 
@@ -29,10 +29,10 @@ async function touch(...ids: string[]) {
 describe('search', () => {
   it('an empty query finds nothing and reads nothing', async () => {
     await seed([[DL, 'Deep Learning']], [['a', DL, 'deep']])
-    expect(await search('  "" ')).toEqual({ q: '  "" ', title: '', pages: [], groups: [], marks: {}, total: 0, pageTotal: 0, exact: false })
+    expect(await search('  "" ')).toEqual({ q: '  "" ', tags: [], title: '', pages: [], groups: [], marks: {}, total: 0, pageTotal: 0, exact: false })
   })
 
-  it('the offered title drops quotes and a leading #; a daily friendly name is exact', async () => {
+  it('the offered title drops quotes and a surrounding [[ ]], not a #; a daily friendly name is exact', async () => {
     await seed(
       [
         [DL, 'Deep Learning'],
@@ -41,17 +41,18 @@ describe('search', () => {
       [],
     )
     expect(await search('"Deep  Learning"')).toMatchObject({ title: 'Deep Learning', exact: true })
-    expect(await search('#zebra')).toMatchObject({ title: 'zebra', exact: false })
+    // A tag is no page (M39): a leading # stays, and names no page.
+    expect(await search('#zebra')).toMatchObject({ title: '#zebra', exact: false })
+    expect(await search('#deep learning')).toMatchObject({ title: '#deep learning', exact: false, pages: [] })
     expect(await search('tuesday, 24 november 2026')).toMatchObject({ exact: true })
     expect(await search('[[deep learning]]')).toMatchObject({ title: 'deep learning', exact: true })
-    expect(await search('#[[Deep Learning]]')).toMatchObject({ title: 'Deep Learning', exact: true })
+    expect(await search('#[[Deep Learning]]')).toMatchObject({ title: '#[[Deep Learning]]', exact: false })
     expect(await search('[[Zebra]]')).toMatchObject({ title: 'Zebra', exact: false })
     // Only the quotes at the ends go: an inner one stays in the title.
     expect(await search('foo"bar')).toMatchObject({ title: 'foo"bar' })
     expect(await search('"foo bar"')).toMatchObject({ title: 'foo bar' })
     // A page the query names is listed even when its raw terms miss the title.
     expect((await search('[[Deep Learning]]')).pages.map((p) => p.title)).toEqual(['Deep Learning'])
-    expect((await search('#deep learning')).pages[0]).toMatchObject({ title: 'Deep Learning', titleMarks: [] })
   })
 
   it('pages: an exact title first, then the most recently edited', async () => {
@@ -132,6 +133,82 @@ describe('search', () => {
     expect(r.pages).toHaveLength(MAX_PAGE_RESULTS)
     expect(r.pageTotal).toBe(MAX_PAGE_RESULTS + 4)
     expect(r.pages[0].title).toBe('Deep Learning') // b0, the newest edit, is on it
+  })
+})
+
+describe('tags (M39)', () => {
+  it('tagCounts puts #inbox first even unused, then the most used, ties A–Z, named as last typed', async () => {
+    await seed(
+      [
+        [DL, 'Deep Learning'],
+        [DAY, '2026-11-24'],
+      ],
+      [
+        ['a', DAY, '#Work and #zeta'],
+        ['b', DAY, '#work #[[Read  Later]]'],
+        ['c', DL, '#alpha #WORK #alpha'],
+        ['gone', DAY, '#gone'],
+        ['off', 'daily-2026-11-30', '#orphan'], // on a never-written page
+      ],
+    )
+    await applyLocal([{ kind: 'block', id: 'gone', tombstone: true }])
+    await touch('b')
+    expect(await tagCounts()).toEqual([
+      { key: 'inbox', name: 'inbox', count: 0 },
+      { key: 'work', name: 'work', count: 3 }, // b is the newest edit
+      { key: 'alpha', name: 'alpha', count: 1 },
+      { key: 'read later', name: 'Read Later', count: 1 },
+      { key: 'zeta', name: 'zeta', count: 1 },
+    ])
+    await seed([], [['i', DAY, '#Inbox · captured'], ['j', DAY, '#inbox']])
+    const counts = await tagCounts()
+    expect(counts[0]).toEqual({ key: 'inbox', name: 'inbox', count: 2 })
+    expect(await tagNames()).toEqual(['inbox', 'work', 'alpha', 'Read Later', 'zeta'])
+  })
+
+  it('a tag filter keeps blocks carrying every picked tag, by their own text, and lists no pages', async () => {
+    await seed(
+      [
+        [DL, 'Deep Learning'],
+        [DAY, '2026-11-24'],
+      ],
+      [
+        ['a', DAY, '#inbox read the paper'],
+        ['a1', DAY, 'a child, no tag', 'a'],
+        ['b', DAY, '#inbox #[[Deep Work]] plan'],
+        ['b1', DAY, 'nested #inbox #deep-work', 'b'],
+        ['c', DL, '#deep-work only'],
+        ['gone', DAY, '#inbox #[[deep  work]] deleted'],
+      ],
+    )
+    await applyLocal([{ kind: 'block', id: 'gone', tombstone: true }])
+    const one = await search('', ['Inbox'])
+    expect(one).toMatchObject({ tags: ['Inbox'], pages: [], pageTotal: 0, total: 3 })
+    // A block's children show under it; a match nested in another is drawn
+    // within it, and counted.
+    expect(one.groups.map((g) => g.entries.map((e) => e.block.id))).toEqual([['a', 'b']])
+    expect(one.groups[0].entries[0].children.map((n) => n.block.id)).toEqual(['a1'])
+    expect(one.groups[0].hits).toBe(3)
+    // AND: both tags, case and spacing ignored; #deep-work is another tag.
+    const both = await search('', ['inbox', 'deep work'])
+    expect(both.total).toBe(1)
+    expect(both.groups.flatMap((g) => g.entries.map((e) => e.block.id))).toEqual(['b'])
+    // Tags plus words: both must match, and the words are marked.
+    const words = await search('paper', ['inbox'])
+    expect(words.total).toBe(1)
+    expect(words.marks).toEqual({ a: [[16, 21]] })
+    expect(await search('plan', ['inbox'])).toMatchObject({ total: 1, pages: [] })
+    expect((await search('zebra', ['inbox'])).total).toBe(0)
+    // A page whose title matches is not listed while a tag is picked.
+    expect((await search('deep learning', [])).pages.map((p) => p.title)).toEqual(['Deep Learning'])
+    expect((await search('deep learning', ['deep-work'])).pages).toEqual([])
+  })
+
+  it('a tag filter leaves out blocks on a deleted page', async () => {
+    await seed([[DL, 'Deep Learning']], [['a', DL, '#inbox x']])
+    await applyLocal([{ kind: 'page', id: DL, tombstone: true }])
+    expect((await search('', ['inbox'])).total).toBe(0)
+    expect(await tagCounts()).toEqual([{ key: 'inbox', name: 'inbox', count: 0 }])
   })
 })
 

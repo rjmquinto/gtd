@@ -3,10 +3,10 @@
 
 import { db, type BlockRow, type PageRow } from './schema'
 import { DAILY_PREFIX } from '../domain/validate'
-import { linkedTitles, mentionMatcher, normalizeTitle, pageIdFor, titleKey } from '../domain/links'
+import { linkedTitles, mentionMatcher, normalizeTitle, pageIdFor, parseLinks, titleKey } from '../domain/links'
 import { buildTree, type TreeNode } from '../domain/tree'
 import { friendlyDay } from '../domain/dates'
-import { compile, parseQuery } from '../domain/search'
+import { compile, parseQuery, type Term } from '../domain/search'
 
 // pageBlocks: a page's live blocks (unordered; buildTree orders them).
 export function pageBlocks(pageId: string): Promise<BlockRow[]> {
@@ -64,9 +64,10 @@ export async function pageForTitle(title: string): Promise<PageRow | VirtualPage
   return match ?? { id, title: normalizeTitle(title), virtual: true }
 }
 
-// linkTitles: every title autocomplete can offer — live pages, and titles
+// linkTitles: every title [[ autocomplete can offer — live pages, and titles
 // linked from live blocks but not yet written in — one per key, keeping the
-// earliest-written casing (pages first, then links in block order).
+// earliest-written casing (pages first, then links in block order). Tags are
+// no pages (M39) and are not among them.
 export async function linkTitles(): Promise<string[]> {
   const pages = (await db.pages.where('live').equals(1).toArray()).sort((a, b) => (a.created_at < b.created_at ? -1 : 1))
   const blocks = (await db.blocks.where('live').equals(1).toArray()).sort((a, b) => (a.created_at < b.created_at ? -1 : 1))
@@ -253,7 +254,8 @@ export interface PageHit {
 
 export interface SearchResult {
   q: string // the query these results are for
-  title: string // the query as a page title: quotes, a leading # and a surrounding [[ ]] / #[[ ]] dropped
+  tags: string[] // the tag keys these results are for (M39), as asked
+  title: string // the query as a page title: the quotes at its ends and a surrounding [[ ]] dropped
   pages: PageHit[]
   groups: RefGroup[]
   marks: Record<string, [number, number][]> // block id → ranges in its text
@@ -270,15 +272,22 @@ const newestFirst = (a: string, b: string) => (a > b ? -1 : a < b ? 1 : 0)
 // matches, the newest edited MAX_RESULTS of them grouped by page. It reads
 // every live block (the allPages / unlinkedMentions cost model), so the
 // search screen runs it only while open with a non-empty query.
-export async function search(q: string): Promise<SearchResult> {
+//
+// With tags (M39, keys) it lists only blocks whose own text carries every
+// one of them — read through the `tags` index on the first — and, with
+// words too, also matches them; no pages are listed then (the filter is
+// about blocks).
+export async function search(q: string, tags: string[] = []): Promise<SearchResult> {
   const terms = parseQuery(q)
   // The query as a title: the quotes at its ends dropped (an inner one
-  // stays, and the screen offers no such title), a surrounding [[ ]] or
-  // #[[ ]] dropped, and a tag's # ("#deep" asks for the page "deep").
+  // stays, and the screen offers no such title) and a surrounding [[ ]]
+  // dropped. A tag is no page (M39): "#deep" names no page "deep".
   const bare = normalizeTitle(normalizeTitle(q).replace(/^"/, '').replace(/"$/, ''))
-  const wrapped = /^#?\[\[(.*)\]\]$/.exec(bare) // [[Title]] or #[[Title]]
-  const title = normalizeTitle(wrapped ? wrapped[1] : bare.replace(/^#/, ''))
-  const empty: SearchResult = { q, title, pages: [], groups: [], marks: {}, total: 0, pageTotal: 0, exact: false }
+  const wrapped = /^\[\[(.*)\]\]$/.exec(bare)
+  const title = normalizeTitle(wrapped ? wrapped[1] : bare)
+  const keys = [...new Set(tags.map(titleKey).filter((k) => k !== ''))]
+  const empty: SearchResult = { q, tags, title, pages: [], groups: [], marks: {}, total: 0, pageTotal: 0, exact: false }
+  if (keys.length > 0) return { ...empty, ...(await searchTagged(terms, keys)) }
   if (terms.length === 0) return empty
   const { match } = compile(terms)
   const key = titleKey(title)
@@ -305,8 +314,8 @@ export async function search(q: string): Promise<SearchResult> {
     const day = p.id.startsWith(DAILY_PREFIX) ? p.id.slice(DAILY_PREFIX.length) : null
     const titleMarks = match(p.title)
     const dayMarks = day ? match(friendlyDay(day)) : null
-    // A page the query names exactly ("[[Deep Learning]]", "#deep") is listed
-    // even when its raw terms do not match the title.
+    // A page the query names exactly ("[[Deep Learning]]") is listed even
+    // when its raw terms do not match the title.
     if (!titleMarks && !dayMarks && !isKey(p)) continue
     pageHits.push({
       id: p.id,
@@ -319,16 +328,93 @@ export async function search(q: string): Promise<SearchResult> {
     })
   }
   pageHits.sort((a, b) => Number(b.exact) - Number(a.exact) || newestFirst(a.edited, b.edited) || (a.id < b.id ? -1 : 1))
-  hits.sort((a, b) => newestFirst(a.updated_at, b.updated_at) || (a.id < b.id ? -1 : 1))
-  const shown = hits.slice(0, MAX_RESULTS)
+  const blocks = await shownBlocks(hits, marks)
   return {
-    q,
-    title,
+    ...empty,
+    ...blocks,
     pages: pageHits.slice(0, MAX_PAGE_RESULTS).map(({ id, title, day, titleMarks, dayMarks }) => ({ id, title, day, titleMarks, dayMarks })),
-    groups: await groupRefs(shown, false),
-    marks: Object.fromEntries(shown.map((b) => [b.id, marks[b.id]])),
-    total: hits.length,
     pageTotal: pageHits.length,
     exact,
   }
+}
+
+// searchTagged: the blocks for a tag filter (M39) — live, on a live page,
+// carrying every key, and matching the terms when there are any.
+async function searchTagged(terms: Term[], keys: string[]): Promise<Pick<SearchResult, 'groups' | 'marks' | 'total'>> {
+  const match = terms.length > 0 ? compile(terms).match : null
+  const tagged = (await db.blocks.where('tags').equals(keys[0]).toArray()).filter(
+    (b) => b.live === 1 && keys.every((k) => (b.tags ?? []).includes(k)),
+  )
+  const hits: BlockRow[] = []
+  const marks: Record<string, [number, number][]> = {}
+  for (const b of await onLivePages(tagged)) {
+    const m = match ? match(b.text) : []
+    if (!m) continue
+    hits.push(b)
+    marks[b.id] = m
+  }
+  // As under References: a block's children show under it (they match only
+  // by their own text), and a match inside another is shown within it.
+  return shownBlocks(hits, marks, true)
+}
+
+// shownBlocks: the newest MAX_RESULTS hits grouped by page (groupRefs), their
+// marks, and the total.
+async function shownBlocks(
+  hits: BlockRow[],
+  marks: Record<string, [number, number][]>,
+  nest = false,
+): Promise<Pick<SearchResult, 'groups' | 'marks' | 'total'>> {
+  hits.sort((a, b) => newestFirst(a.updated_at, b.updated_at) || (a.id < b.id ? -1 : 1))
+  const shown = hits.slice(0, MAX_RESULTS)
+  return {
+    groups: await groupRefs(shown, nest),
+    marks: Object.fromEntries(shown.map((b) => [b.id, marks[b.id]])),
+    total: hits.length,
+  }
+}
+
+// --- tags (M39) ---------------------------------------------------------
+
+// INBOX_TAG: the tag the GTD hand-off puts on every reference it imports; the
+// tag filter always lists it first.
+export const INBOX_TAG = 'inbox'
+
+export interface TagCount {
+  key: string // titleKey of the tag
+  name: string // as typed in the most recently edited block carrying it
+  count: number // live blocks on live pages carrying it
+}
+
+// tagCounts: every tag a live block on a live page carries, with how many
+// blocks carry it — #inbox first, always (even when nothing carries it),
+// then the most used, ties A–Z. One scan of live blocks (the search cost
+// model), so the search screen runs it only while open; a block whose
+// `tags` index is empty is never parsed.
+export async function tagCounts(): Promise<TagCount[]> {
+  const tags = new Map<string, TagCount & { at: string }>()
+  for (const b of await onLivePages(await db.blocks.where('live').equals(1).toArray())) {
+    if ((b.tags ?? []).length === 0) continue
+    const names = new Map<string, string>()
+    for (const t of parseLinks(b.text)) {
+      if (t.type === 'tag' && !names.has(titleKey(t.title))) names.set(titleKey(t.title), t.title)
+    }
+    for (const [key, name] of names) {
+      const c = tags.get(key)
+      if (!c) tags.set(key, { key, name, count: 1, at: b.updated_at })
+      else {
+        c.count++
+        if (b.updated_at > c.at) Object.assign(c, { name, at: b.updated_at })
+      }
+    }
+  }
+  const inbox = tags.get(INBOX_TAG) ?? { key: INBOX_TAG, name: INBOX_TAG, count: 0, at: '' }
+  tags.delete(INBOX_TAG)
+  const rest = [...tags.values()].sort((a, b) => b.count - a.count || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+  return [inbox, ...rest].map(({ key, name, count }) => ({ key, name, count }))
+}
+
+// tagNames: the tags # autocomplete offers (M39), in the filter's order.
+export async function tagNames(): Promise<string[]> {
+  return (await tagCounts()).map((t) => t.name)
 }

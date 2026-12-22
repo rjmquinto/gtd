@@ -1,8 +1,8 @@
-import { parseLinks } from '../domain/links'
-import { navigate, pagePath, plainClick } from '../nav'
+import { parseLinks, titleKey } from '../domain/links'
+import { navigate, pagePath, plainClick, searchPath } from '../nav'
 
-// BlockView: a block's text as read, not edited — each [[link]] and #tag is a
-// link to its page. The brackets stay in the text (shown faintly), so what is
+// BlockView: a block's text as read, not edited — each [[link]] is a link to
+// its page, each #tag (M39) a link to search filtered by that tag. The brackets stay in the text (shown faintly), so what is
 // displayed is exactly what is stored. `marks` (M32) highlights ranges of the
 // text, such as unlinked mentions; a range may cover a link's text and
 // brackets too (M34, search matches).
@@ -18,12 +18,14 @@ export function BlockView({ text, marks = [] }: { text: string; marks?: [number,
         // A tag's # is part of the link; [[ and ]] sit outside it.
         const shown = open === '#' ? t.raw.slice(0, t.raw.length - close.length) : inner
         const shownAt = open === '#' ? t.start : t.start + open.length
+        const to = t.type === 'tag' ? searchPath('', [titleKey(t.title)]) : pagePath(t.title)
         return (
           <span key={t.start}>
             {open !== '#' && <span className="text-gray-300">{marked(open, t.start, marks)}</span>}
             <a
-              href={pagePath(t.title)}
-              data-link-title={t.title}
+              href={to}
+              data-link-title={t.type === 'link' ? t.title : undefined}
+              data-tag={t.type === 'tag' ? titleKey(t.title) : undefined}
               className={t.type === 'tag' ? 'text-sky-700 hover:underline' : 'text-blue-700 hover:underline'}
               onClick={(e) => {
                 // Never the view's own click (which starts editing).
@@ -31,7 +33,7 @@ export function BlockView({ text, marks = [] }: { text: string; marks?: [number,
                 // A modified click (new tab or window) is the browser's.
                 if (!plainClick(e)) return
                 e.preventDefault()
-                navigate(pagePath(t.title))
+                navigate(to)
               }}
             >
               {marked(shown, shownAt, marks)}

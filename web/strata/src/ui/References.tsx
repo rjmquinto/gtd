@@ -127,6 +127,7 @@ export function Entry({ entry, linkTitles, marks }: { entry: RefEntry; linkTitle
           <RefRow
             node={{ block, children }}
             marks={linkTitles ? linkTitles.flatMap((t) => findMentions(block.text, t)) : marks?.[block.id]}
+            childMarks={linkTitles ? undefined : marks}
           />
         </ul>
         {linkTitles && (
@@ -152,7 +153,9 @@ const label = (b: BlockRow): string => b.text.trim().slice(0, 40) || 'an empty b
 // stay hidden behind a ringed bullet. The bullet is the one link to the block
 // (/b/<id>); the text stays plain content, so the links inside it are reached
 // on their own. A tap on the text outside a link opens the block too.
-export function RefRow({ node, marks }: { node: TreeNode<BlockRow>; marks?: [number, number][] }) {
+// childMarks (M39) highlights the children too: a tag filter's match nested
+// in another match is drawn inside it.
+export function RefRow({ node, marks, childMarks }: { node: TreeNode<BlockRow>; marks?: [number, number][]; childMarks?: Marks }) {
   const b = node.block
   const collapsed = b.collapsed === 1 && node.children.length > 0
   return (
@@ -191,7 +194,7 @@ export function RefRow({ node, marks }: { node: TreeNode<BlockRow>; marks?: [num
       {node.children.length > 0 && !collapsed && (
         <ul className="ml-5 border-l border-gray-200 pl-1">
           {node.children.map((c) => (
-            <RefRow key={c.block.id} node={c} />
+            <RefRow key={c.block.id} node={c} marks={childMarks?.[c.block.id]} childMarks={childMarks} />
           ))}
         </ul>
       )}
