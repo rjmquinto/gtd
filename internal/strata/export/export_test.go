@@ -622,9 +622,9 @@ func TestRewrittenLinksParseBackToTheirTarget(t *testing.T) {
 		if !ok || !names[page] || (alias != title && !(alias == "" && page == title)) {
 			t.Errorf("%q: link %q reads as page %q alias %q", title, link, page, alias)
 		}
-		page, alias, ok = sbLink(tag)
-		if !ok || !names[page] || alias != "" {
-			t.Errorf("%q: tag #%q reads as page %q alias %q", title, tag, page, alias)
+		// A tag (M39) is exported exactly as typed.
+		if tag != "[["+title+"]]" {
+			t.Errorf("%q: tag #%q was rewritten", title, tag)
 		}
 	}
 }
@@ -659,7 +659,7 @@ func TestFoldersThatDifferOnlyInCaseAreOne(t *testing.T) {
 	}
 	for _, f := range files {
 		if f.Path == "Src.md" {
-			if got := string(f.Body); got != "- [[Projects/Beta|projects/Beta]] #[[Projects/beta/Notes]]\n" {
+			if got := string(f.Body); got != "- [[Projects/Beta|projects/Beta]] #[[PROJECTS/beta/Notes]]\n" {
 				t.Fatalf("links: %q", got)
 			}
 		}

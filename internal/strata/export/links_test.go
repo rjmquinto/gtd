@@ -74,8 +74,9 @@ func TestLinksToRenamedFilesAreRewritten(t *testing.T) {
 			body = string(f.Body)
 		}
 	}
-	want := "- see [[Meeting Q1|Meeting: Q1]], [[Meeting Q1|meeting:   q1]] and #[[Meeting Q1]]\n" +
-		"  [[Deep Learning]] [[Deep Learning|deep learning]] #[[CON_]] #[[CON_]] [[CON_|CON]]\n" +
+	// Tags (M39) are no links to pages: they stay exactly as typed.
+	want := "- see [[Meeting Q1|Meeting: Q1]], [[Meeting Q1|meeting:   q1]] and #[[Meeting: Q1]]\n" +
+		"  [[Deep Learning]] [[Deep Learning|deep learning]] #CON #[[con]] [[CON_|CON]]\n" +
 		"  [[Notes]] [[Notes|notes]] [[2026-12-16]] [[Projects/Strata]] #Projects/Strata\n" +
 		"  [[C tips|C# tips]] [[Nowhere]] #nowhere - [[Meeting Q1|Meeting: Q1]]\n"
 	if body != want {
