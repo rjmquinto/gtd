@@ -222,7 +222,17 @@ Every milestone is designed in plan mode: the design and its named test-case lis
 are presented to the user for review. **No implementation starts before the user
 approves that plan.** Once approved, the rest of the milestone (build, write tests,
 test review, fixes, DOX closeout) proceeds without further check-ins. Report the
-result when the milestone is done. No project subagents are used.
+result when the milestone is done.
+
+The approved plan is built through an **implement-review loop**, not in the main
+session: an `implementer` agent builds the plan on a feature branch and opens the
+PR; then a **fresh** `code-reviewer` agent reviews it each round, and the same
+implementer fixes (or dismisses, with a reason) the findings, until a reviewer
+reports CLEAN. Cap: 5 review rounds; past that, or when a dismissed finding keeps
+coming back, stop and ask the user. Once clean, a `pr-review --overview-only` page
+is published and its link reported with the rounds, the fixes and the
+dismissals. Plan approval still gates all of it: no agent starts before the user
+approves the plan.
 
 ### Commits
 - **Every commit must be GPG-signed.** Use the passphrase-less key `git-signing`,
@@ -292,7 +302,7 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M25 complete — **v1 was reached at M6; M7–M25 are increments on top of
+M0–M38 complete — **v1 was reached at M6; M7–M38 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
@@ -339,7 +349,9 @@ dry run unless `--apply`, skipping titles Strata already has) and M37 (the GTD
 hand-off moves into Strata: gtdd writes each reference into a drop folder on a
 `handoff` volume both services mount, and `stratad` imports it as a
 `YYYY-MM-DD <title>` page tagged `#inbox` and moves the file into `done/`;
-SilverBullet still runs but nothing writes to it) are all in. **With M37
+SilverBullet still runs but nothing writes to it) and M38 (one Next task
+pinned to the top — a synced `pinned_at` column, migration `00010`, Dexie
+v8 — plus repeat-number fields that can be cleared and retyped) are all in. **With M37
 Strata's v1 is complete**, and so is the plan's v1: SilverBullet retires once
 its space has been imported. M39 then made Strata's tags their own thing
 (derived from block text, no longer pages) with a tag filter in Search,
@@ -899,6 +911,20 @@ writes the numbers, and "Cut wood to dimension" reads them. `saveItem` gained
 wire change, Dexie version or Go change. `VERSION` 1.19.0. Design:
 `docs/m25-task-editor-project-note-design.md`.
 
+M38 answered two requests from daily use. `VERSION` 1.35.0.
+- **Pin one Next task to the top.** Next's row menu has *Pin to top* and
+  *Unpin*; the pinned row shows first with a 📌, even when it is deferred,
+  and context chips never hide it. Items carry a synced, nullable
+  `pinned_at` (the HLC of the pin; migration `00010`, Dexie v8). The server
+  checks its shape only. "At most one pin, only while in Next" is the
+  client's: `pinItem` clears every other pin in its transaction, any local
+  edit that takes the pinned task out of Next unpins it in the same
+  transaction (`applyLocal`'s sweep), and at read time a pin outside Next
+  is ignored and two offline pins resolve to the later one.
+- **Repeat numbers can be cleared.** Interval, Day of month, Day of year and
+  After are one `NumberField`: the field may be empty while typing, and a
+  blank, zero or out-of-range value reverts on blur with no message.
+
 An **M1-era database cannot be carried into M2** — its RFC3339 `updated_at`
 strings outsort every HLC. Discard it; M1 was dev-only.
 
@@ -1033,7 +1059,8 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   one `⋯` action menu per Engage row, (M14) deferred work shown in Next —
   greyed and sorted last — instead of hidden, and (M15) a permanent add field
   at the top of every Engage list that creates that tab's status and inherits
-  the active context filter. Entirely client-side over the
+  the active context filter, and (M38) one task pinned to the top of Next
+  (the only part with a server column, `pinned_at`). Entirely client-side over the
   Dexie mirror — one read
   module, one write path, no new server endpoint. Start:
   `web/gtd/src/ui/clarify/Clarify.tsx`. Files: `web/gtd/src/ui/`, `web/gtd/src/ui/item/`,
@@ -1053,6 +1080,18 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   `web/gtd/src/ui/clarify/useHandoffUndo.ts`, `web/gtd/src/sync/loop.ts`
   (`first_push_at`, `syncSoon`). Detail in ./internal/gtd/notes,
   ./internal/strata, ./web/gtd/src/ui.
+- **Pinning a Next task (M38)** — at most one task pinned to the top of
+  Engage's Next list, synced across devices. A nullable `pinned_at` HLC on
+  items, shape-checked by the server and stored verbatim; the one-pin and
+  only-in-Next rules are the client's — `pinItem` / `unpinItem`, the
+  auto-unpin sweep inside `applyLocal`, and the read-time pin in
+  `engageList` (found before context narrowing, later pin wins). Start:
+  `web/gtd/src/db/mutate.ts`. Files: `web/gtd/src/db/queries.ts`,
+  `web/gtd/src/db/schema.ts`, `web/gtd/src/ui/engage/ActionList.tsx`,
+  `internal/gtd/store/pinned.go`,
+  `internal/gtd/store/migrations/00010_pinned_at.sql`,
+  `internal/gtd/api/items.go`. Detail in ./web/gtd, ./web/gtd/src/ui,
+  ./internal/gtd/store, ./internal/gtd/api.
 - **Creating a project (M20)** — one form, used by Clarify's Project step and
   the Projects tab's `/projects/new`. It holds the title, the outcome (which
   follows the title until edited), the project description, an optional

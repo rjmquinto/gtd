@@ -789,6 +789,35 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   - Unchanged: `updateItemText` (Clarify's live fields),
     `clarifyToNextAction`'s inline links, and Clarify's delegate branch.
 
+- **The pin (M38): `pinItem(id)`, `unpinItem(id)` and the auto-unpin sweep.**
+  At most one task is pinned to the top of Next, and only while it is in
+  Next.
+  - `pinItem` throws unless `engageTabOf(row)` is `'next'` (the same
+    membership rule `engageList` uses, project leadership included), then in
+    ONE `applyLocal` clears `pinned_at` on every other pinned row (read from
+    the `pinned_at` index) and pins this one with the `pin` op flag, which
+    `writeOp` turns into `pinned_at = <this op's HLC>`, the way `complete`
+    stamps `completed_at`. `unpinItem` writes `pinned_at: null` and writes
+    nothing for a row that is not pinned.
+  - **`assertStorable` lets an op only clear `pinned_at`**; a value comes
+    from the `pin` flag alone, so it is always a canonical HLC, the shape
+    the server's `ValidatePinnedAt` requires.
+  - **The sweep runs inside `applyLocal`'s transaction**, after the group's
+    ops, whenever the group has an item op: `pinnedRowsLeavingNext()` reads
+    the pinned rows from the index and computes each one's tab, and each
+    pinned row whose tab is no longer `'next'` gets one more op setting
+    `pinned_at: null`. That covers completion (and a minted instance never
+    inherits the pin: `mintOps` lists its fields), delete, status moves, a
+    one-off or schedule date (to Scheduled — a chore's date keeps it in
+    Next and keeps the pin), losing project leadership because a peer was
+    promoted, and a move into a project. An edit that keeps the task in Next
+    writes no extra op. `captureShared` has no sweep: a new inbox item
+    changes nobody's tab.
+  - **Remote applies are not swept** (`applyRemote` never writes the
+    outbox). A pin that another device took out of Next is harmless: the
+    read path ignores a pin outside Next, and the next local item write
+    sweeps it. Undoing a completion does not restore the pin.
+
 ### Recurrence: the mint lives inside `setItemStatus`
 - **The mint is part of the completion, not a separate call.** Every completion
   site — the Engage row, the project row, clarify's do-now, `ItemList` — routes
@@ -948,8 +977,10 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   `duplicateSeriesIds`, `projectActions`, `leadingNextActionId`,
   `projectSummaries`, `contextsForItems`, `liveContexts`, M11's
   `pendingItemIds`, M13's `untaggedCount`, `referenceHandoffs` (Clarify's
-  hand-off Undo: each item's liveness, status and outbox entry), and M23's `liveTemplates` (by name,
-  ties by id) and `liveTemplate(id)` (the row while live, else `null`). There is no overdue or due-today
+  hand-off Undo: each item's liveness, status and outbox entry), M23's `liveTemplates` (by name,
+  ties by id) and `liveTemplate(id)` (the row while live, else `null`), and
+  M38's `pinnedNextId`, `engageTabOf` and `pinnedRowsLeavingNext` (the last
+  two read by `mutate.ts`'s pin write path, inside its transaction). There is no overdue or due-today
   predicate and no overdue count (`queriesExportsNoOverduePredicate`), and
   **M12's `showFromDay` / `isUpcoming` are gone** — M14 rescoped that
   computation into `nextStartDay` / `notYet`, which membership never calls
@@ -1048,6 +1079,17 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   - `scheduled` and `next` both load the full live `next_action` set (one read,
     one leader computation), so a `waiting_for` row cannot reach Scheduled even
     if step 3 were wrong; `waiting` and `someday` keep `(created_at, id)`.
+- **The pin goes first on Next (M38).** `engageList` finds the pin in the
+  full live `next_action` set, **before** context narrowing: the row with the
+  greatest `pinned_at` among the rows whose `engageTab` is `'next'`
+  (`pinnedOf`). After the filter and the sort it is moved first, ahead of
+  the not-yet rank (a deferred pin is first and still greyed), and even
+  when the chips would have hidden it. A pinned row that is not in Next is
+  never the pin, and two pins set offline on two devices resolve to the
+  later one everywhere with no repair write. `pinnedNextId()` returns the
+  same row's id for the 📌 marker and the menu. `untaggedCount` passes
+  `{ pin: false }`, so a tagged pin is never counted as untagged; no other
+  count changes. `engageTab` itself is untouched.
 - **"Untagged" is a third filter dimension, OR-combined with the contexts
   (M13).** `EngageFilters.untagged` selects the rows of the chosen tab with
   **no live link to a live context**; with context ids also set, the two are
@@ -1246,10 +1288,11 @@ un-tombstoning load-bearing, so an exempted tombstone would store a row a later
   after `cursor = 0` but before the final page resumes in re-enqueue mode. The
   server side is unchanged — see `internal/gtd/api/DOX.md`.
 
-### Dexie schema (version 7)
+### Dexie schema (version 8)
 ```
 items:         'id, live, status, [live+status], project_id,
-                [live+project_id], [live+status+project_id], series_id'
+                [live+project_id], [live+status+project_id], series_id,
+                pinned_at'          (pinned_at: v8, M38)
 projects:      'id, live, status, [live+status]'
 contexts:      'id, live, name'
 item_contexts: 'id, live, item_id, context_id, [item_id+context_id],
@@ -1301,6 +1344,19 @@ read whole (`liveTemplates` sorts in JS). Every `ALL_TABLES` /
 `allTables` list (in `mutate.ts`, `applyRemote.ts` and `loop.ts`) includes
 the table, or a write to it would throw outside the transaction's scope.
 
+**Version 8 (M38) adds a `pinned_at` index to items and backfills the key
+to `null`.** The other six tables' keys are carried forward byte-identical
+(`v8CarriesV7ForwardAndAddsOnlyThePinnedAtIndex` reads the source). The
+upgrade sets `pinned_at: null` on every `items` row and touches nothing
+else, under v5's prohibitions (`v8UpgradeBackfillsPinnedAtWithoutTouchingOutbox`).
+Unlike `occurrence_minutes` this column **is** indexed, because the write
+path reads every pinned row inside a transaction (`pinItem` and the
+auto-unpin sweep), and **IndexedDB does not index `null`, so the index holds
+only pinned rows** — `db.items.orderBy('pinned_at')` reads 0 to 2 rows, never
+a scan. `emptyRow('item')`, `src/test/seed.ts` and `src/test/helpers.ts`
+carry `pinned_at: null`; a row pulled from a pre-M38 server lacks the key,
+so readers treat `undefined` as unpinned.
+
 Mirror rows are the wire row plus `live`. Any schema change needs a new
 `db.version(n)` with an upgrade function — never edit an earlier version in
 place, or existing installs fail to open. Removing a key from a version
@@ -1332,7 +1388,8 @@ project" case must be queried as `[live+status]` plus a JS
 backfills `delegated_to: ''`, `sort_key: 0`, `source_item_id: null` on items and
 `source_item_id: null` on projects; v3 backfills the five M5 date keys to `null`
 on items; v4 deletes `due_date` from items; v5 backfills
-`occurrence_minutes: null` on items; v6 backfills `note: ''` on projects. v3,
+`occurrence_minutes: null` on items; v6 backfills `note: ''` on projects; v8
+backfills `pinned_at: null` on items. v3,
 v4 and v5 **touch `projects` not at all**, and v6 touches nothing else. All
 five MUST NOT touch `updated_at`, `created_at`, `deleted_at`, `live`
 or `server_seq`, MUST NOT add or modify any `outbox` entry, and MUST NOT call
@@ -2371,7 +2428,7 @@ file/image sharing, the Badging API.
   24-hour with no seconds (`hhmm`), so the line fits a phone width. Start:
   `src/version.ts`. Files: `src/ui/SyncStatus.tsx`, `src/ui/clock.ts`,
   `src/version.test.tsx`.
-- **Local mirror and the single write path** — the Dexie schema (v7), the `live`
+- **Local mirror and the single write path** — the Dexie schema (v8), the `live`
   flag, and the one transaction (`writeOp`) that writes a row plus its outbox
   reference, entered from `applyLocal` and `captureShared`; plus the M4 entry
   points (clarify verbs, decomposition, undo, promote/move, project and context
@@ -2386,7 +2443,8 @@ file/image sharing, the Badging API.
   the same private helpers `setWhen` and `editItem` use) and M20's
   `createProject(ProjectDraft, {sourceItemId})` (a project plus an ordered
   action list in one transaction, each action through `taskOps`, which is
-  `addTask`'s own validation extracted).
+  `addTask`'s own validation extracted) and M38's `pinItem` / `unpinItem`
+  plus the auto-unpin sweep inside `applyLocal`.
   Start: `src/db/mutate.ts`. Files: `src/db/schema.ts`, `src/db/meta.ts`.
 - **Recurrence mint** — completing a repeating item spawns its next instance in
   the **same transaction** as the completion: roll forward (calendar) or
