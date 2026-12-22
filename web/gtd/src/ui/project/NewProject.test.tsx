@@ -2,11 +2,13 @@
 // Projects tab's entry into it. See docs/m20-new-project-form-design.md §6.
 // M22 — its Other actions, and Clarify's leave guard. See
 // docs/m22-project-actions-design.md §6.
+// v1.33.0 — every other action's kind, who, contexts, When and defer.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Clarify } from '../clarify/Clarify'
+import { NewProjectForm } from './NewProjectForm'
 import { NewProjectScreen } from './NewProjectScreen'
 import { ProjectList } from './ProjectList'
 import { db } from '../../db/schema'
@@ -483,6 +485,251 @@ describe('M22 — Other actions on the new-project form', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(await screen.findByRole('alertdialog')).toBeInTheDocument()
     expect(window.location.pathname).toBe('/projects/new')
+    await settle()
+  })
+})
+
+// otherRow: the listed other action whose title is `title`, as a scope.
+function otherRow(title: string) {
+  const input = screen
+    .getAllByLabelText('Other action')
+    .find((el) => (el as HTMLInputElement).value === title)
+  if (!input) throw new Error(`no other action “${title}”`)
+  return within(input.closest('li')!)
+}
+
+async function linksOf(itemId: string): Promise<string[]> {
+  return (await db.item_contexts.toArray())
+    .filter((l) => l.item_id === itemId && l.live === 1)
+    .map((l) => l.context_id)
+}
+
+describe('v1.33.0 — details on every other action', () => {
+  it('otherActionWaitingWhoAndContextAreWritten', async () => {
+    await seedContext('c-phone', '@phone')
+    await toProjectStep()
+    await addOther('Call the bank')
+    const row = otherRow('Call the bank')
+    await userEvent.click(row.getByRole('radio', { name: 'Waiting' }))
+    await userEvent.type(row.getByLabelText('Waiting for who on Call the bank'), 'Tita')
+    await userEvent.click(row.getByRole('button', { name: 'Contexts for Call the bank' }))
+    await userEvent.click(await row.findByRole('button', { name: '@phone' }))
+    expect(row.getByTestId('other-action-summary')).toHaveTextContent('@phone')
+    await create()
+    const p = await createdProject()
+    const [a] = await byKey(p.id)
+    expect(a.title).toBe('Call the bank')
+    expect(a.status).toBe('waiting_for')
+    expect(a.delegated_to).toBe('Tita')
+    expect(await linksOf(a.id)).toEqual(['c-phone'])
+    await settle()
+  })
+
+  it('otherActionWhenAndDeferAreWritten', async () => {
+    const day = addDays(localToday(), 6)
+    const defer = addDays(localToday(), 2)
+    await toProjectStep()
+    await addOther('Book the venue')
+    const row = otherRow('Book the venue')
+    await userEvent.click(row.getByRole('button', { name: 'Dates for Book the venue' }))
+    await userEvent.click(row.getByRole('tab', { name: 'On a date' }))
+    fireEvent.change(row.getByLabelText('On date'), { target: { value: day } })
+    fireEvent.change(row.getByLabelText('Defer until'), { target: { value: defer } })
+    const summary = row.getByTestId('other-action-summary').textContent ?? ''
+    expect(summary).toMatch(/^On /)
+    expect(summary).toMatch(/ · From /)
+    await create()
+    const p = await createdProject()
+    const [a] = await byKey(p.id)
+    expect(a.occurrence_date).toBe(`${day}T00:00`)
+    expect(a.rrule).toBeNull()
+    expect(a.defer_date).toBe(defer)
+    await settle()
+  })
+
+  it('otherActionRepeatWritesRuleAndSeries', async () => {
+    await toProjectStep()
+    await addOther('Water the plants')
+    const row = otherRow('Water the plants')
+    await userEvent.click(row.getByRole('button', { name: 'Dates for Water the plants' }))
+    await userEvent.click(row.getByRole('tab', { name: 'After I complete it' }))
+    expect(row.getByTestId('other-action-summary')).toHaveTextContent(/Repeats /)
+    await create()
+    const p = await createdProject()
+    const [a] = await byKey(p.id)
+    expect(a.rrule).toMatch(/^AFTER=/)
+    expect(a.series_id).toBe(a.id)
+    expect(a.occurrence_date).not.toBeNull()
+    await settle()
+  })
+
+  it('otherActionBadDeferShowsErrorAndWritesNothing', async () => {
+    await toProjectStep()
+    await addOther('Buy paint')
+    let row = otherRow('Buy paint')
+    const dates = row.getByRole('button', { name: 'Dates for Buy paint' })
+    await userEvent.click(dates)
+    fireEvent.change(row.getByLabelText('Defer until'), { target: { value: localToday() } })
+    await userEvent.click(dates) // close the panel
+    expect(dates).toHaveAttribute('aria-expanded', 'false')
+    await create()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/^Buy paint: /)
+    row = otherRow('Buy paint')
+    expect(row.getByRole('button', { name: 'Dates for Buy paint' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+    expect(await db.projects.count()).toBe(0)
+    expect((await db.items.get('x'))!.status).toBe('inbox')
+    await settle()
+  })
+
+  it('plainRowHasNoSummaryAndOnePanelIsOpenAtATime', async () => {
+    await toProjectStep()
+    await addOther('First')
+    await addOther('Second')
+    expect(screen.queryAllByTestId('other-action-summary')).toHaveLength(0)
+
+    const ctx = otherRow('First').getByRole('button', { name: 'Contexts for First' })
+    await userEvent.click(ctx)
+    expect(ctx).toHaveAttribute('aria-expanded', 'true')
+    expect(otherRow('First').getByPlaceholderText('Filter or create a context…')).toBeInTheDocument()
+
+    const dates = otherRow('Second').getByRole('button', { name: 'Dates for Second' })
+    await userEvent.click(dates)
+    expect(dates).toHaveAttribute('aria-expanded', 'true')
+    expect(ctx).toHaveAttribute('aria-expanded', 'false')
+    expect(otherRow('First').queryByPlaceholderText('Filter or create a context…')).toBeNull()
+    expect(otherRow('Second').getByLabelText('Defer until')).toBeInTheDocument()
+    await settle()
+  })
+
+  it('blankTitledRowWithDetailsBlocksCreate', async () => {
+    await seedContext('c-errand', '@errand')
+    await toProjectStep()
+    await addOther('buy adapter')
+    const row = otherRow('buy adapter')
+    await userEvent.click(row.getByRole('button', { name: 'Contexts for buy adapter' }))
+    await userEvent.click(await row.findByRole('button', { name: '@errand' }))
+    const input = row.getByLabelText('Other action')
+    await userEvent.clear(input)
+    input.blur()
+    await create()
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'An action has details but no title. Give it a title or remove it.',
+    )
+    expect(document.activeElement).toBe(input)
+    expect(await db.projects.count()).toBe(0)
+    expect((await db.items.get('x'))!.status).toBe('inbox')
+    await settle()
+  })
+
+  it('blankTitledPlainRowIsStillSkipped', async () => {
+    await toProjectStep()
+    await addOther('scratch')
+    await userEvent.clear(otherRow('scratch').getByLabelText('Other action'))
+    await create()
+    const p = await createdProject()
+    expect(await actionsOf(p.id)).toHaveLength(0)
+    await settle()
+  })
+
+  it('reopeningDatesKeepsAMidnightStartWithAnEnd', async () => {
+    const day = addDays(localToday(), 6)
+    await toProjectStep()
+    await addOther('Night shift')
+    const row = otherRow('Night shift')
+    const dates = row.getByRole('button', { name: 'Dates for Night shift' })
+    await userEvent.click(dates)
+    await userEvent.click(row.getByRole('tab', { name: 'On a date' }))
+    fireEvent.change(row.getByLabelText('On date'), { target: { value: day } })
+    await userEvent.click(row.getByRole('button', { name: 'add a time' }))
+    fireEvent.change(row.getByLabelText('On time'), { target: { value: '00:00' } })
+    await userEvent.click(row.getByRole('button', { name: 'add an end' }))
+    expect(row.getByLabelText('On end time')).toHaveValue('01:00')
+    await userEvent.click(dates) // close
+    await userEvent.click(dates) // reopen
+    expect(row.getByLabelText('On end time')).toHaveValue('01:00')
+    await create()
+    const p = await createdProject()
+    const [a] = await byKey(p.id)
+    expect(a.occurrence_date).toBe(`${day}T00:00`)
+    expect(a.occurrence_minutes).toBe(60)
+    await settle()
+  })
+
+  it('overlongWhoOnARowNamesTheRow', async () => {
+    await toProjectStep()
+    await addOther('Get quote')
+    const row = otherRow('Get quote')
+    await userEvent.click(row.getByRole('radio', { name: 'Waiting' }))
+    const who = row.getByLabelText('Waiting for who on Get quote')
+    await userEvent.click(who)
+    await userEvent.paste('x'.repeat(201))
+    await create()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/^Get quote: /)
+    expect(await db.projects.count()).toBe(0)
+    await settle()
+  })
+
+  it('otherActionDetailsMakeTheFormDirty', async () => {
+    await seedContext('c-home', '@home')
+    const onDirty = vi.fn()
+    const last = () => onDirty.mock.calls.at(-1)?.[0]
+    render(
+      <NewProjectForm
+        initial={{
+          title: 'Garage',
+          outcome: 'Garage',
+          note: '',
+          actions: [
+            { title: '', status: 'next_action' },
+            { title: 'Sort the shelf', status: 'next_action' },
+          ],
+        }}
+        today={localToday()}
+        onCreate={async () => {}}
+        onBack={() => {}}
+        onDirty={onDirty}
+        dirtyFrom="initial"
+      />,
+    )
+    const row = otherRow('Sort the shelf')
+    await waitFor(() => expect(last()).toBe(false))
+
+    await userEvent.click(row.getByRole('button', { name: 'Contexts for Sort the shelf' }))
+    const home = await row.findByRole('button', { name: '@home' })
+    await userEvent.click(home)
+    await waitFor(() => expect(last()).toBe(true))
+    await userEvent.click(home)
+    await waitFor(() => expect(last()).toBe(false))
+
+    await userEvent.click(row.getByRole('button', { name: 'Dates for Sort the shelf' }))
+    fireEvent.change(row.getByLabelText('Defer until'), {
+      target: { value: addDays(localToday(), 3) },
+    })
+    await waitFor(() => expect(last()).toBe(true))
+    await settle()
+  })
+
+  it('projectsNewRowDetailsCountAsTyped', async () => {
+    const onDirty = vi.fn()
+    const last = () => onDirty.mock.calls.at(-1)?.[0]
+    render(
+      <NewProjectForm
+        initial={{ title: '', outcome: '', note: '', actions: [] }}
+        today={localToday()}
+        onCreate={async () => {}}
+        onBack={() => {}}
+        onDirty={onDirty}
+      />,
+    )
+    await addOther('x')
+    const input = screen.getByLabelText('Other action')
+    await userEvent.clear(input)
+    await waitFor(() => expect(last()).toBe(false))
+    await userEvent.click(within(input.closest('li')!).getByRole('radio', { name: 'Waiting' }))
+    await waitFor(() => expect(last()).toBe(true))
     await settle()
   })
 })

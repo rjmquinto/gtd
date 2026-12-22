@@ -2073,24 +2073,45 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   another action…* appends one title per Enter (a multi-line paste adds one
   per non-blank line), and Enter on it empty creates. Listed rows edit in
   place (Enter moves to the add field) and have a 44 px *Remove <title>*; their
-  render keys are a counter, never the index. They become `actions[1…]`, all
-  `next_action` and titles only, followed by any pending add-field text. A
-  blank first action therefore lets the first of them lead, and the project is
-  not stalled. **Start from template (M23):** when `liveTemplates` **and**
+  render keys are a counter, never the index. **Each row carries its own
+  kind, who, contexts, When and defer (v1.33.0)**, so Clarify, which never
+  lands on the project page, can set them before Create. The row stays one
+  line: the title, a compact Next|Waiting radiogroup (*Kind of <title>*),
+  *Contexts for <title>* and *Dates for <title>* toggles (`aria-expanded`)
+  and Remove; they wrap under the title on a phone. Waiting adds a *Waiting
+  for who on <title>* input. A summary line (`other-action-summary`) shows
+  only what is set — context names, the When in `DateBadges`' wording, and
+  `deferLabel` — so a plain row has none. **At most one row panel is open in
+  the whole form** (`openPanel`): Contexts is a `ContextPicker`, Dates is
+  `WhenFields` plus a *Defer until* `DateField`. Create checks every
+  non-blank row's defer with `deferError` and a Waiting row's who with
+  `checkDelegatedTo`; a failure shows `<title>: <error>` (a defer failure
+  also opens that row's Dates panel). A blank-titled row that still holds
+  details blocks Create ("Give it a title or remove it") and takes the
+  focus; a blank plain row is skipped. Once opened, a row's Dates panel
+  stays mounted (`hidden` while closed), because re-seeding `WhenFields`
+  from a `WhenValue` drops an explicit 00:00 start with an end. Each
+  `WhenFields` names its radio group with `useId()`, since two can be
+  mounted at once here. A context create that lands late (`onCreated`) does
+  not clear the form's error. They become `actions[1…]`, followed by
+  any pending add-field text as a plain next action. A blank first action
+  therefore lets the first of them lead, and the project is not stalled.
+  Dirty counts every row field (`sameRow` against the seed rows in
+  `'initial'` mode, `rowTouched` in `'empty'` mode). **Start from template (M23):** when `liveTemplates` **and**
   `liveContexts` have loaded and at least one template exists, a 44 px
   `aria-pressed` row of *None* plus each template sits at the top of the form.
   Choosing one replaces the actions: its first action becomes the first
   action, and the rest become other actions that **carry their kind, who and
-  contexts** (`OtherRow`'s optional `status` / `who` / `ctx`). Those rows show
-  a read-only `waiting · <who> · @ctx` line. A typed row is still a plain
-  next action. A dead context id is dropped by `templateTasks` before the
+  contexts** (`OtherRow`'s optional `status` / `who` / `ctx`), all editable
+  like any other row's. A typed row starts as a plain next action. A dead context id is dropped by `templateTasks` before the
   form holds it. A choice also fills the header fields: the title only when it
   is blank (with the template's name), the outcome when the template has one
   (which detaches it), and the note as the project's own note, a blank line,
   then the template's description (`mergeNote`). The `Filled` ref records
   exactly what a choice wrote, so the next choice, or *None*, undoes only the
   fields the user has not edited since. **Replacing edited actions asks
-  first.** `actionsKey` fingerprints every field a choice replaces, and
+  first.** `actionsKey` fingerprints every field a choice replaces (each row's
+  dates included), and
   `baseKey` holds its value after the last choice (or the seed). A mismatch
   opens *"Replace the actions you typed?"* with **Replace** and **Keep
   mine**. *None* restores the seed actions. The form never writes a

@@ -837,12 +837,14 @@ the form was missing. `VERSION` 1.15.0.
 - **Other actions on the one form.** Under the first action, *Add another
   action…* takes one title per Enter, or one per line of a paste, and Enter on
   it empty creates. Rows edit in place and can be removed. They are written
-  after the first action, in order, as plain next actions. It applies to all
-  three doors (Clarify, `/projects/new`, Engage).
+  after the first action, in order. It applies to all three doors (Clarify,
+  `/projects/new`, Engage). Since v1.33.0 each row also carries its own kind,
+  who, contexts, When and defer, behind per-row Contexts and Dates toggles,
+  because Clarify never lands on the project page.
 - **Clarify's Back asks first** when the step differs from its seed, through
   the same leave guard as the other two doors.
-- **The accepted costs:** no reordering or per-action fields before Create;
-  the project page does both afterwards.
+- **The accepted cost:** no reordering before Create; the project page does
+  that afterwards.
 
 Design and the test-case list: `docs/m22-project-actions-design.md`.
 
@@ -1047,9 +1049,10 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   ./internal/strata, ./web/gtd/src/ui.
 - **Creating a project (M20)** — one form, used by Clarify's Project step and
   the Projects tab's `/projects/new`. It holds the title, the outcome (which
-  follows the title until edited), the project description, and an optional
+  follows the title until edited), the project description, an optional
   first action with Next or Waiting, contexts, a description, a When and a
-  defer. The one write takes an ordered action list, which M23's templates
+  defer, and other actions that each carry a kind, who, contexts, a When and
+  a defer. The one write takes an ordered action list, which M23's templates
   fill. The description is a stored column end to end. Start:
   `web/gtd/src/ui/project/NewProjectForm.tsx`. Files:
   `web/gtd/src/ui/project/NewProjectScreen.tsx`, `web/gtd/src/ui/clarify/Clarify.tsx`,
