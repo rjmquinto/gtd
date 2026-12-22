@@ -353,6 +353,14 @@ func (s *server) patchItem(w http.ResponseWriter, r *http.Request) {
 			writeDomainError(w, err)
 			return
 		}
+		// The marker only moves forward (the sync merge's register rule):
+		// unchanged, or a strictly newer pin_at. Anything else would be
+		// undone by the next sync of a device holding the newer marker.
+		same := eqPin(pinAt, cur.PinAt) && pinned == cur.Pinned
+		if !same && !store.PinMarkerNewer(pinAt, cur.PinAt) {
+			writeError(w, http.StatusUnprocessableEntity, "pin_at may only move forward: send a newer HLC")
+			return
+		}
 	}
 	if datePatchTouched(raw) {
 		defer1 := effectivePtr(cur.DeferDate, patch.DeferDate, patch.ClearDeferDate)
@@ -463,4 +471,12 @@ func (s *server) unlinkContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// eqPin reports whether two optional pin_at values are equal.
+func eqPin(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }

@@ -27,3 +27,11 @@ func ValidatePin(pinAt *string, pinned bool) error {
 	}
 	return nil
 }
+
+// PinMarkerNewer reports whether pin marker a outranks b (M38). The marker
+// is a register merged on its own, apart from the row's last-writer-wins:
+// the greater pin_at wins, and nil is the lowest. Canonical HLC strings
+// compare correctly as strings. An equal pin_at is not newer.
+func PinMarkerNewer(a, b *string) bool {
+	return a != nil && (b == nil || *a > *b)
+}

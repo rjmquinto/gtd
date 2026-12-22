@@ -114,10 +114,25 @@ func (ap *applier) upsert(ctx context.Context, c Change) error {
 	if found {
 		switch cmp := strings.Compare(c.UpdatedAt(), stored.UpdatedAt()); {
 		case cmp < 0:
+			// M38: the pin marker merges on its own even when the row
+			// loses, so a pin or unpin pushed behind a newer edit survives.
+			if c.Kind == KindItem && PinMarkerNewer(c.Item.PinAt, stored.Item.PinAt) {
+				if err := ap.adoptPinMarker(ctx, stored.Item, *c.Item); err != nil {
+					return err
+				}
+			}
 			s := stored
 			ap.reject(c.Kind, c.ID(), "stale", "", &s)
 			return nil
 		case cmp == 0:
+			// M38: a duplicate's newer pin marker lands too — a client
+			// that adopted a pulled row but kept its own newer marker
+			// re-pushes at the adopted row's updated_at.
+			if c.Kind == KindItem && PinMarkerNewer(c.Item.PinAt, stored.Item.PinAt) {
+				if err := ap.adoptPinMarker(ctx, stored.Item, *c.Item); err != nil {
+					return err
+				}
+			}
 			s := stored
 			ap.reject(c.Kind, c.ID(), "duplicate", "", &s)
 			return nil
@@ -126,7 +141,14 @@ func (ap *applier) upsert(ctx context.Context, c Change) error {
 
 	switch c.Kind {
 	case KindItem:
-		return ap.applyItem(ctx, *c.Item, found)
+		in := *c.Item
+		// M38: a winning row never lowers the stored pin marker — a stale
+		// copy, a device that never saw the pin, or an older client that
+		// sends no pin keys (nil) keeps the newer stored marker.
+		if found && PinMarkerNewer(stored.Item.PinAt, in.PinAt) {
+			in.PinAt, in.Pinned = stored.Item.PinAt, stored.Item.Pinned
+		}
+		return ap.applyItem(ctx, in, found)
 	case KindProject:
 		return ap.applyProject(ctx, *c.Project, found)
 	case KindContext:
@@ -179,6 +201,24 @@ func (ap *applier) applyItem(ctx context.Context, in domain.Item, update bool) e
 	}
 	item := in
 	ap.markAppliedChange(Change{Kind: KindItem, Item: &item})
+	return nil
+}
+
+// adoptPinMarker writes a losing row's newer pin marker onto the stored row
+// (M38) with a fresh server_seq, so every device pulls it. The stored row's
+// updated_at and every other column stay as they were; stored is updated in
+// place, so the stale rejection carries the merged row back to the pusher.
+func (ap *applier) adoptPinMarker(ctx context.Context, stored *domain.Item, in domain.Item) error {
+	seq, err := nextSeq(ctx, ap.tx)
+	if err != nil {
+		return err
+	}
+	if _, err := ap.tx.ExecContext(ctx,
+		`UPDATE items SET pin_at = ?, pinned = ?, server_seq = ? WHERE id = ?`,
+		in.PinAt, in.Pinned, seq, stored.Id); err != nil {
+		return err
+	}
+	stored.PinAt, stored.Pinned, stored.ServerSeq = in.PinAt, in.Pinned, seq
 	return nil
 }
 
