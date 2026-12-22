@@ -604,6 +604,74 @@ describe('v1.33.0 — details on every other action', () => {
     await settle()
   })
 
+  it('blankTitledRowWithDetailsBlocksCreate', async () => {
+    await seedContext('c-errand', '@errand')
+    await toProjectStep()
+    await addOther('buy adapter')
+    const row = otherRow('buy adapter')
+    await userEvent.click(row.getByRole('button', { name: 'Contexts for buy adapter' }))
+    await userEvent.click(await row.findByRole('button', { name: '@errand' }))
+    const input = row.getByLabelText('Other action')
+    await userEvent.clear(input)
+    input.blur()
+    await create()
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'An action has details but no title. Give it a title or remove it.',
+    )
+    expect(document.activeElement).toBe(input)
+    expect(await db.projects.count()).toBe(0)
+    expect((await db.items.get('x'))!.status).toBe('inbox')
+    await settle()
+  })
+
+  it('blankTitledPlainRowIsStillSkipped', async () => {
+    await toProjectStep()
+    await addOther('scratch')
+    await userEvent.clear(otherRow('scratch').getByLabelText('Other action'))
+    await create()
+    const p = await createdProject()
+    expect(await actionsOf(p.id)).toHaveLength(0)
+    await settle()
+  })
+
+  it('reopeningDatesKeepsAMidnightStartWithAnEnd', async () => {
+    const day = addDays(localToday(), 6)
+    await toProjectStep()
+    await addOther('Night shift')
+    const row = otherRow('Night shift')
+    const dates = row.getByRole('button', { name: 'Dates for Night shift' })
+    await userEvent.click(dates)
+    await userEvent.click(row.getByRole('tab', { name: 'On a date' }))
+    fireEvent.change(row.getByLabelText('On date'), { target: { value: day } })
+    await userEvent.click(row.getByRole('button', { name: 'add a time' }))
+    fireEvent.change(row.getByLabelText('On time'), { target: { value: '00:00' } })
+    await userEvent.click(row.getByRole('button', { name: 'add an end' }))
+    expect(row.getByLabelText('On end time')).toHaveValue('01:00')
+    await userEvent.click(dates) // close
+    await userEvent.click(dates) // reopen
+    expect(row.getByLabelText('On end time')).toHaveValue('01:00')
+    await create()
+    const p = await createdProject()
+    const [a] = await byKey(p.id)
+    expect(a.occurrence_date).toBe(`${day}T00:00`)
+    expect(a.occurrence_minutes).toBe(60)
+    await settle()
+  })
+
+  it('overlongWhoOnARowNamesTheRow', async () => {
+    await toProjectStep()
+    await addOther('Get quote')
+    const row = otherRow('Get quote')
+    await userEvent.click(row.getByRole('radio', { name: 'Waiting' }))
+    const who = row.getByLabelText('Waiting for who on Get quote')
+    await userEvent.click(who)
+    await userEvent.paste('x'.repeat(201))
+    await create()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/^Get quote: /)
+    expect(await db.projects.count()).toBe(0)
+    await settle()
+  })
+
   it('otherActionDetailsMakeTheFormDirty', async () => {
     await seedContext('c-home', '@home')
     const onDirty = vi.fn()

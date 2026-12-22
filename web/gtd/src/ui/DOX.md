@@ -2084,8 +2084,16 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `deferLabel` — so a plain row has none. **At most one row panel is open in
   the whole form** (`openPanel`): Contexts is a `ContextPicker`, Dates is
   `WhenFields` plus a *Defer until* `DateField`. Create checks every
-  non-blank row's defer with `deferError`; a failure shows `<title>: <error>`
-  and opens that row's Dates panel. They become `actions[1…]`, followed by
+  non-blank row's defer with `deferError` and a Waiting row's who with
+  `checkDelegatedTo`; a failure shows `<title>: <error>` (a defer failure
+  also opens that row's Dates panel). A blank-titled row that still holds
+  details blocks Create ("Give it a title or remove it") and takes the
+  focus; a blank plain row is skipped. Once opened, a row's Dates panel
+  stays mounted (`hidden` while closed), because re-seeding `WhenFields`
+  from a `WhenValue` drops an explicit 00:00 start with an end. Each
+  `WhenFields` names its radio group with `useId()`, since two can be
+  mounted at once here. A context create that lands late (`onCreated`) does
+  not clear the form's error. They become `actions[1…]`, followed by
   any pending add-field text as a plain next action. A blank first action
   therefore lets the first of them lead, and the project is not stalled.
   Dirty counts every row field (`sameRow` against the seed rows in

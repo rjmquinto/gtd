@@ -20,7 +20,7 @@
 // threaded in (no clock read here) to seed mode 2's "next due" and to default
 // a fresh one-off's date.
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { makeDateTime } from '../../domain/dates'
 import {
   parseRule,
@@ -258,6 +258,9 @@ function shiftedEnd(start: string, duration: number): string {
 }
 
 export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
+  // Each instance owns its radio group: two editors can be mounted at once
+  // (the new-project form's first action and an other action's Dates).
+  const radioName = `monthly-kind-${useId()}`
   const [s, setS] = useState<EditorState>(() => initialState(value, today))
   const modeTabs = modes ? MODE_TABS.filter(([m]) => modes.includes(m)) : MODE_TABS
   const set = (patch: Partial<EditorState>): void =>
@@ -443,7 +446,7 @@ export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
                 <label className="flex items-center gap-1">
                   <input
                     type="radio"
-                    name="monthly-kind"
+                    name={radioName}
                     checked={s.monthlyKind === 'day'}
                     onChange={() => set({ monthlyKind: 'day' })}
                   />
@@ -452,7 +455,7 @@ export function WhenFields({ value, today, onChange, modes }: WhenFieldsProps) {
                 <label className="flex items-center gap-1">
                   <input
                     type="radio"
-                    name="monthly-kind"
+                    name={radioName}
                     checked={s.monthlyKind === 'weekday'}
                     onChange={() => set({ monthlyKind: 'weekday' })}
                   />

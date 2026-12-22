@@ -47,7 +47,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import type { NewTask, ProjectDraft, WhenValue } from '../../db/mutate'
 import { liveContexts, liveTemplates } from '../../db/queries'
 import type { ContextRow, ProjectTemplateRow } from '../../db/schema'
-import { isBlank } from '../../domain/validate'
+import { checkDelegatedTo, isBlank } from '../../domain/validate'
 import { mergeNote, templateTasks } from '../templates/applyTemplate'
 import { ContextPicker } from '../item/ContextPicker'
 import { DateField } from '../dates/DateFields'
@@ -145,16 +145,15 @@ function sameRow(a: OtherRow, b: OtherRow): boolean {
   )
 }
 
+// rowHasDetails: anything beyond the title set on a row.
+function rowHasDetails(o: OtherRow): boolean {
+  const f = rowFields(o)
+  return f.status === 'waiting_for' || f.ctx.length > 0 || f.when.kind !== 'none' || f.defer !== null
+}
+
 // rowTouched: anything typed or set on a row ('empty' dirty mode).
 function rowTouched(o: OtherRow): boolean {
-  const f = rowFields(o)
-  return (
-    !isBlank(f.title) ||
-    f.status === 'waiting_for' ||
-    f.ctx.length > 0 ||
-    f.when.kind !== 'none' ||
-    f.defer !== null
-  )
+  return !isBlank(o.title) || rowHasDetails(o)
 }
 
 // rowSummary is the line under a row: only what is set, in DateBadges'
@@ -255,6 +254,9 @@ export function NewProjectForm({
   const [pending, setPending] = useState('')
   // The one open row panel in the whole form, if any.
   const [openPanel, setOpenPanel] = useState<{ key: number; kind: PanelKind } | null>(null)
+  // A row whose title input should take the focus (a fresh object each time,
+  // so asking twice for the same row focuses it again).
+  const [focusKey, setFocusKey] = useState<{ key: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -450,12 +452,29 @@ export function NewProjectForm({
       return
     }
     for (const o of others) {
-      if (isBlank(o.title)) continue // skipped by the write
+      if (isBlank(o.title)) {
+        // The write skips a blank title. Skipping one that still holds
+        // details would drop them without a word, so ask instead.
+        if (rowHasDetails(o)) {
+          setError('An action has details but no title. Give it a title or remove it.')
+          setFocusKey({ key: o.key })
+          return
+        }
+        continue
+      }
       const oErr = deferError(o.defer ?? null, null, today)
       if (oErr) {
         setError(`${o.title}: ${oErr}`)
         setOpenPanel({ key: o.key, kind: 'dates' })
         return
+      }
+      if (o.status === 'waiting_for') {
+        try {
+          checkDelegatedTo(o.who ?? '')
+        } catch (e) {
+          setError(`${o.title}: ${e instanceof Error ? e.message : String(e)}`)
+          return
+        }
       }
     }
     const action: NewTask = {
@@ -752,8 +771,11 @@ export function NewProjectForm({
                     cur?.key === o.key && cur.kind === kind ? null : { key: o.key, kind },
                   )
                 }
-                onChange={(patch) => {
-                  setError(null)
+                focus={focusKey?.key === o.key ? focusKey : null}
+                onChange={(patch, edit = true) => {
+                  // A direct edit clears the error; a context create that
+                  // lands later (edit = false) leaves a newer error shown.
+                  if (edit) setError(null)
                   // A function patch reads the row as it is NOW, not as it
                   // was rendered: a context created after an await must not
                   // drop a toggle made meanwhile.
@@ -823,8 +845,14 @@ interface OtherActionRowProps {
   today: string
   open: PanelKind | null
   onToggle: (kind: PanelKind) => void
-  // A plain patch, or a function of the current row (for contexts).
-  onChange: (patch: Partial<OtherRow> | ((r: OtherRow) => Partial<OtherRow>)) => void
+  // Asks this row's title input to take the focus.
+  focus: { key: number } | null
+  // A plain patch, or a function of the current row (for contexts). `edit`
+  // false marks a change the user did not just make (a finished create).
+  onChange: (
+    patch: Partial<OtherRow> | ((r: OtherRow) => Partial<OtherRow>),
+    edit?: boolean,
+  ) => void
   onEnter: () => void
   onRemove: () => void
 }
@@ -838,11 +866,21 @@ function OtherActionRow({
   contexts,
   today,
   open,
+  focus,
   onToggle,
   onChange,
   onEnter,
   onRemove,
 }: OtherActionRowProps) {
+  const titleRef = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (focus) titleRef.current?.focus()
+  }, [focus])
+  // Once opened, the Dates panel stays mounted (hidden while closed), so
+  // reopening it never re-seeds WhenFields from the stored value, which
+  // cannot carry every editor state (an explicit 00:00 start with an end).
+  const [datesMounted, setDatesMounted] = useState(false)
+  if (open === 'dates' && !datesMounted) setDatesMounted(true)
   const status: ActionStatus = row.status ?? 'next_action'
   const ctx = row.ctx ?? []
   const summary = rowSummary(row, contexts)
@@ -852,6 +890,7 @@ function OtherActionRow({
     <li className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <input
+          ref={titleRef}
           aria-label="Other action"
           className="min-w-[12rem] flex-1 rounded border px-2 py-2 text-base"
           value={row.title}
@@ -948,13 +987,13 @@ function OtherActionRow({
             onChange((r) => {
               const cur = r.ctx ?? []
               return { ctx: cur.includes(id) ? cur : [...cur, id] }
-            })
+            }, false)
           }
         />
       )}
 
-      {open === 'dates' && (
-        <div className="space-y-3 rounded border p-2">
+      {datesMounted && (
+        <div hidden={open !== 'dates'} className="space-y-3 rounded border p-2">
           <div className="space-y-1">
             <span className="text-xs text-gray-500">When</span>
             <WhenFields
