@@ -244,7 +244,7 @@ export async function engageList(
 
   // M38: the pin is found BEFORE context narrowing, so no chip can hide it.
   const pinned =
-    f.list === 'next' && naFull !== null && opts?.pin !== false ? pinnedOf(naFull, leaderOf) : null
+    f.list === 'next' && naFull !== null && opts?.pin !== false ? await pinnedOf(leaderOf) : null
 
   // M13: the None chip. Untagged = no live link to a live context. OR-combined
   // with the context ids, like every other chip. Reads no date; adds no
@@ -303,54 +303,31 @@ function leaderLookup(naRows: ItemRow[]): (projectId: string) => string | null {
   return (pid) => leaders.get(pid) ?? null
 }
 
-// pinnedOf — M38's read-time pin rule: among the rows whose tab is 'next',
-// the one with the greatest pinned_at (an HLC, so a byte compare is a time
-// compare; ties, which two HLCs never make, fall to the higher id). A pinned
-// row that is not in Next is never the pin, and two pins set offline on two
-// devices resolve to the later one on every device with no repair write.
-function pinnedOf(
-  rows: ItemRow[],
+// pinnedOf — M38's read-time pin rule: the pin is the item with the greatest
+// pinned_at in the WHOLE mirror (any status, tombstones too — the pinned_at
+// index holds only stamped rows), and it is shown only while its tab is
+// 'next'. A newer stamp anywhere therefore outranks every older one with no
+// write to the older row, and two pins set offline on two devices resolve to
+// the later one everywhere with no repair write. HLCs never tie.
+async function pinnedOf(
   leaderOf: (projectId: string) => string | null,
-): ItemRow | null {
-  let best: ItemRow | null = null
-  for (const r of rows) {
-    if (r.pinned_at === null || r.pinned_at === undefined) continue
-    if (engageTab(r, leaderOf) !== 'next') continue
-    if (
-      best === null ||
-      r.pinned_at > (best.pinned_at as string) ||
-      (r.pinned_at === best.pinned_at && r.id > best.id)
-    ) {
-      best = r
-    }
-  }
-  return best
+): Promise<ItemRow | null> {
+  const top = await db.items.orderBy('pinned_at').last()
+  if (!top || !top.pinned_at) return null
+  return engageTab(top, leaderOf) === 'next' ? top : null
 }
 
 // pinnedNextId — the id of the task pinned to the top of Next, or null. The
-// row menu and the 📌 marker read this, so a stale second pin (two devices,
-// offline) never shows as pinned.
+// row menu and the 📌 marker read this, so an outranked stamp never shows as
+// pinned.
 export async function pinnedNextId(): Promise<string | null> {
   const naFull = await db.items.where('[live+status]').equals([1, 'next_action']).toArray()
-  return pinnedOf(naFull, leaderLookup(naFull))?.id ?? null
-}
-
-// pinnedRowsLeavingNext — the write path's question (M38): which pinned rows
-// are no longer in Next? Reads the pinned_at index, which holds only pinned
-// rows (IndexedDB does not index null), then each one's project's live
-// next_action rows for the leader, the same rule engageList uses. Called by
-// mutate.ts's applyLocal inside its transaction, so it only reads Dexie.
-export async function pinnedRowsLeavingNext(): Promise<ItemRow[]> {
-  const pinned = await db.items.orderBy('pinned_at').toArray()
-  const out: ItemRow[] = []
-  for (const r of pinned) {
-    if ((await engageTabOf(r)) !== 'next') out.push(r)
-  }
-  return out
+  return (await pinnedOf(leaderLookup(naFull)))?.id ?? null
 }
 
 // engageTabOf — engageTab for one row, computing its project's leader from
-// that project's live next_action rows.
+// that project's live next_action rows. mutate.ts's pin write path calls it
+// inside its transaction, so it only reads Dexie.
 export async function engageTabOf(r: ItemRow): Promise<EngageList | null> {
   if (r.project_id === null || r.live !== 1 || r.status !== 'next_action') {
     return engageTab(r, () => null)

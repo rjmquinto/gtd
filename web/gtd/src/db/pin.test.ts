@@ -12,6 +12,8 @@ import {
   promoteNextAction,
   setItemStatus,
   setWhen,
+  undoComplete,
+  undoDelete,
   unpinItem,
   updateItemText,
 } from './mutate'
@@ -50,11 +52,15 @@ describe('M38 db / pinItem and unpinItem', () => {
     await seedItem({ id: 'a', status: 'next_action' })
     await seedItem({ id: 'b', status: 'next_action' })
     await pinItem('a')
+    const a = (await db.items.get('a'))!
+    await db.outbox.clear()
     await pinItem('b')
-    expect(await pinnedAt('a')).toBeNull()
-    expect(await pinnedAt('b')).not.toBeNull()
-    expect(await db.items.orderBy('pinned_at').count()).toBe(1)
+    // The old row is NOT rewritten (whole-row LWW would risk another
+    // device's offline edit); the newer stamp simply outranks it.
+    expect(await db.items.get('a')).toEqual(a)
+    expect((await db.outbox.toArray()).map((e) => e.id)).toEqual(['b'])
     expect(await pinnedNextId()).toBe('b')
+    expect(await nextIds()).toEqual(['b', 'a'])
   })
 
   it('pinItemRejectsARowNotInNext', async () => {
@@ -99,9 +105,38 @@ describe('M38 db / pinItem and unpinItem', () => {
 describe('M38 db / the auto-unpin sweep', () => {
   it('completingThePinnedRowUnpinsIt', async () => {
     await seedItem({ id: 'a', status: 'next_action' })
+    await seedItem({ id: 'b', status: 'next_action' })
+    await pinItem('b')
     await pinItem('a')
     await setItemStatus('a', 'done')
+    expect(await pinnedNextId()).toBeNull()
+    // The older pin on b does not surface: a's hidden stamp still outranks it.
+    expect(await nextIds()).toEqual(['b'])
+  })
+
+  it('reopeningByHandDoesNotRepinAndUndoDoes', async () => {
+    await seedItem({ id: 'a', status: 'next_action' })
+    await pinItem('a')
+    const { spawned } = await setItemStatus('a', 'done')
+    await undoComplete({
+      sourceId: 'a', priorStatus: 'next_action', priorCompletedAt: null,
+      spawnedIds: spawned, referenceIds: [],
+    })
+    expect(await pinnedNextId()).toBe('a') // undo restores the pin
+    await setItemStatus('a', 'someday')
+    expect(await pinnedNextId()).toBeNull()
+    await setItemStatus('a', 'next_action') // a user edit back into Next
     expect(await pinnedAt('a')).toBeNull()
+    expect(await pinnedNextId()).toBeNull()
+  })
+
+  it('undoingADeleteRestoresThePin', async () => {
+    await seedItem({ id: 'a', status: 'next_action' })
+    await pinItem('a')
+    const refs = await deleteItem('a')
+    expect(await pinnedNextId()).toBeNull()
+    await undoDelete(refs)
+    expect(await pinnedNextId()).toBe('a')
   })
 
   it('completingAPinnedChoreUnpinsItAndTheNextInstanceIsNotPinned', async () => {
@@ -112,17 +147,16 @@ describe('M38 db / the auto-unpin sweep', () => {
     await pinItem('c')
     const { mintedId } = await setItemStatus('c', 'done')
     expect(mintedId).not.toBeNull()
-    expect(await pinnedAt('c')).toBeNull()
     expect(await pinnedAt(mintedId!)).toBeNull()
+    expect(await pinnedNextId()).toBeNull()
   })
 
   it('deletingThePinnedRowUnpinsIt', async () => {
     await seedItem({ id: 'a', status: 'next_action' })
     await pinItem('a')
     await deleteItem('a')
-    const row = (await db.items.get('a'))!
-    expect(row.live).toBe(0)
-    expect(row.pinned_at).toBeNull()
+    expect((await db.items.get('a'))!.live).toBe(0)
+    expect(await pinnedNextId()).toBeNull()
   })
 
   it('movingToSomedayOrWaitingUnpins', async () => {
@@ -130,27 +164,36 @@ describe('M38 db / the auto-unpin sweep', () => {
     await seedItem({ id: 'b', status: 'next_action' })
     await pinItem('a')
     await setItemStatus('a', 'someday')
-    expect(await pinnedAt('a')).toBeNull()
+    expect(await pinnedNextId()).toBeNull()
     await pinItem('b')
     await delegateItem('b', 'Ann')
-    expect(await pinnedAt('b')).toBeNull()
+    expect(await pinnedNextId()).toBeNull()
   })
 
   it('givingItAScheduledDateUnpins', async () => {
     await seedItem({ id: 'a', status: 'next_action' })
     await pinItem('a')
     await setWhen('a', { kind: 'once', occurrenceDate: `${TOMORROW}T10:00`, occurrenceMinutes: null })
+    expect(await pinnedNextId()).toBeNull()
+    // Clearing the date brings it back into Next by hand: still unpinned.
+    await setWhen('a', { kind: 'none' })
     expect(await pinnedAt('a')).toBeNull()
+    expect(await nextIds()).toEqual(['a'])
+    expect(await pinnedNextId()).toBeNull()
   })
 
-  it('promotingAnotherProjectActionUnpinsTheOldLeader', async () => {
+  it('promotingAnotherProjectActionHidesTheOldLeadersPin', async () => {
     await seedProject({ id: 'P' })
     await seedItem({ id: 'L', status: 'next_action', project_id: 'P', sort_key: 1 })
     await seedItem({ id: 'M', status: 'next_action', project_id: 'P', sort_key: 2 })
     await pinItem('L')
+    const l = (await db.items.get('L'))!
     await promoteNextAction('M')
-    expect(await pinnedAt('L')).toBeNull()
     expect(await pinnedNextId()).toBeNull()
+    expect(await nextIds()).toEqual(['M'])
+    // L was not in the batch, so it is not rewritten.
+    const after = (await db.items.get('L'))!
+    expect(after.pinned_at).toBe(l.pinned_at)
   })
 
   it('aChoreDateDoesNotUnpin', async () => {
@@ -214,6 +257,15 @@ describe('M38 db / reading the pin', () => {
     expect(await untaggedCount('next', TODAY)).toBe(1)
   })
 
+  it('editingAnOutrankedPinnedRowClearsItsStaleStamp', async () => {
+    await seedItem({ id: 'a', status: 'next_action', pinned_at: '000000000001-0000-AAAAAAAAAAAAAAAA' })
+    await seedItem({ id: 'b', status: 'next_action', pinned_at: '000000000002-0000-BBBBBBBBBBBBBBBB' })
+    await updateItemText('a', { title: 'touched' })
+    expect(await pinnedAt('a')).toBeNull()
+    expect(await pinnedAt('b')).toBe('000000000002-0000-BBBBBBBBBBBBBBBB')
+    expect((await db.outbox.toArray()).map((e) => e.id)).toEqual(['a'])
+  })
+
   it('twoPinsLatestPinnedAtWins', async () => {
     await seedItem({ id: 'a', status: 'next_action', pinned_at: '000000000001-0000-AAAAAAAAAAAAAAAA' })
     await seedItem({ id: 'b', status: 'next_action', pinned_at: '000000000002-0000-BBBBBBBBBBBBBBBB' })
@@ -222,6 +274,12 @@ describe('M38 db / reading the pin', () => {
     expect(await nextIds()).toEqual(['b', 'a', 'c'])
     // No repair write.
     expect(await db.outbox.count()).toBe(0)
+  })
+
+  it('aNewerStampOutsideNextHidesOlderPins', async () => {
+    await seedItem({ id: 'a', status: 'next_action', pinned_at: '000000000001-0000-AAAAAAAAAAAAAAAA' })
+    await seedItem({ id: 'd', status: 'done', pinned_at: '000000000002-0000-AAAAAAAAAAAAAAAA' })
+    expect(await pinnedNextId()).toBeNull()
   })
 
   it('pinOutsideNextIsNotShownAsPinned', async () => {

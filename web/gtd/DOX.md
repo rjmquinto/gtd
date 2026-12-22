@@ -789,36 +789,49 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   - Unchanged: `updateItemText` (Clarify's live fields),
     `clarifyToNextAction`'s inline links, and Clarify's delegate branch.
 
-- **The pin (M38): `pinItem(id)`, `unpinItem(id)` and the auto-unpin sweep.**
-  At most one task is pinned to the top of Next, and only while it is in
-  Next.
-  - `pinItem` throws unless `engageTabOf(row)` is `'next'` (the same
-    membership rule `engageList` uses, project leadership included), then in
-    ONE `applyLocal` clears `pinned_at` on every other pinned row (read from
-    the `pinned_at` index) and pins this one with the `pin` op flag, which
-    `writeOp` turns into `pinned_at = <this op's HLC>`, the way `complete`
-    stamps `completed_at`. `unpinItem` clears `pinned_at` on this row **and on
-    any other pinned row** (a stale second pin left by an offline device would
-    otherwise surface as the pin the moment this one went), and writes
-    nothing for a row that is not pinned.
+- **The pin (M38): `pinItem(id)`, `unpinItem(id)` and the pin sweep.**
+  At most one task shows pinned at the top of Next, and only while it is in
+  Next. **The pin is the item with the greatest `pinned_at` in the whole
+  mirror** (any status, tombstones too), shown only while that row's tab is
+  `'next'` (`queries.pinnedOf`). The design rule behind it: **never rewrite
+  a row the user did not act on.** Sync is whole-row LWW, so rewriting an
+  untouched row just to clear its pin could overwrite another device's
+  offline edit to it.
+  - `pinItem` throws unless `engageTabOf(row)` is `'next'` (the membership
+    rule `engageList` uses, project leadership included), then writes **only
+    that row**, with the `pin` op flag (`writeOp` sets `pinned_at` to the
+    op's own HLC, as `complete` stamps `completed_at`). Its stamp is the
+    newest, so every older stamp loses at read time and is never rewritten.
+  - `unpinItem` is the user's explicit Unpin, so it clears **every** stamped
+    row. Clearing only one would let the next-newest older stamp surface.
   - **`assertStorable` lets an op only clear `pinned_at`**; a value comes
-    from the `pin` flag alone, so it is always a canonical HLC, the shape
-    the server's `ValidatePinnedAt` requires.
-  - **The sweep runs inside `applyLocal`'s transaction**, after the group's
-    ops, whenever the group has an item op: `pinnedRowsLeavingNext()` reads
-    the pinned rows from the index and computes each one's tab, and each
-    pinned row whose tab is no longer `'next'` gets one more op setting
-    `pinned_at: null`. That covers completion (and a minted instance never
-    inherits the pin: `mintOps` lists its fields), delete, status moves, a
-    one-off or schedule date (to Scheduled — a chore's date keeps it in
-    Next and keeps the pin), losing project leadership because a peer was
-    promoted, and a move into a project. An edit that keeps the task in Next
-    writes no extra op. `captureShared` has no sweep: a new inbox item
-    changes nobody's tab.
-  - **Remote applies are not swept** (`applyRemote` never writes the
-    outbox). A pin that another device took out of Next is harmless: the
-    read path ignores a pin outside Next, and the next local item write
-    sweeps it. Undoing a completion does not restore the pin.
+    from the `pin` flag alone, so it is always a canonical HLC, the shape the
+    server's `ValidatePinnedAt` requires.
+  - **The sweep (`pinTabsBefore` + `sweepPins`) runs inside `applyLocal`'s
+    transaction and writes only rows the batch already wrote.** Before the
+    ops it records the tab of each batch item that has a stamp (one index
+    read and nothing else when no row is stamped). After the ops it clears
+    `pinned_at` on such a row when (a) its stamp is not the newest (a stale
+    pin that can never show), or (b) it holds the newest stamp and a user
+    edit moved it from outside Next back into Next. An op flagged `undo` or
+    `restore` is exempt from (b), and so is the `pin` op itself.
+  - **So leaving Next hides the pin without clearing it.** Completion,
+    delete, Someday, Waiting or a one-off/schedule date take the row out of
+    Next. Its stamp stays, still outranks every older one (an older pin
+    never resurfaces), and shows nothing. An undo (`undoComplete` marks its
+    status ops `undo`; `undoDelete` uses `restore`) brings it back pinned.
+    Reopening it by hand, or clearing the date, clears the stamp. A minted
+    recurring instance never inherits a stamp, because `mintOps` lists its
+    fields. A chore's date keeps the task in Next and keeps the pin.
+  - **Accepted residuals.**
+    - A project leader displaced by a promotion is not in the batch, so it
+      keeps its stamp. It reappears pinned if it becomes the leader again
+      while no newer pin exists.
+    - When the newest stamp is cleared by (b), an older stamp on a row
+      still in Next and untouched since becomes the pin. This happens only
+      after a re-pin, then a manual move out of Next and back.
+    - Remote applies are not swept (`applyRemote` never writes the outbox);
+      the read rule covers them.
 
 ### Recurrence: the mint lives inside `setItemStatus`
 - **The mint is part of the completion, not a separate call.** Every completion
@@ -981,8 +994,8 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   `pendingItemIds`, M13's `untaggedCount`, `referenceHandoffs` (Clarify's
   hand-off Undo: each item's liveness, status and outbox entry), M23's `liveTemplates` (by name,
   ties by id) and `liveTemplate(id)` (the row while live, else `null`), and
-  M38's `pinnedNextId`, `engageTabOf` and `pinnedRowsLeavingNext` (the last
-  two read by `mutate.ts`'s pin write path, inside its transaction). There is no overdue or due-today
+  M38's `pinnedNextId` and `engageTabOf` (the latter read by `mutate.ts`'s
+  pin write path, inside its transaction). There is no overdue or due-today
   predicate and no overdue count (`queriesExportsNoOverduePredicate`), and
   **M12's `showFromDay` / `isUpcoming` are gone** — M14 rescoped that
   computation into `nextStartDay` / `notYet`, which membership never calls
@@ -1081,17 +1094,17 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   - `scheduled` and `next` both load the full live `next_action` set (one read,
     one leader computation), so a `waiting_for` row cannot reach Scheduled even
     if step 3 were wrong; `waiting` and `someday` keep `(created_at, id)`.
-- **The pin goes first on Next (M38).** `engageList` finds the pin in the
-  full live `next_action` set, **before** context narrowing: the row with the
-  greatest `pinned_at` among the rows whose `engageTab` is `'next'`
-  (`pinnedOf`). After the filter and the sort it is moved first, ahead of
-  the not-yet rank (a deferred pin is first and still greyed), and even
-  when the chips would have hidden it. A pinned row that is not in Next is
-  never the pin, and two pins set offline on two devices resolve to the
-  later one everywhere with no repair write. `pinnedNextId()` returns the
-  same row's id for the 📌 marker and the menu. `untaggedCount` passes
-  `{ pin: false }`, so a tagged pin is never counted as untagged; no other
-  count changes. `engageTab` itself is untouched.
+- **The pin goes first on Next (M38).** `engageList` finds the pin
+  **before** context narrowing: the item with the greatest `pinned_at` in
+  the mirror (`pinnedOf`, the last row of the `pinned_at` index), kept only
+  if its `engageTab` is `'next'`. After the filter and the sort it is moved
+  first, ahead of the not-yet rank (a deferred pin is first and still
+  greyed), and even when the chips would have hidden it. A newer stamp
+  outside Next hides every older pin, and two pins set offline on two
+  devices resolve to the later one everywhere with no repair write.
+  `pinnedNextId()` returns the same row's id for the 📌 marker and the menu.
+  `untaggedCount` passes `{ pin: false }`, so a tagged pin is never counted
+  as untagged; no other count changes. `engageTab` itself is untouched.
 - **"Untagged" is a third filter dimension, OR-combined with the contexts
   (M13).** `EngageFilters.untagged` selects the rows of the chosen tab with
   **no live link to a live context**; with context ids also set, the two are
@@ -1352,10 +1365,9 @@ to `null`.** The other six tables' keys are carried forward byte-identical
 upgrade sets `pinned_at: null` on every `items` row and touches nothing
 else, under v5's prohibitions (`v8UpgradeBackfillsPinnedAtWithoutTouchingOutbox`).
 Unlike `occurrence_minutes` this column **is** indexed, because the write
-path reads every pinned row inside a transaction (`pinItem` and the
-auto-unpin sweep), and **IndexedDB does not index `null`, so the index holds
-only pinned rows** — `db.items.orderBy('pinned_at')` reads 0 to 2 rows, never
-a scan. `emptyRow('item')`, `src/test/seed.ts` and `src/test/helpers.ts`
+path and the read rule both need the newest stamp (`orderBy('pinned_at').last()`)
+and the sweep needs "is anything stamped?", and **IndexedDB does not index
+`null`, so the index holds only stamped rows**, never a scan of all items. `emptyRow('item')`, `src/test/seed.ts` and `src/test/helpers.ts`
 carry `pinned_at: null`; a row pulled from a pre-M38 server lacks the key,
 so readers treat `undefined` as unpinned.
 
@@ -2446,7 +2458,7 @@ file/image sharing, the Badging API.
   `createProject(ProjectDraft, {sourceItemId})` (a project plus an ordered
   action list in one transaction, each action through `taskOps`, which is
   `addTask`'s own validation extracted) and M38's `pinItem` / `unpinItem`
-  plus the auto-unpin sweep inside `applyLocal`.
+  plus the pin sweep inside `applyLocal`.
   Start: `src/db/mutate.ts`. Files: `src/db/schema.ts`, `src/db/meta.ts`.
 - **Recurrence mint** — completing a repeating item spawns its next instance in
   the **same transaction** as the completion: roll forward (calendar) or

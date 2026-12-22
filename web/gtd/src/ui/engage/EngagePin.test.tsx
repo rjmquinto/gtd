@@ -96,7 +96,8 @@ describe('EngagePin — M38', () => {
     await waitFor(() => expect(titles()).toEqual(['Bravo', 'Alpha', 'Charlie']))
     expect(within(rowOf('Bravo')).getByRole('img', { name: 'Pinned' })).toBeInTheDocument()
     expect(screen.getAllByRole('img', { name: 'Pinned' })).toHaveLength(1)
-    expect((await db.items.get('c'))!.pinned_at).toBeNull()
+    // Charlie's row is not rewritten; Bravo's newer stamp outranks it.
+    expect(within(rowOf('Charlie')).queryByRole('img', { name: 'Pinned' })).toBeNull()
   })
 
   it('aPinnedDeferredRowKeepsItsGreyTitle', async () => {

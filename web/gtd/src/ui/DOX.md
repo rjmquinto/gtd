@@ -1191,7 +1191,7 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   puts it there) and shows a 📌 at the start of its title line, an `img`
   named "Pinned", inside the Edit button so the row's three-control line is
   unchanged. Which row is pinned comes from `pinnedNextId()`, never a row's
-  own `pinned_at`, so a stale second pin never shows. A pinned deferred row
+  own `pinned_at`, so an outranked stamp never shows. A pinned deferred row
   keeps its grey title. Pinned by `engage/EngagePin.test.tsx`.
 - **Make it a project (`engage/TaskToProjectScreen.tsx`, M21) — Engage.** The
   row menu's last entry, **Make it a project…**, on every tab and every row
@@ -1359,9 +1359,11 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     `e E + - . ,` at keydown and ignores any change that is not all digits (a
     paste). A whole number in range is reported **at once**, so Save works
     before the field loses focus. **On blur a blank, zero or out-of-range
-    draft reverts to the last good value with no message** — the user asked
+    draft reverts to the value it had when it gained focus, and reports that
+    value again (undoing any prefix committed while typing), with no message** — the user asked
     for no warning, so there is no `role="alert"` here. Nothing clamps any
-    more: an out-of-range value reverts rather than snapping to the bound. A
+    more: typing 400 into a 1..366 field reverts to the old value, not to the
+    bound and not to the committed prefix 40. A
     new value from outside replaces the draft unless the draft is a half-typed
     form of the same number. Pinned by `dates/NumberField.test.tsx` and
     `whenFieldsIntervalAcceptsAReplacedNumber`.
