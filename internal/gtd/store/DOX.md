@@ -34,7 +34,8 @@ and the merge-apply). This is the only package that issues SQL.
   whose `String()` is the same bytes with `pinned` either way. It
   lives here, not in `../domain`, because that package may not import
   `internal/platform/hlc`. `validateChange` and `../api`'s item create and
-  patch call it; a failure wraps `domain.ErrValidation`.
+  patch call it; a failure wraps `domain.ErrValidation`. `PinMarkerNewer(a,
+  b)` is the marker's merge rule: the greater `pin_at` wins, nil lowest.
 - `templates.go` (M23) — `projectTemplateCols` and `scanProjectTemplate`, the
   column list and scanner the feed and `Apply` share. There is **no
   `TemplateStore`**: templates have no REST CRUD and are written only through
@@ -236,6 +237,16 @@ and the merge-apply). This is the only package that issues SQL.
   rules at read time (the newest marker wins), so a server-side rule would
   only add a rejection that could wedge a row. `pin_at, pinned` sit after
   `occurrence_minutes` in `itemCols` and in all six hand-written places.
+- **The pin marker merges as a register, apart from the row's LWW.** In
+  `upsert`: a winning item row never lowers the stored marker (a stale copy
+  from a device that edited offline before it saw an unpin, a device that
+  never saw the pin, or an older client that sends no pin keys, which
+  decode as nil) — `applyItem` gets the stored marker instead. A **stale**
+  or **duplicate** row whose marker is newer still lands it:
+  `adoptPinMarker` writes just `pin_at`, `pinned` and a fresh `server_seq`
+  onto the stored row (its `updated_at` stays), and the rejection carries
+  the merged row back. The applied echo and the feed always carry the
+  merged row. The client applies the same rule on pull.
 - **Every migration shifts every single-`goose.Down` test by one step.**
   `goose.Down` reverts exactly one migration, so a test that Downs once to reach
   schema *N* silently starts testing *N+1* the moment a new migration lands —
@@ -674,6 +685,9 @@ real constraint failure does).
   rows and counter untouched, Down-then-Up stable), the `Create` / `Update` /
   `ClearPinAt` round trip, `Apply` storing a pin and an unpin marker, and a
   malformed pair as a per-row `invalid` (`TestPinMarkerRejectsMalformed`).
+  The register merge is covered end to end in `../api/pin_test.go`
+  (`TestAWinningRowNeverLowersThePinMarker`,
+  `TestAStaleRowStillLandsANewerPinMarker`).
 - `occurrence_minutes_test.go` covers migration `00006` and the fifth column. It
   must keep asserting: Up adds exactly that column as nullable **INTEGER** with
   no default, `projects` gains nothing, and **no column named

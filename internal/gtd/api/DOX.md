@@ -101,14 +101,20 @@ every row they touch comes from `../store`.
 - Item rows on both DTO sets also carry M38's pin marker: **`pin_at`** (a
   `*string`, the HLC of the item's last pin or unpin, **always an explicit
   key, `null` when unset**) and **`pinned`** (a bool, which it was).
-  `POST /api/items` accepts both; `PATCH` sets `pin_at` with a string,
-  clears it with an explicit `null`, and sets `pinned` with a bool. A
-  non-string `pin_at` or non-bool `pinned` is **400**; a post-patch pair
-  that is not (null, false) or (canonical HLC, either) is **422**
-  (`store.ValidatePin`, also the sync path's per-row `invalid`). The server
-  enforces no "one pin" or Next-membership rule; the client does, at read
-  time. `pin_test.go` covers the sync round trip (pin, then a later unpin),
-  the malformed-pair rejection and the REST accept/render/clear.
+  `POST /api/items` accepts both; `PATCH` sets `pin_at` with a string or
+  `null` and `pinned` with a bool. A non-string `pin_at` or non-bool
+  `pinned` is **400**; a post-patch pair that is not (null, false) or
+  (canonical HLC, either) is **422** (`store.ValidatePin`, also the sync
+  path's per-row `invalid`). **The marker only moves forward**: a PATCH
+  that changes it without a strictly newer `pin_at` (a clear, an older
+  HLC, or flipping `pinned` alone) is **422**, because sync merges the
+  marker as a register (greater `pin_at` wins, see ../store) and any
+  device holding the newer marker would undo it. The server enforces no
+  "one pin" or Next-membership rule; the client does, at read time.
+  `pin_test.go` covers the sync round trip (pin, then a later unpin), the
+  register merge (a winning row with an older or missing marker keeps the
+  stored one; a stale row's newer marker lands), the malformed-pair
+  rejection and the REST accept/render/forward-only rule.
 - **`occurrence_minutes` is the only numeric scheduling field, and it has
   `sort_key`'s failure mode.** An *out-of-range* integer decodes fine and is a
   **422** on REST / a per-row `invalid` on sync. A **non-integer** (`"90"`,

@@ -127,7 +127,89 @@ func TestRESTAcceptsAndRendersThePinMarker(t *testing.T) {
 	assert422Patch(t, a, id, map[string]any{"pin_at": nil})
 	patch(map[string]any{"pin_at": 5}, http.StatusBadRequest)
 	patch(map[string]any{"pinned": "yes"}, http.StatusBadRequest)
-	if out := patch(map[string]any{"pin_at": nil, "pinned": false}, http.StatusOK); out["pin_at"] != nil || out["pinned"] != false {
-		t.Fatalf("clear = %v/%v", out["pin_at"], out["pinned"])
+	// The marker only moves forward: a clear, an older pin_at, or a flipped
+	// pinned at the same pin_at is 422; a newer unpin marker is accepted.
+	assert422Patch(t, a, id, map[string]any{"pin_at": nil, "pinned": false})
+	assert422Patch(t, a, id, map[string]any{"pin_at": clientHLC(-time.Minute, 0), "pinned": false})
+	assert422Patch(t, a, id, map[string]any{"pinned": false})
+	unpin := clientHLC(-time.Millisecond, 0)
+	if out := patch(map[string]any{"pin_at": unpin, "pinned": false}, http.StatusOK); out["pin_at"] != unpin || out["pinned"] != false {
+		t.Fatalf("unpin = %v/%v", out["pin_at"], out["pinned"])
+	}
+}
+
+func pinRow(id, updated string, pinAt any, pinned bool) map[string]any {
+	r := map[string]any{
+		"id": id, "title": "t " + updated, "note": "", "status": "next_action",
+		"project_id": nil, "completed_at": nil,
+		"created_at": updated, "updated_at": updated, "deleted_at": nil, "server_seq": 0,
+	}
+	if pinAt != "omit" {
+		r["pin_at"], r["pinned"] = pinAt, pinned
+	}
+	return r
+}
+
+// M38: the pin marker merges as a register apart from the row's LWW. A
+// winning whole-row push that carries an older marker (a device that edited
+// offline before it saw the unpin), or none at all (an older client), keeps
+// the stored marker, and the applied echo and the feed carry the merged row.
+func TestAWinningRowNeverLowersThePinMarker(t *testing.T) {
+	a := newAPI(t)
+	t1 := clientHLC(-4*time.Second, 0)
+	t2 := clientHLC(-3*time.Second, 0)
+	t3 := clientHLC(-2*time.Second, 0)
+	t4 := clientHLC(-time.Second, 0)
+	postSync(t, a, envelope{Kind: "item", Row: pinRow("A", t1, t1, true)})
+	postSync(t, a, envelope{Kind: "item", Row: pinRow("A", t2, t2, false)})
+
+	// The phone renames A at t3, still holding the t1 pin.
+	out := postSync(t, a, envelope{Kind: "item", Row: pinRow("A", t3, t1, true)})
+	applied := out["applied"].([]any)
+	if len(applied) != 1 {
+		t.Fatalf("applied = %v", out)
+	}
+	echo := applied[0].(map[string]any)["row"].(map[string]any)
+	if echo["pin_at"] != t2 || echo["pinned"] != false || echo["title"] != "t "+t3 {
+		t.Fatalf("applied echo = %v", echo)
+	}
+	got := syncItemRowByID(t, a, "A")
+	if got["pin_at"] != t2 || got["pinned"] != false || got["updated_at"] != t3 {
+		t.Fatalf("feed row = %v", got)
+	}
+
+	// An older client sends no pin keys at all.
+	postSync(t, a, envelope{Kind: "item", Row: pinRow("A", t4, "omit", false)})
+	got = syncItemRowByID(t, a, "A")
+	if got["pin_at"] != t2 || got["pinned"] != false || got["updated_at"] != t4 {
+		t.Fatalf("after a keyless push = %v", got)
+	}
+}
+
+// A losing (stale) row whose marker is newer still lands its marker: the
+// stored row keeps its other columns and updated_at, gets a fresh
+// server_seq so other devices pull it, and the stale rejection carries it.
+func TestAStaleRowStillLandsANewerPinMarker(t *testing.T) {
+	a := newAPI(t)
+	t1 := clientHLC(-3*time.Second, 0)
+	t2 := clientHLC(-2*time.Second, 0)
+	postSync(t, a, envelope{Kind: "item", Row: pinRow("A", t2, nil, false)})
+	before := syncItemRowByID(t, a, "A")
+
+	out := postSync(t, a, envelope{Kind: "item", Row: pinRow("A", t1, t1, true)})
+	rejected := out["rejected"].([]any)
+	if len(rejected) != 1 || rejected[0].(map[string]any)["reason"] != "stale" {
+		t.Fatalf("rejected = %v", out)
+	}
+	row := rejected[0].(map[string]any)["row"].(map[string]any)
+	if row["pin_at"] != t1 || row["pinned"] != true {
+		t.Fatalf("stale rejection row = %v", row)
+	}
+	got := syncItemRowByID(t, a, "A")
+	if got["pin_at"] != t1 || got["pinned"] != true || got["updated_at"] != t2 || got["title"] != "t "+t2 {
+		t.Fatalf("stored row = %v", got)
+	}
+	if got["server_seq"].(float64) <= before["server_seq"].(float64) {
+		t.Fatalf("server_seq did not move: %v -> %v", before["server_seq"], got["server_seq"])
 	}
 }
