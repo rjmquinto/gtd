@@ -176,6 +176,17 @@ describe('M38 db / the auto-unpin sweep', () => {
   })
 })
 
+describe('M38 db / unpinning after an offline double pin', () => {
+  it('unpinningTheWinnerDoesNotSurfaceTheStalePin', async () => {
+    await seedItem({ id: 'a', status: 'next_action', pinned_at: '000000000001-0000-AAAAAAAAAAAAAAAA' })
+    await seedItem({ id: 'b', status: 'next_action', pinned_at: '000000000002-0000-BBBBBBBBBBBBBBBB' })
+    expect(await pinnedNextId()).toBe('b')
+    await unpinItem('b')
+    expect(await pinnedNextId()).toBeNull()
+    expect(await db.items.orderBy('pinned_at').count()).toBe(0)
+  })
+})
+
 describe('M38 db / reading the pin', () => {
   it('pinnedRowSortsFirstEvenWhenDeferred', async () => {
     await seedItem({ id: 'old', status: 'next_action', created_at: ts(1) })
