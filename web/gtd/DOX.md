@@ -821,15 +821,17 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
     not pin and either (a) it was the effective pin before and its row is
     no longer in Next (an edit took it out), or (b) its row was outside
     Next before — moved out by a REST call or a pulled edit the sweep never
-    saw — the batch wrote that row, and it is back in Next. A row the batch
+    saw, including a pulled edit to a sibling that took the lead — and the
+    batch put it back in Next, by writing that row or another (completing
+    the sibling that led). A row the batch
     re-pinned (an undo) that did not land in Next is unpinned too. The
     marker goes onto the pinned row if the batch wrote it, otherwise onto
     the batch's first item row. That covers completion,
     delete, Someday, Waiting, a one-off/schedule date, and a sibling
     promoted or reordered above a pinned project leader: the leader is not
     rewritten, the sibling carries the unpin marker, and the leader stays
-    unpinned when it leads again. A hidden pin the batch had nothing to do
-    with (a remote one outside Next) is left alone.
+    unpinned when it leads again. A remote pin outside Next that the batch
+    does not bring back into Next is left alone.
   - **So a pin that leaves Next never comes back on its own**, whether the
     row returns by hand, by clearing its date or by regaining leadership,
     and a pin the user replaced long ago never resurfaces. A minted
