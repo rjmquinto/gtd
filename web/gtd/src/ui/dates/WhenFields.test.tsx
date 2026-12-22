@@ -31,6 +31,39 @@ function last(onChange: ReturnType<typeof vi.fn>): WhenValue {
 }
 
 describe('WhenFields', () => {
+  it('twoEditorsKeepSeparateMonthlyRadioGroups', () => {
+    unmountCurrent?.()
+    unmountCurrent = null
+    const monthly: WhenValue = {
+      kind: 'repeat',
+      rrule: 'FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=1',
+      occurrenceDate: '2026-03-01T00:00',
+      occurrenceMinutes: null,
+    }
+    const byWeekday: WhenValue = {
+      kind: 'repeat',
+      rrule: 'FREQ=MONTHLY;INTERVAL=1;BYDAY=2TU',
+      occurrenceDate: '2026-03-10T00:00',
+      occurrenceMinutes: null,
+    }
+    const { unmount } = render(
+      <>
+        <WhenFields value={monthly} today={TODAY} onChange={() => {}} />
+        <WhenFields value={byWeekday} today={TODAY} onChange={() => {}} />
+      </>,
+    )
+    const [dayA, dayB] = screen.getAllByRole('radio', { name: 'Day of month' })
+    const [weekA, weekB] = screen.getAllByRole('radio', { name: 'Day of week' })
+    expect(dayA.getAttribute('name')).not.toBe(dayB.getAttribute('name'))
+    expect(dayA.getAttribute('name')).toBe(weekA.getAttribute('name'))
+    // Each editor keeps its own checked radio.
+    expect(dayA).toBeChecked()
+    expect(weekB).toBeChecked()
+    expect(weekA).not.toBeChecked()
+    expect(dayB).not.toBeChecked()
+    unmount()
+  })
+
   it('whenControlHasFourModes', () => {
     mount()
     const tabs = screen.getAllByRole('tab')

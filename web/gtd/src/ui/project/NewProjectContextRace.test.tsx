@@ -1,5 +1,6 @@
-// v1.33.0 review fix — a context toggled on an other-action row while a new
-// context is still being created on that row survives the create.
+// v1.33.0 review fixes — a context toggled on an other-action row while a new
+// context is still being created on that row survives the create, and a
+// create that lands after an error leaves the error shown.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor, within } from '@testing-library/react'
@@ -69,6 +70,48 @@ describe('other-action contexts — a create racing a toggle', () => {
     const ctx = created!.actions[1].contextIds ?? []
     expect(ctx).toHaveLength(2)
     expect(ctx).toContain('c-phone')
+    await settle()
+  })
+})
+
+describe('other-action contexts — a create landing after an error', () => {
+  it('lateContextCreateLeavesTheErrorShown', async () => {
+    const real = (await vi.importActual<typeof import('../../db/mutate')>('../../db/mutate'))
+      .createContext
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => (release = r))
+    vi.mocked(createContext).mockImplementationOnce(async (name) => {
+      await gate
+      return real(name)
+    })
+    render(
+      <NewProjectForm
+        initial={{
+          title: '',
+          outcome: '',
+          note: '',
+          actions: [
+            { title: '', status: 'next_action' },
+            { title: 'Call', status: 'next_action' },
+          ],
+        }}
+        today={localToday()}
+        onCreate={async () => {}}
+        onBack={() => {}}
+      />,
+    )
+    const row = within(screen.getByLabelText('Other action').closest('li')!)
+    await userEvent.click(row.getByRole('button', { name: 'Contexts for Call' }))
+    await userEvent.type(row.getByPlaceholderText('Filter or create a context…'), '@desk')
+    await userEvent.click(row.getByRole('button', { name: 'Create “@desk”' }))
+    // Create fails (no project title) while the context create is pending.
+    await userEvent.click(screen.getByRole('button', { name: 'Create project' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Give the project a title.')
+    release()
+    await waitFor(() =>
+      expect(row.getByRole('button', { name: '@desk' })).toHaveAttribute('aria-pressed', 'true'),
+    )
+    expect(screen.getByText('Give the project a title.')).toBeInTheDocument()
     await settle()
   })
 })
