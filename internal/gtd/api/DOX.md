@@ -98,15 +98,17 @@ every row they touch comes from `../store`.
   **no `recurrence_mode` field**: the mode is the `rrule` string's first token
   (`FREQ=` / `AFTER=`), and a separate field would duplicate it with no rule for
   resolving a disagreement.
-- Item rows on both DTO sets also carry M38's **`pinned_at`** (a `*string`,
-  the HLC a task was pinned to the top of Next at), **always an explicit key,
-  `null` when unset**. `POST /api/items` accepts it; `PATCH` sets it with a
-  string and clears it with an explicit `null`; a non-string is **400**, and
-  a string that is not a canonical HLC is **422** (`store.ValidatePinnedAt`,
-  also the sync path's per-row `invalid`). The server enforces no "one pin"
-  or Next-membership rule; the client does, at read time.
-  `pinned_at_test.go` covers the sync round trip, the malformed-value
-  rejection and the REST accept/render/clear.
+- Item rows on both DTO sets also carry M38's pin marker: **`pin_at`** (a
+  `*string`, the HLC of the item's last pin or unpin, **always an explicit
+  key, `null` when unset**) and **`pinned`** (a bool, which it was).
+  `POST /api/items` accepts both; `PATCH` sets `pin_at` with a string,
+  clears it with an explicit `null`, and sets `pinned` with a bool. A
+  non-string `pin_at` or non-bool `pinned` is **400**; a post-patch pair
+  that is not (null, false) or (canonical HLC, either) is **422**
+  (`store.ValidatePin`, also the sync path's per-row `invalid`). The server
+  enforces no "one pin" or Next-membership rule; the client does, at read
+  time. `pin_test.go` covers the sync round trip (pin, then a later unpin),
+  the malformed-pair rejection and the REST accept/render/clear.
 - **`occurrence_minutes` is the only numeric scheduling field, and it has
   `sort_key`'s failure mode.** An *out-of-range* integer decodes fine and is a
   **422** on REST / a per-row `invalid` on sync. A **non-integer** (`"90"`,
@@ -617,9 +619,9 @@ table, and without it Lighthouse flags the manifest.
   fields (`delegated_to`, `sort_key`, `source_item_id`), the five scheduling
   fields (`defer_date`, `rrule`, `series_id`, `occurrence_date` and
   `occurrence_minutes` — all but `series_id` clearable by explicit null) with
-  post-patch validation, (M38) `pinned_at` (set, or cleared by explicit
-  null), soft delete, and context linking. Start: `items.go`.
-  Files: `render.go`, `pinned_at_test.go`.
+  post-patch validation, (M38) the `pin_at` / `pinned` marker (post-patch
+  pair validated), soft delete, and context linking. Start: `items.go`.
+  Files: `render.go`, `pin_test.go`.
 - **Project REST API** — project CRUD plus the child-items listing and
   `source_item_id` provenance. Since M20, `note`, the description, is on the
   DTO and the sync row and is accepted on POST and PATCH. Absent means

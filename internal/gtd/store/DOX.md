@@ -29,8 +29,9 @@ and the merge-apply). This is the only package that issues SQL.
   the rune count of the prefix **before the first `U+0000`** — and
   `storableText(field, v, max)` is the storage-shape gate built on it. See
   "Required text is bounded as stored" under Sync engine.
-- `pinned.go` (M38) — `ValidatePinnedAt(p *string)`: a `pinned_at` is nil or
-  a string `hlc.ParseHLC` accepts and whose `String()` is the same bytes. It
+- `pinned.go` (M38) — `ValidatePin(pinAt *string, pinned bool)`: the pin
+  marker is (nil, false), or a `pin_at` string `hlc.ParseHLC` accepts and
+  whose `String()` is the same bytes with `pinned` either way. It
   lives here, not in `../domain`, because that package may not import
   `internal/platform/hlc`. `validateChange` and `../api`'s item create and
   patch call it; a failure wraps `domain.ErrValidation`.
@@ -45,8 +46,9 @@ and the merge-apply). This is the only package that issues SQL.
   the `ItemFilter` / `ProjectFilter` and `ItemPatch` / `ProjectPatch` /
   `ContextPatch` argument structs. `ItemPatch` carries the five scheduling
   columns plus **four** clear flags — `ClearDeferDate`, `ClearRRule`,
-  `ClearOccurrenceDate`, `ClearOccurrenceMinutes` — and M38's `PinnedAt` /
-  `ClearPinnedAt`. Each clear flag exists for the
+  `ClearOccurrenceDate`, `ClearOccurrenceMinutes` — and M38's `PinAt` /
+  `ClearPinAt` / `Pinned` (the caller validates the post-patch pair). Each
+  clear flag exists for the
   same reason: the state is settable, and a state the UI can enter must be one it
   can leave. There is deliberately **no `ClearSeriesID`**: clearing a rule or an
   anchor leaves series membership as provenance, and `ValidateItemDates`
@@ -223,16 +225,17 @@ and the merge-apply). This is the only package that issues SQL.
     INTEGER or NULL. That is why `domain.Item.OccurrenceMinutes` is `*int` and
     never a float: a fractional value can never reach storage, because the JSON
     decode fails first — see the blast-radius note under "Sync engine".
-- **`00010_pinned_at.sql` (M38) is one `ALTER TABLE items ADD COLUMN
-  pinned_at TEXT` and one `DROP COLUMN` back**, in `00006`'s style: nullable,
-  no default, **no index, no CHECK, no data change**, so no row's
-  `server_seq` or `updated_at` moves and no device re-pulls. The value is the
-  HLC a task was pinned at, stored verbatim; `ValidatePinnedAt` is the only
-  gate. **The server enforces neither "one pin" nor "only in Next"**: two
-  devices may each push a pin offline, and the client resolves both rules at
-  read time, so a server-side rule would only add a rejection that could
-  wedge a row. `pinned_at` sits after `occurrence_minutes` in `itemCols`
-  and in all six hand-written places.
+- **`00010_pin_marker.sql` (M38) adds two columns to `items` — `pin_at TEXT`
+  (nullable, no default) and `pinned INTEGER NOT NULL DEFAULT 0` — and drops
+  both back**, in `00006`'s style: **no index, no CHECK, no data change**, so
+  no row's `server_seq` or `updated_at` moves and no device re-pulls. The
+  pair is the item's pin marker: `pin_at` is the HLC of its last pin or
+  unpin, `pinned` which it was, both stored verbatim; `ValidatePin` is the
+  only gate. **The server enforces neither "one pin" nor "only in Next"**:
+  two devices may each push a pin offline, and the client resolves both
+  rules at read time (the newest marker wins), so a server-side rule would
+  only add a rejection that could wedge a row. `pin_at, pinned` sit after
+  `occurrence_minutes` in `itemCols` and in all six hand-written places.
 - **Every migration shifts every single-`goose.Down` test by one step.**
   `goose.Down` reverts exactly one migration, so a test that Downs once to reach
   schema *N* silently starts testing *N+1* the moment a new migration lands —
@@ -490,7 +493,8 @@ real constraint failure does).
   bare-date `occurrence_date`, a non-canonical or **mixed** rule, a rule with
   no anchor, or an **out-of-range `occurrence_minutes`** is a per-row `invalid`
   here (`TestApplyRejectsAnOutOfRangeOccurrenceMinutes`), and so is a
-  `pinned_at` that is not a canonical HLC (`ValidatePinnedAt`, M38). A malformed date or
+  pin marker that is not (nil, false) or (canonical HLC, either)
+  (`ValidatePin`, M38). A malformed date or
   rule is a **normal
   per-row `invalid`, never a batch 400** — both are JSON strings and always
   decode, unlike the non-finite `sort_key` case.
@@ -665,10 +669,11 @@ real constraint failure does).
 - `project_note_test.go` covers migration `00007` (Up backfills `''` with the
   sync columns and the counter unchanged, and Down keeps every row), the
   store's round trip, and `Apply` carrying, defaulting and bounding `note`.
-- `pinned_at_test.go` covers migration `00010` (nullable TEXT, no default, no
-  CHECK, no index change, rows and counter untouched, Down-then-Up stable),
-  the `Create` / `Update` / `ClearPinnedAt` round trip, `Apply` storing it,
-  and a malformed value as a per-row `invalid` (`TestPinnedAtRejectsMalformed`).
+- `pin_test.go` covers migration `00010` (`pin_at` nullable TEXT with no
+  default, `pinned` INTEGER NOT NULL DEFAULT 0, no CHECK, no index change,
+  rows and counter untouched, Down-then-Up stable), the `Create` / `Update` /
+  `ClearPinAt` round trip, `Apply` storing a pin and an unpin marker, and a
+  malformed pair as a per-row `invalid` (`TestPinMarkerRejectsMalformed`).
 - `occurrence_minutes_test.go` covers migration `00006` and the fifth column. It
   must keep asserting: Up adds exactly that column as nullable **INTEGER** with
   no default, `projects` gains nothing, and **no column named
@@ -801,12 +806,12 @@ real constraint failure does).
   columns (`delegated_to`, `sort_key`, `source_item_id`), the five scheduling
   columns (`defer_date`, `rrule`, `series_id`, `occurrence_date` and
   `occurrence_minutes` — the occurrence's length, not an end datetime) with their
-  four clear flags, (M38) the `pinned_at` pin stamp with its clear flag and
-  shape check, and the soft-delete cascade onto context links. Start:
+  four clear flags, (M38) the `pin_at` / `pinned` pin marker with its clear
+  flag and shape check, and the soft-delete cascade onto context links. Start:
   `items.go`. Files: `migrations/00004_dates.sql`,
   `migrations/00005_retire_due_date.sql`,
   `migrations/00006_occurrence_minutes.sql`, `pinned.go`,
-  `migrations/00010_pinned_at.sql`.
+  `migrations/00010_pin_marker.sql`.
 - **`due_date` retirement** — the one data-changing migration: carries every
   due date into `occurrence_date` at `T00:00`, gives each migrated row a fresh
   `server_seq` from a block above the counter while leaving its `updated_at`

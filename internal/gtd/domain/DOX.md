@@ -111,9 +111,10 @@ hard — everything here is pure and deterministic.
     excludes it from `checkParents`.
   - The four string fields are nullable, never empty-string: `''` sorts below
     every real date, so an undated row would sort as the earliest-dated one.
-- `Item` carries M38's `PinnedAt *string`: the HLC a task was pinned to the
-  top of Next at, or nil. This package states no rule about it. Its shape
-  is checked by `../store`'s `ValidatePinnedAt`, because checking an HLC
+- `Item` carries M38's pin marker, `PinAt *string` (the HLC of the item's
+  last pin or unpin, or nil) and `Pinned bool` (which it was). This package
+  states no rule about them. The pair's shape is checked by `../store`'s
+  `ValidatePin`, because checking an HLC
   needs `internal/platform/hlc`, which this package may not import; "one
   pin, only while in Next" is the client's read-time rule.
 - **The recurrence mode is the rule string's first token, never a stored

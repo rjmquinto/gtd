@@ -7,19 +7,23 @@ import (
 	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/hlc"
 )
 
-// ValidatePinnedAt checks an item's M38 pinned_at: nil (not pinned), or an HLC
-// string that hlc.ParseHLC accepts and whose String() form is the same bytes,
-// so two pins always compare correctly as strings. It lives here rather than in
-// ../domain because that package may not import internal/platform/hlc. Both
-// the sync path (validateChange) and the REST path (../api) call it; a failure
-// wraps domain.ErrValidation, so it is a per-row invalid or a 422.
-func ValidatePinnedAt(p *string) error {
-	if p == nil {
+// ValidatePin checks an item's M38 pin marker: pin_at nil with pinned false
+// (never pinned), or pin_at an HLC string that hlc.ParseHLC accepts and whose
+// String() form is the same bytes (so two markers always compare correctly as
+// strings) with pinned either way. It lives here rather than in ../domain
+// because that package may not import internal/platform/hlc. Both the sync
+// path (validateChange) and the REST path (../api) call it; a failure wraps
+// domain.ErrValidation, so it is a per-row invalid or a 422.
+func ValidatePin(pinAt *string, pinned bool) error {
+	if pinAt == nil {
+		if pinned {
+			return fmt.Errorf("%w: pinned requires pin_at", domain.ErrValidation)
+		}
 		return nil
 	}
-	h, err := hlc.ParseHLC(*p)
-	if err != nil || h.String() != *p {
-		return fmt.Errorf("%w: pinned_at must be an HLC string", domain.ErrValidation)
+	h, err := hlc.ParseHLC(*pinAt)
+	if err != nil || h.String() != *pinAt {
+		return fmt.Errorf("%w: pin_at must be an HLC string", domain.ErrValidation)
 	}
 	return nil
 }
