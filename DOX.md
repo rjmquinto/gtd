@@ -350,8 +350,8 @@ hand-off moves into Strata: gtdd writes each reference into a drop folder on a
 `handoff` volume both services mount, and `stratad` imports it as a
 `YYYY-MM-DD <title>` page tagged `#inbox` and moves the file into `done/`;
 SilverBullet still runs but nothing writes to it) and M38 (one Next task
-pinned to the top — a synced `pinned_at` column, migration `00010`, Dexie
-v8 — plus repeat-number fields that can be cleared and retyped) are all in. **With M37
+pinned to the top — a synced pin marker, `pin_at` + `pinned`, migration
+`00010`, Dexie v8 — plus repeat-number fields that can be cleared and retyped) are all in. **With M37
 Strata's v1 is complete**, and so is the plan's v1: SilverBullet retires once
 its space has been imported. M39 then made Strata's tags their own thing
 (derived from block text, no longer pages) with a tag filter in Search,
@@ -914,14 +914,15 @@ wire change, Dexie version or Go change. `VERSION` 1.19.0. Design:
 M38 answered two requests from daily use. `VERSION` 1.35.0.
 - **Pin one Next task to the top.** Next's row menu has *Pin to top* and
   *Unpin*; the pinned row shows first with a 📌, even when it is deferred,
-  and context chips never hide it. Items carry a synced, nullable
-  `pinned_at` (the HLC of the pin; migration `00010`, Dexie v8). The server
-  checks its shape only. "At most one pin, only while in Next" is the
-  client's, and it never rewrites a row the user did not act on (whole-row
-  LWW): the pin is the newest stamp anywhere, shown only while that task is
-  in Next. A task that leaves Next is unpinned in effect (undo brings the
-  pin back). Moving it back into Next by hand clears its stamp, and Unpin
-  clears every stamp.
+  and context chips never hide it. Items carry a synced pin marker:
+  `pin_at`, the HLC of the row's last pin or unpin, and `pinned`, which it
+  was (migration `00010`, Dexie v8). The server checks the pair's shape only.
+  "At most one pin, only while in Next" is the client's, and it never
+  rewrites a row the user did not act on (whole-row LWW): the row with the
+  newest marker is the pin if that marker is a pin and the row is in Next.
+  Unpin writes an unpin marker on the tapped row. An edit that takes the pin
+  out of Next stamps an unpin marker onto a row the same edit writes, so the
+  pin never comes back on its own; Undo of that edit re-pins it.
 - **Repeat numbers can be cleared.** Interval, Day of month, Day of year and
   After are one `NumberField`: the field may be empty while typing, and a
   blank, zero or out-of-range value reverts on blur with no message.
@@ -1061,7 +1062,7 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   greyed and sorted last — instead of hidden, and (M15) a permanent add field
   at the top of every Engage list that creates that tab's status and inherits
   the active context filter, and (M38) one task pinned to the top of Next
-  (the only part with a server column, `pinned_at`). Entirely client-side over the
+  (the only part with server columns, `pin_at` and `pinned`). Entirely client-side over the
   Dexie mirror — one read
   module, one write path, no new server endpoint. Start:
   `web/gtd/src/ui/clarify/Clarify.tsx`. Files: `web/gtd/src/ui/`, `web/gtd/src/ui/item/`,
@@ -1082,17 +1083,18 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   (`first_push_at`, `syncSoon`). Detail in ./internal/gtd/notes,
   ./internal/strata, ./web/gtd/src/ui.
 - **Pinning a Next task (M38)** — at most one task pinned to the top of
-  Engage's Next list, synced across devices. A nullable `pinned_at` HLC on
-  items, shape-checked by the server and stored verbatim; the one-pin and
-  only-in-Next rules are the client's — the newest stamp is the pin, shown
-  only while in Next (`engageList`, before context narrowing), with
-  `pinItem` / `unpinItem` and a sweep inside `applyLocal` that writes only
-  rows the batch already wrote. Start:
+  Engage's Next list, synced across devices. A pin marker on items (`pin_at`
+  HLC + `pinned`), shape-checked by the server and stored verbatim; the
+  one-pin and only-in-Next rules are the client's — the newest marker is the
+  pin if it is a pin and its row is in Next (`engageList`, before context
+  narrowing), with `pinItem` / `unpinItem` writing only their row, a sweep
+  inside `applyLocal` that stamps an unpin marker onto a row the batch
+  already wrote when the pin leaves Next, and the undos re-pinning. Start:
   `web/gtd/src/db/mutate.ts`. Files: `web/gtd/src/db/queries.ts`,
   `web/gtd/src/db/schema.ts`, `web/gtd/src/ui/engage/ActionList.tsx`,
   `internal/gtd/store/pinned.go`,
-  `internal/gtd/store/migrations/00010_pinned_at.sql`,
-  `internal/gtd/api/items.go`. Detail in ./web/gtd, ./web/gtd/src/ui,
+  `internal/gtd/store/migrations/00010_pin_marker.sql`,
+  `internal/gtd/api/items.go`, `web/gtd/src/ui/useUndo.ts`. Detail in ./web/gtd, ./web/gtd/src/ui,
   ./internal/gtd/store, ./internal/gtd/api.
 - **Creating a project (M20)** — one form, used by Clarify's Project step and
   the Projects tab's `/projects/new`. It holds the title, the outcome (which
