@@ -270,6 +270,25 @@ describe('links review fixes', () => {
     expect(suggestionsFor(all, 'Deep Learning').map((s) => s.title)).toEqual(['deep learning', 'Deep Learning Book'])
   })
 
+  it('a half-typed tag, once saved, is never offered as an existing tag', async () => {
+    await open([['a', 'x']])
+    await tagged('#work')
+    editAt('a', 1)
+    await userEvent.keyboard(' #wor')
+    await screen.findByRole('option', { name: '#work' })
+    // Past the 300 ms save: the stored text now holds "#wor".
+    await waitFor(async () => expect((await db.blocks.get('a'))!.text).toBe('x #wor'))
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['#work'])
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(box('a').value).toBe('x #work'))
+    // A brand-new tag never lists itself either.
+    await userEvent.keyboard(' #zzq')
+    await waitFor(async () => expect((await db.blocks.get('a'))!.text).toBe('x #work #zzq'))
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
   it('a picked tag with no bare form (C++, Q&A) becomes #[[…]]', async () => {
     await open([['a', 'x']])
     await tagged('#[[C++]] and #[[Q&A]]')

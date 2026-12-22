@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { applyLocal, saveBlock, setBlockText } from './mutate'
-import { MAX_PAGE_RESULTS, MAX_RESULTS, search, tagCounts, tagNames } from './queries'
+import { MAX_PAGE_RESULTS, MAX_RESULTS, search, tagCounts, withTextTags } from './queries'
 import { db } from './schema'
 import { pageIdFor } from '../domain/links'
 
@@ -163,7 +163,19 @@ describe('tags (M39)', () => {
     await seed([], [['i', DAY, '#Inbox · captured'], ['j', DAY, '#inbox']])
     const counts = await tagCounts()
     expect(counts[0]).toEqual({ key: 'inbox', name: 'inbox', count: 2 })
-    expect(await tagNames()).toEqual(['inbox', 'work', 'alpha', 'Read Later', 'zeta'])
+    expect(counts.map((t) => t.name)).toEqual(['inbox', 'work', 'alpha', 'Read Later', 'zeta'])
+    // Skipping the block being edited, then counting its editor text instead.
+    const skipped = await tagCounts('c')
+    expect(skipped.find((t) => t.key === 'alpha')).toBeUndefined()
+    expect(skipped.find((t) => t.key === 'work')!.count).toBe(2)
+    expect(withTextTags(skipped, '#Alpha #new #work #work').map((t) => [t.name, t.count])).toEqual([
+      ['inbox', 2],
+      ['work', 3],
+      ['Alpha', 1],
+      ['new', 1],
+      ['Read Later', 1],
+      ['zeta', 1],
+    ])
   })
 
   it('a tag filter keeps blocks carrying every picked tag, by their own text, and lists no pages', async () => {

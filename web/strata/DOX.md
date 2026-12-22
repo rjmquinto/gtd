@@ -180,9 +180,11 @@ HLC's normative definition (`../../internal/platform/hlc`).
   `linkTitles()` (live pages plus linked-only titles, one per key) show —
   an exact key match first, then prefix, then substring matches — plus
   "New page: …". In a `#tag` or `#[[…` being typed (`kind: 'tag'`) the list
-  ("Tag suggestions") offers existing tags instead (`tagNames()`, the tag
-  filter's order, shown as `#name`), with no "New page" row: typing a tag
-  creates it. While open, ↑/↓, Enter/Tab and
+  ("Tag suggestions") offers existing tags instead (the tag filter's order,
+  shown as `#name`), with no "New page" row: typing a tag creates it. The
+  block being edited counts from the editor's text minus the tag being typed
+  (`tagCounts(skip)` + `withTextTags`), never from its stored row, so a
+  half-typed tag saved after a pause is never offered as an existing one. While open, ↑/↓, Enter/Tab and
   Esc belong to it. A tag that is not all tag-word characters (a space, `C++`;
   `bareTag`) becomes `#[[…]]`. A pick or Esc closes
   the list until the text next changes (moving the caret keeps it closed;
@@ -421,7 +423,7 @@ HLC's normative definition (`../../internal/platform/hlc`).
   index, tag links, tag autocomplete and the chips in `/search`. Start:
   `src/ui/SearchView.tsx` (`TagChips`). Files: `src/domain/links.ts`
   (`tagKeys`), `src/db/schema.ts` (`tags`, `derive`, `healDerived`),
-  `src/db/queries.ts` (`tagCounts`, `tagNames`, `search`),
+  `src/db/queries.ts` (`tagCounts`, `withTextTags`, `search`),
   `src/ui/BlockView.tsx`, `src/ui/suggest.ts`, `src/ui/LinkSuggest.tsx`,
   `src/ui/References.tsx` (`childMarks`), `src/nav.ts` (`searchPath`,
   `readRoute`).

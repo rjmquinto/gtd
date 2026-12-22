@@ -5,9 +5,11 @@ import { useSuggestions } from './suggest'
 // Tag names resolve only when the test says so, to hold the window in which
 // useLiveQuery still has the previous kind's result (review round 1, PR #56).
 let releaseTags: (names: string[]) => void = () => {}
-vi.mock('../db/queries', () => ({
+vi.mock('../db/queries', async (actual) => ({
+  ...(await actual<typeof import('../db/queries')>()),
   linkTitles: async () => ['Deep Learning'],
-  tagNames: () => new Promise<string[]>((r) => (releaseTags = r)),
+  tagCounts: () =>
+    new Promise((r) => (releaseTags = (names: string[]) => r(names.map((name) => ({ key: name, name, count: 1 }))))),
 }))
 
 describe('useSuggestions', () => {
@@ -22,6 +24,7 @@ describe('useSuggestions', () => {
     await new Promise((r) => setTimeout(r, 50))
     expect(result.current).toEqual([])
     await act(async () => releaseTags(['deep-work']))
+    // (#inbox is always listed; "dee" does not match it.)
     await waitFor(() => expect(result.current).toEqual([{ title: 'deep-work', isNew: false }]))
     // And back: no tags offered inside [[.
     rerender({ q: 'dee', kind: 'link' })

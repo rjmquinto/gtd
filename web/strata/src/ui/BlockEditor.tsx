@@ -153,7 +153,16 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
 
   const open = editing ? openLinkAt(value, caret) : null
   const query = open && open.start !== dismissed ? open.query : null
-  const items = useSuggestions(query, open?.kind ?? 'link')
+  // For a tag: this block's text without the tag being typed, so the list
+  // never offers the half-typed tag itself (it may already be saved).
+  let rest = value
+  if (open?.kind === 'tag') {
+    const plain = value[open.start - 1] === '#'
+    let end = caret
+    if (plain) while (end < value.length && /[\p{L}\p{N}_\-/]/u.test(value[end])) end++
+    rest = value.slice(0, open.start - (plain ? 1 : 3)) + value.slice(end)
+  }
+  const items = useSuggestions(query, open?.kind ?? 'link', { blockId: id, rest })
   const listOpen = query !== null && items.length > 0
 
   // accept: the text and caret that taking suggestion s would give.

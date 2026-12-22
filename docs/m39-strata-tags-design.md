@@ -49,9 +49,13 @@ link rewrite: no server, wire or validation change.
   `plainClick` rules. It carries `data-tag`, a `[[link]]` `data-link-title`.
 - **Autocomplete** (`ui/suggest.ts`, `ui/LinkSuggest.tsx`,
   `ui/BlockEditor.tsx`): when `openLinkAt` says `kind: 'tag'` the list
-  ("Tag suggestions") offers the **existing tags** (`tagNames()`, in the
-  chips' order, shown as `#name`) and has **no "New page: …" row**: typing a
-  tag creates it. A picked tag that is not all tag-word characters (a space,
+  ("Tag suggestions") offers the **existing tags** (in the chips' order,
+  shown as `#name`) and has **no "New page: …" row**: typing a tag creates
+  it. The block being edited is left out of the counts
+  (`tagCounts(skip)`) and its other tags are counted from the editor's text
+  minus the tag being typed (`withTextTags`): otherwise a half-typed `#wor`,
+  saved 300 ms after a pause, would be offered first as an existing tag and
+  Enter would split instead of completing `#work`. A picked tag that is not all tag-word characters (a space,
   `C++`, `Q&A`; `bareTag`) becomes `#[[…]]`. `[[`
   keeps offering pages.
 - **The tag filter** (`ui/SearchView.tsx`, `db/queries.ts`, `nav.ts`):

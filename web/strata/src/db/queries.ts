@@ -341,8 +341,10 @@ export async function search(q: string, tags: string[] = []): Promise<SearchResu
 // searchTagged: the blocks for a tag filter (M39) — live, on a live page,
 // carrying every key, and matching the terms when there are any. The index
 // only narrows the candidates; the text decides, as in tagCounts, so a row a
-// tab running older code left with stale `tags` never makes the two
-// disagree.
+// tab running older code left with stale `tags` does not make the two
+// disagree. One residual is accepted: a block such a tab newly tagged can be
+// missing from the index, so from the filter while the chip counts it, until
+// the next heal.
 async function searchTagged(terms: Term[], keys: string[]): Promise<Pick<SearchResult, 'groups' | 'marks' | 'total'>> {
   const match = terms.length > 0 ? compile(terms).match : null
   const tagged = (await db.blocks.where('tags').equals(keys[0]).toArray()).filter(
@@ -397,11 +399,12 @@ export interface TagCount {
 // blocks carry it — #inbox first, always (even when nothing carries it),
 // then the most used, ties A–Z. One scan of live blocks (the search cost
 // model), so the search screen runs it only while open; a block whose
-// `tags` index is empty is never parsed.
-export async function tagCounts(): Promise<TagCount[]> {
+// `tags` index is empty is never parsed. skip leaves one block out: the one
+// being edited, whose tags autocomplete takes from the editor (withTextTags).
+export async function tagCounts(skip?: string): Promise<TagCount[]> {
   const tags = new Map<string, TagCount & { at: string }>()
   for (const b of await onLivePages(await db.blocks.where('live').equals(1).toArray())) {
-    if ((b.tags ?? []).length === 0) continue
+    if (b.id === skip || (b.tags ?? []).length === 0) continue
     const names = new Map<string, string>()
     for (const t of parseLinks(b.text)) {
       if (t.type === 'tag' && !names.has(titleKey(t.title))) names.set(titleKey(t.title), t.title)
@@ -415,13 +418,31 @@ export async function tagCounts(): Promise<TagCount[]> {
       }
     }
   }
-  const inbox = tags.get(INBOX_TAG) ?? { key: INBOX_TAG, name: INBOX_TAG, count: 0, at: '' }
-  tags.delete(INBOX_TAG)
-  const rest = [...tags.values()].sort((a, b) => b.count - a.count || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
-  return [inbox, ...rest].map(({ key, name, count }) => ({ key, name, count }))
+  return orderTags([...tags.values()].map(({ key, name, count }) => ({ key, name, count })))
 }
 
-// tagNames: the tags # autocomplete offers (M39), in the filter's order.
-export async function tagNames(): Promise<string[]> {
-  return (await tagCounts()).map((t) => t.name)
+// orderTags: #inbox first (added with 0 uses when missing), then the most
+// used, ties by key A–Z.
+function orderTags(tags: TagCount[]): TagCount[] {
+  const inbox = tags.find((t) => t.key === INBOX_TAG) ?? { key: INBOX_TAG, name: INBOX_TAG, count: 0 }
+  const rest = tags.filter((t) => t.key !== INBOX_TAG).sort((a, b) => b.count - a.count || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+  return [inbox, ...rest]
+}
+
+// withTextTags: counts (from tagCounts(skip)) plus the tags in text — the
+// skipped block's text as the editor holds it, minus the tag being typed —
+// reordered. A tag already counted keeps its name.
+export function withTextTags(counts: TagCount[], text: string): TagCount[] {
+  const out = new Map(counts.map((t) => [t.key, { ...t }]))
+  const seen = new Set<string>()
+  for (const t of parseLinks(text)) {
+    if (t.type !== 'tag') continue
+    const key = titleKey(t.title)
+    if (seen.has(key)) continue
+    seen.add(key)
+    const c = out.get(key)
+    if (c) c.count++
+    else out.set(key, { key, name: t.title, count: 1 })
+  }
+  return orderTags([...out.values()])
 }
