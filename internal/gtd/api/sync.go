@@ -31,9 +31,10 @@ type syncItemRow struct {
 	// OccurrenceMinutes (M17) is the occurrence's length in whole minutes,
 	// 1..1439; NULL means no end. Explicit key, null when unset.
 	OccurrenceMinutes *int `json:"occurrence_minutes"`
-	// PinnedAt (M38) is the HLC the item was pinned to the top of Next at,
-	// or null. Explicit key, null when unset.
-	PinnedAt    *string `json:"pinned_at"`
+	// PinAt / Pinned (M38) are the Next-pin marker: the HLC of the row's
+	// last pin or unpin (null if never), and which it was. Explicit keys.
+	PinAt       *string `json:"pin_at"`
+	Pinned      bool    `json:"pinned"`
 	CompletedAt *string `json:"completed_at"`
 	CreatedAt   string  `json:"created_at"`
 	UpdatedAt   string  `json:"updated_at"`
@@ -318,7 +319,8 @@ func fromDomainItem(it domain.Item) syncItemRow {
 		SeriesID:          it.SeriesID,
 		OccurrenceDate:    it.OccurrenceDate,
 		OccurrenceMinutes: it.OccurrenceMinutes,
-		PinnedAt:          it.PinnedAt,
+		PinAt:             it.PinAt,
+		Pinned:            it.Pinned,
 		CompletedAt:       it.CompletedAt,
 		CreatedAt:         it.CreatedAt, UpdatedAt: it.UpdatedAt, DeletedAt: it.DeletedAt,
 		ServerSeq: it.ServerSeq,
@@ -335,7 +337,8 @@ func (r syncItemRow) toDomain() domain.Item {
 		SeriesID:          r.SeriesID,
 		OccurrenceDate:    r.OccurrenceDate,
 		OccurrenceMinutes: r.OccurrenceMinutes,
-		PinnedAt:          r.PinnedAt,
+		PinAt:             r.PinAt,
+		Pinned:            r.Pinned,
 		CompletedAt:       r.CompletedAt,
 		CreatedAt:         r.CreatedAt, UpdatedAt: r.UpdatedAt, DeletedAt: r.DeletedAt,
 		ServerSeq: r.ServerSeq,

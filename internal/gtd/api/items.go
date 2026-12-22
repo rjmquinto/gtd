@@ -49,7 +49,8 @@ type itemCreateReq struct {
 	SeriesID          *string  `json:"series_id"`
 	OccurrenceDate    *string  `json:"occurrence_date"`
 	OccurrenceMinutes *int     `json:"occurrence_minutes"`
-	PinnedAt          *string  `json:"pinned_at"`
+	PinAt             *string  `json:"pin_at"`
+	Pinned            *bool    `json:"pinned"`
 }
 
 func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
@@ -95,7 +96,8 @@ func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
-	if err := store.ValidatePinnedAt(req.PinnedAt); err != nil {
+	pinned := req.Pinned != nil && *req.Pinned
+	if err := store.ValidatePin(req.PinAt, pinned); err != nil {
 		writeDomainError(w, err)
 		return
 	}
@@ -123,7 +125,8 @@ func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
 		SeriesID:          req.SeriesID,
 		OccurrenceDate:    req.OccurrenceDate,
 		OccurrenceMinutes: req.OccurrenceMinutes,
-		PinnedAt:          req.PinnedAt,
+		PinAt:             req.PinAt,
+		Pinned:            pinned,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -315,23 +318,40 @@ func (s *server) patchItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// M38: pinned_at is set by an HLC string and cleared (unpinned) by null.
-	// The server checks its shape only; one pin and Next membership are the
-	// client's read-time rules.
-	if rm, ok := raw["pinned_at"]; ok {
+	// M38: the pin marker. pin_at is an HLC string or null; pinned is a
+	// boolean. The post-patch pair is validated; the server checks shape only,
+	// and one pin and Next membership are the client's read-time rules.
+	_, pinAtSent := raw["pin_at"]
+	_, pinnedSent := raw["pinned"]
+	if rm, ok := raw["pin_at"]; ok {
 		if string(rm) == "null" {
-			patch.ClearPinnedAt = true
+			patch.ClearPinAt = true
 		} else {
 			var v string
 			if err := json.Unmarshal(rm, &v); err != nil {
-				writeError(w, http.StatusBadRequest, "pinned_at must be a string or null")
+				writeError(w, http.StatusBadRequest, "pin_at must be a string or null")
 				return
 			}
-			if err := store.ValidatePinnedAt(&v); err != nil {
-				writeDomainError(w, err)
-				return
-			}
-			patch.PinnedAt = &v
+			patch.PinAt = &v
+		}
+	}
+	if rm, ok := raw["pinned"]; ok {
+		var v bool
+		if err := json.Unmarshal(rm, &v); err != nil {
+			writeError(w, http.StatusBadRequest, "pinned must be a boolean")
+			return
+		}
+		patch.Pinned = &v
+	}
+	if pinAtSent || pinnedSent {
+		pinAt := effectivePtr(cur.PinAt, patch.PinAt, patch.ClearPinAt)
+		pinned := cur.Pinned
+		if patch.Pinned != nil {
+			pinned = *patch.Pinned
+		}
+		if err := store.ValidatePin(pinAt, pinned); err != nil {
+			writeDomainError(w, err)
+			return
 		}
 	}
 	if datePatchTouched(raw) {

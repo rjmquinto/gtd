@@ -60,14 +60,16 @@ type ItemPatch struct {
 	OccurrenceMinutes      *int
 	ClearOccurrenceMinutes bool
 
-	// PinnedAt (M38) is the HLC an item was pinned to the top of Next at.
-	// ClearPinnedAt (unpin) wins over the value. The server never enforces one
-	// pin or Next membership; the client resolves both at read time.
-	PinnedAt      *string
-	ClearPinnedAt bool
+	// PinAt / Pinned (M38) set the Next-pin marker; ClearPinAt sets pin_at to
+	// NULL and wins over PinAt. The caller validates the post-patch pair. The
+	// server never enforces one pin or Next membership; the client resolves
+	// both at read time.
+	PinAt      *string
+	ClearPinAt bool
+	Pinned     *bool
 }
 
-const itemCols = `id, title, note, status, project_id, delegated_to, sort_key, source_item_id, defer_date, rrule, series_id, occurrence_date, occurrence_minutes, pinned_at, completed_at, created_at, updated_at, deleted_at, server_seq`
+const itemCols = `id, title, note, status, project_id, delegated_to, sort_key, source_item_id, defer_date, rrule, series_id, occurrence_date, occurrence_minutes, pin_at, pinned, completed_at, created_at, updated_at, deleted_at, server_seq`
 
 // Create inserts a new item. If in.Id is empty a fresh UUIDv7 is generated.
 // created_at/updated_at are stamped and a new server_seq is assigned.
@@ -94,10 +96,10 @@ func (s *ItemStore) Create(ctx context.Context, in domain.Item) (domain.Item, er
 		}
 		in.ServerSeq = seq
 		_, err = tx.ExecContext(ctx,
-			`INSERT INTO items (`+itemCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO items (`+itemCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			in.Id, in.Title, in.Note, string(in.Status), in.ProjectID,
 			in.DelegatedTo, in.SortKey, in.SourceItemID,
-			in.DeferDate, in.Rrule, in.SeriesID, in.OccurrenceDate, in.OccurrenceMinutes, in.PinnedAt,
+			in.DeferDate, in.Rrule, in.SeriesID, in.OccurrenceDate, in.OccurrenceMinutes, in.PinAt, in.Pinned,
 			in.CompletedAt, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
 		return err
 	})
@@ -209,11 +211,14 @@ func (s *ItemStore) Update(ctx context.Context, id string, patch ItemPatch) (dom
 			cur.OccurrenceMinutes = &v
 		}
 		switch {
-		case patch.ClearPinnedAt:
-			cur.PinnedAt = nil
-		case patch.PinnedAt != nil:
-			v := *patch.PinnedAt
-			cur.PinnedAt = &v
+		case patch.ClearPinAt:
+			cur.PinAt = nil
+		case patch.PinAt != nil:
+			v := *patch.PinAt
+			cur.PinAt = &v
+		}
+		if patch.Pinned != nil {
+			cur.Pinned = *patch.Pinned
 		}
 		now := s.db.clock.Now().String()
 		switch {
@@ -229,10 +234,10 @@ func (s *ItemStore) Update(ctx context.Context, id string, patch ItemPatch) (dom
 		cur.ServerSeq = seq
 		cur.UpdatedAt = now
 		_, err = tx.ExecContext(ctx,
-			`UPDATE items SET title = ?, note = ?, status = ?, project_id = ?, delegated_to = ?, sort_key = ?, source_item_id = ?, defer_date = ?, rrule = ?, series_id = ?, occurrence_date = ?, occurrence_minutes = ?, pinned_at = ?, completed_at = ?, updated_at = ?, server_seq = ? WHERE id = ?`,
+			`UPDATE items SET title = ?, note = ?, status = ?, project_id = ?, delegated_to = ?, sort_key = ?, source_item_id = ?, defer_date = ?, rrule = ?, series_id = ?, occurrence_date = ?, occurrence_minutes = ?, pin_at = ?, pinned = ?, completed_at = ?, updated_at = ?, server_seq = ? WHERE id = ?`,
 			cur.Title, cur.Note, string(cur.Status), cur.ProjectID,
 			cur.DelegatedTo, cur.SortKey, cur.SourceItemID,
-			cur.DeferDate, cur.Rrule, cur.SeriesID, cur.OccurrenceDate, cur.OccurrenceMinutes, cur.PinnedAt,
+			cur.DeferDate, cur.Rrule, cur.SeriesID, cur.OccurrenceDate, cur.OccurrenceMinutes, cur.PinAt, cur.Pinned,
 			cur.CompletedAt, cur.UpdatedAt, cur.ServerSeq, id)
 		if err != nil {
 			return err
@@ -320,13 +325,13 @@ func scanItem(r rowScanner) (domain.Item, error) {
 		seriesID          sql.NullString
 		occurrenceDate    sql.NullString
 		occurrenceMinutes sql.NullInt64
-		pinnedAt          sql.NullString
+		pinAt             sql.NullString
 		completedAt       sql.NullString
 		deletedAt         sql.NullString
 	)
 	err := r.Scan(&it.Id, &it.Title, &it.Note, &status, &projectID,
 		&it.DelegatedTo, &it.SortKey, &sourceItemID,
-		&deferDate, &rrule, &seriesID, &occurrenceDate, &occurrenceMinutes, &pinnedAt,
+		&deferDate, &rrule, &seriesID, &occurrenceDate, &occurrenceMinutes, &pinAt, &it.Pinned,
 		&completedAt, &it.CreatedAt, &it.UpdatedAt, &deletedAt, &it.ServerSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Item{}, fmt.Errorf("%w: item", domain.ErrNotFound)
@@ -357,8 +362,8 @@ func scanItem(r rowScanner) (domain.Item, error) {
 		v := int(occurrenceMinutes.Int64)
 		it.OccurrenceMinutes = &v
 	}
-	if pinnedAt.Valid {
-		it.PinnedAt = &pinnedAt.String
+	if pinAt.Valid {
+		it.PinAt = &pinAt.String
 	}
 	if completedAt.Valid {
 		it.CompletedAt = &completedAt.String
