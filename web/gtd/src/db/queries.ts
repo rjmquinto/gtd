@@ -303,26 +303,37 @@ function leaderLookup(naRows: ItemRow[]): (projectId: string) => string | null {
   return (pid) => leaders.get(pid) ?? null
 }
 
-// pinnedOf — M38's read-time pin rule: the pin is the item with the greatest
-// pinned_at in the WHOLE mirror (any status, tombstones too — the pinned_at
-// index holds only stamped rows), and it is shown only while its tab is
-// 'next'. A newer stamp anywhere therefore outranks every older one with no
-// write to the older row, and two pins set offline on two devices resolve to
-// the later one everywhere with no repair write. HLCs never tie.
+// pinnedOf — M38's read-time pin rule. Every item carries a pin marker
+// (pin_at: the HLC of its last pin or unpin; pinned: which). The row with the
+// greatest pin_at in the WHOLE mirror (any status, tombstones too — the pin_at
+// index holds only stamped rows) is the pin if it is pinned and its tab is
+// 'next'; otherwise nothing is pinned. A newer marker anywhere outranks every
+// older one, so an unpin or a newer pin needs no write to the older row, and
+// two devices' offline pins resolve to the later one everywhere with no
+// repair write. HLCs never tie.
 async function pinnedOf(
   leaderOf: (projectId: string) => string | null,
 ): Promise<ItemRow | null> {
-  const top = await db.items.orderBy('pinned_at').last()
-  if (!top || !top.pinned_at) return null
+  const top = await db.items.orderBy('pin_at').last()
+  if (!top || !top.pin_at || !top.pinned) return null
   return engageTab(top, leaderOf) === 'next' ? top : null
 }
 
 // pinnedNextId — the id of the task pinned to the top of Next, or null. The
-// row menu and the 📌 marker read this, so an outranked stamp never shows as
+// row menu and the 📌 marker read this, so an outranked marker never shows as
 // pinned.
 export async function pinnedNextId(): Promise<string | null> {
   const naFull = await db.items.where('[live+status]').equals([1, 'next_action']).toArray()
   return (await pinnedOf(leaderLookup(naFull)))?.id ?? null
+}
+
+// effectivePinId — pinnedNextId's answer, for mutate.ts's pin write path
+// inside its transaction: it reads only the newest marker's row and that
+// row's project peers (engageTabOf), never the whole next_action set.
+export async function effectivePinId(): Promise<string | null> {
+  const top = await db.items.orderBy('pin_at').last()
+  if (!top || !top.pin_at || !top.pinned) return null
+  return (await engageTabOf(top)) === 'next' ? top.id : null
 }
 
 // engageTabOf — engageTab for one row, computing its project's leader from

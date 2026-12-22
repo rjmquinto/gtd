@@ -69,7 +69,7 @@ describe('EngagePin — M38', () => {
     expect(screen.getAllByRole('img', { name: 'Pinned' })).toHaveLength(1)
     // The menu closed on success.
     expect(screen.queryByRole('group', { name: /Action menu/ })).toBeNull()
-    expect((await db.items.get('c'))!.pinned_at).not.toBeNull()
+    expect((await db.items.get('c'))!.pinned).toBe(true)
   })
 
   it('unpinRestoresNormalOrder', async () => {
@@ -82,7 +82,7 @@ describe('EngagePin — M38', () => {
     await userEvent.click((await openMenu('Charlie')).getByRole('button', { name: 'Unpin' }))
     await waitFor(() => expect(titles()).toEqual(['Alpha', 'Bravo', 'Charlie']))
     expect(screen.queryByRole('img', { name: 'Pinned' })).toBeNull()
-    expect((await db.items.get('c'))!.pinned_at).toBeNull()
+    expect((await db.items.get('c'))!.pinned).toBe(false)
   })
 
   it('pinningAnotherMovesThePin', async () => {
@@ -98,6 +98,20 @@ describe('EngagePin — M38', () => {
     expect(screen.getAllByRole('img', { name: 'Pinned' })).toHaveLength(1)
     // Charlie's row is not rewritten; Bravo's newer stamp outranks it.
     expect(within(rowOf('Charlie')).queryByRole('img', { name: 'Pinned' })).toBeNull()
+  })
+
+  it('undoingACompletionRestoresThePin', async () => {
+    await seedThree()
+    render(<Engage filters={next} />)
+    await screen.findByText('Charlie')
+    await userEvent.click((await openMenu('Charlie')).getByRole('button', { name: 'Pin to top' }))
+    await waitFor(() => expect(titles()[0]).toBe('Charlie'))
+
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Complete Charlie' }))
+    await waitFor(() => expect(titles()).toEqual(['Alpha', 'Bravo']))
+    await userEvent.click(await screen.findByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(titles()).toEqual(['Charlie', 'Alpha', 'Bravo']))
+    expect(within(rowOf('Charlie')).getByRole('img', { name: 'Pinned' })).toBeInTheDocument()
   })
 
   it('aPinnedDeferredRowKeepsItsGreyTitle', async () => {
