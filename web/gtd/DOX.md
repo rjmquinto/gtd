@@ -814,13 +814,17 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
     server's `ValidatePin` requires.
   - **The sweep (`pinBeforeBatch` + `sweepPin`) runs inside `applyLocal`'s
     transaction and writes only a row the batch already wrote.** Before the
-    ops it reads the effective pin (one index read when nothing is pinned;
-    skipped when the batch writes no item). After the ops it reads the
-    newest marker again. If that marker is a pin whose row is no longer in
-    Next, and it was the effective pin before (an edit took it out) or the
-    batch pinned it (an undo whose row did not land back in Next), it
-    stamps an **unpin marker** onto the pinned row if the batch wrote it,
-    otherwise onto the batch's first item row. That covers completion,
+    ops it reads the newest marker and, when it is a pin, whether its row
+    was in Next (one index read when nothing is pinned; skipped when the
+    batch writes no item). After the ops it reads the newest marker again.
+    It stamps an **unpin marker** when that marker is a pin the batch did
+    not pin and either (a) it was the effective pin before and its row is
+    no longer in Next (an edit took it out), or (b) its row was outside
+    Next before — moved out by a REST call or a pulled edit the sweep never
+    saw — the batch wrote that row, and it is back in Next. A row the batch
+    re-pinned (an undo) that did not land in Next is unpinned too. The
+    marker goes onto the pinned row if the batch wrote it, otherwise onto
+    the batch's first item row. That covers completion,
     delete, Someday, Waiting, a one-off/schedule date, and a sibling
     promoted or reordered above a pinned project leader: the leader is not
     rewritten, the sibling carries the unpin marker, and the leader stays
@@ -831,16 +835,24 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
     and a pin the user replaced long ago never resurfaces. A minted
     recurring instance never inherits a marker, because `mintOps` lists its
     fields. A chore's date keeps the task in Next and keeps the pin.
-  - **Undo re-pins explicitly.** `UndoEntry.wasPinned` (set by the screen
-    from `pinnedNextId()` before the write) makes `undoComplete` put the
-    `pin` flag on the op that restores the row's status; `undoDelete(refs,
-    repinId)` puts it on that item's `restore` op. Both are one
-    `applyLocal` group, and the sweep unpins again if the row did not land
-    back in Next. Engage's `ActionList` (complete, Someday, Make it a next
+  - **Undo re-pins explicitly, but never steals a pin.** `UndoEntry.wasPinned`
+    (set by the screen from `pinnedNextId()` before the write) makes
+    `undoComplete` put the `repin` flag on the op that restores the row's
+    status; `undoDelete(refs, repinId)` puts it on that item's `restore` op.
+    `writeOp` honours `repin` only when the newest marker at write time is
+    not a pin, so a task the user pinned since keeps the pin; an unpin
+    since does not block the re-pin. Both are one `applyLocal` group, and
+    the sweep unpins again if the row did not land back in Next. Engage's `ActionList` (complete, Someday, Make it a next
     action, Waiting for) and `ProjectDetail` (complete, delete) pass it;
     ItemList and Clarify handle inbox rows, which are never pinned.
   - Remote applies are not swept (`applyRemote` never writes the outbox);
-    the read rule covers them.
+    the read rule covers them, and rule (b) above catches a pin a remote
+    edit hid when a local edit brings it back.
+  - **The marker merges as a register on every remote path**, the
+    server's rule mirrored (`pinMarkerNewer` / `withNewerPin` in
+    `schema.ts`): a pulled or reconciled row never lowers the local
+    `pin_at`, and a newer remote marker lands on a strictly-newer local
+    row. See "Remote applies: one path only".
 
 ### Recurrence: the mint lives inside `setItemStatus`
 - **The mint is part of the completion, not a separate call.** Every completion
@@ -1179,6 +1191,16 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   same way, so a post-snapshot deletion is pushed back, not resurrected. Equal
   or older local rows: remote wins, no enqueue, exactly as always. Without opts
   the code path is byte-unchanged.
+- **The M38 pin marker is merged, not adopted (`withNewerPin`).** An item's
+  `pin_at` / `pinned` follow a register rule apart from LWW: the greater
+  `pin_at` wins, and null or a missing key is the lowest. An adopted
+  remote row keeps a newer local marker; a skipped (strictly older) remote
+  row still writes its newer marker onto the local row, leaving
+  `updated_at` and the outbox alone. When an adopted row loses to a newer
+  local marker that still has an outbox entry, the entry is **kept**,
+  re-pointed at the adopted row's `updated_at`, so the marker still
+  pushes (the server merges a duplicate's newer marker). `compareAndClear`
+  in `loop.ts` applies the same guard. Pinned by `applyRemote.test.ts`.
 - **The mirror keeps tombstones.** Nothing is ever `.delete()`d from a mirror
   table; the UI filters the indexed `live` flag (1 = live, 0 = tombstoned), which
   is client-only and stripped before a row goes on the wire.
