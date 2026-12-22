@@ -57,14 +57,16 @@ export function formatClockTime(hhmm: string): string {
 // formatOccurrence — the house date style: "Mon 9 Mar", or "Mon 9 Mar, 2pm"
 // when the time is not midnight. With minutes (M17, §3.4) it reads
 // "Mon 9 Mar, 2–3pm": the shared meridiem is elided when the window does not
-// cross midnight, and a crossing window appends "+1" and never elides. With
-// no minutes, or a T00:00 start, the output is BYTE-IDENTICAL to the pre-M17
-// formatter — that is what keeps every existing badge assertion green.
+// cross midnight, and a crossing window appends "+1" and never elides. A
+// T00:00 start WITH minutes is a real midnight start (minutes are only
+// written when a start time was chosen), so it renders as a window too:
+// "Mon 9 Mar, 12–1am" (v1.34.0). With no minutes the output is
+// BYTE-IDENTICAL to the pre-M17 formatter, and T00:00 stays date-only.
 export function formatOccurrence(occ: CivilDateTime, minutes?: number | null): string {
   const [y, m, d] = ymd(occ)
   const time = occ.slice(11, 16)
   const base = `${WEEKDAYS[weekdayIndex(y, m, d)]} ${d} ${MONTHS[m - 1]}`
-  if (time === '00:00') return base
+  if (time === '00:00' && minutes == null) return base
   const [hh, mm] = [Number(time.slice(0, 2)), Number(time.slice(3, 5))]
   const start = clock12(hh, mm)
   if (minutes == null) {

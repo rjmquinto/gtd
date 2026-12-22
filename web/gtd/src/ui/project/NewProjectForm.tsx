@@ -878,7 +878,9 @@ function OtherActionRow({
   }, [focus])
   // Once opened, the Dates panel stays mounted (hidden while closed), so
   // reopening it never re-seeds WhenFields from the stored value, which
-  // cannot carry every editor state (an explicit 00:00 start with an end).
+  // cannot carry every in-progress editor state (a weekly rule with no day
+  // picked stores as no date; a 00:00 start with no end reads back as no
+  // time).
   const [datesMounted, setDatesMounted] = useState(false)
   if (open === 'dates' && !datesMounted) setDatesMounted(true)
   const status: ActionStatus = row.status ?? 'next_action'

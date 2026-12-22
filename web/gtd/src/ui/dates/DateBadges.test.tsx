@@ -503,9 +503,15 @@ describe('DateBadges — M17 an end time', () => {
     expect(container.textContent).toBe('')
   })
 
-  // N24
-  it('aMidnightStartWithMinutesRendersDateOnly', () => {
+  // N24 (v1.34.0) — a T00:00 start with a length is a real midnight start.
+  it('aMidnightStartWithMinutesRendersItsWindow', () => {
     const r = row({ occurrence_date: '2026-03-09T00:00', occurrence_minutes: 60, rrule: null })
+    const { container } = render(<DateBadges row={r} today={TODAY} part="head" />)
+    expect(container.children[0].textContent).toBe('On Mon 9 Mar, 12–1am')
+  })
+
+  it('aMidnightStartWithNoMinutesStillRendersDateOnly', () => {
+    const r = row({ occurrence_date: '2026-03-09T00:00', occurrence_minutes: null, rrule: null })
     const { container } = render(<DateBadges row={r} today={TODAY} part="head" />)
     expect(container.children[0].textContent).toBe('On Mon 9 Mar')
   })

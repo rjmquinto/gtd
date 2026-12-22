@@ -104,6 +104,45 @@ describe('M18 — opening the editor', () => {
     await settle()
   })
 
+  // v1.34.0 — a real midnight start with an end survives a reopen and an
+  // unrelated save: the editor seeds 00:00 → 01:00, Save stays disabled
+  // until something changes, and saving keeps the 60 minutes.
+  it('aMidnightStartWithAnEndSurvivesReopenAndSave', async () => {
+    await seedItem({
+      id: 'x',
+      title: 'Night shift',
+      status: 'next_action',
+      occurrence_date: '2099-03-09T00:00',
+      occurrence_minutes: 60,
+    })
+    renderEngage(scheduledFilters)
+
+    let editor = await openEditor('Night shift')
+    await settle()
+    expect(editor.getByLabelText('On time')).toHaveValue('00:00')
+    expect(editor.getByLabelText('On end time')).toHaveValue('01:00')
+    expect(saveButton()).toBeDisabled()
+
+    await userEvent.type(editor.getByLabelText('Title'), '!')
+    await saveEditor()
+    await listIsBack()
+    let row = (await db.items.get('x'))!
+    expect(row.title).toBe('Night shift!')
+    expect(row.occurrence_date).toBe('2099-03-09T00:00')
+    expect(row.occurrence_minutes).toBe(60)
+
+    editor = await openEditor('Night shift!')
+    expect(editor.getByLabelText('On time')).toHaveValue('00:00')
+    expect(editor.getByLabelText('On end time')).toHaveValue('01:00')
+    await userEvent.type(editor.getByLabelText('Title'), '!')
+    await saveEditor()
+    await listIsBack()
+    row = (await db.items.get('x'))!
+    expect(row.occurrence_date).toBe('2099-03-09T00:00')
+    expect(row.occurrence_minutes).toBe(60)
+    await settle()
+  })
+
   it('waitingRowShowsItsPerson', async () => {
     await seedItem({ id: 'w', title: 'Parts', status: 'waiting_for', delegated_to: 'Alex' })
     renderEngage({ list: 'waiting', contextIds: [], untagged: false })

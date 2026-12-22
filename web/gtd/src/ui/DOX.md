@@ -1298,12 +1298,14 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     mounts, the add form **and** every row's Dates panel gained the feature with
     no second implementation. Eight rules, each pinned:
     1. **An end requires a start time.** `add an end` renders only once
-       `anchorTime !== null`; `remove time` clears the end too. A date-only
-       (`T00:00`) occurrence has no end, and `DateBadges` ignores a length on one.
-       *Inherited wart:* `initialState` maps a stored `00:00` to `anchorTime =
-       null`, so a task starting at exactly midnight cannot have an end. Named,
-       not fixed — fixing it means distinguishing "no time" from "midnight" on the
-       wire.
+       `anchorTime !== null`; `remove time` clears the end too. So minutes are
+       only ever written with a chosen start, and **`T00:00` with minutes is a
+       real midnight start**: `initialState` seeds `00:00` and its end
+       (`seededAnchorTime`; never on a chore, U7), and `formatOccurrence` renders
+       its window (`12–1am`). `T00:00` with null minutes is a date with no time.
+       A `00:00` start with **no** end therefore still saves as a date only, and
+       `AnchorRow` says so under the time ("A 00:00 start with no end is saved as
+       a date only.") rather than dropping it silently.
     2. **Seed: start + 60 minutes, wrapped** (`23:30` → `00:30`).
     3. **Editing `Starts` shifts `Ends` by the same delta**, preserving the
        duration — the calendar-app convention, and what removes the whole class of
@@ -1350,7 +1352,8 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     `seededOnceShowsOnADateSelectedAndEmitsOnceOnMount`).
   - **The badge tells a one-off from a repeat at a glance**: a one-off's single
     occurrence chip reads **`On Mon 9 Mar, 2pm`**; a repeat's reads bare
-    `Mon 9 Mar, 2pm` beside `Repeats …`. `T00:00` renders date-only. So a chore
+    `Mon 9 Mar, 2pm` beside `Repeats …`. `T00:00` with no length renders
+    date-only (with one it is a midnight window, `12–1am`). So a chore
     in Next reads as ↻ + a **bare** due day — *this is when it is next due*,
     not *you have an appointment* — with no change to `DateBadges` beyond the
     ordering below.
@@ -1477,13 +1480,19 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     windows; **no end control in `completion` mode**; the end surviving an
     `once` ↔ `calendar` switch and **dropped** on a switch into `completion`; a
     seeded end shown on mount with the mount-time re-emit byte-identical to the
-    seed; and `completionModeSeedsItsAnchorToTodayNotTodayPlusN`, which asserts
+    seed — **including a midnight start** (`T00:00` + minutes seeding `00:00` and
+    its end on `once` and `calendar`, never on a chore; `T00:00` with null
+    minutes still seeding no time; the "saved as a date only" note for a `00:00`
+    start with no end; and `ItemEditScreen.test.tsx`'s
+    `aMidnightStartWithAnEndSurvivesReopenAndSave`, the v1.34.0 data-loss
+    regression); and `completionModeSeedsItsAnchorToTodayNotTodayPlusN`, which asserts
     the anchor stays at today when `After` **and** `Unit` change;
   - **the badge** — a minutes-free row byte-identical in text **and class
     string**; the range on a one-off and bare on a repeat with the ↻ marker still
     first; the `+1` with **no `sr-only` node**; a past range's class equal to a
     future one's (still no overdue styling); an orphan length rendering nothing and
-    not throwing; a midnight start rendering date-only;
+    not throwing; a midnight start with a length rendering its window and one
+    without rendering date-only;
   - **the Dates panel** — setting an end on an existing row and seeing the range
     badge; **an untouched Save not clearing an existing end**; an **end-only**
     change being written; `remove end` leaving `occurrence_date` untouched;
@@ -2090,7 +2099,9 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   details blocks Create ("Give it a title or remove it") and takes the
   focus; a blank plain row is skipped. Once opened, a row's Dates panel
   stays mounted (`hidden` while closed), because re-seeding `WhenFields`
-  from a `WhenValue` drops an explicit 00:00 start with an end. Each
+  from a `WhenValue` loses in-progress editor state (a weekly rule with no
+  day picked emits no date; a 00:00 start with no end reads back as no
+  time). Each
   `WhenFields` names its radio group with `useId()`, since two can be
   mounted at once here. A context create that lands late (`onCreated`) does
   not clear the form's error. They become `actions[1…]`, followed by

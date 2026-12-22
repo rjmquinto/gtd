@@ -361,9 +361,8 @@ describe('WhenFields', () => {
     fireEvent.change(screen.getByLabelText('On end time'), { target: { value: '15:30' } })
     expect(screen.getByText('1 hour 30 minutes')).toBeInTheDocument()
 
-    // 1439 minutes (23h59m) from a real time-of-day anchor always crosses
-    // midnight (a start of exactly 00:00 has no time at all — rule 1), so
-    // the line also carries the "next day" suffix; match by substring.
+    // 1439 minutes (23h59m) from a 14:00 start crosses midnight, so the
+    // line also carries the "next day" suffix; match by substring.
     fireEvent.change(screen.getByLabelText('On end time'), { target: { value: '13:59' } })
     expect(screen.getByText(/23 hours 59 minutes/)).toBeInTheDocument()
   })
@@ -416,6 +415,72 @@ describe('WhenFields', () => {
     const onChange = mount(seeded)
     expect(screen.getByLabelText('Anchor end time')).toHaveValue('15:00')
     expect(onChange.mock.calls[0][0]).toEqual(seeded)
+  })
+
+  // v1.34.0 — T00:00 WITH minutes is a real midnight start: it seeds the
+  // 00:00 start and its end, and the mount emit matches the stored value (so
+  // an untouched editor never rewrites the row and never drops the length).
+  it('aMidnightStartWithAnEndSeedsBothTimesAndEmitsTheStoredValue', () => {
+    const seeded: WhenValue = { kind: 'once', occurrenceDate: '2026-03-09T00:00', occurrenceMinutes: 60 }
+    const onChange = mount(seeded)
+    expect(screen.getByLabelText('On time')).toHaveValue('00:00')
+    expect(screen.getByLabelText('On end time')).toHaveValue('01:00')
+    expect(screen.getByText('1 hour')).toBeInTheDocument()
+    expect(onChange).toHaveBeenCalled()
+    for (const [v] of onChange.mock.calls) expect(v).toEqual(seeded)
+  })
+
+  it('aMidnightRepeatWithAnEndSeedsBothTimesAndEmitsTheStoredValue', () => {
+    const seeded: WhenValue = {
+      kind: 'repeat',
+      rrule: 'FREQ=WEEKLY;INTERVAL=1;BYDAY=MO',
+      occurrenceDate: '2026-03-09T00:00',
+      occurrenceMinutes: 90,
+    }
+    const onChange = mount(seeded)
+    expect(screen.getByLabelText('Anchor time')).toHaveValue('00:00')
+    expect(screen.getByLabelText('Anchor end time')).toHaveValue('01:30')
+    expect(onChange).toHaveBeenCalled()
+    for (const [v] of onChange.mock.calls) expect(v).toEqual(seeded)
+  })
+
+  it('aMidnightStartWithNoMinutesStillSeedsNoTime', () => {
+    const seeded: WhenValue = { kind: 'once', occurrenceDate: '2026-03-09T00:00', occurrenceMinutes: null }
+    const onChange = mount(seeded)
+    expect(screen.queryByLabelText('On time')).toBeNull()
+    expect(screen.getByRole('button', { name: 'add a time' })).toBeInTheDocument()
+    for (const [v] of onChange.mock.calls) expect(v).toEqual(seeded)
+  })
+
+  it('aMidnightChoreNeverSeedsAnEnd', () => {
+    // U7: a chore's anchor never has an end, whatever the stored value says.
+    const onChange = mount({
+      kind: 'repeat',
+      rrule: 'AFTER=3;UNIT=DAY',
+      occurrenceDate: '2026-03-09T00:00',
+      occurrenceMinutes: 60,
+    })
+    expect(screen.queryByLabelText('Next due time')).toBeNull()
+    expect(last(onChange)).toEqual({
+      kind: 'repeat',
+      rrule: 'AFTER=3;UNIT=DAY',
+      occurrenceDate: '2026-03-09T00:00',
+      occurrenceMinutes: null,
+    })
+  })
+
+  it('aMidnightStartWithNoEndSaysItIsSavedAsADateOnly', async () => {
+    const note = 'A 00:00 start with no end is saved as a date only.'
+    mount()
+    await userEvent.click(screen.getByRole('tab', { name: 'On a date' }))
+    await userEvent.click(screen.getByRole('button', { name: 'add a time' }))
+    expect(screen.queryByText(note)).toBeNull() // 09:00
+    fireEvent.change(screen.getByLabelText('On time'), { target: { value: '00:00' } })
+    expect(screen.getByText(note)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'add an end' }))
+    expect(screen.queryByText(note)).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'remove end' }))
+    expect(screen.getByText(note)).toBeInTheDocument()
   })
 
   it('completionModeSeedsItsAnchorToTodayNotTodayPlusN', async () => {

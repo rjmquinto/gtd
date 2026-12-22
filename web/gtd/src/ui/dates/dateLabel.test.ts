@@ -61,9 +61,19 @@ describe('ui/dates/dateLabel — M17 end times', () => {
     }
   })
 
-  // Y2
-  it('formatOccurrenceIgnoresMinutesOnAMidnightStart', () => {
-    expect(formatOccurrence('2026-03-09T00:00', 60)).toBe('Mon 9 Mar')
+  // Y2 (v1.34.0) — a T00:00 start WITH minutes is a real midnight start
+  // (minutes are only written when a start time was chosen), so it renders
+  // its window; T00:00 with no minutes stays date-only.
+  it('formatOccurrenceRendersAMidnightStartWithMinutesAsAWindow', () => {
+    expect(formatOccurrence('2026-03-09T00:00', 60)).toBe('Mon 9 Mar, 12–1am')
+    expect(formatOccurrence('2026-03-09T00:00', 90)).toBe('Mon 9 Mar, 12–1:30am')
+    expect(formatOccurrence('2026-03-09T00:00', 720)).toBe('Mon 9 Mar, 12am–12pm')
+  })
+
+  it('formatOccurrenceKeepsAMidnightStartWithNoMinutesDateOnly', () => {
+    expect(formatOccurrence('2026-03-09T00:00')).toBe('Mon 9 Mar')
+    expect(formatOccurrence('2026-03-09T00:00', null)).toBe('Mon 9 Mar')
+    expect(formatOccurrence('2026-03-09T00:00', undefined)).toBe('Mon 9 Mar')
   })
 
   // Y3
