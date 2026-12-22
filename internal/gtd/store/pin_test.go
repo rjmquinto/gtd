@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 
@@ -146,11 +147,17 @@ func TestItemStoreRoundTripsThePinMarker(t *testing.T) {
 	if got, _ = items.Get(ctx, created.Id); !eqStr(got.PinAt, p2) {
 		t.Fatalf("an unrelated patch changed PinAt to %v", got.PinAt)
 	}
-	if _, err := items.Update(ctx, created.Id, ItemPatch{ClearPinAt: true, PinAt: &p1}); err != nil {
-		t.Fatal(err)
+	// The marker only moves forward, checked against the row Update reads
+	// in its own transaction: a clear, an older pin_at, or flipping pinned
+	// alone is a validation error and changes nothing.
+	yes := true
+	for _, bad := range []ItemPatch{{ClearPinAt: true, PinAt: &p1}, {PinAt: &p1}, {Pinned: &yes}} {
+		if _, err := items.Update(ctx, created.Id, bad); !errors.Is(err, domain.ErrValidation) {
+			t.Fatalf("Update(%+v) err = %v, want ErrValidation", bad, err)
+		}
 	}
-	if got, _ = items.Get(ctx, created.Id); got.PinAt != nil {
-		t.Fatalf("ClearPinAt did not win: %v", got.PinAt)
+	if got, _ = items.Get(ctx, created.Id); !eqStr(got.PinAt, p2) || got.Pinned {
+		t.Fatalf("a rejected patch changed the marker to %v/%v", got.PinAt, got.Pinned)
 	}
 }
 

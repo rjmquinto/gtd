@@ -80,6 +80,9 @@ func (s *ItemStore) Create(ctx context.Context, in domain.Item) (domain.Item, er
 	if in.Status == "" {
 		in.Status = domain.StatusInbox
 	}
+	if err := checkPinAhead(s.db.clock, in.PinAt); err != nil {
+		return domain.Item{}, err
+	}
 	now := s.db.clock.Now().String()
 	in.CreatedAt, in.UpdatedAt = now, now
 	in.DeletedAt = nil
@@ -210,6 +213,7 @@ func (s *ItemStore) Update(ctx context.Context, id string, patch ItemPatch) (dom
 			v := *patch.OccurrenceMinutes
 			cur.OccurrenceMinutes = &v
 		}
+		prevPinAt, prevPinned := cur.PinAt, cur.Pinned
 		switch {
 		case patch.ClearPinAt:
 			cur.PinAt = nil
@@ -219,6 +223,19 @@ func (s *ItemStore) Update(ctx context.Context, id string, patch ItemPatch) (dom
 		}
 		if patch.Pinned != nil {
 			cur.Pinned = *patch.Pinned
+		}
+		// M38: the marker only moves forward — unchanged, or a strictly
+		// newer pin_at than the row read in THIS transaction (a sync push
+		// may have landed since the caller looked), and not ahead of the
+		// server clock. Sync merges it as a register, so anything else
+		// would be undone by the next device holding the newer marker.
+		if !eqPinAt(cur.PinAt, prevPinAt) || cur.Pinned != prevPinned {
+			if !PinMarkerNewer(cur.PinAt, prevPinAt) {
+				return fmt.Errorf("%w: pin_at may only move forward: send a newer HLC", domain.ErrValidation)
+			}
+			if err := checkPinAhead(s.db.clock, cur.PinAt); err != nil {
+				return err
+			}
 		}
 		now := s.db.clock.Now().String()
 		switch {

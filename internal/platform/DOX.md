@@ -7,7 +7,7 @@ or more apps need lives here, once.
 
 ## Ownership
 - `hlc/` — the hybrid logical clock: the `HLC` type and its fixed-width codec,
-  `ParseHLC`, `NewNodeID`, the process `Clock` (`Now`, `Update`, `Last`, and
+  `ParseHLC`, `NewNodeID`, the process `Clock` (`Now`, `Update`, `CheckAhead`, `Last`, and
   the `WithWall`/`WithSeed`/`WithMaxDrift` options), and the sentinels
   `ErrMalformedHLC` and `ErrClockDrift`. Moved from gtd's `domain` in M27.
 - `ids/` — `NewID()`, the UUIDv7 row id. Moved from gtd's `domain` in M27.
@@ -71,6 +71,8 @@ or more apps need lives here, once.
   with `ErrClockDrift` and `last` is **not** advanced — poisoning the clock
   with a far-future value is exactly the attack the guard prevents. Modest skew
   (a device a few minutes fast) is accepted and ordered correctly.
+  `CheckAhead(h)` is the same guard without folding `h` in, for an HLC
+  carried as data rather than as a receive event (gtd's M38 `pin_at`).
 - **`ErrMalformedHLC` is standalone.** Before M27 it wrapped gtd's
   `ErrValidation`; platform code cannot know an app's error kinds, and no
   caller ever surfaced a parse error to a client (the sync paths turn it into

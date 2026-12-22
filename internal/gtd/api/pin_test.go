@@ -213,3 +213,26 @@ func TestAStaleRowStillLandsANewerPinMarker(t *testing.T) {
 		t.Fatalf("server_seq did not move: %v -> %v", before["server_seq"], got["server_seq"])
 	}
 }
+
+// A pin_at further ahead of the server clock than the HLC max drift (10
+// minutes) would outrank every later pin or unpin: it is a sync invalid
+// (even with an ordinary updated_at) and a 422 on REST create and patch.
+func TestAPinAtAheadOfTheServerClockIsRejected(t *testing.T) {
+	a := newAPI(t)
+	now := clientHLC(-time.Second, 0)
+	future := clientHLC(time.Hour, 0)
+	out := postSync(t, a, envelope{Kind: "item", Row: pinRow("F", now, future, true)})
+	rejected := out["rejected"].([]any)
+	if len(rejected) != 1 || rejected[0].(map[string]any)["reason"] != "invalid" {
+		t.Fatalf("rejected = %v, want one invalid", out)
+	}
+	assert422(t, a, map[string]any{"title": "f", "pin_at": future, "pinned": true})
+	id := createItem(t, a, map[string]any{"title": "plain"})["id"].(string)
+	assert422Patch(t, a, id, map[string]any{"pin_at": future, "pinned": true})
+	// Within the drift window is fine.
+	soon := clientHLC(time.Minute, 0)
+	rec := a.auth(t, http.MethodPatch, "/api/items/"+id, map[string]any{"pin_at": soon, "pinned": true})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("a pin_at one minute ahead: %d %s", rec.Code, rec.Body)
+	}
+}
