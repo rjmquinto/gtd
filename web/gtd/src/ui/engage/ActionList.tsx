@@ -6,9 +6,10 @@ import {
   engageList,
   notYet,
   pendingItemIds,
+  pinnedNextId,
   seriesOpenCounts,
 } from '../../db/queries'
-import { setItemStatus } from '../../db/mutate'
+import { pinItem, setItemStatus, unpinItem } from '../../db/mutate'
 import type { ItemRow } from '../../db/schema'
 import { engageItemPath, engageProjectPath, type EngageFilters } from '../../routes'
 import { navigate } from '../../nav'
@@ -130,8 +131,32 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
   // writes no `item` outbox entry — still flips this badge (M11 §2.8).
   const pending = useLiveQuery(pendingItemIds, [], new Set<string>())
 
+  // M38: the one task pinned to the top of Next (null on the other tabs). The
+  // marker and the menu's Pin / Unpin read this, never a row's own pinned_at,
+  // so a stale second pin from another device never shows as pinned.
+  const pinnedId = useLiveQuery(
+    () => (filters.list === 'next' ? pinnedNextId() : Promise.resolve(null)),
+    [filters.list],
+    null,
+  )
+
   const [focus, setFocus] = useState(0)
   const [expanded, setExpanded] = useState<ExpandedPanel>(null)
+  const [menuError, setMenuError] = useState<{ id: string; message: string } | null>(null)
+
+  // Pin to top / Unpin, from the Next menu. pinItem throws when the row has
+  // left Next under the open menu (a pull); the menu stays open with the
+  // message, per the await/try/catch + role="alert" rule.
+  async function togglePin(row: ItemRow, pin: boolean) {
+    try {
+      if (pin) await pinItem(row.id)
+      else await unpinItem(row.id)
+      setMenuError(null)
+      setExpanded(null)
+    } catch (e) {
+      setMenuError({ id: row.id, message: e instanceof Error ? e.message : String(e) })
+    }
+  }
   // Set by the who panel's onSaved, read by its onClose: a successful delegate
   // closes the WHOLE panel (menu included), even when the row stays in the
   // same tab (a snoozed delegate that stays in Scheduled); Cancel returns to
@@ -233,6 +258,11 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
                 }
               >
                 <span className={ROW_TITLE_LINE}>
+                  {filters.list === 'next' && r.id === pinnedId && (
+                    <span role="img" aria-label="Pinned" title="Pinned" className="shrink-0 text-xs">
+                      📌
+                    </span>
+                  )}
                   <span className={ROW_TITLE_BOX}>
                     <span className={ROW_TITLE + (muted ? ' ' + ROW_MUTED : '')} title={r.title}>
                       {r.title}
@@ -277,13 +307,14 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
                 type="button"
                 aria-label={`Actions for ${r.title}`}
                 className="min-h-[2rem] min-w-[2rem] shrink-0 rounded border px-2 text-xs"
-                onClick={() =>
+                onClick={() => {
+                  setMenuError(null)
                   setExpanded((cur) =>
                     cur?.id === r.id && cur.panel === 'menu'
                       ? null
                       : { id: r.id, panel: 'menu' },
                   )
-                }
+                }}
               >
                 ⋯
               </button>
@@ -295,6 +326,17 @@ export function ActionList({ filters, today, onClearFilters }: ActionListProps) 
                 aria-label={`Action menu for ${r.title}`}
                 className="flex w-full flex-col gap-1 rounded border p-2"
               >
+                {/* M38: at most one pin, and only on Next. */}
+                {filters.list === 'next' && (
+                  <RowMenuButton onClick={() => void togglePin(r, r.id !== pinnedId)}>
+                    {r.id === pinnedId ? 'Unpin' : 'Pin to top'}
+                  </RowMenuButton>
+                )}
+                {menuError?.id === r.id && (
+                  <p role="alert" className="text-sm text-red-700">
+                    {menuError.message}
+                  </p>
+                )}
                 {r.status !== 'next_action' && (
                   <RowMenuButton
                     onClick={() => {
