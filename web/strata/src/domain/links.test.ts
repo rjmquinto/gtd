@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { findMentions, linkMentions, linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, refKeys, retitleLinks, titleKey } from './links'
+import { findMentions, linkMentions, linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, refKeys, retitleLinks, tagKeys, titleKey } from './links'
 import { sha256Hex } from './sha256'
 
 const kinds = (s: string) => parseLinks(s).map((t) => (t.type === 'text' ? `text:${t.text}` : `${t.type}:${t.title}`))
@@ -17,7 +17,7 @@ describe('links', () => {
       'text:!',
     ])
     expect(kinds('#start (#inner) [#x]')).toEqual(['tag:start', 'text: (', 'tag:inner', 'text:) [', 'tag:x', 'text:]'])
-    expect(linkedTitles('[[ A  b ]] #c-d/e')).toEqual(['A b', 'c-d/e'])
+    expect(linkedTitles('[[ A  b ]] #c-d/e')).toEqual(['A b'])
     // Offsets let an editor map a token back to the text.
     const t = parseLinks('x [[Y]]')[1]
     expect([t.start, t.end]).toEqual([2, 7])
@@ -64,13 +64,14 @@ describe('links', () => {
     expect(sha256Hex('é')).toBe('4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c') // UTF-8, from sha256sum
   })
 
-  it('refKeys lists each linked title key once', () => {
-    expect(refKeys('[[Deep Learning]] and [[deep  learning]], #Errand #[[Prior Art]] x#no')).toEqual([
-      'deep learning',
-      'errand',
-      'prior art',
-    ])
+  it('refKeysListLinksOnlyAndTagKeysListTagsOnly', () => {
+    const text = '[[Deep Learning]] and [[deep  learning]], #Errand #[[Prior Art]] #errand x#no #[[ prior  art ]]'
+    // A tag is no page (M39): refs hold [[links]] only, tags the rest.
+    expect(refKeys(text)).toEqual(['deep learning'])
+    expect(tagKeys(text)).toEqual(['errand', 'prior art'])
     expect(refKeys('plain [[ ]] text')).toEqual([])
+    expect(tagKeys('a#b url.com/x#frag # [[inbox]]')).toEqual([])
+    expect(tagKeys('#2026/q4 (#Read-Later)')).toEqual(['2026/q4', 'read-later'])
   })
 
   it('findMentions matches the whole phrase, ignoring case and spacing, outside links', () => {
@@ -128,20 +129,21 @@ describe('links', () => {
     expect(openLinkAt('url.com#x', 9)).toBeNull()
   })
 
-  it('retitleLinksRewritesLinksAndTagsToTheOldKeyOnly', () => {
+  it('retitleLinksRewritesLinksToTheOldKeyOnlyAndLeavesTags', () => {
     const k = 'deep learning'
+    // Tags are no links (M39): #[[Deep learning]] stays as typed.
     expect(retitleLinks('see [[deep  Learning]], #[[Deep learning]] and [[Other]]', k, 'Neural Nets')).toBe(
-      'see [[Neural Nets]], #[[Neural Nets]] and [[Other]]',
+      'see [[Neural Nets]], #[[Deep learning]] and [[Other]]',
     )
-    // A bare tag stays bare when the new title is a tag word, else gets brackets.
-    expect(retitleLinks('#ml and (#ML) #mlx', 'ml', 'machine-learning')).toBe('#machine-learning and (#machine-learning) #mlx')
-    expect(retitleLinks('#ml, done', 'ml', 'Machine Learning')).toBe('#[[Machine Learning]], done')
+    expect(retitleLinks('#ml and (#ML) #mlx [[ml]]', 'ml', 'machine-learning')).toBe('#ml and (#ML) #mlx [[machine-learning]]')
     // The new title is stored normalized; text outside links is kept as is.
-    expect(retitleLinks('a  [[x]]\n#x b', 'x', '  Y  z ')).toBe('a  [[Y z]]\n#[[Y z]] b')
+    expect(retitleLinks('a  [[x]]\n#x b', 'x', '  Y  z ')).toBe('a  [[Y z]]\n#x b')
     // Malformed syntax and URL fragments are not links.
     expect(retitleLinks('[[x] url.com#x [[]]', 'x', 'Y')).toBe('[[x] url.com#x [[]]')
-    // The result parses back to the new title.
-    expect(refKeys(retitleLinks('[[x]] #x #[[x]]', 'x', 'New Title'))).toEqual(['new title'])
+    // The result parses back to the new title; the tags keep the old key.
+    const out = retitleLinks('[[x]] #x #[[x]]', 'x', 'New Title')
+    expect(refKeys(out)).toEqual(['new title'])
+    expect(tagKeys(out)).toEqual(['x'])
   })
 })
 

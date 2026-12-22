@@ -1,7 +1,9 @@
-// Links and tags (M31). A block's text links to pages with [[Title]], #tag or
-// #[[Multi word tag]]; a tag is simply a link to a page. Titles match ignoring
-// case and extra spaces, and every title has a deterministic page id, so two
-// offline devices writing on the same new page converge on one row.
+// Links and tags (M31, M39). A block's text links to pages with [[Title]].
+// Titles match ignoring case and extra spaces, and every title has a
+// deterministic page id, so two offline devices writing on the same new page
+// converge on one row. A #tag or #[[Multi word tag]] is no page (M39): it
+// only groups blocks, exists while some live block carries it, and is matched
+// by the same key (tagKeys); the search screen filters by it.
 
 import { sha256Hex } from './sha256'
 import { isISODate, MAX_TITLE_RUNES, DAILY_PREFIX } from './validate'
@@ -93,15 +95,23 @@ export function parseLinks(text: string): Token[] {
   return out
 }
 
-// linkedTitles: the titles a text links to (links and tags), in order.
+// linkedTitles: the page titles a text links to ([[links]] only — a tag is
+// no page, M39), in order.
 export function linkedTitles(text: string): string[] {
-  return parseLinks(text).flatMap((t) => (t.type === 'text' ? [] : [t.title]))
+  return parseLinks(text).flatMap((t) => (t.type === 'link' ? [t.title] : []))
 }
 
-// refKeys: the title keys a text links to (links and tags), once each — the
+// refKeys: the title keys a text links to ([[links]] only), once each — the
 // client-only `refs` index on blocks (M32).
 export function refKeys(text: string): string[] {
   return [...new Set(linkedTitles(text).map(titleKey))]
+}
+
+// tagKeys (M39): the keys of the tags a text carries (#tag, #[[Multi
+// word]]), once each — the client-only `tags` index on blocks. A key is
+// compared only (case and spacing ignored), never hashed into an id.
+export function tagKeys(text: string): string[] {
+  return [...new Set(parseLinks(text).flatMap((t) => (t.type === 'tag' ? [titleKey(t.title)] : [])))]
 }
 
 // urlSpans: the URL-like runs in a text — the whitespace-free run around each
@@ -176,19 +186,16 @@ export function linkMentions(text: string, title: string): string {
   return out
 }
 
-// retitleLinks (M33): the text with every link and tag whose title has the
-// key oldKey pointed at newTitle instead — [[old]] → [[New]], #[[old]] →
-// #[[New]], #old → #New, or #[[New]] when New is not a bare tag word (it has
-// a space, say). Everything else is kept byte for byte.
+// retitleLinks (M33): the text with every [[link]] whose title has the key
+// oldKey pointed at newTitle instead ([[old]] → [[New]]). Tags are no links
+// (M39) and stay as typed, like everything else, byte for byte.
 export function retitleLinks(text: string, oldKey: string, newTitle: string): string {
   const title = normalizeTitle(newTitle)
-  const bare = TAG_WORD.exec(title)?.[0] === title
   let out = ''
   for (const t of parseLinks(text)) {
     if (t.type === 'text') out += t.text
-    else if (titleKey(t.title) !== oldKey) out += t.raw
-    else if (t.type === 'link') out += `[[${title}]]`
-    else out += t.raw.startsWith('#[[') || !bare ? `#[[${title}]]` : `#${title}`
+    else if (t.type === 'link' && titleKey(t.title) === oldKey) out += `[[${title}]]`
+    else out += t.raw
   }
   return out
 }

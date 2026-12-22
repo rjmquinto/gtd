@@ -6,7 +6,7 @@
 import type { Kind, WireBlock, WirePage } from '../sync/types'
 import type { Clock } from '../sync/hlc'
 import { ensureClock } from './meta'
-import { ALL_TABLES, db, derive, emptyRow, healRefs, type MirrorRow, tableFor, toWireRow, upsertOutboxEntry } from './schema'
+import { ALL_TABLES, db, derive, emptyRow, healDerived, type MirrorRow, tableFor, toWireRow, upsertOutboxEntry } from './schema'
 import { between, compareKeys } from '../domain/sortKey'
 import { DAILY_PREFIX, isISODate, MAX_TEXT_RUNES, validateBlock, validatePage } from '../domain/validate'
 import { dailyId } from '../domain/dates'
@@ -269,8 +269,8 @@ const sameIds = (a: string[], b: string[]) => a.length === b.length && a.every((
 // pageIdFor(title): the row at the new id is written (reviving one
 // tombstoned there), every block of the old page moves to it (tombstoned
 // ones too, so undoing an earlier delete lands on the right page), the old
-// row is tombstoned, and every link and tag to the old title — in live and
-// tombstoned blocks — is rewritten: all in one applyLocal, so one undo step
+// row is tombstoned, and every [[link]] to the old title — in live and
+// tombstoned blocks — is rewritten (a tag is no link, M39, and stays): all in one applyLocal, so one undo step
 // and one sync batch. Links are rewritten only when they open this page: a
 // page whose id is not its title's, while another live page holds that id,
 // leaves them to that page.
@@ -320,9 +320,9 @@ export async function renamePage(pageId: string, newTitle: string): Promise<stri
   }
   const rewrites = await ownsLinks()
 
-  // The refs index is what finds the links: heal it first, in case a tab
-  // running older code left some stale.
-  await healRefs(db)
+  // The refs index is what finds the links: heal it (healDerived, with the
+  // tags) first, in case a tab running older code left some stale.
+  await healDerived(db)
   const blockIds = await blockIdsOf(pageId)
   const linking = rewrites ? await db.blocks.where('refs').equals(oldKey).toArray() : []
   const texts = new Map<string, string>() // block id -> the text that was rewritten
