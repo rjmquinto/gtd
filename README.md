@@ -28,8 +28,9 @@ own.
   a stored flag, so two devices that promote different actions offline converge
   with no repair write. Contexts (`@home`, `@errands`, …) as tags.
 - **Engage.** Next-action / waiting / someday / scheduled lists, filtered by
-  context. Stalled projects (active, no next action) are pinned to the top of
-  the project list.
+  context. One next action can be pinned to the top of Next (synced; it unpins
+  itself when the task leaves Next). Stalled projects (active, no next action)
+  are pinned to the top of the project list.
 - **Dates & recurrence.** Defer and due dates are pure query-time filters — no
   scheduler, no cron, no reminders. Two recurrence modes: calendar-anchored
   ("2nd Tuesday of every month", rolls forward past missed occurrences) and
