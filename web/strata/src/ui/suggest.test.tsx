@@ -24,8 +24,12 @@ describe('useSuggestions', () => {
     await new Promise((r) => setTimeout(r, 50))
     expect(result.current).toEqual([])
     await act(async () => releaseTags(['deep-work']))
-    // (#inbox is always listed; "dee" does not match it.)
-    await waitFor(() => expect(result.current).toEqual([{ title: 'deep-work', isNew: false }]))
+    await waitFor(() =>
+      expect(result.current).toEqual([
+        { title: 'deep-work', isNew: false },
+        { title: 'dee', isNew: true },
+      ]),
+    )
     // And back: no tags offered inside [[.
     rerender({ q: 'dee', kind: 'link' })
     expect(result.current.map((s) => s.title)).not.toContain('deep-work')

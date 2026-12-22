@@ -50,8 +50,11 @@ link rewrite: no server, wire or validation change.
 - **Autocomplete** (`ui/suggest.ts`, `ui/LinkSuggest.tsx`,
   `ui/BlockEditor.tsx`): when `openLinkAt` says `kind: 'tag'` the list
   ("Tag suggestions") offers the **existing tags** (in the chips' order,
-  shown as `#name`) and has **no "New page: …" row**: typing a tag creates
-  it. The block being edited is left out of the counts
+  shown as `#name`), then a **"New tag: …"** row (never "New page") when no
+  tag has the typed key, as the page row works: taking it keeps what was
+  typed and closes an unclosed `#[[…`, wrapped per `bareTag`. A zero-use
+  `#inbox` is a Search chip only and is never offered here, so a typed
+  `#in` in a fresh database never becomes `#inbox`. The block being edited is left out of the counts
   (`tagCounts(skip)`) and its other tags are counted from the editor's text
   minus the tag being typed (`withTextTags`): otherwise a half-typed `#wor`,
   saved 300 ms after a pause, would be offered first as an existing tag and
@@ -127,8 +130,10 @@ link rewrite: no server, wire or validation change.
   URL round trip with `/` and `,` and a cold load; Back from a result keeps
   the tags; "More tags (N)"; a `#` query offers no page.
 - `ui/links.test.tsx`: a tag's href is `/search?tag=`, a tap on it opens
-  search with the chip on; tag autocomplete offers tags (`#inbox` first),
-  never pages, with no "New page" row; the M31 keyboard cases on tags.
+  search with the chip on; tag autocomplete offers tags (a used `#inbox`
+  first), never pages, then "New tag: …"; a zero-use `#inbox` is not
+  offered; Enter on a new unclosed `#[[Deep Work` closes it; the M31
+  keyboard cases on tags.
 - Go `internal/strata/export`: tags export as typed.
 
 ## Next

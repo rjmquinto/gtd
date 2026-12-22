@@ -181,7 +181,9 @@ HLC's normative definition (`../../internal/platform/hlc`).
   an exact key match first, then prefix, then substring matches — plus
   "New page: …". In a `#tag` or `#[[…` being typed (`kind: 'tag'`) the list
   ("Tag suggestions") offers existing tags instead (the tag filter's order,
-  shown as `#name`), with no "New page" row: typing a tag creates it. The
+  shown as `#name`; a zero-use `#inbox` is a Search chip only, never offered
+  here), then "New tag: …" when no tag has the typed key — taking it keeps
+  what was typed and closes an unclosed `#[[`. The
   block being edited counts from the editor's text minus the tag being typed
   (`tagCounts(skip)` + `withTextTags`), never from its stored row, so a
   half-typed tag saved after a pause is never offered as an existing one. While open, ↑/↓, Enter/Tab and

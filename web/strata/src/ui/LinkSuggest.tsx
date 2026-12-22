@@ -31,7 +31,7 @@ export function LinkSuggest({
         >
           {s.isNew ? (
             <span>
-              <span className="text-gray-500">New page: </span>
+              <span className="text-gray-500">{kind === 'tag' ? 'New tag: ' : 'New page: '}</span>
               {s.title}
             </span>
           ) : kind === 'tag' ? (

@@ -14,15 +14,16 @@ export interface Suggestion {
 
 // suggestionsFor: titles matching the typed query — an exact (key) match first,
 // so Enter on a fully typed title takes that title, then prefix matches, then
-// substring — up to 8, plus "New page: …" when nothing matches exactly and
-// offerNew holds (pages; a tag is created by typing it, M39).
-export function suggestionsFor(all: string[], query: string, offerNew = true): Suggestion[] {
+// substring — up to 8, plus a new row ("New page: …", or "New tag: …" for a
+// tag) when nothing matches exactly, so Enter can always keep what was typed
+// (and close an unclosed [[ or #[[).
+export function suggestionsFor(all: string[], query: string): Suggestion[] {
   const q = titleKey(query)
   const exact = all.filter((t) => titleKey(t) === q)
   const prefix = all.filter((t) => titleKey(t) !== q && titleKey(t).startsWith(q))
   const inner = all.filter((t) => !titleKey(t).startsWith(q) && titleKey(t).includes(q))
   const out: Suggestion[] = [...exact, ...prefix, ...inner].slice(0, MAX_SUGGESTIONS).map((title) => ({ title, isNew: false }))
-  if (offerNew && q !== '' && !all.some((t) => titleKey(t) === q)) out.push({ title: query.trim(), isNew: true })
+  if (q !== '' && !all.some((t) => titleKey(t) === q)) out.push({ title: query.trim(), isNew: true })
   return out
 }
 
@@ -50,11 +51,12 @@ export function useSuggestions(
     [open, kind, blockId],
   )
   if (query === null || !got || got.kind !== kind) return []
-  if (got.kind === 'link') return suggestionsFor(got.titles, query, true)
-  const tags = editing ? withTextTags(got.tags, editing.rest) : got.tags
+  if (got.kind === 'link') return suggestionsFor(got.titles, query)
+  // A zero-use #inbox is a Search chip only: offering it here would turn a
+  // typed "#in" into "#inbox" in a fresh database.
+  const tags = (editing ? withTextTags(got.tags, editing.rest) : got.tags).filter((t) => t.count > 0)
   return suggestionsFor(
     tags.map((t) => t.name),
     query,
-    false,
   )
 }
