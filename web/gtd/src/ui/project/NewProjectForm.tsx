@@ -366,6 +366,7 @@ export function NewProjectForm({
     }
     setReplaceAsk(undefined)
     setError(null)
+    setOpenPanel(null) // the rows are replaced; a seed row may reuse the key
 
     // First undo what the previous choice filled in — but only a field the
     // user has not edited since, so a typed title, outcome or note survives a
@@ -753,7 +754,16 @@ export function NewProjectForm({
                 }
                 onChange={(patch) => {
                   setError(null)
-                  setOthers((cur) => cur.map((r) => (r.key === o.key ? { ...r, ...patch } : r)))
+                  // A function patch reads the row as it is NOW, not as it
+                  // was rendered: a context created after an await must not
+                  // drop a toggle made meanwhile.
+                  setOthers((cur) =>
+                    cur.map((r) =>
+                      r.key === o.key
+                        ? { ...r, ...(typeof patch === 'function' ? patch(r) : patch) }
+                        : r,
+                    ),
+                  )
                 }}
                 onEnter={() => addOtherRef.current?.focus()}
                 onRemove={() => {
@@ -813,7 +823,8 @@ interface OtherActionRowProps {
   today: string
   open: PanelKind | null
   onToggle: (kind: PanelKind) => void
-  onChange: (patch: Partial<OtherRow>) => void
+  // A plain patch, or a function of the current row (for contexts).
+  onChange: (patch: Partial<OtherRow> | ((r: OtherRow) => Partial<OtherRow>)) => void
   onEnter: () => void
   onRemove: () => void
 }
@@ -928,9 +939,17 @@ function OtherActionRow({
           inputId={`new-project-other-ctx-${row.key}`}
           selected={new Set(ctx)}
           onToggle={(id) =>
-            onChange({ ctx: ctx.includes(id) ? ctx.filter((x) => x !== id) : [...ctx, id] })
+            onChange((r) => {
+              const cur = r.ctx ?? []
+              return { ctx: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] }
+            })
           }
-          onCreated={(id) => onChange({ ctx: ctx.includes(id) ? ctx : [...ctx, id] })}
+          onCreated={(id) =>
+            onChange((r) => {
+              const cur = r.ctx ?? []
+              return { ctx: cur.includes(id) ? cur : [...cur, id] }
+            })
+          }
         />
       )}
 
