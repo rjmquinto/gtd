@@ -249,6 +249,9 @@ describe('Engage — M12 Scheduled', () => {
 
     const nextTab = screen.getByRole('tab', { name: 'Next' })
     await userEvent.click(nextTab)
+    // Wait for the Next query to resolve: until it does, useLiveQuery keeps
+    // showing the previous tab's rows, so an immediate assert is a race.
+    await screen.findByText('Nothing matches. Loosen a filter.')
     expect(screen.queryByText('weekly standup')).toBeNull()
 
     const scheduledTab = screen.getByRole('tab', { name: 'Scheduled' })
@@ -504,7 +507,7 @@ describe('Engage — M13 the None chip', () => {
     await seedItem({ id: 't', title: 'tagged action', status: 'next_action' })
     await seedLink('l1', 't', 'home')
 
-    renderAppAt('/engage?list=next&ctx=home')
+    const first = renderAppAt('/engage?list=next&ctx=home')
     await screen.findByText('tagged action')
     // Nothing is untagged yet.
     expect(screen.queryByRole('button', { name: /No context/ })).toBeNull()
@@ -521,6 +524,11 @@ describe('Engage — M13 the None chip', () => {
     await screen.findByRole('heading', { name: 'Engage' })
     await waitFor(() => expect(screen.queryByText('tagged action')).toBeNull())
 
+    // Unmount the first tree: its own None chip (the count ignores the
+    // context chips) would otherwise make the query below ambiguous as soon
+    // as both trees have loaded it — a timing-dependent flake.
+    await settle()
+    first.unmount()
     renderAppAt('/engage?list=next')
     await screen.findByText('tagged action')
     const noneChip = await screen.findByRole('button', { name: 'No context, 1 tasks' })
