@@ -318,6 +318,29 @@ export function toMirrorRow(row: WireRow): MirrorRow {
   return { ...row, live: row.deleted_at ? 0 : 1 } as MirrorRow
 }
 
+// pinMarkerNewer (M38) — whether pin marker a outranks b. The marker is a
+// register merged on its own, apart from the row's last-writer-wins: the
+// greater pin_at wins, and null (or a missing key) is the lowest. The
+// server's store.PinMarkerNewer is the same rule.
+export function pinMarkerNewer(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  return a != null && (b == null || a > b)
+}
+
+// withNewerPin (M38) — `row` with the pin marker of `other` when other's is
+// newer, and with the marker keys always present. Only items carry one.
+export function withNewerPin(kind: Kind, row: MirrorRow, other: MirrorRow | undefined): MirrorRow {
+  if (kind !== 'item') return row
+  const r = row as ItemRow
+  const o = other as ItemRow | undefined
+  if (o && pinMarkerNewer(o.pin_at, r.pin_at)) {
+    return { ...r, pin_at: o.pin_at, pinned: o.pinned === true }
+  }
+  return { ...r, pin_at: r.pin_at ?? null, pinned: r.pinned === true }
+}
+
 // toWireRow strips the client-only `live` flag before a row goes on the wire.
 export function toWireRow(row: MirrorRow): WireRow {
   const wire = { ...row } as Record<string, unknown>

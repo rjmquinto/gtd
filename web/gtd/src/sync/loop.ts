@@ -26,6 +26,7 @@ import {
   tableFor,
   toMirrorRow,
   toWireRow,
+  withNewerPin,
 } from '../db/schema'
 import { deleteMeta, getClock, getMeta, setMeta } from '../db/meta'
 import { applyPage } from '../db/applyRemote'
@@ -328,7 +329,9 @@ async function compareAndClear(
   }
   const pushed = pushedAt.get(mapKey(kind, serverRow.id))
   if (pushed !== undefined && local.updated_at === pushed) {
-    await table.put(toMirrorRow(serverRow))
+    // M38: the pin marker never moves backwards (the server's row is
+    // already merged; this only guards the register rule).
+    await table.put(withNewerPin(kind, toMirrorRow(serverRow), local))
     await deleteOutboxEntry(kind, serverRow.id)
   } else {
     // Edited again mid-flight: keep the entry, refresh its updated_at, and do

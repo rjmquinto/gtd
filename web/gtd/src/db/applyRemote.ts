@@ -3,6 +3,9 @@
 //   local newer  (strictly) -> skip entirely; its outbox entry will push it
 //   otherwise               -> adopt the remote row and delete any outbox entry
 //
+// M38: an item's pin marker (pin_at, pinned) merges apart from that rule, as
+// a register — the greater pin_at wins either way (withNewerPin).
+//
 // A losing local row is adopted as-is, never re-stamped with a fresh HLC.
 //
 // applyRemote NEVER enqueues, with ONE narrow exception: during a `reset` pull
@@ -28,11 +31,14 @@ import { compareHLC } from '../sync/hlc'
 import {
   db,
   deleteOutboxEntry,
+  type ItemRow,
   knownKind,
   type MirrorRow,
+  pinMarkerNewer,
   tableFor,
   toMirrorRow,
   upsertOutboxEntry,
+  withNewerPin,
 } from './schema'
 import { setMeta } from './meta'
 
@@ -60,6 +66,7 @@ export async function applyRemoteRow(
   if (!knownKind(env.kind)) return
   const table = tableFor(env.kind)
   const local = (await table.get(env.row.id)) as MirrorRow | undefined
+  const remote = toMirrorRow(env.row)
   if (local && compareHLC(local.updated_at, env.row.updated_at) > 0) {
     // Strictly-newer local row: leave the mirror row untouched. Normally its
     // outbox entry wins and applyRemote enqueues nothing. During a reset pull
@@ -68,10 +75,31 @@ export async function applyRemoteRow(
     if (opts?.reenqueueLocalWins) {
       await upsertOutboxEntry(env.kind, local.id, local.updated_at)
     }
+    // M38: the pin marker merges on its own. A newer remote marker lands on
+    // the local row (updated_at unchanged, so its outbox entry is untouched).
+    if (env.kind === 'item' && pinMarkerNewer((remote as ItemRow).pin_at, (local as ItemRow).pin_at)) {
+      await table.put(withNewerPin(env.kind, local, remote))
+    }
     return
   }
-  await table.put(toMirrorRow(env.row))
-  await deleteOutboxEntry(env.kind, env.row.id)
+  // M38: an adopted row never lowers the local pin marker. When the local
+  // marker is newer and still waiting to push (an outbox entry exists), the
+  // entry is kept, re-pointed at the adopted row's updated_at, so the
+  // marker still reaches the server (which merges it on a duplicate too).
+  const adopted = withNewerPin(env.kind, remote, local)
+  await table.put(adopted)
+  const localPinWins =
+    env.kind === 'item' &&
+    local !== undefined &&
+    pinMarkerNewer((local as ItemRow).pin_at, (remote as ItemRow).pin_at)
+  const entry = localPinWins
+    ? await db.outbox.where('[kind+id]').equals([env.kind, env.row.id]).first()
+    : undefined
+  if (entry) {
+    await db.outbox.put({ ...entry, updated_at: adopted.updated_at })
+  } else {
+    await deleteOutboxEntry(env.kind, env.row.id)
+  }
 }
 
 // applyPage applies one feed page and advances meta.cursor, atomically.
