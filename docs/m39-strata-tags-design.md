@@ -87,14 +87,20 @@ link rewrite: no server, wire or validation change.
     words) and a "Clear tags" button.
 - **Export** (`internal/strata/export/links.go`): `linkRewriter` skips
   `TokTag`, so a tag is exported exactly as typed; SilverBullet reads `#tag`
-  natively. `ParseLinks` is unchanged. The SilverBullet import and the GTD
-  hand-off are unchanged.
+  natively. `ParseLinks` is unchanged. The GTD hand-off is unchanged.
+- **Import** (`internal/strata/importsb`): tags import exactly as typed. The
+  M36 rewrite of a `…/YYYY-MM-DD` tag (or frontmatter tag) to `#YYYY-MM-DD`
+  is gone: under M39 it only changed the tag's grouping key and broke the
+  export → import round trip. `[[…/YYYY-MM-DD]]` links still become the
+  daily note.
 
 ## Deviations from the plan
 - **Tag results nest** (`groupRefs(…, true)`), where the plan said
   `nest = false`. With `nest = false` a result has no children, while the
   plan also asked that a tagged block's children show under it, as in
   References; nesting is how References does that.
+- **The import changes too** (the plan said importsb stays as it is): see
+  Import above.
 - **No "New page: #…"**: a search title that starts with `#` is not offered
   as a new page, so search never nudges a tag back into a page.
 

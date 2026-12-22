@@ -16,8 +16,8 @@ import (
 //     daily note, as the page itself is imported;
 //   - a reference to a place in the same page ([[#Header]]) has no Strata
 //     target and becomes its text;
-//   - #tag and #[[tag]] stay, but a tag naming a "…/YYYY-MM-DD" page names
-//     that day's daily note (#[[Journal/2026-12-16]] → #2026-12-16).
+//   - #tag and #[[tag]] stay exactly as typed: a tag is no page in Strata
+//     (M39), so a "…/YYYY-MM-DD" tag keeps its name, as the export keeps it.
 //
 // Links inside code (a fence on its own lines, indented code, a code span)
 // and embeds (![[…]]) are left as typed.
@@ -33,14 +33,10 @@ func rewriteLinks(text string) string {
 		if inCode(code, t.Start, t.End) || (t.Start > 0 && text[t.Start-1] == '!') {
 			continue // code, or an embed (![[…]]), which stays as written
 		}
-		var repl string
-		if t.Kind == export.TokLink {
-			repl = rewriteLink(t.Raw[2 : len(t.Raw)-2])
-		} else if d, ok := dailyTarget(t.Title); ok {
-			repl = tagFor(d)
-		} else {
-			continue
+		if t.Kind != export.TokLink {
+			continue // a tag (M39) stays as typed
 		}
+		repl := rewriteLink(t.Raw[2 : len(t.Raw)-2])
 		if repl == t.Raw {
 			continue
 		}
@@ -90,15 +86,6 @@ func dailyTarget(title string) (string, bool) {
 	}
 	d := strings.TrimSpace(title[i+1:])
 	return d, export.IsISODate(d)
-}
-
-// tagFor writes a tag for title: "#title" when it is a bare tag, else
-// "#[[title]]".
-func tagFor(title string) string {
-	if export.BareTag(title) {
-		return "#" + title
-	}
-	return "#[[" + title + "]]"
 }
 
 // lineFences returns the byte ranges of code fences on their own lines,

@@ -258,8 +258,9 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     `[[Page$anchor]]` → `[[Page]]`; `[[Page|alias]]` → `[[Page]]` when
     the two have one title key, else `alias ([[Page]])`; a target ending in
     `/YYYY-MM-DD` → `[[YYYY-MM-DD]]`; `[[#Header]]` → its text; `#tag` and
-    `#[[tag]]` stay, except that a tag (or a frontmatter tag) naming a
-    `…/YYYY-MM-DD` page names the daily note (`#2026-12-16`); an embed
+    `#[[tag]]` stay exactly as typed, and a frontmatter tag keeps its name,
+    a `…/YYYY-MM-DD` one too (M39: a tag is no page, so it names no daily
+    note, and an export → import round trip keeps it); an embed
     (`![[…]]`) stays as written. A link to a skipped (colliding) page still names its
     title, which is the Strata page with it. An export's `[[Name|old]]`
     comes back as `old ([[Name]])`;

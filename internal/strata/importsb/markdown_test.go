@@ -279,7 +279,9 @@ func TestTildeFencesAndTagsInLinkRewrites(t *testing.T) {
 		{"x\n~~~\n[[A|b]]\n~~~\n[[C|d]]", "x\n~~~\n[[A|b]]\n~~~\nd ([[C]])"},
 		{"  ~~~~\n  [[A|b]]\n  ~~~\n  ~~~~\n[[C|d]]", "  ~~~~\n  [[A|b]]\n  ~~~\n  ~~~~\nd ([[C]])"},
 		{"~~~\n`\n~~~\n[[C|d]] `x`", "~~~\n`\n~~~\nd ([[C]]) `x`"},
-		{"#[[Journal/2026-12-16]] #Journal/2026-12-16 #[[A/2026-02-30]]", "#2026-12-16 #2026-12-16 #[[A/2026-02-30]]"},
+		// Tags (M39) import exactly as typed, a "…/YYYY-MM-DD" one too.
+		{"#[[Journal/2026-12-16]] #Journal/2026-12-16 #[[A/2026-02-30]]", "#[[Journal/2026-12-16]] #Journal/2026-12-16 #[[A/2026-02-30]]"},
+		{"[[Journal/2026-12-16]] #[[Journal/2026-12-16]]", "[[2026-12-16]] #[[Journal/2026-12-16]]"},
 		{"`#Journal/2026-12-16`", "`#Journal/2026-12-16`"},
 	}
 	for _, c := range cases {
@@ -287,7 +289,7 @@ func TestTildeFencesAndTagsInLinkRewrites(t *testing.T) {
 			t.Errorf("rewriteLinks(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
-	check(t, "frontmatter daily tag", "---\ntags: [Journal/2026-12-16, a b]\n---\n", "#2026-12-16 #[[a b]]\n")
+	check(t, "frontmatter daily tag", "---\ntags: [Journal/2026-12-16, a b]\n---\n", "#Journal/2026-12-16 #[[a b]]\n")
 }
 
 func TestASplitMakesNoEmptyBlock(t *testing.T) {

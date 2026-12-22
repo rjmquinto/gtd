@@ -644,13 +644,11 @@ func splitTags(v string) []string {
 
 // tagLine writes tags as Strata reads them: "#a" when the name is a bare
 // tag, else "#[[a b]]". A name that cannot be written either way (it holds
-// "]]", "[[" or is too long) is kept as plain text.
+// "]]", "[[" or is too long) is kept as plain text. A "…/YYYY-MM-DD" name
+// keeps its name (M39: a tag is no page, so it names no daily note).
 func tagLine(names []string) string {
 	var parts []string
 	for _, n := range names {
-		if d, ok := dailyTarget(n); ok {
-			n = d
-		}
 		switch {
 		case export.BareTag(n):
 			parts = append(parts, "#"+n)
