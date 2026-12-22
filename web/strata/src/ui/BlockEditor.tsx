@@ -153,7 +153,7 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
 
   const open = editing ? openLinkAt(value, caret) : null
   const query = open && open.start !== dismissed ? open.query : null
-  const items = useSuggestions(query)
+  const items = useSuggestions(query, open?.kind ?? 'link')
   const listOpen = query !== null && items.length > 0
 
   // accept: the text and caret that taking suggestion s would give.
@@ -288,8 +288,8 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
             if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey) {
               const s = items[Math.min(selected, items.length - 1)]
               const r = accept(s)
-              // A plain #tag already typed as this title, ignoring case, is
-              // left as typed: it links the same page.
+              // A plain #tag already typed as this tag, ignoring case, is
+              // left as typed: it is the same tag.
               const sameTag =
                 open!.kind === 'tag' && valueRef.current[open!.start - 1] === '#' &&
                 !/\s/.test(s.title) && titleKey(s.title) === titleKey(open!.query)
@@ -346,7 +346,7 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
           command(cmd)
         }}
       />
-      {listOpen && <LinkSuggest items={items} selected={Math.min(selected, items.length - 1)} onPick={pick} />}
+      {listOpen && <LinkSuggest items={items} kind={open!.kind} selected={Math.min(selected, items.length - 1)} onPick={pick} />}
     </div>
   )
 }
