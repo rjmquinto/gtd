@@ -8,7 +8,8 @@
 //
 // It NEVER hand-builds the rrule string: it assembles a Rule and serializes it
 // through recurrence.ruleToString(). The anchor is built through
-// dates.makeDateTime() — with no time chosen it is T00:00. Switching between
+// dates.makeDateTime() — with no time chosen it is T00:00 (so a 00:00 start
+// survives a reopen only with an end; see initialState). Switching between
 // the two repeat modes DISCARDS the other mode's qualifiers (there is no
 // honest translation from "2nd Tuesday" to "every N days") and keeps the
 // anchor. Switching to "On a date" from either repeat mode keeps the anchor
@@ -122,16 +123,24 @@ function initialState(value: WhenValue, today: string): EditorState {
     anchorTouched: false,
   }
   if (value.kind === 'none') return base
+  // seededAnchorTime reads the stored time of day. T00:00 is ambiguous in
+  // storage: a date with no time and a real midnight start look the same.
+  // Minutes are only ever written when a start time was chosen (rule 1:
+  // "remove time" clears the end), so T00:00 WITH minutes is a real midnight
+  // start and keeps its 00:00 (v1.34.0); T00:00 with null minutes stays "no
+  // time". withEnd is false for a chore (U7: its anchor never has an end, so
+  // a stored midnight chore reads as no time whatever the minutes say).
+  const seededAnchorTime = (occurrenceDate: string, minutes: number | null, withEnd: boolean): string | null => {
+    const t = occurrenceDate.slice(11, 16)
+    return t === '00:00' && !(withEnd && minutes !== null) ? null : t
+  }
   // seededEndTime derives the end control's HH:MM from occurrenceMinutes,
-  // but only when a real anchor time exists (rule 1: a T00:00 start has no
-  // end — the control never offers one, so a stray minutes value on a
-  // midnight anchor is simply not shown).
+  // but only when an anchor time exists (rule 1: an end requires a start).
   const seededEndTime = (occurrenceDate: string, minutes: number | null, anchorTime: string | null): string | null =>
     anchorTime !== null && minutes !== null ? endTimeOfDay(occurrenceDate, minutes).time : null
   if (value.kind === 'once') {
     const anchorDate = value.occurrenceDate.slice(0, 10)
-    const t = value.occurrenceDate.slice(11, 16)
-    const anchorTime = t === '00:00' ? null : t
+    const anchorTime = seededAnchorTime(value.occurrenceDate, value.occurrenceMinutes, true)
     return {
       ...base,
       mode: 'once',
@@ -148,9 +157,6 @@ function initialState(value: WhenValue, today: string): EditorState {
     return base
   }
   const anchorDate = value.occurrenceDate.slice(0, 10)
-  const t = value.occurrenceDate.slice(11, 16)
-  const anchorTime = t === '00:00' ? null : t
-  const anchorEndTime = seededEndTime(value.occurrenceDate, value.occurrenceMinutes, anchorTime)
   if (r.mode === 'completion') {
     return {
       ...base,
@@ -158,12 +164,14 @@ function initialState(value: WhenValue, today: string): EditorState {
       after: r.after,
       unit: r.unit as Unit,
       anchorDate,
-      anchorTime,
+      anchorTime: seededAnchorTime(value.occurrenceDate, value.occurrenceMinutes, false),
       // U7: a chore's anchor never has an end, whatever the stored value.
       anchorEndTime: null,
       anchorTouched: true,
     }
   }
+  const anchorTime = seededAnchorTime(value.occurrenceDate, value.occurrenceMinutes, true)
+  const anchorEndTime = seededEndTime(value.occurrenceDate, value.occurrenceMinutes, anchorTime)
   const s: EditorState = {
     ...base,
     mode: 'calendar',
@@ -745,6 +753,11 @@ function AnchorRow({
                   : durationLabel(minutes)
               })()}
         </p>
+      )}
+      {time === '00:00' && endTime === null && (
+        // Storage cannot tell a 00:00 start from "no time" unless it has an
+        // end (see initialState), so say so rather than drop the time silently.
+        <p className="text-xs text-gray-500">A 00:00 start with no end is saved as a date only.</p>
       )}
       <p className="text-xs text-gray-500">{helper}</p>
     </div>

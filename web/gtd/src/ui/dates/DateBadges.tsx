@@ -14,8 +14,9 @@
 //   Repeats <describeRule(rule)>  gray
 //   Repeating: N open — keep one  amber (every member of a duplicated series)
 //
-// Display rule for the occurrence chip: a T00:00 time renders date-only; any
-// other time renders with it. There is no overdue or due-today badge — M10
+// Display rule for the occurrence chip: a T00:00 time with no length renders
+// date-only; a T00:00 time WITH a length is a real midnight start and renders
+// its window ("12–1am"); any other time renders with it. There is no overdue or due-today badge — M10
 // retired the deadline field entirely and nothing replaces it. A past
 // occurrence is not styled differently; the date itself is the signal, and
 // the top-of-Scheduled sort order (queries.ts) is what surfaces it.

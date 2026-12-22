@@ -312,10 +312,14 @@ controls' conventions, as this project's designs always are:
 1. **An end requires a start time.** `add an end` renders only when
    `anchorTime !== null`. `remove time` clears the end too. A `T00:00` (date-only)
    occurrence has no end — an "all-day" task ending at 3pm is meaningless here.
-   *Accepted wart, inherited:* `initialState` maps a stored `00:00` to
-   `anchorTime = null`, so a task deliberately starting at midnight cannot have
-   an end. Named, not fixed — fixing it means distinguishing "no time" from
-   "midnight" on the wire, which is its own milestone.
+   *Fixed in v1.34.0 (was an accepted wart):* `initialState` used to map every
+   stored `00:00` to `anchorTime = null`, so a midnight start given an end lost
+   that end on the next reopen and save. Minutes are only written when a start
+   time was chosen, so `T00:00` **with** minutes now seeds a `00:00` start and
+   its end (a chore still never has one, U7); `T00:00` with null minutes stays
+   "no time". A `00:00` start with **no** end still saves as a date only, and the
+   control says so under the time ("A 00:00 start with no end is saved as a
+   date only.").
 2. **Seed: start + 60 minutes**, wrapped. `14:00` → `15:00`; `23:30` → `00:30`.
    One hour is the calendar-app default and the most common real window.
 3. **Editing `Starts` shifts `Ends` by the same delta** (the duration is
@@ -361,8 +365,9 @@ and the collapsed DOM is **byte-unchanged**. M16's own geometry cases
 ### 3.4 The badge format (**U3**)
 
 `formatOccurrence(occ, minutes?)` gains an optional second argument. **With no
-minutes, or with a `T00:00` start, the output is byte-identical to today** —
-which is what keeps every existing badge assertion in the suite green.
+minutes the output is byte-identical to today** — which is what keeps every
+existing badge assertion in the suite green. A `T00:00` start with minutes is a
+real midnight start (v1.34.0) and renders its window.
 
 With an end:
 
@@ -374,7 +379,7 @@ With an end:
 | `…T12:00` | 30 | `On Mon 9 Mar, 12–12:30pm` |
 | `…T23:30` | 45 | `On Mon 9 Mar, 11:30pm–12:15am+1` |
 | `…T23:00` | 1439 | `On Mon 9 Mar, 11pm–10:59pm+1` |
-| `…T00:00` | 60 | `On Mon 9 Mar` (the end is ignored — rule 1 of §3.3) |
+| `…T00:00` | 60 | `On Mon 9 Mar, 12–1am` (v1.34.0; until then the end was ignored) |
 
 A repeat's anchor badge is the same without the `On ` prefix, as today.
 
@@ -707,7 +712,7 @@ a state the UI can enter must be one it can leave. `ItemFilter` gains **nothing*
 | # | Case | Decision |
 | --- | --- | --- |
 | E1 | `occurrence_minutes` set, `occurrence_date` null (orphan) | Server **accepts** (inert, `series_id` precedent, U8). Client never creates it: `setWhen({none})` clears all three. `DateBadges` guards on `occurrence_date !== null` first, so it renders nothing |
-| E2 | `occurrence_minutes` set on a `T00:00` start | Legal in storage; **ignored for display** (date-only badge). The control never offers an end without a time, and `remove time` clears the end |
+| E2 | `occurrence_minutes` set on a `T00:00` start | A real midnight start (v1.34.0): the badge shows its window (`12–1am`) and the control seeds `00:00` and the end. Before v1.34.0 it was ignored for display and dropped on the next save. The control never offers an end without a time, and `remove time` clears the end |
 | E3 | `1439` / `1440` / `0` / `-1` / `1e9` | `1439` accepted (the maximum); every other value rejected — client throws with zero writes, server `invalid` per row (sync) or 422 (REST) |
 | E4 | A non-integer on the wire (`90.5`, `"90"`, `1e400`) | **400 for the whole batch** — stall mechanism 2, named in §3.1, closed client-side by `checkOccurrenceMinutes` + `assertStorable`, documented executably by P6 and W3 |
 | E5 | Window crosses local midnight (`23:30` + 45) | Stored as start + 45; no second date exists. Badge `11:30pm–12:15am+1`. The row is on its **start** day in Scheduled, and nothing changes at midnight |
@@ -942,7 +947,7 @@ recomputation. If it diverges from `mintOps`, C2–C4 pin the wrong thing.
 | # | Name | Scenario | Expected |
 | --- | --- | --- | --- |
 | Y1 | `formatOccurrenceIsUnchangedWithoutMinutes` | Every existing case, plus explicit `null` and `undefined` | **Byte-identical** to today's output. This is what keeps the suite's bare-time assertions green |
-| Y2 | `formatOccurrenceIgnoresMinutesOnAMidnightStart` | `'2026-03-09T00:00'`, 60 | `'Mon 9 Mar'` — date only |
+| Y2 | `formatOccurrenceRendersAMidnightStartWithMinutesAsAWindow` (v1.34.0; was `formatOccurrenceIgnoresMinutesOnAMidnightStart`) | `'2026-03-09T00:00'`, 60 | `'Mon 9 Mar, 12–1am'`; with null minutes still `'Mon 9 Mar'` |
 | Y3 | `formatOccurrenceRendersARangeTable` | The §3.4 table, all seven rows | Exact strings: `Mon 9 Mar, 2–3pm`, `Mon 9 Mar, 9–10:30am`, `Mon 9 Mar, 11:30am–1pm`, `Mon 9 Mar, 12–12:30pm`, `Mon 9 Mar, 11:30pm–12:15am+1`, `Mon 9 Mar, 11pm–10:59pm+1` |
 | Y4 | `theSharedMeridiemIsElidedOnlyWhenTheWindowDoesNotWrap` | `T14:00`+60 vs `T23:00`+1439 | The first elides (`2–3pm`); the second does **not** and carries `+1`. The rule that keeps `11pm–10:59pm` from reading backwards |
 | Y5 | `theSeparatorIsAnEnDashWithNoSpaces` | Any range | The output contains `U+2013` and no `' - '`, `' – '` or `'to'`. Written as an escape, not a literal (the M15 lesson) |
@@ -985,7 +990,7 @@ recomputation. If it diverges from `mintOps`, C2–C4 pin the wrong thing.
 | N21 | `anOvernightWindowCarriesThePlusOne` | `…T23:30`, 45 | `On Mon 9 Mar, 11:30pm–12:15am+1`; **no `sr-only` node is added anywhere** inside the badge |
 | N22 | `aPastRangeBadgeHasTheSameClassAsAFutureOne` | Two minutes-bearing rows, one past, one future | Class strings **byte-identical**. There is still no overdue styling |
 | N23 | `anOrphanMinutesValueRendersNoBadge` | `occurrence_date: null`, minutes 60 | `DateBadges` renders no occurrence badge and does not throw |
-| N24 | `aMidnightStartWithMinutesRendersDateOnly` | `…T00:00`, 60 | `On Mon 9 Mar` |
+| N24 | `aMidnightStartWithMinutesRendersItsWindow` (v1.34.0; was `aMidnightStartWithMinutesRendersDateOnly`) | `…T00:00`, 60 | `On Mon 9 Mar, 12–1am` |
 
 **`web/src/ui/engage/EngageDates.test.tsx`** (the Dates panel — the second call
 site, which must get the feature for free)
@@ -1337,9 +1342,9 @@ used by more than one package — say so up front, or squash those commits.
 
 - **Under 24 hours only.** A two-day event is not expressible, by your own
   scope decision.
-- **An end needs a start time.** A date-only task has no end, and a task
-  deliberately starting at exactly midnight cannot have one either (an existing
-  quirk of the time control, named not fixed).
+- **An end needs a start time.** A date-only task has no end. (A task starting
+  at exactly midnight can have one since v1.34.0; without an end, a `00:00`
+  start saves as a date only, and the control says so.)
 - **A chore's anchor gets no end time.** A chore is work, not an appointment.
 - **After the deploy, relaunch every installed client.** A device still running
   the old build will silently drop the end time from any row it pushes. This is
