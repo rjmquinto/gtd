@@ -27,12 +27,16 @@ export function suggestionsFor(all: string[], query: string, offerNew = true): S
 }
 
 // useSuggestions reads the titles (or, for a tag, the existing tags) only
-// while a list is open.
+// while a list is open. useLiveQuery keeps its last result until a new query
+// emits, so the result carries its kind and one of the other kind counts as
+// nothing yet: moving the caret from "[[…" to "#…" never offers pages as
+// tags, nor tags inside "[[".
 export function useSuggestions(query: string | null, kind: 'link' | 'tag' = 'link'): Suggestion[] {
-  const all = useLiveQuery(
-    () => (query === null ? Promise.resolve([] as string[]) : kind === 'tag' ? tagNames() : linkTitles()),
-    [query === null, kind],
-    [],
+  const open = query !== null
+  const got = useLiveQuery(
+    async () => ({ kind, titles: !open ? [] : kind === 'tag' ? await tagNames() : await linkTitles() }),
+    [open, kind],
   )
-  return query === null ? [] : suggestionsFor(all, query, kind === 'link')
+  if (query === null || !got || got.kind !== kind) return []
+  return suggestionsFor(got.titles, query, kind === 'link')
 }
