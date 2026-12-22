@@ -612,7 +612,9 @@ describe('EngageStatusMoves — W1-W9 the who panel on Engage', () => {
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('waiting_for'))
 
     view.rerender(<Engage filters={filters('waiting')} />)
-    await screen.findByText('X')
+    // Wait for the Waiting tab's own row (its who chip), not the Next list's
+    // stale copy of X that can still be on screen right after the rerender.
+    await screen.findByText('Alex')
     menu = await openMenu('X')
     await userEvent.click(menu.getByRole('button', { name: 'Make it a next action' }))
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('next_action'))
