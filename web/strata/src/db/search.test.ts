@@ -204,6 +204,14 @@ describe('tags (M39)', () => {
     expect((await search('deep learning', ['deep-work'])).pages).toEqual([])
   })
 
+  it('a tag filter goes by the text, so stale tags left by older code never disagree with the counts', async () => {
+    await seed([[DAY, '2026-11-24']], [['a', DAY, '#inbox one'], ['b', DAY, 'no tag now']])
+    // Written raw, past derive(): b's index still says #inbox.
+    await db.blocks.update('b', { tags: ['inbox'] })
+    expect((await search('', ['inbox'])).groups.flatMap((g) => g.entries.map((e) => e.block.id))).toEqual(['a'])
+    expect((await tagCounts())[0]).toEqual({ key: 'inbox', name: 'inbox', count: 1 })
+  })
+
   it('a tag filter leaves out blocks on a deleted page', async () => {
     await seed([[DL, 'Deep Learning']], [['a', DL, '#inbox x']])
     await applyLocal([{ kind: 'page', id: DL, tombstone: true }])

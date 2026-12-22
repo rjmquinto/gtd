@@ -3,7 +3,7 @@
 
 import { db, type BlockRow, type PageRow } from './schema'
 import { DAILY_PREFIX } from '../domain/validate'
-import { linkedTitles, mentionMatcher, normalizeTitle, pageIdFor, parseLinks, titleKey } from '../domain/links'
+import { linkedTitles, mentionMatcher, normalizeTitle, pageIdFor, parseLinks, tagKeys, titleKey } from '../domain/links'
 import { buildTree, type TreeNode } from '../domain/tree'
 import { friendlyDay } from '../domain/dates'
 import { compile, parseQuery, type Term } from '../domain/search'
@@ -339,11 +339,18 @@ export async function search(q: string, tags: string[] = []): Promise<SearchResu
 }
 
 // searchTagged: the blocks for a tag filter (M39) — live, on a live page,
-// carrying every key, and matching the terms when there are any.
+// carrying every key, and matching the terms when there are any. The index
+// only narrows the candidates; the text decides, as in tagCounts, so a row a
+// tab running older code left with stale `tags` never makes the two
+// disagree.
 async function searchTagged(terms: Term[], keys: string[]): Promise<Pick<SearchResult, 'groups' | 'marks' | 'total'>> {
   const match = terms.length > 0 ? compile(terms).match : null
   const tagged = (await db.blocks.where('tags').equals(keys[0]).toArray()).filter(
-    (b) => b.live === 1 && keys.every((k) => (b.tags ?? []).includes(k)),
+    (b) => {
+      if (b.live !== 1) return false
+      const own = tagKeys(b.text)
+      return keys.every((k) => own.includes(k))
+    },
   )
   const hits: BlockRow[] = []
   const marks: Record<string, [number, number][]> = {}
