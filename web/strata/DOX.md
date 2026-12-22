@@ -44,8 +44,9 @@ HLC's normative definition (`../../internal/platform/hlc`).
   `../../internal/strata/store/testdata/validate_fixture.json`), and upserts
   one outbox entry, all in one transaction. Screens read through
   `src/db/queries.ts` inside `useLiveQuery`. The one exception is a
-  client-only derived field: `healRefs` (`db/schema.ts`) rewrites only
-  `refs` — no HLC, no validation, no outbox entry — since `refs` never syncs.
+  client-only derived field: `healDerived` (`db/schema.ts`) rewrites only
+  `refs` and `tags` — no HLC, no validation, no outbox entry — since they
+  never sync.
 - **Daily notes:** a daily page's id is `daily-YYYY-MM-DD`, its title the ISO
   date; the heading shows `friendlyDay` ("Tuesday, 24 November 2026",
   hand-formatted, no locale data).
@@ -133,7 +134,7 @@ HLC's normative definition (`../../internal/platform/hlc`).
   goes in as text — its children as the outline, a placeholder when it has
   none; a gone block, or a malformed link, says so), `/p/<title>` a page
   (M31) — by title, since a linked page may not be written yet —
-  `/pages` All pages (M33) and `/search?q=` search (M34). `readRoute` reads
+  `/pages` All pages (M33) and `/search?q=…&tag=…` search (M34, tags M39). `readRoute` reads
   the path and the query string; `navigate(path, { replace })` replaces the
   history entry (a rename, a search query as it is typed) and is a no-op
   only when path and query are unchanged. Every route is extension-less or
@@ -143,10 +144,19 @@ HLC's normative definition (`../../internal/platform/hlc`).
   for the export's link rewrite, both asserting
   `../../internal/strata/export/testdata/links_fixture.json` — change both): `[[Title]]`, `#tag` (letters,
   digits, `_ - /`, at the start or after whitespace or an opening bracket) and
-  `#[[Multi word]]`; a tag is a link to a page. Malformed syntax, URL
+  `#[[Multi word]]`. Only `[[Title]]` links to a page; a tag is no page
+  (M39, below). Malformed syntax, URL
   `#fragments` and titles over 500 characters stay plain text. Titles match
   ignoring case and spacing (`titleKey`); a page keeps the casing it was first
   written with.
+- **Tags (M39)** come from the text: a tag exists while a live block's text
+  carries it, with no table and no row. Its key is `titleKey(name)`,
+  compared only, never hashed into an id (`pageIdFor` is for pages).
+  `tagKeys` gives a text's keys; `refKeys`, `linkedTitles` and
+  `retitleLinks` cover `[[links]]` only, so a tag is no linked reference, no
+  All pages reference, never rewritten by a rename and never offered by `[[`
+  autocomplete. `mentionMatcher` still treats a tag's span as taken. Pages
+  that once existed only through a tag stay ordinary pages.
 - **Page ids are deterministic:** `pageIdFor(title)` is `daily-YYYY-MM-DD`
   for an ISO date (so `[[2026-11-24]]` is that day's note) and otherwise `t-` +
   the first 32 hex of SHA-256 of the title key (`domain/sha256.ts`, pure —
@@ -157,7 +167,8 @@ HLC's normative definition (`../../internal/platform/hlc`).
   scope writes the page row in the same transaction). A link alone — or a
   half-typed one — never creates a page.
 - **Display and edit modes:** a block not being edited renders (`BlockView`)
-  its text exactly, links and tags as links, brackets shown faintly; the view
+  its text exactly, links and tags as links (a link to `/p/<title>`, a tag
+  to `/search?tag=<key>`), brackets shown faintly; the view
   is a focusable element named like the editor. A tap outside a link (caret
   where the tap landed, via `caretPositionFromPoint`/`caretRangeFromPoint`,
   else the end), Enter or Space on the view itself (not on a link inside it,
@@ -165,9 +176,13 @@ HLC's normative definition (`../../internal/platform/hlc`).
   textarea; blur switches back.
   The empty-scope placeholder is always a textarea.
 - **Autocomplete:** `[[` closes itself; while the caret is in an unclosed
-  `[[…` or a `#tag` being typed (`openLinkAt`), up to 8 titles from
+  `[[…` (`openLinkAt` `kind: 'link'`), up to 8 titles from
   `linkTitles()` (live pages plus linked-only titles, one per key) show —
-  an exact key match first, then prefix, then substring matches — plus "New page: …". While open, ↑/↓, Enter/Tab and
+  an exact key match first, then prefix, then substring matches — plus
+  "New page: …". In a `#tag` or `#[[…` being typed (`kind: 'tag'`) the list
+  ("Tag suggestions") offers existing tags instead (`tagNames()`, the tag
+  filter's order, shown as `#name`), with no "New page" row: typing a tag
+  creates it. While open, ↑/↓, Enter/Tab and
   Esc belong to it. A tag with spaces becomes `#[[…]]`. A pick or Esc closes
   the list until the text next changes (moving the caret keeps it closed;
   editing the query reopens it). When taking the selection would change
@@ -175,17 +190,21 @@ HLC's normative definition (`../../internal/platform/hlc`).
   split or indent instead. A pick inside an
   unclosed `[[` only consumes a `]]` that comes before any later `[[`. Rows act on
   pointer-down so the keyboard stays up.
-- **The `refs` index (M32, Dexie version 2):** a block mirror row carries
-  client-only `refs`, the title keys its text links to (`refKeys`), indexed
-  multi-entry. `derive()` in `db/schema.ts` sets it with `live` on every write
-  into the mirror (local, pull, push echo), and `toWireRow` strips both. Never
-  set either by hand; version 1 is never edited. `derive` (and the version 2
-  upgrade) stores a block text that is not a string as `''`, so the mirror
+- **The `refs` and `tags` indexes (M32 Dexie version 2, M39 version 3):** a
+  block mirror row carries client-only `refs`, the title keys its text links
+  to (`refKeys`, `[[links]]` only), and `tags`, the keys of the tags it
+  carries (`tagKeys`), both indexed multi-entry. `derive()` in
+  `db/schema.ts` sets them with `live` on every write into the mirror (local,
+  pull, push echo), and `toWireRow` strips all three. Never set any by hand;
+  versions 1 and 2 are never edited (the version 3 upgrade re-derives both,
+  dropping M32's tag keys from `refs`). `derive` (and the upgrades) stores a
+  block text that is not a string as `''`, so the mirror
   only holds string text (the server never sends another; a throw would stall
-  a pull for good). After every open, a background job (`healRefsQuietly`,
-  never on the open path, errors caught) re-derives missing or stale `refs`:
-  one read, then only the changed rows whose text is unchanged since. It is
-  skipped when the opened database is newer than this code's schema.
+  a pull for good). After every open, a background job (`healDerivedQuietly`,
+  never on the open path, errors caught) re-derives missing or stale `refs`
+  and `tags`: one read, then only the changed rows whose text is unchanged
+  since. It is skipped when the opened database is newer than this code's
+  schema.
 - **Schema upgrades from another tab:** Dexie closes this tab's connection
   and reopens it, at the newer version, on the next call. From the next
   schema bump on, an M32-or-later tab then shows "Strata was updated in
@@ -195,7 +214,8 @@ HLC's normative definition (`../../internal/platform/hlc`).
   heal is the only protection: a pre-M32 tab has no notice and writes blocks
   without (or with stale) `refs`, so until the next open they are missing
   from linked references or misjudged as mentions, since `refs` never
-  syncs. A rename finds links through `refs`, so it heals them first. Versions compare by `schemaVersionOf` (IndexedDB's
+  syncs. A rename finds links through `refs`, so it heals them first
+  (`healDerived`). Versions compare by `schemaVersionOf` (IndexedDB's
   version ÷ 10, floored) against `SCHEMA_VERSION`, so a Dexie schema patch
   (×10 + 1) is no upgrade.
 - **References (M32, `ui/References.tsx`):** under a page (not a zoom, not the
@@ -225,11 +245,11 @@ HLC's normative definition (`../../internal/platform/hlc`).
   undo step): the row at the new id written live (reviving a tombstoned
   one), every block of the old page — tombstoned ones too — moved to it, the
   old row tombstoned, and every block — live or tombstoned — whose `refs`
-  hold the old key rewritten by `retitleLinks` (`#old` → `#New`, or
-  `#[[New]]` when New is no tag word; a tombstoned one past the bound is left
+  hold the old key rewritten by `retitleLinks` (`[[old]]` → `[[New]]`; tags
+  stay as typed, M39; a tombstoned one past the bound is left
   as it is). Links are rewritten only if they open this page: a key-matched
   page (id not its title's) leaves them to a live page at that id. It runs
-  `healRefs` first, since `refs` is how it finds links. It returns a refusal
+  `healDerived` first, since `refs` is how it finds links. It returns a refusal
   reason and writes nothing for a virtual or daily page, an invalid title,
   one with `[[`/`]]` or a bracket at either end (`bracketSafe`), an ISO date,
   a title another live page has (no merge), a title whose deleted page still
@@ -280,11 +300,13 @@ HLC's normative definition (`../../internal/platform/hlc`).
     read-only, matches marked (`BlockView` marks clip to link pieces and
     merge when they overlap). Results show only for the query they were
     computed for.
-  - The query as a title: the quotes at its ends, a surrounding
-    `[[ ]]`/`#[[ ]]` and a leading `#` dropped. "New page: …" offers it when
+  - The query as a title: the quotes at its ends and a surrounding `[[ ]]`
+    dropped (M39: a leading `#` or `#[[ ]]` names no page; `#inbox` typed in
+    the box is a plain text term). "New page: …" offers it when
     no live title (nor a daily page's friendly name) has its key and it is a
-    valid, bracket-safe title with no inner quote that is not a date (ISO,
-    or a friendly name, `parseFriendlyDay`).
+    valid, bracket-safe title with no inner quote that does not start with
+    `#` and is not a date (ISO,
+    or a friendly name, `parseFriendlyDay`), and never while a tag is picked.
   - The query lives in `?q=`, written from the debounced value with
     `replaceState` (WebKit refuses over 100 history calls in 30 s; `navigate`
     catches a refusal), and from the box's current value when a click lands
@@ -302,9 +324,29 @@ HLC's normative definition (`../../internal/platform/hlc`).
     (`cameFromHistory`). The header has a 44 px "Search" icon whose tooltip
     names ⌘K on a Mac. ↓ from the box (not while an IME composes) focuses
     the first result.
+- **The tag filter (M39, `/search`):**
+  - Chips between the box and the results (`TagChips`), from `tagCounts()`:
+    one scan of live blocks on live pages while the screen is open (a block
+    with no `tags` is never parsed), each tag's key, its name as typed in the
+    most recently edited block carrying it, and its count. `#inbox`
+    (`INBOX_TAG`, the GTD hand-off's) is first even with 0 uses; the rest go
+    by count, then key A–Z. Picked chips first (`aria-pressed`, ✕), then the
+    first 12 others and "More tags (N)". 44 px toggles.
+  - Picked tags live in a repeated `?tag=<key>` (`searchPath(q, tags)`;
+    `readRoute` keys them with `titleKey`, drops empty ones and repeats), so
+    a key with `,` or `/` stays whole. A pick replaces the history entry at
+    once, with the box's current query; the flushes below write both.
+  - `search(q, tags)`: blocks carrying every picked key by their own text,
+    read through the `tags` index on the first key, live and on live pages;
+    with words, they must match too and are marked. Grouped by `groupRefs`
+    with nesting, as under References (children shown, a nested match drawn
+    in its parent with its marks, `RefRow` `childMarks`), newest 100. No
+    Pages section and no "New page" while a tag is picked.
+  - Empty: "No blocks tagged #a and #b" (with "match "words"" for words) and
+    "Clear tags".
 - **Search leftovers (M35):** `searchPath` makes the query well-formed
   first (`wellFormed`: a lone surrogate → U+FFFD; `encodeURIComponent`
-  throws on one). `SearchView` flushes the box into `?q=` before any
+  throws on one). `SearchView` flushes the box (and the picked tags, M39) into the URL before any
   `navigate` push (`onBeforeNavigate`), on a click in the results and on
   `pagehide`, so a query typed within the debounce survives leaving. Past
   `MAX_TERMS` (10) words it says "Only the first 10 words are searched."
@@ -373,6 +415,14 @@ HLC's normative definition (`../../internal/platform/hlc`).
   (`Group`), `src/ui/BlockView.tsx` (marks), `src/ui/Header.tsx`,
   `src/ui/App.tsx` (keys), `src/nav.ts` (`searchPath`, `wellFormed`,
   `openSearch`, `onBeforeNavigate`, `plainClick`).
+- **Tags and the tag filter (M39)** — tags as their own thing, the `tags`
+  index, tag links, tag autocomplete and the chips in `/search`. Start:
+  `src/ui/SearchView.tsx` (`TagChips`). Files: `src/domain/links.ts`
+  (`tagKeys`), `src/db/schema.ts` (`tags`, `derive`, `healDerived`),
+  `src/db/queries.ts` (`tagCounts`, `tagNames`, `search`),
+  `src/ui/BlockView.tsx`, `src/ui/suggest.ts`, `src/ui/LinkSuggest.tsx`,
+  `src/ui/References.tsx` (`childMarks`), `src/nav.ts` (`searchPath`,
+  `readRoute`).
 - **Export (M35)** — the All pages "Export" button and its download.
   Start: `src/ui/AllPages.tsx` (`ExportButton`). Files:
   `src/ui/exportDownload.ts`, `src/ui/useOnline.ts`. The zip itself:

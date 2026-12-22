@@ -374,8 +374,9 @@ and title, `YYYY-MM-DD <title>` (for example `2026-12-19 This is a note to
 myself`); a title already taken becomes `… (2)`, `… (3)`. Its first block is
 `#inbox · captured 2026-12-19` (plus ` · project: <name>` when it had a
 project), then the note, read as Markdown exactly as `stratad import` reads
-a page. The `#inbox` page's linked references list everything waiting to be
-filed: move or retag a page there to file it.
+a page. Search's `#inbox` chip (M39; before 1.36.0, the `#inbox` page's
+linked references) lists everything waiting to be filed: move or retag a
+block there to file it.
 
 **Timing.** A reference is sent 15 seconds after the server received its
 last change (timed on the server's clock, whatever the device's clock

@@ -322,7 +322,7 @@ and M29 (the Strata walking skeleton: `cmd/stratad`, `internal/strata/`,
 `internal/platform/webstatic` and `backupcli`, extracted from gtd unchanged)
 and M30 (Strata's outliner editing: nesting, split/merge, move, collapse,
 zoom, outline paste, undo/redo, and a phone toolbar — client-only) and M31
-(Strata's `[[links]]` and `#tags` with tags as pages, deterministic page ids,
+(Strata's `[[links]]` and `#tags` — tags as pages until M39 — deterministic page ids,
 rendered links, autocomplete and the page view — client-only) and M32
 (Strata's linked references and unlinked mentions under every page, from a
 client-only `refs` index — client-only) and M33 (Strata's page rename, which
@@ -341,7 +341,10 @@ hand-off moves into Strata: gtdd writes each reference into a drop folder on a
 `YYYY-MM-DD <title>` page tagged `#inbox` and moves the file into `done/`;
 SilverBullet still runs but nothing writes to it) are all in. **With M37
 Strata's v1 is complete**, and so is the plan's v1: SilverBullet retires once
-its space has been imported. The server has
+its space has been imported. M39 then made Strata's tags their own thing
+(derived from block text, no longer pages) with a tag filter in Search,
+`#inbox` first — client-only but for the export, which now leaves tags as
+typed. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
