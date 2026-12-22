@@ -239,6 +239,37 @@ export class GtdDB extends Dexie {
       meta: 'key',
       project_templates: 'id, live',
     })
+    // Version 8 (M38): items gain `pinned_at`, the HLC stamped when a task
+    // was pinned to the top of Next, or null. It gets an index because the
+    // write path (pinItem and applyLocal's auto-unpin sweep) reads every
+    // pinned row inside the transaction, and IndexedDB does not index null,
+    // so the index holds ONLY pinned rows: a sweep reads 0-2 rows, never a
+    // scan. Every v7 key is carried forward. The upgrade backfills the one
+    // key to null on every items row and touches nothing else: same
+    // prohibitions as v2-v6 — it MUST NOT touch updated_at / created_at /
+    // deleted_at / live / server_seq, MUST NOT add/remove/modify any outbox
+    // entry, MUST NOT call ensureClock / writeOp / anything in mutate.ts,
+    // and MUST NOT touch projects.
+    this.version(8)
+      .stores({
+        items:
+          'id, live, status, [live+status], project_id, [live+project_id], [live+status+project_id], series_id, pinned_at',
+        projects: 'id, live, status, [live+status]',
+        contexts: 'id, live, name',
+        item_contexts:
+          'id, live, item_id, context_id, [item_id+context_id], [live+item_id], [live+context_id]',
+        outbox: '++seq, kind, id, [kind+id]',
+        meta: 'key',
+        project_templates: 'id, live',
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table('items')
+          .toCollection()
+          .modify((r: Record<string, unknown>) => {
+            if (r.pinned_at === undefined) r.pinned_at = null
+          })
+      })
   }
 }
 
@@ -319,6 +350,7 @@ export function emptyRow(kind: Kind, id: string): MirrorRow {
         series_id: null,
         occurrence_date: null,
         occurrence_minutes: null,
+        pinned_at: null,
       }
     case 'project':
       return { ...common, title: '', outcome: '', note: '', status: 'active', source_item_id: null, completed_at: null }

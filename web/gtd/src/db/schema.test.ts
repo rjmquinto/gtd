@@ -869,7 +869,8 @@ describe('db/schema — v6 upgrade (M20: projects.note)', () => {
         expect(after).toEqual({ ...before, note: '' })
       }
       const it0 = await v6.items.get(items[0].id as string)
-      expect(it0).toEqual(items[0])
+      // Opening GtdDB runs every later upgrade too: v8 (M38) adds pinned_at.
+      expect(it0).toEqual({ ...items[0], pinned_at: null })
       expect(await v6.outbox.orderBy('seq').toArray()).toEqual(outboxBefore)
       expect((await v6.meta.get('hlc'))!.value).toBe('000000000005-0000-00000000000000AA')
     } finally {
@@ -895,7 +896,7 @@ describe('db/schema — v7 (M23: project_templates)', () => {
 
   it('v7HasNoUpgradeFunction', () => {
     const v7 = schemaSource.slice(schemaSource.indexOf('this.version(7)'))
-    const end = v7.indexOf('\n  }\n}')
+    const end = v7.indexOf('this.version(8)')
     expect(v7.slice(0, end)).not.toContain('.upgrade(')
   })
 
@@ -934,5 +935,70 @@ describe('db/schema — v7 (M23: project_templates)', () => {
       id: 't', name: '', outcome: '', note: '', actions: [],
       created_at: '', updated_at: '', deleted_at: null, server_seq: 0, live: 1,
     })
+  })
+})
+
+// M38: v8 adds a pinned_at index on items and backfills the key to null.
+describe('db/schema — v8 (M38: pinned_at)', () => {
+  function storesBlock(version: number): string {
+    const re = new RegExp(`this\\.version\\(${version}\\)\\s*\\.stores\\(\\{([\\s\\S]*?)\\}\\)`)
+    const m = schemaSource.match(re)
+    if (!m) throw new Error(`no .stores({...}) for this.version(${version})`)
+    return m[1].replace(/\s+/g, ' ').trim()
+  }
+
+  it('v8CarriesV7ForwardAndAddsOnlyThePinnedAtIndex', () => {
+    expect(storesBlock(8)).toBe(
+      storesBlock(7).replace("series_id',", "series_id, pinned_at',"),
+    )
+  })
+
+  it('v8UpgradeBackfillsPinnedAtWithoutTouchingOutbox', async () => {
+    const name = freshName()
+    const v7 = new Dexie(name)
+    v7.version(1).stores(V1_STORES)
+    v7.version(2).stores(V2_STORES)
+    v7.version(3).stores(V3_STORES)
+    v7.version(4).stores(V4_STORES)
+    v7.version(5).stores(V5_STORES)
+    v7.version(6).stores(V5_STORES)
+    v7.version(7).stores({ ...V5_STORES, project_templates: 'id, live' })
+    await v7.open()
+    const items = [
+      makeItem({ id: 'a', status: 'next_action', server_seq: 51 }),
+      makeItem({ id: 'b', deleted_at: '000000000009-0000-00000000000000AA', live: 0, server_seq: 52 }),
+    ]
+    for (const r of items) delete (r as unknown as Record<string, unknown>).pinned_at
+    const project: Record<string, unknown> = { ...v1Project({ server_seq: 53 }), note: '' }
+    await v7.table('items').bulkAdd(items)
+    await v7.table('projects').add(project)
+    await v7.table('outbox').add({
+      kind: 'item', id: 'a',
+      updated_at: '000000000003-0000-00000000000000AA', attempts: 2, last_error: 'x',
+    })
+    await v7.table('meta').add({ key: 'hlc', value: '000000000005-0000-00000000000000AA' })
+    const outboxBefore = await v7.table('outbox').orderBy('seq').toArray()
+    v7.close()
+
+    const v8 = new GtdDB(name)
+    await v8.open()
+    try {
+      for (const before of items) {
+        expect(await v8.items.get(before.id)).toEqual({ ...before, pinned_at: null })
+      }
+      expect(await v8.projects.get(project.id as string)).toEqual(project)
+      expect(await v8.outbox.orderBy('seq').toArray()).toEqual(outboxBefore)
+      expect((await v8.meta.get('hlc'))!.value).toBe('000000000005-0000-00000000000000AA')
+      // IndexedDB does not index null: the index holds only pinned rows.
+      expect(await v8.items.orderBy('pinned_at').count()).toBe(0)
+      await v8.items.update('a', { pinned_at: '000000000006-0000-00000000000000AA' })
+      expect((await v8.items.orderBy('pinned_at').toArray()).map((r) => r.id)).toEqual(['a'])
+    } finally {
+      v8.close()
+    }
+  })
+
+  it('emptyRowForAnItemCarriesPinnedAtNull', () => {
+    expect((emptyRow('item', 'i') as ItemRow).pinned_at).toBeNull()
   })
 })

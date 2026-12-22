@@ -37,7 +37,12 @@ import {
   truncateRunes,
 } from '../domain/validate'
 import { checkTemplate, checkTemplateActions, type TemplateActionText } from '../domain/template'
-import { localToday, openInstancesOfSeries } from './queries'
+import {
+  engageTabOf,
+  localToday,
+  openInstancesOfSeries,
+  pinnedRowsLeavingNext,
+} from './queries'
 import { ensureClock } from './meta'
 import {
   db,
@@ -79,6 +84,9 @@ interface LocalOp {
   // site, no new HLC stamp, no new outbox call, so the source-scan counts hold.
   restore?: boolean
   complete?: boolean
+  // pin (M38) stamps pinned_at with this op's own HLC, as complete does
+  // completed_at. Only pinItem sets it.
+  pin?: boolean
 }
 
 const ALL_TABLES = () => [
@@ -145,6 +153,12 @@ function assertStorable(kind: Kind, set: Record<string, unknown> | undefined): v
       )
     }
   }
+  // pinned_at (M38): an op may only clear it. A value is stamped by the op's
+  // `pin` flag with writeOp's own HLC, so it is always a canonical HLC — the
+  // shape the server's ValidatePinnedAt requires.
+  if ('pinned_at' in set && set.pinned_at !== null) {
+    throw new Error(`assertStorable: ${kind}.pinned_at may only be cleared — pin with the op's pin flag`)
+  }
 }
 
 // writeOp applies one op — mirror row + one outbox entry — and returns the HLC
@@ -167,6 +181,7 @@ async function writeOp(clock: Clock, op: LocalOp): Promise<string> {
   if (op.tombstone) row.deleted_at = hlc
   if (op.restore) row.deleted_at = null
   if (op.complete) row.completed_at = hlc
+  if (op.pin) (row as ItemRow).pinned_at = hlc
   row.live = row.deleted_at ? 0 : 1
   await table.put(row as MirrorRow)
   await upsertOutboxEntry(op.kind, op.id, hlc)
@@ -184,9 +199,43 @@ export async function applyLocal(ops: LocalOp[]): Promise<void> {
     for (const op of ops) {
       lastHlc = await writeOp(clock, op)
     }
+    // M38's auto-unpin sweep, in the same transaction: any edit that takes
+    // the pinned task out of Next (done, deleted, moved, given a date,
+    // superseded as its project's leader) unpins it. Only item ops can
+    // change a tab, and the pinned_at index holds only pinned rows, so this
+    // is a 0-2 row read on the groups that need it.
+    if (ops.some((op) => op.kind === 'item')) {
+      for (const r of await pinnedRowsLeavingNext()) {
+        lastHlc = await writeOp(clock, { kind: 'item', id: r.id, set: { pinned_at: null } })
+      }
+    }
     await db.meta.put({ key: 'hlc', value: lastHlc })
   })
   scheduleSync()
+}
+
+// pinItem (M38) pins a task to the top of Engage's Next list. It throws unless
+// the task is in Next right now. At most one pin: in one transaction it clears
+// every other pinned row and stamps this one, so the pin is the newest
+// pinned_at. A loser left by two offline devices is resolved at read time
+// (queries.pinnedOf), never by a repair write.
+export async function pinItem(id: string): Promise<void> {
+  const row = await db.items.get(id)
+  if (!row || (await engageTabOf(row)) !== 'next') {
+    throw new Error('Only a task in Next can be pinned.')
+  }
+  const others = (await db.items.orderBy('pinned_at').toArray()).filter((r) => r.id !== id)
+  await applyLocal([
+    ...others.map((r) => ({ kind: 'item' as const, id: r.id, set: { pinned_at: null } })),
+    { kind: 'item', id, pin: true },
+  ])
+}
+
+// unpinItem (M38) clears a task's pin. A row that is not pinned writes nothing.
+export async function unpinItem(id: string): Promise<void> {
+  const row = await db.items.get(id)
+  if (!row || row.pinned_at === null || row.pinned_at === undefined) return
+  await applyLocal([{ kind: 'item', id, set: { pinned_at: null } }])
 }
 
 // mutate is the general entry point used by tests and callers that already hold
