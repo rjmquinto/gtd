@@ -15,13 +15,22 @@
 // else does what that control does.
 //
 // The draft carries an ordered `actions` list. actions[0] is the first action,
-// with every field above; actions[1…] are the OTHER ACTIONS (M22) — titles
-// only, all next_action, typed one per line under the first. Enter in "Add
-// another action…" appends a line and keeps the focus; Enter there while it is
-// EMPTY creates; a multi-line paste adds one action per non-blank line. Text
-// still in that field at Create is kept as the last action. The write
+// with every field above; actions[1…] are the OTHER ACTIONS (M22), typed one
+// per line under the first. Enter in "Add another action…" appends a line and
+// keeps the focus; Enter there while it is EMPTY creates; a multi-line paste
+// adds one action per non-blank line. Text still in that field at Create is
+// kept as the last action, a plain next action. The write
 // (mutate.createProject) takes the whole list and skips blank titles. See
 // docs/m22-project-actions-design.md.
+//
+// Every other action carries its own kind (Next or Waiting, with who),
+// contexts, When and defer (v1.33.0), so Clarify — which never lands on the
+// project page — can set them before Create. A row stays one line: a compact
+// Next|Waiting toggle, a Contexts and a Dates button, and Remove. A summary
+// line under it shows only what is set (contexts, the When, the defer), so a
+// plain row looks as it did in M22. At most ONE row panel (Contexts or
+// Dates) is open in the whole form (`openPanel`). Each row's defer is checked
+// by deferError at Create; a failure opens that row's Dates panel.
 //
 // Start from template (M23): when any template exists, a row of choices sits
 // at the top. Picking one REPLACES the actions — its first action becomes the
@@ -37,13 +46,15 @@ import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import type { NewTask, ProjectDraft, WhenValue } from '../../db/mutate'
 import { liveContexts, liveTemplates } from '../../db/queries'
-import type { ProjectTemplateRow } from '../../db/schema'
+import type { ContextRow, ProjectTemplateRow } from '../../db/schema'
 import { isBlank } from '../../domain/validate'
 import { mergeNote, templateTasks } from '../templates/applyTemplate'
 import { ContextPicker } from '../item/ContextPicker'
 import { DateField } from '../dates/DateFields'
 import { WhenFields } from '../dates/WhenFields'
 import { deferError } from '../dates/deferChoice'
+import { deferLabel, formatOccurrence } from '../dates/dateLabel'
+import { describeRule } from '../dates/describeRule'
 import { sameWhen } from '../dates/whenSeed'
 
 type ActionStatus = 'next_action' | 'waiting_for'
@@ -80,12 +91,16 @@ function firstAction(d: ProjectDraft): NewTask {
 interface OtherRow {
   key: number
   title: string
-  // Set only on a row a template filled in (M23); a typed row is a plain
-  // next action, as in M22.
+  // Unset on a typed row, which is a plain next action with nothing else;
+  // a template (M23) fills the kind, who and contexts. All are editable.
   status?: ActionStatus
   who?: string
   ctx?: string[]
+  when?: WhenValue
+  defer?: string | null
 }
+
+type PanelKind = 'ctx' | 'dates'
 
 function toOther(key: number, a: NewTask): OtherRow {
   const row: OtherRow = { key, title: a.title }
@@ -94,7 +109,72 @@ function toOther(key: number, a: NewTask): OtherRow {
     row.who = a.delegatedTo ?? ''
   }
   if (a.contextIds && a.contextIds.length > 0) row.ctx = a.contextIds
+  if (a.when && a.when.kind !== 'none') row.when = a.when
+  if (a.deferDate) row.defer = a.deferDate
   return row
+}
+
+// rowFields normalises a row to the fields Create writes: who counts only on
+// a Waiting row, and unset means "plain".
+function rowFields(o: OtherRow) {
+  const status: ActionStatus = o.status ?? 'next_action'
+  return {
+    title: o.title,
+    status,
+    who: status === 'waiting_for' ? (o.who ?? '') : '',
+    ctx: o.ctx ?? [],
+    when: o.when ?? ({ kind: 'none' } as WhenValue),
+    defer: o.defer ?? null,
+  }
+}
+
+function sameSet(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((x) => b.includes(x))
+}
+
+function sameRow(a: OtherRow, b: OtherRow): boolean {
+  const x = rowFields(a)
+  const y = rowFields(b)
+  return (
+    x.title === y.title &&
+    x.status === y.status &&
+    x.who === y.who &&
+    sameSet(x.ctx, y.ctx) &&
+    sameWhen(x.when, y.when) &&
+    x.defer === y.defer
+  )
+}
+
+// rowTouched: anything typed or set on a row ('empty' dirty mode).
+function rowTouched(o: OtherRow): boolean {
+  const f = rowFields(o)
+  return (
+    !isBlank(f.title) ||
+    f.status === 'waiting_for' ||
+    f.ctx.length > 0 ||
+    f.when.kind !== 'none' ||
+    f.defer !== null
+  )
+}
+
+// rowSummary is the line under a row: only what is set, in DateBadges'
+// wording ("On …", "Repeats …", "From …"). Empty for a plain row. The kind
+// and who are not repeated here: the row's own toggle and input show them.
+function rowSummary(o: OtherRow, contexts: ContextRow[] | undefined): string[] {
+  const parts: string[] = []
+  for (const id of o.ctx ?? []) {
+    const name = (contexts ?? []).find((c) => c.id === id)?.name
+    if (name) parts.push(name)
+  }
+  const w = o.when
+  if (w && w.kind === 'once') {
+    parts.push(`On ${formatOccurrence(w.occurrenceDate, w.occurrenceMinutes)}`)
+  } else if (w && w.kind === 'repeat') {
+    parts.push(formatOccurrence(w.occurrenceDate, w.occurrenceMinutes))
+    parts.push(`Repeats ${describeRule(w.rrule)}`)
+  }
+  if (o.defer) parts.push(deferLabel(o.defer))
+  return parts
 }
 
 // Filled records a template choice's header-field writes: `title`/`outcome`
@@ -131,7 +211,10 @@ function actionsKey(v: {
     v.actNote,
     v.when,
     v.defer,
-    v.others.map((o) => [o.title, o.status ?? '', o.who ?? '', o.ctx ?? []]),
+    v.others.map((o) => {
+      const f = rowFields(o)
+      return [f.title, f.status, f.who, f.ctx, f.when, f.defer]
+    }),
     v.pending,
   ])
 }
@@ -170,6 +253,8 @@ export function NewProjectForm({
     initial.actions.slice(1).map((a) => toOther(nextKey.current++, a)),
   )
   const [pending, setPending] = useState('')
+  // The one open row panel in the whole form, if any.
+  const [openPanel, setOpenPanel] = useState<{ key: number; kind: PanelKind } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -210,12 +295,12 @@ export function NewProjectForm({
   }, [])
 
   const seedCtx = seedAction.contextIds ?? []
-  const seedOthers = initial.actions.slice(1).map((a) => a.title)
   const othersDirty =
     !isBlank(pending) ||
     (dirtyFrom === 'initial'
-      ? others.length !== seedOthers.length || others.some((o, i) => o.title !== seedOthers[i])
-      : others.some((o) => !isBlank(o.title)))
+      ? others.length !== seedOthersRows.length ||
+        others.some((o, i) => !sameRow(o, seedOthersRows[i]))
+      : others.some(rowTouched))
   const dirty =
     othersDirty ||
     (dirtyFrom === 'initial'
@@ -363,6 +448,15 @@ export function NewProjectForm({
       setError(err)
       return
     }
+    for (const o of others) {
+      if (isBlank(o.title)) continue // skipped by the write
+      const oErr = deferError(o.defer ?? null, null, today)
+      if (oErr) {
+        setError(`${o.title}: ${oErr}`)
+        setOpenPanel({ key: o.key, kind: 'dates' })
+        return
+      }
+    }
     const action: NewTask = {
       title: actTitle,
       status,
@@ -375,9 +469,12 @@ export function NewProjectForm({
     setBusy(true)
     try {
       const rest: NewTask[] = [...others, { key: -1, title: pending }].map((o) => {
-        const t: NewTask = { title: o.title, status: o.status ?? 'next_action' }
-        if (o.status === 'waiting_for') t.delegatedTo = o.who ?? ''
-        if (o.ctx && o.ctx.length > 0) t.contextIds = o.ctx
+        const f = rowFields(o)
+        const t: NewTask = { title: f.title, status: f.status }
+        if (f.status === 'waiting_for') t.delegatedTo = f.who
+        if (f.ctx.length > 0) t.contextIds = f.ctx
+        if (f.when.kind !== 'none') t.when = f.when
+        if (f.defer !== null) t.deferDate = f.defer
         return t
       })
       await onCreate({ title, outcome, note, actions: [action, ...rest] })
@@ -643,49 +740,28 @@ export function NewProjectForm({
         {others.length > 0 && (
           <ul aria-label="Other actions" className="space-y-2">
             {others.map((o) => (
-              <li key={o.key} className="flex flex-wrap items-center gap-2">
-                <input
-                  aria-label="Other action"
-                  className="flex-1 rounded border px-2 py-2 text-base"
-                  value={o.title}
-                  onChange={(e) => {
-                    setError(null)
-                    const v = e.target.value
-                    setOthers((cur) => cur.map((r) => (r.key === o.key ? { ...r, title: v } : r)))
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                      e.preventDefault()
-                      addOtherRef.current?.focus()
-                    }
-                  }}
-                />
-                {(o.status === 'waiting_for' || (o.ctx && o.ctx.length > 0)) && (
-                  <span className="basis-full text-xs text-gray-600 order-last">
-                    {[
-                      o.status === 'waiting_for'
-                        ? 'waiting' + (o.who && !isBlank(o.who) ? ` · ${o.who}` : '')
-                        : null,
-                      ...(o.ctx ?? []).map(
-                        (c) => (contexts ?? []).find((x) => x.id === c)?.name ?? null,
-                      ),
-                    ]
-                      .filter((x): x is string => x !== null)
-                      .join(' · ')}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  aria-label={`Remove ${o.title}`}
-                  className="min-h-[44px] min-w-[44px] rounded border text-sm"
-                  onClick={() => {
-                    setError(null)
-                    setOthers((cur) => cur.filter((r) => r.key !== o.key))
-                  }}
-                >
-                  ×
-                </button>
-              </li>
+              <OtherActionRow
+                key={o.key}
+                row={o}
+                contexts={contexts}
+                today={today}
+                open={openPanel?.key === o.key ? openPanel.kind : null}
+                onToggle={(kind) =>
+                  setOpenPanel((cur) =>
+                    cur?.key === o.key && cur.kind === kind ? null : { key: o.key, kind },
+                  )
+                }
+                onChange={(patch) => {
+                  setError(null)
+                  setOthers((cur) => cur.map((r) => (r.key === o.key ? { ...r, ...patch } : r)))
+                }}
+                onEnter={() => addOtherRef.current?.focus()}
+                onRemove={() => {
+                  setError(null)
+                  setOthers((cur) => cur.filter((r) => r.key !== o.key))
+                  setOpenPanel((cur) => (cur?.key === o.key ? null : cur))
+                }}
+              />
             ))}
           </ul>
         )}
@@ -728,5 +804,157 @@ export function NewProjectForm({
         </button>
       </div>
     </div>
+  )
+}
+
+interface OtherActionRowProps {
+  row: OtherRow
+  contexts: ContextRow[] | undefined
+  today: string
+  open: PanelKind | null
+  onToggle: (kind: PanelKind) => void
+  onChange: (patch: Partial<OtherRow>) => void
+  onEnter: () => void
+  onRemove: () => void
+}
+
+// OtherActionRow — one listed other action: the title, a compact
+// Next|Waiting toggle, Contexts and Dates buttons and Remove on one line
+// (they wrap under the title on a narrow phone), then the who on a Waiting
+// row, the summary of what is set, and the open panel, if it is this row's.
+function OtherActionRow({
+  row,
+  contexts,
+  today,
+  open,
+  onToggle,
+  onChange,
+  onEnter,
+  onRemove,
+}: OtherActionRowProps) {
+  const status: ActionStatus = row.status ?? 'next_action'
+  const ctx = row.ctx ?? []
+  const summary = rowSummary(row, contexts)
+  const toggleBtn = (kind: PanelKind): string =>
+    'min-h-[44px] rounded border px-2 text-xs ' + (open === kind ? 'bg-gray-200' : 'bg-white')
+  return (
+    <li className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          aria-label="Other action"
+          className="min-w-[12rem] flex-1 rounded border px-2 py-2 text-base"
+          value={row.title}
+          onChange={(e) => onChange({ title: e.target.value })}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              onEnter()
+            }
+          }}
+        />
+        <div className="flex items-center gap-1">
+          <div
+            role="radiogroup"
+            aria-label={`Kind of ${row.title}`}
+            className="flex overflow-hidden rounded border"
+          >
+            {KINDS.map(([value, label]) => (
+              <label
+                key={value}
+                className={
+                  'flex min-h-[44px] cursor-pointer items-center px-2 text-xs ' +
+                  (status === value ? 'bg-black text-white' : 'bg-white')
+                }
+              >
+                <input
+                  type="radio"
+                  name={`new-project-other-kind-${row.key}`}
+                  className="sr-only"
+                  value={value}
+                  checked={status === value}
+                  onChange={() => onChange({ status: value })}
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+          <button
+            type="button"
+            aria-label={`Contexts for ${row.title}`}
+            aria-expanded={open === 'ctx'}
+            className={toggleBtn('ctx')}
+            onClick={() => onToggle('ctx')}
+          >
+            Contexts
+          </button>
+          <button
+            type="button"
+            aria-label={`Dates for ${row.title}`}
+            aria-expanded={open === 'dates'}
+            className={toggleBtn('dates')}
+            onClick={() => onToggle('dates')}
+          >
+            Dates
+          </button>
+          <button
+            type="button"
+            aria-label={`Remove ${row.title}`}
+            className="min-h-[44px] min-w-[44px] rounded border text-sm"
+            onClick={onRemove}
+          >
+            ×
+          </button>
+        </div>
+      </div>
+
+      {status === 'waiting_for' && (
+        <input
+          aria-label={`Waiting for who on ${row.title}`}
+          className="w-full rounded border px-2 py-2 text-base"
+          placeholder="Waiting for who?"
+          value={row.who ?? ''}
+          onChange={(e) => onChange({ who: e.target.value })}
+        />
+      )}
+
+      {summary.length > 0 && (
+        <p data-testid="other-action-summary" className="text-xs text-gray-600">
+          {summary.join(' · ')}
+        </p>
+      )}
+
+      {open === 'ctx' && (
+        <ContextPicker
+          inputId={`new-project-other-ctx-${row.key}`}
+          selected={new Set(ctx)}
+          onToggle={(id) =>
+            onChange({ ctx: ctx.includes(id) ? ctx.filter((x) => x !== id) : [...ctx, id] })
+          }
+          onCreated={(id) => onChange({ ctx: ctx.includes(id) ? ctx : [...ctx, id] })}
+        />
+      )}
+
+      {open === 'dates' && (
+        <div className="space-y-3 rounded border p-2">
+          <div className="space-y-1">
+            <span className="text-xs text-gray-500">When</span>
+            <WhenFields
+              value={row.when ?? { kind: 'none' }}
+              today={today}
+              onChange={(v) => {
+                if (!sameWhen(v, row.when ?? { kind: 'none' })) onChange({ when: v })
+              }}
+            />
+          </div>
+          <DateField
+            label="Defer until"
+            inputId={`new-project-other-defer-${row.key}`}
+            value={row.defer ?? null}
+            today={today}
+            onChange={(v) => onChange({ defer: v })}
+          />
+        </div>
+      )}
+    </li>
   )
 }

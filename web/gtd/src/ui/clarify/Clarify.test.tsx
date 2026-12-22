@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Clarify } from './Clarify'
 import organizePanelSource from './OrganizePanel.tsx?raw'
@@ -7,6 +7,8 @@ import { db } from '../../db/schema'
 import { getMeta } from '../../db/meta'
 import { writeDraft } from './draft'
 import { seedContext, seedItem, settle, ts } from '../../test/seed'
+import { localToday } from '../../db/queries'
+import { addDays } from '../../domain/dates'
 
 beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn())
@@ -324,6 +326,35 @@ describe('Clarify — project branch', () => {
 
     expect(await db.outbox.count()).toBe(3)
     await waitFor(() => expect(window.location.pathname).toBe('/inbox'))
+    await settle()
+  })
+
+  it('clarifyProjectOtherActionCarriesContextAndDefer', async () => {
+    await seedContext('c-errand', '@errand')
+    await seedItem({ id: 'x', title: 'plan the trip' })
+    const defer = addDays(localToday(), 4)
+
+    render(<Clarify />)
+    await screen.findByDisplayValue('plan the trip')
+    await userEvent.keyboard('a')
+    await userEvent.keyboard('p')
+    await screen.findByLabelText('Project')
+    await userEvent.type(screen.getByLabelText('Add another action'), 'buy adapter{Enter}')
+    const row = within(screen.getByLabelText('Other action').closest('li')!)
+    await userEvent.click(row.getByRole('button', { name: 'Contexts for buy adapter' }))
+    await userEvent.click(await row.findByRole('button', { name: '@errand' }))
+    await userEvent.click(row.getByRole('button', { name: 'Dates for buy adapter' }))
+    fireEvent.change(row.getByLabelText('Defer until'), { target: { value: defer } })
+    await userEvent.click(screen.getByRole('button', { name: 'Create project' }))
+
+    await waitFor(() => expect(window.location.pathname).toBe('/inbox'))
+    const action = (await db.items.toArray()).find((i) => i.title === 'buy adapter')!
+    expect(action.status).toBe('next_action')
+    expect(action.defer_date).toBe(defer)
+    const links = (await db.item_contexts.toArray()).filter(
+      (l) => l.item_id === action.id && l.live === 1,
+    )
+    expect(links.map((l) => l.context_id)).toEqual(['c-errand'])
     await settle()
   })
 })

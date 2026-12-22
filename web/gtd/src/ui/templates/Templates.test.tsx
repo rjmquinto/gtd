@@ -100,9 +100,16 @@ describe('M23 — Start from template on the new-project form', () => {
       'aria-pressed',
       'true',
     )
-    // The who and the live contexts show on the listed rows.
+    // The kind and who are the row's own controls; the live contexts show on
+    // its summary line.
     const others = within(screen.getByRole('list', { name: 'Other actions' }))
-    expect(others.getByText('waiting · Finance')).toBeInTheDocument()
+    const kind = within(
+      others.getByRole('radiogroup', { name: 'Kind of Wait for transaction interface' }),
+    )
+    expect(kind.getByRole('radio', { name: 'Waiting' })).toBeChecked()
+    expect(
+      others.getByLabelText('Waiting for who on Wait for transaction interface'),
+    ).toHaveValue('Finance')
     expect(others.getByText('@computer')).toBeInTheDocument()
     expect(others.getByText('@office')).toBeInTheDocument()
     await settle()
@@ -127,6 +134,26 @@ describe('M23 — Start from template on the new-project form', () => {
     expect(await linkedContexts(acts[3].id)).toEqual([OFFICE])
     expect(await leadingNextActionId(p.id)).toBe(acts[0].id)
     await waitFor(async () => expect((await db.items.get('x'))!.status).toBe('trash'))
+    await settle()
+  })
+
+  it('templateRowContextsCanBeChangedBeforeCreate', async () => {
+    await seedReimbursement()
+    await toProjectStep()
+    await userEvent.click(await screen.findByRole('button', { name: 'Work reimbursement' }))
+    const input = screen
+      .getAllByLabelText('Other action')
+      .find((el) => (el as HTMLInputElement).value === 'File in system')!
+    const row = within(input.closest('li')!)
+    await userEvent.click(row.getByRole('button', { name: 'Contexts for File in system' }))
+    await userEvent.click(row.getByRole('button', { name: '@computer' })) // off
+    await userEvent.click(row.getByRole('button', { name: '@office' })) // on
+    expect(row.getByTestId('other-action-summary')).toHaveTextContent('@office')
+    await userEvent.click(screen.getByRole('button', { name: 'Create project' }))
+    const p = await createdProject()
+    const acts = await byKey(p.id)
+    expect(acts[2].title).toBe('File in system')
+    expect(await linkedContexts(acts[2].id)).toEqual([OFFICE])
     await settle()
   })
 
