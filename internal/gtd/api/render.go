@@ -25,6 +25,7 @@ type itemDTO struct {
 	SeriesID          *string      `json:"series_id"`
 	OccurrenceDate    *string      `json:"occurrence_date"`
 	OccurrenceMinutes *int         `json:"occurrence_minutes"`
+	PinnedAt          *string      `json:"pinned_at"`
 	CompletedAt       *string      `json:"completed_at"`
 	CreatedAt         string       `json:"created_at"`
 	UpdatedAt         string       `json:"updated_at"`
@@ -102,6 +103,7 @@ func (s *server) itemDTOWithContexts(ctx context.Context, it domain.Item) (itemD
 		SeriesID:          it.SeriesID,
 		OccurrenceDate:    it.OccurrenceDate,
 		OccurrenceMinutes: it.OccurrenceMinutes,
+		PinnedAt:          it.PinnedAt,
 		CompletedAt:       it.CompletedAt,
 		CreatedAt:         it.CreatedAt,
 		UpdatedAt:         it.UpdatedAt,

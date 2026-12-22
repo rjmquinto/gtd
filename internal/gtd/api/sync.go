@@ -30,12 +30,15 @@ type syncItemRow struct {
 	OccurrenceDate *string `json:"occurrence_date"` // YYYY-MM-DDTHH:MM, local wall time
 	// OccurrenceMinutes (M17) is the occurrence's length in whole minutes,
 	// 1..1439; NULL means no end. Explicit key, null when unset.
-	OccurrenceMinutes *int    `json:"occurrence_minutes"`
-	CompletedAt       *string `json:"completed_at"`
-	CreatedAt         string  `json:"created_at"`
-	UpdatedAt         string  `json:"updated_at"`
-	DeletedAt         *string `json:"deleted_at"`
-	ServerSeq         int64   `json:"server_seq"`
+	OccurrenceMinutes *int `json:"occurrence_minutes"`
+	// PinnedAt (M38) is the HLC the item was pinned to the top of Next at,
+	// or null. Explicit key, null when unset.
+	PinnedAt    *string `json:"pinned_at"`
+	CompletedAt *string `json:"completed_at"`
+	CreatedAt   string  `json:"created_at"`
+	UpdatedAt   string  `json:"updated_at"`
+	DeletedAt   *string `json:"deleted_at"`
+	ServerSeq   int64   `json:"server_seq"`
 }
 
 type syncProjectRow struct {
@@ -315,6 +318,7 @@ func fromDomainItem(it domain.Item) syncItemRow {
 		SeriesID:          it.SeriesID,
 		OccurrenceDate:    it.OccurrenceDate,
 		OccurrenceMinutes: it.OccurrenceMinutes,
+		PinnedAt:          it.PinnedAt,
 		CompletedAt:       it.CompletedAt,
 		CreatedAt:         it.CreatedAt, UpdatedAt: it.UpdatedAt, DeletedAt: it.DeletedAt,
 		ServerSeq: it.ServerSeq,
@@ -331,6 +335,7 @@ func (r syncItemRow) toDomain() domain.Item {
 		SeriesID:          r.SeriesID,
 		OccurrenceDate:    r.OccurrenceDate,
 		OccurrenceMinutes: r.OccurrenceMinutes,
+		PinnedAt:          r.PinnedAt,
 		CompletedAt:       r.CompletedAt,
 		CreatedAt:         r.CreatedAt, UpdatedAt: r.UpdatedAt, DeletedAt: r.DeletedAt,
 		ServerSeq: r.ServerSeq,

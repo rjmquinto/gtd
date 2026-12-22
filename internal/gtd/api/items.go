@@ -49,6 +49,7 @@ type itemCreateReq struct {
 	SeriesID          *string  `json:"series_id"`
 	OccurrenceDate    *string  `json:"occurrence_date"`
 	OccurrenceMinutes *int     `json:"occurrence_minutes"`
+	PinnedAt          *string  `json:"pinned_at"`
 }
 
 func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
@@ -94,6 +95,10 @@ func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
+	if err := store.ValidatePinnedAt(req.PinnedAt); err != nil {
+		writeDomainError(w, err)
+		return
+	}
 	if req.ProjectID != nil {
 		if _, err := s.projects.Get(r.Context(), *req.ProjectID); err != nil {
 			if errors.Is(err, domain.ErrNotFound) {
@@ -118,6 +123,7 @@ func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
 		SeriesID:          req.SeriesID,
 		OccurrenceDate:    req.OccurrenceDate,
 		OccurrenceMinutes: req.OccurrenceMinutes,
+		PinnedAt:          req.PinnedAt,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
@@ -307,6 +313,25 @@ func (s *server) patchItem(w http.ResponseWriter, r *http.Request) {
 			patch.ClearOccurrenceMinutes = true
 		} else if !bindIntField(w, rm, "occurrence_minutes", &patch.OccurrenceMinutes) {
 			return
+		}
+	}
+	// M38: pinned_at is set by an HLC string and cleared (unpinned) by null.
+	// The server checks its shape only; one pin and Next membership are the
+	// client's read-time rules.
+	if rm, ok := raw["pinned_at"]; ok {
+		if string(rm) == "null" {
+			patch.ClearPinnedAt = true
+		} else {
+			var v string
+			if err := json.Unmarshal(rm, &v); err != nil {
+				writeError(w, http.StatusBadRequest, "pinned_at must be a string or null")
+				return
+			}
+			if err := store.ValidatePinnedAt(&v); err != nil {
+				writeDomainError(w, err)
+				return
+			}
+			patch.PinnedAt = &v
 		}
 	}
 	if datePatchTouched(raw) {

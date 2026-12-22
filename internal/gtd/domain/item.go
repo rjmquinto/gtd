@@ -50,9 +50,15 @@ type Item struct {
 	// NULL means no end. Meaningless without OccurrenceDate and inert in that
 	// state (M17, U8).
 	OccurrenceMinutes *int
-	CompletedAt       *string
-	CreatedAt         string
-	UpdatedAt         string
-	DeletedAt         *string
-	ServerSeq         int64
+	// PinnedAt (M38) is the HLC string stamped when the item was pinned to the
+	// top of Engage's Next list, or nil. The server stores it verbatim; "at
+	// most one pin, and only while in Next" is resolved by the client at read
+	// time. Its shape (an HLC) is checked by ../store, because this package may
+	// not import internal/platform/hlc.
+	PinnedAt    *string
+	CompletedAt *string
+	CreatedAt   string
+	UpdatedAt   string
+	DeletedAt   *string
+	ServerSeq   int64
 }
