@@ -190,6 +190,11 @@ export function engageTab(
   return 'next'
 }
 
+// EngageListOpts — pin: false leaves the M38 pin out (untaggedCount's case).
+export interface EngageListOpts {
+  pin?: boolean
+}
+
 // engageList composes list + contexts (AND across, OR within contexts), then
 // keeps exactly the rows whose engageTab is f.list. Steps, in order:
 //   1. status set for f.list via [live+status]  ('scheduled' and 'next' both
@@ -207,9 +212,14 @@ export function engageTab(
 //      'scheduled': (occurrence_date, created_at, id) — a missed occurrence
 //      sorts first, which is what replaces the overdue badge.
 //      'waiting'/'someday': (created_at, id), unchanged.
+//   6. 'next' only (M38): the pinned row, found in step 2's full set before
+//      step 3, goes first — ahead of the not-yet rank, and even when the
+//      chips would have filtered it out. untaggedCount passes pin: false, so
+//      a tagged pin is never counted as untagged.
 export async function engageList(
   f: EngageFilters,
   today: string,
+  opts?: EngageListOpts,
 ): Promise<ItemRow[]> {
   let rows: ItemRow[]
   let naFull: ItemRow[] | null = null
@@ -229,21 +239,12 @@ export async function engageList(
   // Project leaders — derived from the full next_action set, before context
   // narrowing. A no-op for 'waiting'/'someday': engageTab never calls leaderOf
   // for a waiting_for or someday row.
-  let leaderOf: (projectId: string) => string | null = () => null
-  if (naFull !== null) {
-    const byProject = new Map<string, ItemRow[]>()
-    for (const r of naFull) {
-      if (r.project_id === null) continue
-      const arr = byProject.get(r.project_id)
-      if (arr) arr.push(r)
-      else byProject.set(r.project_id, [r])
-    }
-    const leaders = new Map<string, string | null>()
-    for (const [pid, arr] of byProject) {
-      leaders.set(pid, leadingOf(arr as ActionItem[]))
-    }
-    leaderOf = (pid) => leaders.get(pid) ?? null
-  }
+  const leaderOf: (projectId: string) => string | null =
+    naFull !== null ? leaderLookup(naFull) : () => null
+
+  // M38: the pin is found BEFORE context narrowing, so no chip can hide it.
+  const pinned =
+    f.list === 'next' && naFull !== null && opts?.pin !== false ? pinnedOf(naFull, leaderOf) : null
 
   // M13: the None chip. Untagged = no live link to a live context. OR-combined
   // with the context ids, like every other chip. Reads no date; adds no
@@ -276,9 +277,90 @@ export async function engageList(
 
   rows = rows.filter((r) => engageTab(r, leaderOf) === f.list)
 
-  if (f.list === 'next') return rows.sort((a, b) => sortNext(a, b, today))
+  if (f.list === 'next') {
+    rows.sort((a, b) => sortNext(a, b, today))
+    if (pinned === null) return rows
+    return [pinned, ...rows.filter((r) => r.id !== pinned.id)]
+  }
   if (f.list === 'scheduled') return rows.sort(sortScheduled)
   return rows.sort(byCreatedThenId)
+}
+
+// leaderLookup — each project's derived next-action id over the given live
+// next_action rows (M4's date-blind rule), as the lookup engageTab takes.
+function leaderLookup(naRows: ItemRow[]): (projectId: string) => string | null {
+  const byProject = new Map<string, ItemRow[]>()
+  for (const r of naRows) {
+    if (r.project_id === null) continue
+    const arr = byProject.get(r.project_id)
+    if (arr) arr.push(r)
+    else byProject.set(r.project_id, [r])
+  }
+  const leaders = new Map<string, string | null>()
+  for (const [pid, arr] of byProject) {
+    leaders.set(pid, leadingOf(arr as ActionItem[]))
+  }
+  return (pid) => leaders.get(pid) ?? null
+}
+
+// pinnedOf — M38's read-time pin rule: among the rows whose tab is 'next',
+// the one with the greatest pinned_at (an HLC, so a byte compare is a time
+// compare; ties, which two HLCs never make, fall to the higher id). A pinned
+// row that is not in Next is never the pin, and two pins set offline on two
+// devices resolve to the later one on every device with no repair write.
+function pinnedOf(
+  rows: ItemRow[],
+  leaderOf: (projectId: string) => string | null,
+): ItemRow | null {
+  let best: ItemRow | null = null
+  for (const r of rows) {
+    if (r.pinned_at === null || r.pinned_at === undefined) continue
+    if (engageTab(r, leaderOf) !== 'next') continue
+    if (
+      best === null ||
+      r.pinned_at > (best.pinned_at as string) ||
+      (r.pinned_at === best.pinned_at && r.id > best.id)
+    ) {
+      best = r
+    }
+  }
+  return best
+}
+
+// pinnedNextId — the id of the task pinned to the top of Next, or null. The
+// row menu and the 📌 marker read this, so a stale second pin (two devices,
+// offline) never shows as pinned.
+export async function pinnedNextId(): Promise<string | null> {
+  const naFull = await db.items.where('[live+status]').equals([1, 'next_action']).toArray()
+  return pinnedOf(naFull, leaderLookup(naFull))?.id ?? null
+}
+
+// pinnedRowsLeavingNext — the write path's question (M38): which pinned rows
+// are no longer in Next? Reads the pinned_at index, which holds only pinned
+// rows (IndexedDB does not index null), then each one's project's live
+// next_action rows for the leader, the same rule engageList uses. Called by
+// mutate.ts's applyLocal inside its transaction, so it only reads Dexie.
+export async function pinnedRowsLeavingNext(): Promise<ItemRow[]> {
+  const pinned = await db.items.orderBy('pinned_at').toArray()
+  const out: ItemRow[] = []
+  for (const r of pinned) {
+    if ((await engageTabOf(r)) !== 'next') out.push(r)
+  }
+  return out
+}
+
+// engageTabOf — engageTab for one row, computing its project's leader from
+// that project's live next_action rows.
+export async function engageTabOf(r: ItemRow): Promise<EngageList | null> {
+  if (r.project_id === null || r.live !== 1 || r.status !== 'next_action') {
+    return engageTab(r, () => null)
+  }
+  const peers = await db.items
+    .where('[live+status+project_id]')
+    .equals([1, 'next_action', r.project_id])
+    .toArray()
+  const leader = leadingOf(peers as ActionItem[])
+  return engageTab(r, () => leader)
 }
 
 // untaggedCount — the number of rows in `list` with no context. Per tab, and
@@ -290,7 +372,7 @@ export async function untaggedCount(
   today: string,
 ): Promise<number> {
   return (
-    await engageList({ list, contextIds: [], untagged: true }, today)
+    await engageList({ list, contextIds: [], untagged: true }, today, { pin: false })
   ).length
 }
 
