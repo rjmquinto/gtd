@@ -2144,7 +2144,8 @@ file/image sharing, the Badging API.
   executable. The formatter (`dateLabel.test.ts`):
   `formatOccurrenceIsUnchangedWithoutMinutes` (**the case that keeps every
   pre-M17 badge assertion in the suite green** — `null`, `undefined` and absent
-  all byte-identical), `formatOccurrenceIgnoresMinutesOnAMidnightStart`,
+  all byte-identical), `formatOccurrenceRendersAMidnightStartWithMinutesAsAWindow`
+  and `formatOccurrenceKeepsAMidnightStartWithNoMinutesDateOnly`,
   `formatOccurrenceRendersARangeTable` (six exact strings),
   `theSharedMeridiemIsElidedOnlyWhenTheWindowDoesNotWrap` (the rule that stops
   `11pm–10:59pm` reading backwards), `theSeparatorIsAnEnDashWithNoSpaces`,

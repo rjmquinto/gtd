@@ -720,7 +720,10 @@ variant or transaction site; **six port pairs before and six after**.
   Dates panel with no second implementation. `seededWhen` and `sameWhen` both had
   to learn the new field: without the first an untouched Save **clears** an end,
   without the second an end-only change writes **nothing** — opposite, silent, and
-  pinned separately.
+  pinned separately. Since v1.34.0 a midnight start keeps its end too: minutes
+  are only written with a chosen start, so `T00:00` **with** minutes reads back as
+  a `00:00` start (badge `12–1am`), and only a `00:00` start with no end saves as
+  a date only — which the control now says under the time.
 - **Two of M15's decisions are reversed, at the user's request, and one of them is
   reversed rather than worked around.** Next's add form now offers the chore modes
   (M15's **U6**) and a defer field. U6's stated objection was that a new chore
