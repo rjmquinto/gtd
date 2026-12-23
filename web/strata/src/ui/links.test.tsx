@@ -371,6 +371,36 @@ describe('links review fixes', () => {
     await waitFor(() => expect(blockEls().map(blockText)).toEqual(['Buy milk #errand', '']))
   })
 
+  it('the caret leaving a just-typed tag and coming back (Home/End) keeps the list shut', async () => {
+    await open([['a', 'x']])
+    await tagged('#errands')
+    editAt('a', 1)
+    await userEvent.keyboard(' #errand')
+    await screen.findByRole('option', { name: '#errands' })
+    await userEvent.keyboard('{Home}')
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    await userEvent.keyboard('{End}')
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().map(blockText)).toEqual(['x #errand', '']))
+  })
+
+  it('an undo that lands the caret back in a tag keeps the list shut', async () => {
+    await open([['a', 'Buy']])
+    await tagged('#errands')
+    editAt('a', 3)
+    await userEvent.keyboard(' #errand')
+    await screen.findByRole('option', { name: '#errands' })
+    await waitFor(async () => expect((await db.blocks.get('a'))!.text).toBe('Buy #errand'))
+    await userEvent.keyboard('x')
+    await waitFor(async () => expect((await db.blocks.get('a'))!.text).toBe('Buy #errandx'))
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(box('a').value).toBe('Buy #errand'))
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
   it('the tag being typed is cut out without joining its neighbours (no phantom tag)', async () => {
     await open([['a', 'foo ##bar']])
     editAt('a', 5)

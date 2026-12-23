@@ -135,6 +135,8 @@ These predate M39 (they are on main too) and were left as they are:
   covers a plain `#tag` only: a bracketed `#[[…]]` typed in another case is
   rewritten to the existing casing.
 - A lone `#` (an empty query) opens the list of every tag.
+- Shortening `#errands` to `#errand` by typing and pressing Enter takes
+  `#errands` back (ordinary autocomplete: the list is open and it is first).
 
 ## Tests
 - `domain/links.test.ts`: `refKeys` holds links only, `tagKeys` tags only;

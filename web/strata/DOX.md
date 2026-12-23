@@ -183,7 +183,8 @@ HLC's normative definition (`../../internal/platform/hlc`).
   only where `parseLinks` starts a tag — `todo:#[[x` is a link) the list
   opens only once a keystroke inserts or deletes text in the tag (the
   editor's `typed`), never because the caret landed there (edit mode, a
-  tap, arrow keys), and only at the tag's end (the word's end, by code
+  tap, arrow keys); the caret leaving the tag, or a stored change such as
+  undo, ends that typing, and only at the tag's end (the word's end, by code
   point, or right before its `]]`): inside a finished tag it stays shut, so
   Enter and Tab split or indent. The block's own tag, whole in the text
   before that typing began, counts as an exact match and goes first, so

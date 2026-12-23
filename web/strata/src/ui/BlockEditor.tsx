@@ -132,6 +132,8 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
     if (text !== saved.current && valueRef.current === saved.current) {
       saved.current = text
       setValue(text)
+      // A stored change (undo, a pull) is no typing: the # list stays shut.
+      setTyped(null)
     }
   }, [text])
 
@@ -274,7 +276,14 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
           setTyped(null)
           if (!virtual) setEditing(false)
         }}
-        onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+        onSelect={(e) => {
+          const at = e.currentTarget.selectionStart
+          setCaret(at)
+          // The caret leaving the tag being typed ends that typing: coming
+          // back (Home/End, a tap) without a keystroke never reopens the list.
+          const o = openLinkAt(e.currentTarget.value, at)
+          if (o?.kind !== 'tag' || o.start !== typed?.start) setTyped(null)
+        }}
         onChange={(e) => {
           wantCaret.current = null
           let v = e.target.value
