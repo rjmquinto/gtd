@@ -86,8 +86,20 @@ func (f *fixture) ls(sub string) []string {
 	return out
 }
 
-// titles returns the live pages' titles, in creation order.
+// titles returns the live reference pages' titles (daily pages, which
+// hold the M40 links, left out; see days), in creation order.
 func (f *fixture) titles() []string {
+	f.t.Helper()
+	return f.live(false)
+}
+
+// days returns the live daily pages' titles, in creation order.
+func (f *fixture) days() []string {
+	f.t.Helper()
+	return f.live(true)
+}
+
+func (f *fixture) live(daily bool) []string {
 	f.t.Helper()
 	ps, err := f.db.Pages(context.Background())
 	if err != nil {
@@ -95,7 +107,7 @@ func (f *fixture) titles() []string {
 	}
 	var out []string
 	for _, p := range ps {
-		if p.DeletedAt == nil {
+		if p.DeletedAt == nil && strings.HasPrefix(p.ID, store.DailyPrefix) == daily {
 			out = append(out, p.Title)
 		}
 	}
@@ -578,10 +590,18 @@ func TestTheSameFileAfterItsPageWasDeletedIsImportedAgain(t *testing.T) {
 	f.drop("2026-12-19 Gone.md", page, 0)
 	f.run()
 	ps, err := f.db.Pages(ctx)
-	if err != nil || len(ps) != 1 {
-		t.Fatalf("pages %v %v", ps, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	p := ps[0]
+	var p store.Page
+	for _, q := range ps {
+		if q.Title == "2026-12-19 Gone" {
+			p = q
+		}
+	}
+	if p.ID == "" {
+		t.Fatalf("no page in %v", ps)
+	}
 	del := f.db.Clock().Now().String()
 	p.UpdatedAt, p.DeletedAt = del, &del
 	if res, err := f.db.Apply(ctx, []store.Change{{Kind: store.KindPage, Page: &p}}); err != nil || len(res.Rejected) > 0 {
@@ -595,6 +615,8 @@ func TestTheSameFileAfterItsPageWasDeletedIsImportedAgain(t *testing.T) {
 	}
 	eq(t, "titles", f.titles(), []string{"2026-12-19 Gone"})
 	eq(t, "blocks", f.texts("2026-12-19 Gone"), []string{"#inbox · captured 2026-12-19", "body"})
+	// The day's link to the title is still there: no second one.
+	eq(t, "journal", f.texts("2026-12-19"), []string{"[[2026-12-19 Gone]]"})
 	// While the page is live, the same file again still writes nothing.
 	seq, _ := f.db.MaxSeq(ctx)
 	f.drop("2026-12-19 Gone.md", page, 2)
@@ -646,4 +668,193 @@ func TestAnImportedFileThatCannotMoveIntoDoneSaysSoInFailed(t *testing.T) {
 	if strings.Contains(logs.String(), "file not imported") {
 		t.Fatalf("log says not imported:\n%s", logs.String())
 	}
+}
+
+// dayBlocks returns the day's live top-level blocks, in key order.
+func (f *fixture) dayBlocks(day string) []store.Block {
+	f.t.Helper()
+	bs, err := f.db.LiveBlocks(context.Background(), "daily-"+day)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var out []store.Block
+	for _, b := range bs {
+		if b.ParentID == nil {
+			out = append(out, b)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].SortKey < out[j].SortKey })
+	return out
+}
+
+func (f *fixture) seed(cs ...store.Change) {
+	f.t.Helper()
+	if res, err := f.db.Apply(context.Background(), cs); err != nil || len(res.Rejected) > 0 {
+		f.t.Fatalf("seed: %v %+v", err, res)
+	}
+}
+
+func dayPage(day, created, updated string, deleted *string) store.Change {
+	return store.Change{Kind: store.KindPage, Page: &store.Page{ID: "daily-" + day, Title: day, CreatedAt: created, UpdatedAt: updated, DeletedAt: deleted}}
+}
+
+func block(id, page string, parent *string, key, text, at string) store.Change {
+	return store.Change{Kind: store.KindBlock, Block: &store.Block{ID: id, PageID: page, ParentID: parent, SortKey: key, Text: text, CreatedAt: at, UpdatedAt: at}}
+}
+
+func TestAReferenceIsLinkedFromItsEmptyDaysNewJournal(t *testing.T) {
+	f := newFixture(t)
+	f.drop("2026-12-19 New Note.md", rendered("New Note", "body", ""), 0)
+	if n := f.run(); n != 1 {
+		t.Fatalf("imported %d", n)
+	}
+	eq(t, "days", f.days(), []string{"2026-12-19"})
+	eq(t, "journal", f.texts("2026-12-19"), []string{"[[2026-12-19 New Note]]"})
+	ps, _ := f.db.Pages(context.Background())
+	for _, p := range ps {
+		if p.Title == "2026-12-19" && p.ID != "daily-2026-12-19" {
+			t.Fatalf("daily page id %q", p.ID)
+		}
+	}
+	// Above the client's empty-day placeholder ("V"), never tied with it.
+	if bs := f.dayBlocks("2026-12-19"); bs[0].SortKey <= dailyFloor {
+		t.Fatalf("key %q is not above %q", bs[0].SortKey, dailyFloor)
+	}
+	eq(t, "page", f.texts("2026-12-19 New Note"), []string{"#inbox · captured 2026-12-19", "body"})
+}
+
+func TestTheLinkIsTheDaysLastTopLevelBlockAndTouchesNothingElse(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		keys []string // top-level keys of the day's two blocks
+		want string
+	}{
+		{"above the floor", []string{"G", "k"}, "l"},
+		{"below the floor", []string{"3", "5"}, "W"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			at := f.db.Clock().Now().String()
+			parent := "b2"
+			f.seed(dayPage("2026-12-19", at, at, nil),
+				block("b1", "daily-2026-12-19", nil, c.keys[0], "first", at),
+				block("b2", "daily-2026-12-19", nil, c.keys[1], "second", at),
+				// A nested block's larger key does not move the link.
+				block("b3", "daily-2026-12-19", &parent, "zz", "child", at))
+			before, _ := f.db.LiveBlocks(context.Background(), "daily-2026-12-19")
+			pagesBefore, _ := f.db.Pages(context.Background())
+			f.drop("2026-12-19 Late.md", rendered("Late", "", ""), 0)
+			f.run()
+			eq(t, "journal", f.texts("2026-12-19"), []string{"first", "second", "  child", "[[2026-12-19 Late]]"})
+			bs := f.dayBlocks("2026-12-19")
+			if got := bs[len(bs)-1].SortKey; got != c.want {
+				t.Fatalf("link key %q, want %q", got, c.want)
+			}
+			after, _ := f.db.LiveBlocks(context.Background(), "daily-2026-12-19")
+			kept := map[string]store.Block{}
+			for _, b := range after {
+				kept[b.ID] = b
+			}
+			for _, b := range before {
+				a := kept[b.ID]
+				if a.Text != b.Text || a.SortKey != b.SortKey || a.UpdatedAt != b.UpdatedAt || a.ServerSeq != b.ServerSeq {
+					t.Fatalf("block %s changed: %+v -> %+v", b.ID, b, a)
+				}
+			}
+			pagesAfter, _ := f.db.Pages(context.Background())
+			for _, p := range pagesBefore {
+				for _, q := range pagesAfter {
+					if q.ID == p.ID && (q.UpdatedAt != p.UpdatedAt || q.ServerSeq != p.ServerSeq) {
+						t.Fatalf("live daily page row rewritten: %+v -> %+v", p, q)
+					}
+				}
+			}
+		})
+	}
+}
+
+// The capture date, the page title's, picks the day: a reference handed off
+// days after its capture lands on that past day.
+func TestTheLinkGoesOnTheCaptureDayNotTheImportDay(t *testing.T) {
+	f := newFixture(t)
+	f.im.now = func() time.Time { return time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC) }
+	f.drop("2026-12-20 Old capture.md", "---\ntitle: \"Old capture\"\ncaptured: 2026-12-20\n---\nx\n", 0)
+	f.run()
+	eq(t, "days", f.days(), []string{"2026-12-20"})
+	eq(t, "journal", f.texts("2026-12-20"), []string{"[[2026-12-20 Old capture]]"})
+}
+
+func TestADuplicateTitleIsLinkedWithItsSuffix(t *testing.T) {
+	f := newFixture(t)
+	f.drop("2026-12-19 Same.md", rendered("Same", "a", ""), 0)
+	f.drop("2026-12-19 Same (2).md", rendered("Same", "b", ""), 1)
+	f.run()
+	eq(t, "journal", f.texts("2026-12-19"), []string{"[[2026-12-19 Same]]", "[[2026-12-19 Same (2)]]"})
+}
+
+func TestARetryAddsNoSecondLink(t *testing.T) {
+	f := newFixture(t)
+	f.drop("2026-12-19 Crash.md", rendered("Crash", "body", ""), 0)
+	boom := errors.New("crash")
+	f.im.afterCommit = func(string) error { return boom }
+	if _, err := f.im.RunOnce(context.Background()); !errors.Is(err, boom) {
+		t.Fatalf("RunOnce = %v", err)
+	}
+	f.im.afterCommit = nil
+	f.run()
+	// The same bytes again while the page is live: the retry path too.
+	f.drop("2026-12-19 Crash.md", rendered("Crash", "body", ""), 1)
+	f.run()
+	eq(t, "journal", f.texts("2026-12-19"), []string{"[[2026-12-19 Crash]]"})
+	eq(t, "done", f.ls(DoneDir), []string{"2026-12-19 Crash (2).md", "2026-12-19 Crash.md"})
+}
+
+// Daily pages are never deleted in the app, but a tombstoned one (a sync
+// from elsewhere) is revived with its created_at, and the blocks still live
+// at its id stay: they are that day's journal.
+func TestATombstonedDayIsRevived(t *testing.T) {
+	f := newFixture(t)
+	created := f.db.Clock().Now().String()
+	del := f.db.Clock().Now().String()
+	f.seed(dayPage("2026-12-19", created, del, &del),
+		block("kept", "daily-2026-12-19", nil, "V", "kept", created))
+	f.drop("2026-12-19 Back.md", rendered("Back", "", ""), 0)
+	f.run()
+	eq(t, "days", f.days(), []string{"2026-12-19"})
+	eq(t, "journal", f.texts("2026-12-19"), []string{"kept", "[[2026-12-19 Back]]"})
+	ps, _ := f.db.Pages(context.Background())
+	for _, p := range ps {
+		if p.ID == "daily-2026-12-19" && p.CreatedAt != created {
+			t.Fatalf("created_at %q, want %q", p.CreatedAt, created)
+		}
+	}
+}
+
+// The page, the link and the meta row are one transaction: a store error
+// writing the link leaves none of them, and the next pass writes all three
+// once.
+func TestAFailedLinkRollsBackThePageAndTheMetaRow(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if _, err := f.db.ExecContext(ctx, `CREATE TRIGGER no_daily BEFORE INSERT ON blocks
+		WHEN NEW.page_id LIKE 'daily-%' BEGIN SELECT RAISE(ABORT, 'boom'); END`); err != nil {
+		t.Fatal(err)
+	}
+	f.drop("2026-12-19 Atomic.md", rendered("Atomic", "body", ""), 0)
+	if _, err := f.im.RunOnce(ctx); err == nil {
+		t.Fatal("RunOnce with a failing link write succeeded")
+	}
+	eq(t, "titles", f.titles(), nil)
+	eq(t, "days", f.days(), nil)
+	var metas int
+	if err := f.db.QueryRowContext(ctx, `SELECT count(*) FROM meta WHERE key LIKE 'handoff:%'`).Scan(&metas); err != nil || metas != 0 {
+		t.Fatalf("meta rows %d %v", metas, err)
+	}
+	eq(t, "claimed", f.ls(ClaimDir), []string{"2026-12-19 Atomic.md"})
+	if _, err := f.db.ExecContext(ctx, `DROP TRIGGER no_daily`); err != nil {
+		t.Fatal(err)
+	}
+	f.run()
+	eq(t, "titles after", f.titles(), []string{"2026-12-19 Atomic"})
+	eq(t, "journal", f.texts("2026-12-19"), []string{"[[2026-12-19 Atomic]]"})
 }

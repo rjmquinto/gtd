@@ -497,6 +497,34 @@ func TestExportImportRoundTrip(t *testing.T) {
 	}
 }
 
+// KeyAfter is the client's append (between(a, null)); the fixture's
+// expected keys were produced by the client, and domain.test.ts asserts
+// the same file.
+func TestKeyAfterMatchesTheClientFixture(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "keyafter_fixture.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fx struct {
+		After [][2]string `json:"after"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatal(err)
+	}
+	if len(fx.After) < 10 {
+		t.Fatal("fixture too small")
+	}
+	for _, c := range fx.After {
+		got := KeyAfter(c[0])
+		if got != c[1] {
+			t.Errorf("KeyAfter(%q) = %q, want the client's %q", c[0], got, c[1])
+		}
+		if !(got > c[0]) || strings.HasSuffix(got, "0") {
+			t.Errorf("KeyAfter(%q) = %q: not above it, or ends in 0", c[0], got)
+		}
+	}
+}
+
 func TestSortKeysMatchTheClientFixture(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "sortkeys_fixture.json"))
 	if err != nil {

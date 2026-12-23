@@ -1,0 +1,22 @@
+{
+  "after": [
+    ["0","1"],
+    ["1","2"],
+    ["V","W"],
+    ["y","z"],
+    ["z","z1"],
+    ["zz","zz1"],
+    ["zzz","zzz1"],
+    ["z0","z1"],
+    ["zy","zz"],
+    ["V1","W"],
+    ["Vz","W"],
+    ["a0z","b"],
+    ["k9","l"],
+    ["Zz","a"],
+    ["zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz","zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz1"],
+    ["0000001","1"],
+    ["G5x","H"],
+    ["9z","A"]
+  ]
+}

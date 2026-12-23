@@ -356,7 +356,8 @@ Strata's v1 is complete**, and so is the plan's v1: SilverBullet retires once
 its space has been imported. M39 then made Strata's tags their own thing
 (derived from block text, no longer pages) with a tag filter in Search,
 `#inbox` first — client-only but for the export, which now leaves tags as
-typed. The server has
+typed. M40 links each new hand-off from its capture day's journal: one
+`[[YYYY-MM-DD <title>]]` block appended in the import's transaction. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical
@@ -1074,11 +1075,12 @@ out. The builder tag floats; the `go` line in `go.mod` is the patch-level floor.
   `web/gtd/src/db/queries.ts`, `web/gtd/src/db/mutate.ts`, `web/gtd/src/routes.ts`,
   `web/gtd/src/nav.ts`, `internal/gtd/api/sync_convergence_test.go`. Detail in ./web/gtd,
   ./web/gtd/src/ui, ./internal/gtd/api.
-- **Reference hand-off (M26, M37)** — GTD keeps no reference library: a
+- **Reference hand-off (M26, M37, M40)** — GTD keeps no reference library: a
   reference filed in Clarify is written by gtdd as a Markdown page into a drop
   folder on the `handoff` volume, and tombstoned in GTD only once the page is
   on disk; `stratad` imports each file as a `YYYY-MM-DD <title>` page tagged
-  `#inbox` and moves it into `done/` (no network link between the apps).
+  `#inbox`, links it from its capture day's journal (M40), and moves it into
+  `done/` (no network link between the apps).
   More shows how many wait to send. Start: `internal/gtd/notes/exporter.go`.
   Files: `internal/gtd/store/notes.go`, `internal/gtd/api/sync.go`,
   `cmd/gtdd/main.go`, `internal/strata/handoff/`, `cmd/stratad/main.go`,
