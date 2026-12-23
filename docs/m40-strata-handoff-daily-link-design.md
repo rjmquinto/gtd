@@ -1,4 +1,4 @@
-# M40: The GTD hand-off links each reference from its day's journal (v1.37.0)
+# M40: The GTD hand-off links each reference from its day's journal (v1.38.0)
 
 ## Why
 Since M37 the hand-off writes each GTD reference as its own page,
