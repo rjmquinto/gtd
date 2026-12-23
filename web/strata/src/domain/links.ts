@@ -50,6 +50,12 @@ const TAG_WORD = /^[\p{L}\p{N}_\-/]+/u
 // characters. Any other ("C++", "Q&A", "a b") needs "#[[name]]".
 export const bareTag = (name: string): boolean => TAG_WORD.exec(name)?.[0] === name
 
+// tagWordEnd: where the run of tag-word characters starting at i ends, by
+// code point (a letter outside the BMP, "𠮷", is two UTF-16 units).
+export function tagWordEnd(text: string, i: number): number {
+  return i + /^[\p{L}\p{N}_\-/]*/u.exec(text.slice(i))![0].length
+}
+
 // Where a #tag may begin: the text's start, whitespace, or an opening bracket.
 const TAG_BEFORE = /[\s([{]/
 
@@ -226,7 +232,7 @@ export function openLinkAt(text: string, caret: number): { kind: 'link' | 'tag';
   }
   const m = /(^|[\s([{])#([\p{L}\p{N}_\-/]*)$/u.exec(before)
   if (m) {
-    if (caret < text.length && /[\p{L}\p{N}_\-/]/u.test(text[caret])) return null
+    if (tagWordEnd(text, caret) > caret) return null
     return { kind: 'tag', query: m[2], start: caret - m[2].length }
   }
   return null

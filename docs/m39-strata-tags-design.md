@@ -55,7 +55,17 @@ link rewrite: no server, wire or validation change.
   typed and closes an unclosed `#[[…`, wrapped per `bareTag`. A zero-use
   `#inbox` is a Search chip only and is never offered here, so a typed
   `#in` in a fresh database never becomes `#inbox`.
-  - The tag list opens only at the end of a tag: the end of a `#word`, or
+  - The tag list opens only once a keystroke inserts or deletes text inside
+    the tag, never because the caret lands there (entering edit mode with
+    the caret at the end, a tap, arrow keys); once open it stays open while
+    typing goes on. The block's own tag, whole in the text before that
+    typing began (a letter of `#errand` deleted and typed again), counts as
+    an exact match and goes first, so Enter keeps it rather than taking
+    `#errands`. Tag-word characters are read by code point (`tagWordEnd`:
+    `#𠮷野家`), and the tag being typed is cut out of the block's text with a
+    control character in its place, so its neighbours never join into a
+    phantom tag (`foo #wor#bar` has no `#bar`).
+  - It opens only at the end of a tag: the end of a `#word`, or
     right before the `]]` of a `#[[…]]` (where typing `[[` leaves the caret,
     since `[[` closes itself) or in an unclosed `#[[…`. Inside a finished tag
     it stays shut, so Enter and Tab split or indent rather than replace the
@@ -116,6 +126,15 @@ link rewrite: no server, wire or validation change.
   Import above.
 - **No "New page: #…"**: a search title that starts with `#` is not offered
   as a new page, so search never nudges a tag back into a page.
+
+## Known gaps
+These predate M39 (they are on main too) and were left as they are:
+- Enter in the middle of a closed `[[link]]` takes the suggestion rather
+  than splitting.
+- The "already typed" check that lets Enter split after a fully typed tag
+  covers a plain `#tag` only: a bracketed `#[[…]]` typed in another case is
+  rewritten to the existing casing.
+- A lone `#` (an empty query) opens the list of every tag.
 
 ## Tests
 - `domain/links.test.ts`: `refKeys` holds links only, `tagKeys` tags only;

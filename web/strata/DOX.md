@@ -181,8 +181,13 @@ HLC's normative definition (`../../internal/platform/hlc`).
   an exact key match first, then prefix, then substring matches — plus
   "New page: …". In a `#tag` or `#[[…` being typed (`kind: 'tag'`; `#[[`
   only where `parseLinks` starts a tag — `todo:#[[x` is a link) the list
-  opens only at the tag's end (the word's end, or right before its `]]`):
-  inside a finished tag it stays shut, so Enter and Tab split or indent. The
+  opens only once a keystroke inserts or deletes text in the tag (the
+  editor's `typed`), never because the caret landed there (edit mode, a
+  tap, arrow keys), and only at the tag's end (the word's end, by code
+  point, or right before its `]]`): inside a finished tag it stays shut, so
+  Enter and Tab split or indent. The block's own tag, whole in the text
+  before that typing began, counts as an exact match and goes first, so
+  Enter keeps it rather than taking a longer tag. The
   list ("Tag suggestions") offers existing tags instead (the tag filter's order,
   shown as `#name`; a zero-use `#inbox` is a Search chip only, never offered
   here), then "New tag: …" when no tag has the typed key — taking it keeps

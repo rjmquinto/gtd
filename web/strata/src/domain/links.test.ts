@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { bareTag, findMentions, linkMentions, linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, refKeys, retitleLinks, tagKeys, titleKey } from './links'
+import { bareTag, findMentions, linkMentions, linkedTitles, normalizeTitle, openLinkAt, pageIdFor, parseLinks, refKeys, retitleLinks, tagKeys, tagWordEnd, titleKey } from './links'
 import { sha256Hex } from './sha256'
 
 const kinds = (s: string) => parseLinks(s).map((t) => (t.type === 'text' ? `text:${t.text}` : `${t.type}:${t.title}`))
@@ -145,6 +145,11 @@ describe('links', () => {
     expect(openLinkAt('todo:#[[Deep', 12)).toEqual({ kind: 'link', query: 'Deep', start: 8 })
     expect(parseLinks('todo:#[[Deep]]').map((t) => t.type)).toEqual(['text', 'link'])
     expect(openLinkAt('(#[[Deep', 8)).toEqual({ kind: 'tag', query: 'Deep', start: 4 })
+    // A letter outside the BMP is a tag-word character too.
+    expect(openLinkAt('#𠮷野家', 1)).toBeNull()
+    expect(openLinkAt('#𠮷野家 x', 5)).toEqual({ kind: 'tag', query: '𠮷野家', start: 1 }) // 𠮷 is two units
+    expect(openLinkAt('#a𝒜', 2)).toBeNull()
+    expect(tagWordEnd('#𠮷野家 x', 1)).toBe(5)
     // Links are unchanged: the list opens inside a closed [[…]].
     expect(openLinkAt('see [[Deep Work]]', 'see [[Deep'.length)).toEqual({ kind: 'link', query: 'Deep', start: 6 })
   })

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { bareTag, openLinkAt, titleKey } from '../domain/links'
+import { bareTag, normalizeTitle, openLinkAt, tagKeys, tagWordEnd, titleKey } from '../domain/links'
 import { setBlockText } from '../db/mutate'
 import { trackSave, useEditing, type ActiveEditor, type Command } from './editing'
 import { BlockView } from './BlockView'
@@ -52,6 +52,10 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
   const [value, setValue] = useState(text)
   const [caret, setCaret] = useState(0)
   const [dismissed, setDismissed] = useState<number | null>(null) // start of a link Esc closed
+  // The tag being typed (M39): the # list opens only once a keystroke edits
+  // inside a tag — never because the caret landed in one — and base is the
+  // text before that typing began.
+  const [typed, setTyped] = useState<{ start: number; base: string } | null>(null)
   const [selected, setSelected] = useState(0)
   const ref = useRef<HTMLTextAreaElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -152,17 +156,28 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
   )
 
   const open = editing ? openLinkAt(value, caret) : null
-  const query = open && open.start !== dismissed ? open.query : null
+  const query =
+    open && open.start !== dismissed && (open.kind === 'link' || typed?.start === open.start) ? open.query : null
   // For a tag: this block's text without the tag being typed, so the list
-  // never offers the half-typed tag itself (it may already be saved).
+  // never offers the half-typed tag itself (it may already be saved). A
+  // control character stands where it was cut out: it neither starts a tag
+  // after it ("foo #wor#bar" has no #bar) nor extends a word before it.
   let rest = value
   if (open?.kind === 'tag') {
     const plain = value[open.start - 1] === '#'
-    let end = caret
-    if (plain) while (end < value.length && /[\p{L}\p{N}_\-/]/u.test(value[end])) end++
-    rest = value.slice(0, open.start - (plain ? 1 : 3)) + value.slice(end)
+    const end = plain ? tagWordEnd(value, caret) : caret
+    rest = `${value.slice(0, open.start - (plain ? 1 : 3))}\u0001${value.slice(end)}`
   }
-  const items = useSuggestions(query, open?.kind ?? 'link', { blockId: id, rest })
+  const found = useSuggestions(query, open?.kind ?? 'link', { blockId: id, rest })
+  // The block's own tag, whole in the text before this typing began (say
+  // "#errand" with a letter deleted and typed again), is an exact match: it
+  // goes first, so Enter keeps it rather than taking a longer "#errands".
+  const own =
+    open?.kind === 'tag' && query !== null && typed !== null && tagKeys(typed.base).includes(titleKey(query))
+  const items =
+    own && !found.some((s) => !s.isNew && titleKey(s.title) === titleKey(query!))
+      ? [{ title: normalizeTitle(query!), isNew: false }, ...found.filter((s) => titleKey(s.title) !== titleKey(query!))]
+      : found
   const listOpen = query !== null && items.length > 0
 
   // accept: the text and caret that taking suggestion s would give.
@@ -175,7 +190,7 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
     if (open.kind === 'tag' && v[open.start - 1] === '#') {
       // A plain #tag: a name that is not all tag-word characters (a space,
       // "C++", "Q&A") becomes #[[Name]].
-      while (to < v.length && /[\p{L}\p{N}_\-/]/u.test(v[to])) to++
+      to = tagWordEnd(v, to)
       if (!bareTag(s.title)) {
         from = open.start - 1
         insert = `#[[${s.title}]]`
@@ -200,6 +215,7 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
     const r = accept(s)
     if (!r || !open) return
     setDismissed(open.start)
+    setTyped(null)
     setValue(r.next)
     wantCaret.current = r.at
     setSelected(0)
@@ -255,6 +271,7 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
           setActive(null)
           activeRef.current = null
           setDismissed(null)
+          setTyped(null)
           if (!virtual) setEditing(false)
         }}
         onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
@@ -270,6 +287,10 @@ export function BlockEditor({ id, virtual = false, text, label, className = '', 
           setValue(v)
           setCaret(at)
           setSelected(0)
+          // A keystroke inside a tag opens (or keeps open) its list.
+          const o = openLinkAt(v, at)
+          const before = valueRef.current
+          setTyped((t) => (o?.kind !== 'tag' ? null : t?.start === o.start ? t : { start: o.start, base: before }))
           // Editing the text reopens a list that a pick or Esc closed; moving
           // the caret alone does not.
           setDismissed(null)
