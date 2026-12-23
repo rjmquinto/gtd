@@ -38,8 +38,10 @@ and the merge-apply). This is the only package that issues SQL.
   b)` is the marker's merge rule: the greater `pin_at` wins, nil lowest.
   `checkPinAhead` rejects a `pin_at` more than the clock's max drift ahead
   of the server's wall clock (`hlc.Clock.CheckAhead`), since such a marker
-  would outrank every later pin or unpin: a per-row `invalid` in `one`
-  (after `validateChange`), and `ErrValidation` from `ItemStore.Create` /
+  would outrank every later pin or unpin: a per-row `invalid` in `one`,
+  checked **after** the `updated_at` drift check so a fast device clock
+  (`pin_at` == `updated_at`) is still `clock_drift` and the client shows
+  its clock warning; and `ErrValidation` from `ItemStore.Create` /
   `Update`. **`ItemStore.Update` enforces forward-only inside its own
   transaction**: a patch that changes the marker must carry a strictly
   newer `pin_at` than the row it just read, so a sync push landing between
