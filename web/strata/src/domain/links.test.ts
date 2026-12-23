@@ -129,6 +129,26 @@ describe('links', () => {
     expect(openLinkAt('url.com#x', 9)).toBeNull()
   })
 
+  it('openLinkAt opens no tag list inside a finished tag, and reads "#[[" as parseLinks does (M39)', () => {
+    // Inside a closed #[[…]] with text left before the ]]: no list.
+    expect(openLinkAt('plan #[[Deep Work]]', 'plan #[[Deep'.length)).toBeNull()
+    expect(openLinkAt('plan #[[Deep Work]]', 'plan #[['.length)).toBeNull()
+    // Right before the ]] (where typing "[[" leaves the caret): it opens.
+    expect(openLinkAt('#[[Deep]]', 7)).toEqual({ kind: 'tag', query: 'Deep', start: 3 })
+    // A ]] past a newline or a later [[ is another link's: still unclosed.
+    expect(openLinkAt('#[[Dee x\n]]', 6)).toEqual({ kind: 'tag', query: 'Dee', start: 3 })
+    expect(openLinkAt('#[[Dee [[y]]', 6)).toEqual({ kind: 'tag', query: 'Dee', start: 3 })
+    // Inside a #word (a tag-word character after the caret): no list; at its end it opens.
+    expect(openLinkAt('call #work', 'call #wo'.length)).toBeNull()
+    expect(openLinkAt('call #work now', 'call #work'.length)).toEqual({ kind: 'tag', query: 'work', start: 6 })
+    // "#[[" glued to a word is no tag (parseLinks agrees): a page link.
+    expect(openLinkAt('todo:#[[Deep', 12)).toEqual({ kind: 'link', query: 'Deep', start: 8 })
+    expect(parseLinks('todo:#[[Deep]]').map((t) => t.type)).toEqual(['text', 'link'])
+    expect(openLinkAt('(#[[Deep', 8)).toEqual({ kind: 'tag', query: 'Deep', start: 4 })
+    // Links are unchanged: the list opens inside a closed [[…]].
+    expect(openLinkAt('see [[Deep Work]]', 'see [[Deep'.length)).toEqual({ kind: 'link', query: 'Deep', start: 6 })
+  })
+
   it('bareTagTellsWhichNamesNeedBrackets', () => {
     expect(['inbox', 'reading-list', '2026/q4', 'déjà_vu'].every(bareTag)).toBe(true)
     expect(['C++', 'Q&A', 'foo.bar', 'a b', ''].some(bareTag)).toBe(false)

@@ -206,17 +206,38 @@ export function retitleLinks(text: string, oldKey: string, newTitle: string): st
 
 // openLinkAt: when the caret sits inside an unclosed "[[…" or a "#tag" being
 // typed, the query typed so far and where it starts — what autocomplete needs.
+// "#[[" is a tag only where parseLinks starts one (the text's start,
+// whitespace or an opening bracket before the "#"); "todo:#[[x" is a link.
+// Inside a finished tag (M39) — text left before the "]]" that closes this
+// "#[[…", or a tag-word character right after the caret in a "#word" — it
+// returns null, so Enter and Tab split or indent rather than replace the tag.
+// At the end of either (right before the "]]", which typing "[[" inserts at
+// once, or at the end of the word) it opens as usual.
 export function openLinkAt(text: string, caret: number): { kind: 'link' | 'tag'; query: string; start: number } | null {
   const before = text.slice(0, caret)
   const open = before.lastIndexOf('[[')
   if (open !== -1) {
     const between = before.slice(open + 2)
     if (!between.includes(']]') && !between.includes('\n')) {
-      const tagged = open > 0 && before[open - 1] === '#'
+      const tagged = open > 0 && before[open - 1] === '#' && (open === 1 || TAG_BEFORE.test(before[open - 2]))
+      if (tagged && text.indexOf(']]', caret) > caret && closedAfter(text, caret)) return null
       return { kind: tagged ? 'tag' : 'link', query: between, start: open + 2 }
     }
   }
   const m = /(^|[\s([{])#([\p{L}\p{N}_\-/]*)$/u.exec(before)
-  if (m) return { kind: 'tag', query: m[2], start: caret - m[2].length }
+  if (m) {
+    if (caret < text.length && /[\p{L}\p{N}_\-/]/u.test(text[caret])) return null
+    return { kind: 'tag', query: m[2], start: caret - m[2].length }
+  }
   return null
+}
+
+// closedAfter: a "]]" after the caret closes the link it is in — before any
+// newline and any later "[[" (which would start another link).
+function closedAfter(text: string, caret: number): boolean {
+  const close = text.indexOf(']]', caret)
+  if (close === -1) return false
+  const nl = text.indexOf('\n', caret)
+  const reopen = text.indexOf('[[', caret)
+  return (nl === -1 || close < nl) && (reopen === -1 || close < reopen)
 }

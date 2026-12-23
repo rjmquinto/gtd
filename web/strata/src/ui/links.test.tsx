@@ -314,6 +314,30 @@ describe('links review fixes', () => {
     expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['New tag: zzq'])
   })
 
+  it('Enter inside a finished tag splits and leaves the tag whole (M39)', async () => {
+    await open([['a', 'plan #[[Deep Work]]'], ['b', 'call #work']])
+    await tagged('#wonder')
+    editAt('a', 'plan #[[Deep'.length)
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().map(blockText)).toEqual(['plan #[[Deep', ' Work]]', 'call #work']))
+    editAt('b', 'call #wo'.length)
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().map(blockText)).toEqual(['plan #[[Deep', ' Work]]', 'call #wo', 'rk']))
+  })
+
+  it('"#[[" glued to a word offers pages, as it saves as a page link', async () => {
+    await open([['a', 'todo:']])
+    await tagged('#[[Deep Work]]')
+    editAt('a', 5)
+    await userEvent.keyboard('#[[[[Dee')
+    const list = await screen.findByRole('listbox', { name: 'Link suggestions' })
+    expect(within(list).getAllByRole('option').map((o) => o.textContent)).toEqual(['Deep Learning', 'New page: Dee'])
+  })
+
   it('a picked tag with no bare form (C++, Q&A) becomes #[[…]]', async () => {
     await open([['a', 'x']])
     await tagged('#[[C++]] and #[[Q&A]]')

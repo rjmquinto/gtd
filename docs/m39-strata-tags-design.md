@@ -54,7 +54,13 @@ link rewrite: no server, wire or validation change.
   tag has the typed key, as the page row works: taking it keeps what was
   typed and closes an unclosed `#[[…`, wrapped per `bareTag`. A zero-use
   `#inbox` is a Search chip only and is never offered here, so a typed
-  `#in` in a fresh database never becomes `#inbox`. The block being edited is left out of the counts
+  `#in` in a fresh database never becomes `#inbox`.
+  - The tag list opens only at the end of a tag: the end of a `#word`, or
+    right before the `]]` of a `#[[…]]` (where typing `[[` leaves the caret,
+    since `[[` closes itself) or in an unclosed `#[[…`. Inside a finished tag
+    it stays shut, so Enter and Tab split or indent rather than replace the
+    tag. `#[[` counts as a tag only where `parseLinks` starts one (`todo:#[[x`
+    offers pages, as it saves as a page link). The block being edited is left out of the counts
   (`tagCounts(skip)`) and its other tags are counted from the editor's text
   minus the tag being typed (`withTextTags`): otherwise a half-typed `#wor`,
   saved 300 ms after a pause, would be offered first as an existing tag and

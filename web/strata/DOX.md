@@ -179,8 +179,11 @@ HLC's normative definition (`../../internal/platform/hlc`).
   `[[…` (`openLinkAt` `kind: 'link'`), up to 8 titles from
   `linkTitles()` (live pages plus linked-only titles, one per key) show —
   an exact key match first, then prefix, then substring matches — plus
-  "New page: …". In a `#tag` or `#[[…` being typed (`kind: 'tag'`) the list
-  ("Tag suggestions") offers existing tags instead (the tag filter's order,
+  "New page: …". In a `#tag` or `#[[…` being typed (`kind: 'tag'`; `#[[`
+  only where `parseLinks` starts a tag — `todo:#[[x` is a link) the list
+  opens only at the tag's end (the word's end, or right before its `]]`):
+  inside a finished tag it stays shut, so Enter and Tab split or indent. The
+  list ("Tag suggestions") offers existing tags instead (the tag filter's order,
   shown as `#name`; a zero-use `#inbox` is a Search chip only, never offered
   here), then "New tag: …" when no tag has the typed key — taking it keeps
   what was typed and closes an unclosed `#[[`. The
