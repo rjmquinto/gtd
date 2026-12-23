@@ -61,7 +61,12 @@ HLC's normative definition (`../../internal/platform/hlc`).
   The SilverBullet import (M36) mints sibling keys in Go
   (`../../internal/strata/importsb` `SortKeys`); `domain.test.ts` asserts
   that `compareKeys` orders them and `between` fits around them, from
-  `../../internal/strata/importsb/testdata/sortkeys_fixture.json`.
+  `../../internal/strata/importsb/testdata/sortkeys_fixture.json`. The GTD
+  hand-off (M40) appends a day's link with a Go port of the append branch
+  (`KeyAfter`); `domain.test.ts` asserts `between(a, null)` against the same
+  pairs, `../../internal/strata/importsb/testdata/keyafter_fixture.json`, so
+  a change to the append goes into both. The empty-day placeholder's `"V"`
+  is the hand-off's floor too.
 - **The tree is repaired for display only** (`domain/tree.ts`): a block whose
   parent is missing, tombstoned, on another page or in a cycle is drawn at the
   top level. The export draws the same tree with a Go copy

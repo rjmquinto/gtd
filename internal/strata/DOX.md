@@ -27,7 +27,7 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   for the import.
 - `importsb/` (M36) — the SilverBullet import: `Read`/`ReadFS` (a folder or
   zip → a `Plan`), `Parse` (`markdown.go`, a page → blocks),
-  `rewriteLinks` (`links.go`), `SortKeys` (`sortkey.go`), `DryRun`,
+  `rewriteLinks` (`links.go`), `SortKeys` and `KeyAfter` (`sortkey.go`), `DryRun`,
   `Apply`, `Report`; and, for the hand-off, `PageFromMarkdown` (one
   Markdown body → a page, as a file is read), `Taken` (the collision
   check), `WritePage` (one page written as `Apply` writes it) and
@@ -35,7 +35,7 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   `../platform/ids` (block ids) and the stdlib.
 - `handoff/` (M37) — the GTD hand-off: `PrepareInbox` (the startup check),
   `Importer` with `Run` (the goroutine) and `RunOnce` (one pass). It
-  imports `store`, `export`, `importsb` and the stdlib; its test also
+  imports `store`, `export`, `importsb`, `../platform/ids` and the stdlib; its test also
   imports `../gtd/notes` (below).
 - `api/` — the HTTP surface: `/healthz` (pings both databases), the shared
   `/api/auth/*` (mounted from `../platform/authhttp`), `GET`/`POST /api/sync`,
@@ -348,7 +348,23 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     nothing is written. When the page has been deleted since, the file is
     imported again, its title chosen as usual. Otherwise `importsb.WritePage` (the clock past every stored
     HLC, a tombstoned page at the id revived, live blocks left at the id
-    retired) and the meta row, together;
+    retired), the daily link (below) and the meta row, together, so a
+    failure leaves none of them and a retry never links twice;
+  - **the daily link (M40, `linkFromDaily`):** one top-level block whose
+    text is only `[[<final title>]]` (with its ` (n)`) is appended to the
+    journal of the **capture date** (the date in the title, so a late
+    hand-off lands on a past day), page `daily-YYYY-MM-DD`. A missing daily
+    page is written (titled with the date); a tombstoned one is revived
+    (its `created_at` kept, and the blocks still live at its id kept: they
+    are the day's journal); a live one's row is not touched, nor are its
+    blocks. The key is `importsb.KeyAfter` (the client's `between(a,
+    null)`) of the largest top-level key, at least `"V"`: the client mints
+    an empty day's placeholder at `"V"`, so a block typed there during a
+    pass still sorts first. Nested keys don't count. A top-level block
+    already exactly `[[<title>]]` (a file re-imported after its page was
+    deleted) gets no second one. A key past 64 characters skips the link
+    with a warning (the import still succeeds). Only new hand-offs are
+    linked: no backfill of earlier ones;
   - **after the commit** the claimed file moves into `done/` under its
     original name: a hard link (never over an existing name: a taken one
     becomes `stem (2).md`, …, the stem cut on a rune boundary so the name
@@ -397,13 +413,17 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   orphans, the tree fixture, the zip), the import (`Parse` cases, link
   rewrites, splits, the sample space in `importsb/testdata/space`,
   collisions, re-runs, the dry run, zip input, batches and rollback, the
-  export round trip, random round trips, the sort-key fixture), the
+  export round trip, random round trips, the sort-key and `KeyAfter`
+  fixtures), the
   hand-off (a `notes.Render` page, the project line, title collisions,
   the crash retry, changed bytes, a rewrite during the import, a crash
   after the claim, a read error, a stuck file not blocking others and then
   failed, a database that does not answer, a long CJK name, a stop between
   link and remove, folders made again, a deleted page re-imported, one
-  bytes under two names, ignored
+  bytes under two names, the daily link (an empty day, an existing day's
+  last top-level block above or below `"V"`, the capture day, a ` (2)`
+  title, no second link on a retry, a tombstoned day revived, a failed link
+  rolling back the page and the meta row), ignored
   files, no overwrite in `done/`, `failed/` and the queue, a database
   error, fallbacks, a revived page,
   `PrepareInbox`) and the API
@@ -429,10 +449,12 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
   helpers in `export/links.go` and `export/export.go`; the CLI in
   `../../cmd/stratad`.
 
-- **GTD hand-off (M37)** — each reference gtdd drops into the shared
-  folder imported as a `YYYY-MM-DD <title>` page tagged `#inbox`, then moved
+- **GTD hand-off (M37, M40)** — each reference gtdd drops into the shared
+  folder imported as a `YYYY-MM-DD <title>` page tagged `#inbox`, linked
+  from its capture day's journal by a `[[title]]` block (M40), then moved
   into `done/`. Start: `handoff/handoff.go`. Files: `handoff/handoff_test.go`,
   `importsb/importsb.go` (`PageFromMarkdown`, `Taken`, `WritePage`),
+  `importsb/sortkey.go` (`KeyAfter`, with `importsb/testdata/keyafter_fixture.json`),
   `store/tx.go` (`GetMeta`, `SetMeta`); the wiring in `../../cmd/stratad`,
   the writer in `../gtd/notes`.
 

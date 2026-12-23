@@ -74,7 +74,8 @@ energy fields.
   journal pages become daily notes, and pages Strata already has are skipped.
   It's a dry run unless given `--apply`.
 - **GTD hand-off.** References filed in gtd arrive as pages named
-  `YYYY-MM-DD <title>`, tagged `#inbox`, normally within a minute; the `#inbox`
+  `YYYY-MM-DD <title>`, tagged `#inbox`, normally within a minute, each
+  linked from the end of its capture day's journal; the `#inbox`
   chip in Search lists everything waiting to be filed. The two apps share only a drop
   folder on the `handoff` volume, with no network link between them.
 - **Same login.** Strata signs in with the gtd account; each sign-in shows up
