@@ -302,7 +302,7 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M38 complete — **v1 was reached at M6; M7–M38 are increments on top of
+M0–M39 complete — **v1 was reached at M6; M7–M39 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
@@ -911,7 +911,8 @@ writes the numbers, and "Cut wood to dimension" reads them. `saveItem` gained
 wire change, Dexie version or Go change. `VERSION` 1.19.0. Design:
 `docs/m25-task-editor-project-note-design.md`.
 
-M38 answered two requests from daily use. `VERSION` 1.35.0.
+M38 answered two requests from daily use. `VERSION` 1.37.0 (it landed after
+M39's 1.36.0).
 - **Pin one Next task to the top.** Next's row menu has *Pin to top* and
   *Unpin*; the pinned row shows first with a 📌, even when it is deferred,
   and context chips never hide it. Items carry a synced pin marker:
