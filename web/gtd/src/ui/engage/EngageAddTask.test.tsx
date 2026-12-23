@@ -620,9 +620,9 @@ describe('EngageAddTask — M17 chores, defers and end times', () => {
     )!
     expect(minted.status).toBe('next_action')
     expect(minted.occurrence_date).toBe('2026-06-29T00:00')
-    await screen.findByTitle('Water the plants')
-    const mintedTitleEl = screen.getByTitle('Water the plants')
-    expect(mintedTitleEl.className).toContain('text-gray-500')
+    // Wait for the minted row: right after the write the completed source's
+    // (not greyed) row can still be the one on screen.
+    await waitFor(() => expect(screen.getByTitle('Water the plants').className).toContain('text-gray-500'))
   })
 
   // N37

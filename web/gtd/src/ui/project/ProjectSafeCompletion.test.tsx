@@ -403,8 +403,8 @@ describe('ProjectDetail — Delete project confirm', () => {
     await focused('row x')
     key(' ')
     await waitFor(async () => expect((await db.items.get('X'))!.status).toBe('done'))
-    await userEvent.click(screen.getByText('1 completed'))
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Reopen row x' }))
+    await userEvent.click(await screen.findByText('1 completed'))
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Reopen row x' }))
     await waitFor(async () => expect((await db.items.get('X'))!.status).toBe('next_action'))
 
     expect(fetchMock).not.toHaveBeenCalled()
