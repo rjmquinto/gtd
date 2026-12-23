@@ -101,23 +101,25 @@ every row they touch comes from `../store`.
 - Item rows on both DTO sets also carry M38's pin marker: **`pin_at`** (a
   `*string`, the HLC of the item's last pin or unpin, **always an explicit
   key, `null` when unset**) and **`pinned`** (a bool, which it was).
-  `POST /api/items` accepts both; `PATCH` sets `pin_at` with a string or
-  `null` and `pinned` with a bool. A non-string `pin_at` or non-bool
-  `pinned` is **400**; a post-patch pair that is not (null, false) or
-  (canonical HLC, either) is **422** (`store.ValidatePin`, also the sync
-  path's per-row `invalid`). **The marker only moves forward**: a PATCH
-  that changes it without a strictly newer `pin_at` (a clear, an older
-  HLC, or flipping `pinned` alone) is **422**, because sync merges the
-  marker as a register (greater `pin_at` wins, see ../store) and any
-  device holding the newer marker would undo it. The check runs in
-  `ItemStore.Update`'s transaction, against the row it reads. A `pin_at`
-  more than the HLC max drift (10 min) ahead of the server clock is
-  **422** on create and patch, and a sync `invalid`. The server enforces no
-  "one pin" or Next-membership rule; the client does, at read time.
-  `pin_test.go` covers the sync round trip (pin, then a later unpin), the
-  register merge (a winning row with an older or missing marker keeps the
-  stored one; a stale row's newer marker lands), the malformed-pair
-  rejection and the REST accept/render/forward-only rule.
+  **REST takes only `pinned`**: `POST /api/items` and `PATCH` accept
+  `pinned` (a bool; anything else is **400**) and the store stamps
+  `pin_at` from the server clock (the row's `updated_at` HLC). A client
+  `pin_at` is **rejected with 422** on create and patch, because a fast
+  client clock would win the register merge (greater `pin_at` wins, see
+  ../store) for minutes; an explicit `null` is ignored, since it is what an
+  unpinned DTO renders. A server stamp is newer than every stored marker,
+  so a REST pin or unpin always takes effect, and a later device marker
+  beats it. Sync keeps the client HLC: a pair that is not (null, false) or
+  (canonical HLC, either) is a per-row `invalid` (`store.ValidatePin`), and
+  so is a `pin_at` more than the HLC max drift ahead of the server clock
+  while `updated_at` is in range (a row ahead as a whole is `clock_drift`).
+  The server enforces no "one pin" or Next-membership rule; the client
+  does, at read time. `pin_test.go` covers the sync round trip (pin, then
+  a later unpin), the register merge (a winning row with an older or
+  missing marker keeps the stored one; a stale row's newer marker lands),
+  the malformed-pair and ahead-of-clock rejections, the REST server stamp,
+  and a REST pin beating an earlier device marker and losing to a later
+  device unpin.
 - **`occurrence_minutes` is the only numeric scheduling field, and it has
   `sort_key`'s failure mode.** An *out-of-range* integer decodes fine and is a
   **422** on REST / a per-row `invalid` on sync. A **non-integer** (`"90"`,

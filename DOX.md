@@ -925,7 +925,8 @@ M38 answered two requests from daily use. `VERSION` 1.35.0.
   pin never comes back on its own; Undo of that edit re-pins it unless
   another task was pinned since. Sync merges the marker as a register (the
   greater `pin_at` wins on server and client alike), so a stale whole-row
-  push or an older client never lowers it, and REST only moves it forward.
+  push or an older client never lowers it, and REST sends only `pinned`
+  (the server stamps `pin_at` from its own clock).
 - **Repeat numbers can be cleared.** Interval, Day of month, Day of year and
   After are one `NumberField`: the field may be empty while typing, and a
   blank, zero or out-of-range value reverts on blur with no message.

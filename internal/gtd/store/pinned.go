@@ -36,11 +36,13 @@ func PinMarkerNewer(a, b *string) bool {
 	return a != nil && (b == nil || *a > *b)
 }
 
-// checkPinAhead rejects a pin_at more than the clock's max drift ahead of the
+// foldPinAt rejects a pin_at more than the clock's max drift ahead of the
 // server's wall clock (M38): such a marker would outrank every later pin or
-// unpin until the clock caught up. A failure wraps domain.ErrValidation.
-// pinAt must already have passed ValidatePin.
-func checkPinAhead(clock *hlc.Clock, pinAt *string) error {
+// unpin until the clock caught up. An accepted pin_at is folded into the
+// clock like updated_at, so a later server-stamped (REST) marker is always
+// newer than it. A failure wraps domain.ErrValidation. pinAt must already
+// have passed ValidatePin.
+func foldPinAt(clock *hlc.Clock, pinAt *string) error {
 	if pinAt == nil {
 		return nil
 	}
@@ -48,16 +50,8 @@ func checkPinAhead(clock *hlc.Clock, pinAt *string) error {
 	if err != nil {
 		return fmt.Errorf("%w: pin_at must be an HLC string", domain.ErrValidation)
 	}
-	if clock.CheckAhead(h) != nil {
+	if _, err := clock.Update(h); err != nil {
 		return fmt.Errorf("%w: pin_at is ahead of the server clock", domain.ErrValidation)
 	}
 	return nil
-}
-
-// eqPinAt reports whether two optional pin_at values are equal.
-func eqPinAt(a, b *string) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
 }

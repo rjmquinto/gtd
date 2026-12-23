@@ -210,19 +210,6 @@ func (c *Clock) Update(remote HLC) (HLC, error) {
 	return c.last, nil
 }
 
-// CheckAhead reports ErrClockDrift when h's physical component is more than
-// maxDrift ahead of the wall clock — Update's drift guard, without folding h
-// into the clock. For HLC values carried as data (the M38 pin marker) rather
-// than as a receive event.
-func (c *Clock) CheckAhead(h HLC) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if h.Physical-c.wall().UnixMilli() > c.maxDrift.Milliseconds() {
-		return ErrClockDrift
-	}
-	return nil
-}
-
 // Last returns the most recently issued HLC without advancing the clock.
 func (c *Clock) Last() HLC {
 	c.mu.Lock()
