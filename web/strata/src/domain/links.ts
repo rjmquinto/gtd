@@ -1,7 +1,9 @@
-// Links and tags (M31). A block's text links to pages with [[Title]], #tag or
-// #[[Multi word tag]]; a tag is simply a link to a page. Titles match ignoring
-// case and extra spaces, and every title has a deterministic page id, so two
-// offline devices writing on the same new page converge on one row.
+// Links and tags (M31, M39). A block's text links to pages with [[Title]].
+// Titles match ignoring case and extra spaces, and every title has a
+// deterministic page id, so two offline devices writing on the same new page
+// converge on one row. A #tag or #[[Multi word tag]] is no page (M39): it
+// only groups blocks, exists while some live block carries it, and is matched
+// by the same key (tagKeys); the search screen filters by it.
 
 import { sha256Hex } from './sha256'
 import { isISODate, MAX_TITLE_RUNES, DAILY_PREFIX } from './validate'
@@ -44,6 +46,16 @@ export function pageIdFor(title: string): string {
 
 // A tag word: letters, digits and _ - / (so #reading-list and #2026/q4 work).
 const TAG_WORD = /^[\p{L}\p{N}_\-/]+/u
+// bareTag: whether a tag name can be written as "#name" — all tag-word
+// characters. Any other ("C++", "Q&A", "a b") needs "#[[name]]".
+export const bareTag = (name: string): boolean => TAG_WORD.exec(name)?.[0] === name
+
+// tagWordEnd: where the run of tag-word characters starting at i ends, by
+// code point (a letter outside the BMP, "𠮷", is two UTF-16 units).
+export function tagWordEnd(text: string, i: number): number {
+  return i + /^[\p{L}\p{N}_\-/]*/u.exec(text.slice(i))![0].length
+}
+
 // Where a #tag may begin: the text's start, whitespace, or an opening bracket.
 const TAG_BEFORE = /[\s([{]/
 
@@ -93,15 +105,23 @@ export function parseLinks(text: string): Token[] {
   return out
 }
 
-// linkedTitles: the titles a text links to (links and tags), in order.
+// linkedTitles: the page titles a text links to ([[links]] only — a tag is
+// no page, M39), in order.
 export function linkedTitles(text: string): string[] {
-  return parseLinks(text).flatMap((t) => (t.type === 'text' ? [] : [t.title]))
+  return parseLinks(text).flatMap((t) => (t.type === 'link' ? [t.title] : []))
 }
 
-// refKeys: the title keys a text links to (links and tags), once each — the
+// refKeys: the title keys a text links to ([[links]] only), once each — the
 // client-only `refs` index on blocks (M32).
 export function refKeys(text: string): string[] {
   return [...new Set(linkedTitles(text).map(titleKey))]
+}
+
+// tagKeys (M39): the keys of the tags a text carries (#tag, #[[Multi
+// word]]), once each — the client-only `tags` index on blocks. A key is
+// compared only (case and spacing ignored), never hashed into an id.
+export function tagKeys(text: string): string[] {
+  return [...new Set(parseLinks(text).flatMap((t) => (t.type === 'tag' ? [titleKey(t.title)] : [])))]
 }
 
 // urlSpans: the URL-like runs in a text — the whitespace-free run around each
@@ -176,36 +196,54 @@ export function linkMentions(text: string, title: string): string {
   return out
 }
 
-// retitleLinks (M33): the text with every link and tag whose title has the
-// key oldKey pointed at newTitle instead — [[old]] → [[New]], #[[old]] →
-// #[[New]], #old → #New, or #[[New]] when New is not a bare tag word (it has
-// a space, say). Everything else is kept byte for byte.
+// retitleLinks (M33): the text with every [[link]] whose title has the key
+// oldKey pointed at newTitle instead ([[old]] → [[New]]). Tags are no links
+// (M39) and stay as typed, like everything else, byte for byte.
 export function retitleLinks(text: string, oldKey: string, newTitle: string): string {
   const title = normalizeTitle(newTitle)
-  const bare = TAG_WORD.exec(title)?.[0] === title
   let out = ''
   for (const t of parseLinks(text)) {
     if (t.type === 'text') out += t.text
-    else if (titleKey(t.title) !== oldKey) out += t.raw
-    else if (t.type === 'link') out += `[[${title}]]`
-    else out += t.raw.startsWith('#[[') || !bare ? `#[[${title}]]` : `#${title}`
+    else if (t.type === 'link' && titleKey(t.title) === oldKey) out += `[[${title}]]`
+    else out += t.raw
   }
   return out
 }
 
 // openLinkAt: when the caret sits inside an unclosed "[[…" or a "#tag" being
 // typed, the query typed so far and where it starts — what autocomplete needs.
+// "#[[" is a tag only where parseLinks starts one (the text's start,
+// whitespace or an opening bracket before the "#"); "todo:#[[x" is a link.
+// Inside a finished tag (M39) — text left before the "]]" that closes this
+// "#[[…", or a tag-word character right after the caret in a "#word" — it
+// returns null, so Enter and Tab split or indent rather than replace the tag.
+// At the end of either (right before the "]]", which typing "[[" inserts at
+// once, or at the end of the word) it opens as usual.
 export function openLinkAt(text: string, caret: number): { kind: 'link' | 'tag'; query: string; start: number } | null {
   const before = text.slice(0, caret)
   const open = before.lastIndexOf('[[')
   if (open !== -1) {
     const between = before.slice(open + 2)
     if (!between.includes(']]') && !between.includes('\n')) {
-      const tagged = open > 0 && before[open - 1] === '#'
+      const tagged = open > 0 && before[open - 1] === '#' && (open === 1 || TAG_BEFORE.test(before[open - 2]))
+      if (tagged && text.indexOf(']]', caret) > caret && closedAfter(text, caret)) return null
       return { kind: tagged ? 'tag' : 'link', query: between, start: open + 2 }
     }
   }
   const m = /(^|[\s([{])#([\p{L}\p{N}_\-/]*)$/u.exec(before)
-  if (m) return { kind: 'tag', query: m[2], start: caret - m[2].length }
+  if (m) {
+    if (tagWordEnd(text, caret) > caret) return null
+    return { kind: 'tag', query: m[2], start: caret - m[2].length }
+  }
   return null
+}
+
+// closedAfter: a "]]" after the caret closes the link it is in — before any
+// newline and any later "[[" (which would start another link).
+function closedAfter(text: string, caret: number): boolean {
+  const close = text.indexOf(']]', caret)
+  if (close === -1) return false
+  const nl = text.indexOf('\n', caret)
+  const reopen = text.indexOf('[[', caret)
+  return (nl === -1 || close < nl) && (reopen === -1 || close < reopen)
 }

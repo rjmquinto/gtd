@@ -87,7 +87,7 @@ export function App() {
         ) : route.kind === 'pages' ? (
           <AllPages />
         ) : route.kind === 'search' ? (
-          <SearchView q={route.q} />
+          <SearchView q={route.q} tags={route.tags} />
         ) : (
           <DailyNotes />
         )}

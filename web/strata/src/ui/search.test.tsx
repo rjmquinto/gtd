@@ -10,7 +10,7 @@ import { friendlyDay } from '../domain/dates'
 import { db } from '../db/schema'
 import { BlockView } from './BlockView'
 import { applyPage } from '../db/applyRemote'
-import { searchPath } from '../nav'
+import { readRoute, searchPath } from '../nav'
 
 const DL = pageIdFor('Deep Learning')
 const DAY = 'daily-2026-11-24'
@@ -209,20 +209,22 @@ describe('review round 1', () => {
     await waitFor(() => expect(here()).toBe('/search'))
   })
 
-  it('a #tag query asks for the page without the #', async () => {
+  it('a #tag query names no page (M39); [[Title]] still does', async () => {
     await open('/search')
-    // "#deep" is a term for the tag, but the query names the page: it is
-    // listed (unmarked), and not offered as new.
+    // "#deep" is a plain term now: no page "Deep Learning" is named, and a
+    // title starting with # is never offered as new.
     await userEvent.type(await box(), '#deep learning')
-    expect(await screen.findByRole('link', { name: 'Deep Learning' })).toHaveAttribute('href', '/p/Deep%20Learning')
+    expect(await screen.findByText(/Nothing matches/)).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Deep Learning' })).toBeNull()
     expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
-    await userEvent.clear(await box())
-    await userEvent.type(await box(), '[[Deep Learning]]')
+    // (userEvent reads "[[" as an escaped "[": set the value directly.)
+    fireEvent.change(await box(), { target: { value: '[[Deep Learning]]' } })
     expect(await screen.findByRole('link', { name: 'Deep Learning' })).toBeInTheDocument()
     expect(screen.queryByText(/Nothing matches/)).toBeNull()
     await userEvent.clear(await box())
     await userEvent.type(await box(), '#zebra')
-    expect(await screen.findByRole('link', { name: 'New page: zebra' })).toHaveAttribute('href', '/p/zebra')
+    expect(await screen.findByText('Nothing matches “#zebra”.')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
   })
 
   it('overlapping marks draw the text once', () => {
@@ -457,5 +459,82 @@ describe('M35 leftovers', () => {
     expect(within(blocks).getByRole('heading', { level: 2 })).toHaveTextContent('Blocks (1)')
     expect(within(blocks).queryByText(/deep gone|deep missing/)).toBeNull()
     expect(within(blocks).queryByText('Untitled page')).toBeNull()
+  })
+})
+
+describe('the tag filter (M39)', () => {
+  const chips = () => screen.findByRole('group', { name: 'Filter by tag' })
+  const chipNames = async () => within(await chips()).getAllByRole('button').map((b) => b.textContent)
+  const shown = async () => [...(await blocksSection()).querySelectorAll('[data-ref-id]')].map((a) => a.getAttribute('data-ref-id'))
+
+  it('chips: #inbox first even unused, then the most used; picking two narrows to blocks with both', async () => {
+    await open('/search', [
+      ['a', DAY, '#work one'],
+      ['b', DAY, '#work #home two'],
+      ['c', DL, '#home #work #Errand three'],
+    ])
+    await waitFor(async () => expect(await chipNames()).toEqual(['#inbox 0', '#work 3', '#home 2', '#Errand 1']))
+    expect(screen.getByText('Type to search pages and notes')).toBeInTheDocument()
+    await userEvent.click(within(await chips()).getByRole('button', { name: /^#work/ }))
+    await waitFor(() => expect(here()).toBe('/search?tag=work'))
+    await waitFor(async () => expect((await shown()).sort()).toEqual(['a', 'b', 'c']))
+    // Picked chips come first, with ✕.
+    await userEvent.click(within(await chips()).getByRole('button', { name: /^#home/ }))
+    await waitFor(() => expect(here()).toBe('/search?tag=work&tag=home'))
+    await waitFor(async () => expect((await chipNames()).slice(0, 2)).toEqual(['#work ✕', '#home ✕']))
+    await waitFor(async () => expect((await shown()).sort()).toEqual(['b', 'c']))
+    expect(screen.queryByRole('region', { name: 'Pages' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '#work, remove filter' }))
+    await waitFor(() => expect(here()).toBe('/search?tag=home'))
+  })
+
+  it('tags plus words: both must match, words marked; none says so and clears', async () => {
+    await open('/search?q=paper&tag=inbox', [
+      ['a', DAY, '#inbox read the paper'],
+      ['b', DAY, '#inbox other'],
+      ['c', DAY, 'paper, no tag'],
+    ])
+    await waitFor(async () => expect(await shown()).toEqual(['a']))
+    expect((await blocksSection()).querySelector('mark')).toHaveTextContent('paper')
+    // No "New page" while a tag is picked.
+    expect(screen.queryByRole('link', { name: /^New page/ })).toBeNull()
+    fireEvent.change(await box(), { target: { value: 'zebra' } })
+    expect(await screen.findByText(/No blocks tagged #inbox match/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Clear tags' }))
+    await waitFor(() => expect(here()).toBe('/search?q=zebra'))
+    expect(await screen.findByRole('link', { name: 'New page: zebra' })).toBeInTheDocument()
+  })
+
+  it('the URL keeps tag keys with "/" and "," whole, and a cold load filters by them', async () => {
+    expect(searchPath('x', ['2026/Q4', 'a,b', ' 2026/q4 '])).toBe('/search?q=x&tag=2026%2Fq4&tag=a%2Cb')
+    expect(readRoute('/search', '?q=x&tag=2026%2Fq4&tag=a%2Cb')).toEqual({ kind: 'search', q: 'x', tags: ['2026/q4', 'a,b'] })
+    expect(readRoute('/search', '?tag=&tag=A%20%20B')).toEqual({ kind: 'search', q: '', tags: ['a b'] })
+    await open('/search?tag=2026%2Fq4', [
+      ['a', DAY, 'plan #2026/Q4'],
+      ['b', DAY, 'plan #2026'],
+    ])
+    await waitFor(async () => expect(await shown()).toEqual(['a']))
+    expect(within(await chips()).getByRole('button', { pressed: true })).toHaveTextContent('#2026/Q4')
+  })
+
+  it('Back from a result returns to the picked tags', async () => {
+    await open('/search?tag=work', [['a', DAY, '#work item']])
+    await waitFor(async () => expect(await shown()).toEqual(['a']))
+    await userEvent.click((await blocksSection()).querySelector<HTMLElement>('[data-ref-id="a"]')!)
+    await waitFor(() => expect(here()).toBe('/b/a'))
+    act(() => window.history.back())
+    await waitFor(() => expect(here()).toBe('/search?tag=work'))
+    await waitFor(async () => expect(await shown()).toEqual(['a']))
+  })
+
+  it('past 12 other tags, "More tags (N)" shows the rest', async () => {
+    const text = Array.from({ length: 14 }, (_, i) => `#t${String(i).padStart(2, '0')}`).join(' ')
+    await open('/search', [['a', DAY, text]])
+    await waitFor(async () => expect(await chipNames()).toHaveLength(13))
+    // #inbox plus 11 of the 14, then the toggle: 15 tags, 12 shown.
+    expect((await chipNames()).slice(-1)).toEqual(['More tags (3)'])
+    await userEvent.click(screen.getByRole('button', { name: 'More tags (3)' }))
+    await waitFor(async () => expect(await chipNames()).toHaveLength(16))
+    expect((await chipNames()).slice(-1)).toEqual(['Fewer tags'])
   })
 })

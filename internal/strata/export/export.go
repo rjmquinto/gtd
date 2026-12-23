@@ -15,8 +15,8 @@
 //     does (fold), gets " (2)", " (3)", ….
 //   - Body: a nested list, "  " a level, "- " and the first line,
 //     continuation lines two spaces deeper. "\r\n" and a lone "\r" become
-//     line breaks; links and tags to a renamed page are rewritten to its file
-//     name (linkRewriter); a line that would read as a list item, thematic
+//     line breaks; a [[link]] to a renamed page is rewritten to its file
+//     name (linkRewriter), and a tag stays as typed (M39); a line that would read as a list item, thematic
 //     break or setext underline gets a backslash (escapeLine); the first
 //     line's leading space or tab, or its being empty, is &#32;, &#9; or
 //     &#10; (escapeFirstLine). Both escapes are bijections.

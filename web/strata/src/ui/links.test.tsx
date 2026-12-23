@@ -28,6 +28,12 @@ async function open(rows: [string, string][], path = '/') {
   if (path === '/') await screen.findAllByLabelText(/^Note /)
 }
 
+// tagged writes a block carrying tags on the Deep Learning page, so # autocomplete
+// has tags to offer (M39: tags come from text, not pages).
+async function tagged(text: string, id = 'tagged') {
+  await applyLocal([{ kind: 'block', id, set: { page_id: pageIdFor('Deep Learning'), parent_id: null, sort_key: 'V', text, collapsed: 0 } }])
+}
+
 describe('links and pages', () => {
   it('unfocusedBlockRendersLinksAndTagsAsLinks', async () => {
     await open([['a', 'Read [[Deep Learning]] and #papers today']])
@@ -37,6 +43,62 @@ describe('links and pages', () => {
     const links = within(view).getAllByRole('link')
     expect(links.map((l) => l.textContent)).toEqual(['Deep Learning', '#papers'])
     expect(links[0]).toHaveAttribute('href', '/p/Deep%20Learning')
+    // A tag is no page (M39): it opens search filtered by it.
+    expect(links[1]).toHaveAttribute('href', '/search?tag=papers')
+  })
+
+  it('tappingATagOpensSearchWithThatChipOn', async () => {
+    await open([['a', 'Read #[[Prior  Art]] now'], ['b', 'more #prior-art #[[prior art]]']])
+    await userEvent.click(within(el('a')).getByRole('link', { name: 'Prior Art' }))
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe('/search?tag=prior%20art'))
+    const chips = await screen.findByRole('group', { name: 'Filter by tag' })
+    expect(await within(chips).findByRole('button', { pressed: true })).toHaveTextContent(/^#prior art/)
+    const blocks = await screen.findByRole('region', { name: 'Blocks' })
+    expect(blocks.querySelectorAll('[data-ref-id]').length).toBe(2)
+    expect(screen.queryByRole('region', { name: 'Pages' })).toBeNull()
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('tagAutocompleteOffersTagsNotPagesWithANewTagRow', async () => {
+    await open([['a', 'x']])
+    await tagged('#deep-work and #Errand #inbox')
+    editAt('a', 1)
+    await userEvent.keyboard(' #')
+    const list = await screen.findByRole('listbox', { name: 'Tag suggestions' })
+    // #inbox first when some block uses it.
+    await waitFor(() => expect(within(list).getAllByRole('option').map((o) => o.textContent)).toEqual(['#inbox', '#deep-work', '#Errand']))
+    await userEvent.keyboard('dee')
+    // The page "Deep Learning" is never offered.
+    await waitFor(() => expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['#deep-work', 'New tag: dee']))
+    await userEvent.keyboard('{Backspace>3/}zzz')
+    await waitFor(() => expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['New tag: zzz']))
+    // Enter on the new row keeps the typed tag, and the next Enter... it is
+    // already typed in full, so this Enter splits.
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().map(blockText)).toEqual(['x #zzz', '']))
+  })
+
+  it('a zero-use #inbox is never offered: a typed #in stays #in', async () => {
+    await open([['a', 'buy']])
+    editAt('a', 3)
+    await userEvent.keyboard(' #in')
+    await waitFor(() => expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['New tag: in']))
+    await userEvent.keyboard('{Tab}')
+    await waitFor(() => expect(box('a').value).toBe('buy #in'))
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().map(blockText)).toEqual(['buy #in', '']))
+  })
+
+  it('Enter on a new, unclosed #[[… takes the New tag row and closes it', async () => {
+    await open([['a', 'x']])
+    editAt('a', 1)
+    // (userEvent reads "[[" as an escaped "[".)
+    await userEvent.keyboard(' #[[[[Deep Work')
+    await screen.findByRole('option', { name: 'New tag: Deep Work' })
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(box('a').value).toBe('x #[[Deep Work]]'))
+    expect(blockEls()).toHaveLength(1)
+    await waitFor(async () => expect((await db.blocks.get('a'))!.text).toBe('x #[[Deep Work]]'))
   })
 
   it('tappingTextEntersEditModeAndBlurLeavesIt', async () => {
@@ -92,15 +154,17 @@ describe('links and pages', () => {
 
   it('hashSuggestionInsertsBracketedTagForSpaces', async () => {
     await open([['a', 'x']])
+    await tagged('#[[Deep Work]]')
     editAt('a', 1)
     await userEvent.keyboard(' #deep')
-    await screen.findByRole('listbox')
+    await screen.findByRole('option', { name: '#Deep Work' })
     await userEvent.keyboard('{Tab}')
-    await waitFor(() => expect(box('a').value).toBe('x #[[Deep Learning]]'))
+    await waitFor(() => expect(box('a').value).toBe('x #[[Deep Work]]'))
   })
 
   it('escClosesSuggestionsAndEnterSplitsAgain', async () => {
     await open([['a', 'x']])
+    await tagged('#notes')
     editAt('a', 1)
     await userEvent.keyboard(' #note')
     await screen.findByRole('listbox')
@@ -124,13 +188,14 @@ describe('links and pages', () => {
 describe('links review fixes', () => {
   it('Enter after a fully typed #tag splits, and after a picked tag too', async () => {
     await open([['a', 'x']])
+    await tagged('#papers #[[Deep Learning]]')
     editAt('a', 1)
     await userEvent.keyboard(' #papers')
-    await screen.findByRole('listbox')
+    await screen.findByRole('option', { name: '#papers' })
     await userEvent.keyboard('{Enter}')
     await waitFor(() => expect(blockEls().map(blockText)).toEqual(['x #papers', '']))
     await userEvent.keyboard('#deep')
-    await screen.findByRole('listbox')
+    await screen.findByRole('option', { name: '#Deep Learning' })
     await userEvent.keyboard('{Tab}')
     await waitFor(() => expect(blockEls().map(blockText)).toEqual(['x #papers', '#[[Deep Learning]]']))
     await userEvent.keyboard('{Enter}')
@@ -139,10 +204,10 @@ describe('links review fixes', () => {
 
   it('a picked single-word tag closes the list so the next Enter splits', async () => {
     await open([['a', 'x']])
-    await applyLocal([{ kind: 'page', id: pageIdFor('papers'), set: { title: 'Papers' } }])
+    await tagged('#Papers')
     editAt('a', 1)
     await userEvent.keyboard(' #pap')
-    await screen.findByRole('option', { name: 'Papers' })
+    await screen.findByRole('option', { name: '#Papers' })
     await userEvent.keyboard('{Enter}')
     await waitFor(() => expect(box('a').value).toBe('x #Papers'))
     expect(screen.queryByRole('listbox')).toBeNull()
@@ -205,21 +270,22 @@ describe('links review fixes', () => {
 
   it('Esc then typing reopens suggestions', async () => {
     await open([['a', 'x']])
+    await tagged('#[[Deep Learning]]')
     editAt('a', 1)
     await userEvent.keyboard(' #dee')
     await screen.findByRole('listbox')
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
     await userEvent.keyboard('p')
-    expect(await screen.findByRole('option', { name: 'Deep Learning' })).toBeInTheDocument()
+    expect(await screen.findByRole('option', { name: '#Deep Learning' })).toBeInTheDocument()
   })
 
   it('Enter after a tag typed in another case splits without rewriting it', async () => {
     await open([['a', 'x']])
-    await applyLocal([{ kind: 'page', id: pageIdFor('errand'), set: { title: 'errand' } }])
+    await tagged('#errand')
     editAt('a', 1)
     await userEvent.keyboard(' #Errand')
-    await screen.findByRole('option', { name: 'errand' })
+    await screen.findByRole('option', { name: '#errand' })
     await userEvent.keyboard('{Enter}')
     await waitFor(() => expect(blockEls().map(blockText)).toEqual(['x #Errand', '']))
   })
@@ -229,13 +295,143 @@ describe('links review fixes', () => {
     expect(suggestionsFor(all, 'Deep Learning').map((s) => s.title)).toEqual(['deep learning', 'Deep Learning Book'])
   })
 
-  it('Enter after a fully typed tag takes it, not an older longer tag', async () => {
+  it('a half-typed tag, once saved, is never offered as an existing tag', async () => {
     await open([['a', 'x']])
-    await applyLocal([{ kind: 'page', id: pageIdFor('errands'), set: { title: 'errands' } }])
-    await applyLocal([{ kind: 'page', id: pageIdFor('errand'), set: { title: 'errand' } }])
+    await tagged('#work')
+    editAt('a', 1)
+    await userEvent.keyboard(' #wor')
+    await screen.findByRole('option', { name: '#work' })
+    // Past the 300 ms save: the stored text now holds "#wor".
+    await waitFor(async () => expect((await db.blocks.get('a'))!.text).toBe('x #wor'))
+    await new Promise((r) => setTimeout(r, 100))
+    // "#wor" is no existing tag: #work first, then only the New tag row.
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['#work', 'New tag: wor'])
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(box('a').value).toBe('x #work'))
+    // A brand-new tag never lists itself either: only its New tag row.
+    await userEvent.keyboard(' #zzq')
+    await waitFor(async () => expect((await db.blocks.get('a'))!.text).toBe('x #work #zzq'))
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['New tag: zzq'])
+  })
+
+  it('Enter inside a finished tag splits and leaves the tag whole (M39)', async () => {
+    await open([['a', 'plan #[[Deep Work]]'], ['b', 'call #work']])
+    await tagged('#wonder')
+    editAt('a', 'plan #[[Deep'.length)
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().map(blockText)).toEqual(['plan #[[Deep', ' Work]]', 'call #work']))
+    editAt('b', 'call #wo'.length)
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().map(blockText)).toEqual(['plan #[[Deep', ' Work]]', 'call #wo', 'rk']))
+  })
+
+  it('"#[[" glued to a word offers pages, as it saves as a page link', async () => {
+    await open([['a', 'todo:']])
+    await tagged('#[[Deep Work]]')
+    editAt('a', 5)
+    await userEvent.keyboard('#[[[[Dee')
+    const list = await screen.findByRole('listbox', { name: 'Link suggestions' })
+    expect(within(list).getAllByRole('option').map((o) => o.textContent)).toEqual(['Deep Learning', 'New page: Dee'])
+  })
+
+  it('entering a block at the end of a tag opens no list: Enter splits (M39)', async () => {
+    await open([['a', 'Buy milk #errand'], ['b', 'plan #[[Deep Work]]']])
+    await tagged('#errands #[[Deep Work Plan]]')
+    // Enter on the view puts the caret at the end.
+    act(() => el('a').focus())
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(box('a')).toHaveFocus())
+    expect(box('a').selectionStart).toBe('Buy milk #errand'.length)
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().map(blockText)).toEqual(['Buy milk #errand', '', 'plan #[[Deep Work]]']))
+    // Right before the ]] of a bracketed tag, by a tap: no list either.
+    editAt('b', 'plan #[[Deep Work'.length)
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().map(blockText)).toEqual(['Buy milk #errand', '', 'plan #[[Deep Work', ']]']))
+  })
+
+  it('typing in a tag opens the list; the block\'s own whole tag goes first, so Enter splits', async () => {
+    await open([['a', 'Buy milk #errand']])
+    await tagged('#errands')
+    editAt('a', 'Buy milk #errand'.length)
+    await userEvent.keyboard('{Backspace}')
+    await waitFor(() => expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['#errands', 'New tag: erran']))
+    await userEvent.keyboard('d')
+    await waitFor(() => expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['#errand', '#errands']))
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().map(blockText)).toEqual(['Buy milk #errand', '']))
+  })
+
+  it('the caret leaving a just-typed tag and coming back (Home/End) keeps the list shut', async () => {
+    await open([['a', 'x']])
+    await tagged('#errands')
     editAt('a', 1)
     await userEvent.keyboard(' #errand')
-    await screen.findByRole('option', { name: 'errands' })
+    await screen.findByRole('option', { name: '#errands' })
+    await userEvent.keyboard('{Home}')
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    await userEvent.keyboard('{End}')
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.queryByRole('listbox')).toBeNull()
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(blockEls().map(blockText)).toEqual(['x #errand', '']))
+  })
+
+  it('an undo that lands the caret back in a tag keeps the list shut', async () => {
+    await open([['a', 'Buy']])
+    await tagged('#errands')
+    editAt('a', 3)
+    await userEvent.keyboard(' #errand')
+    await screen.findByRole('option', { name: '#errands' })
+    await waitFor(async () => expect((await db.blocks.get('a'))!.text).toBe('Buy #errand'))
+    await userEvent.keyboard('x')
+    await waitFor(async () => expect((await db.blocks.get('a'))!.text).toBe('Buy #errandx'))
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(box('a').value).toBe('Buy #errand'))
+    await new Promise((r) => setTimeout(r, 100))
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
+  it('the tag being typed is cut out without joining its neighbours (no phantom tag)', async () => {
+    await open([['a', 'foo ##bar']])
+    editAt('a', 5)
+    await userEvent.keyboard('w')
+    await waitFor(() => expect(box('a').value).toBe('foo #w#bar'))
+    await userEvent.keyboard('{Backspace}')
+    await new Promise((r) => setTimeout(r, 100))
+    // "#bar" follows a "#": no tag anywhere, so nothing to offer.
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
+  it('a picked tag with no bare form (C++, Q&A) becomes #[[…]]', async () => {
+    await open([['a', 'x']])
+    await tagged('#[[C++]] and #[[Q&A]]')
+    editAt('a', 1)
+    await userEvent.keyboard(' #C')
+    await screen.findByRole('option', { name: '#C++' })
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(box('a').value).toBe('x #[[C++]]'))
+    await userEvent.keyboard(' #q')
+    await screen.findByRole('option', { name: '#Q&A' })
+    await userEvent.keyboard('{Tab}')
+    await waitFor(() => expect(box('a').value).toBe('x #[[C++]] #[[Q&A]]'))
+  })
+
+  it('Enter after a fully typed tag takes it, not an older longer tag', async () => {
+    await open([['a', 'x']])
+    await tagged('#errands #errands-2 #errand')
+    editAt('a', 1)
+    await userEvent.keyboard(' #errand')
+    await screen.findByRole('option', { name: '#errands' })
     await userEvent.keyboard('{Enter}')
     await waitFor(() => expect(blockEls().map(blockText)).toEqual(['x #errand', '']))
   })

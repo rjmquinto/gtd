@@ -115,13 +115,14 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     continuation lines two spaces deeper (an empty one is an empty line), an
     empty block `-`; text verbatim, `\r\n` and a lone `\r` → `\n` (a line
     break), `collapsed` dropped, no frontmatter or heading — except two rewrites, in this order:
-    - **links** (`linkRewriter`): a `[[link]]`, `#[[tag]]` or `#tag` is
-      resolved as the client's `pageForTitle` does (the live page at
-      `pageIdFor(title)`, else the oldest live page with the title's key).
-      When that page's exported name (its path without `.md`) is not what
-      the link says, `[[old]]` becomes `[[Name|old]]` (the shown text stays)
-      and `#[[old]]`/`#old` become `#[[Name]]`. A link to a page with that
-      exact name, or to no live page, is left as typed. Links are read by
+    - **links** (`linkRewriter`): a `[[link]]` is resolved as the client's
+      `pageForTitle` does (the live page at `pageIdFor(title)`, else the
+      oldest live page with the title's key). When that page's exported
+      name (its path without `.md`) is not what the link says, `[[old]]`
+      becomes `[[Name|old]]` (the shown text stays). A link to a page with
+      that exact name, or to no live page, is left as typed. A tag (`#tag`,
+      `#[[Multi word]]`) is no link to a page (M39) and is exported exactly
+      as typed, which SilverBullet reads as its own tag. Links are read by
       `export/links.go`, a Go copy of `web/strata/src/domain/links.ts`
       (`parseLinks`, `titleKey`, `pageIdFor`; `export/testdata/links_fixture.json`
       is asserted by both, so a change to one goes into both). The names are
@@ -257,8 +258,9 @@ through `../platform/auth` and the shared `auth.db`, and nothing else.
     `[[Page$anchor]]` → `[[Page]]`; `[[Page|alias]]` → `[[Page]]` when
     the two have one title key, else `alias ([[Page]])`; a target ending in
     `/YYYY-MM-DD` → `[[YYYY-MM-DD]]`; `[[#Header]]` → its text; `#tag` and
-    `#[[tag]]` stay, except that a tag (or a frontmatter tag) naming a
-    `…/YYYY-MM-DD` page names the daily note (`#2026-12-16`); an embed
+    `#[[tag]]` stay exactly as typed, and a frontmatter tag keeps its name,
+    a `…/YYYY-MM-DD` one too (M39: a tag is no page, so it names no daily
+    note, and an export → import round trip keeps it); an embed
     (`![[…]]`) stays as written. A link to a skipped (colliding) page still names its
     title, which is the Strata page with it. An export's `[[Name|old]]`
     comes back as `old ([[Name]])`;

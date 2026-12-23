@@ -54,15 +54,16 @@ describe('renamePage', () => {
     expect((await db.blocks.get('old'))!.live).toBe(0)
     expect(await text('own')).toBe('see also [[Neural Nets]] itself')
     expect(await text('r1')).toBe('read [[Neural Nets]] and [[Attention]]')
-    expect(await text('r2')).toBe('tags #[[Neural Nets]] (#Deep-Learning) #deep')
+    // Tags are no links (M39): a rename leaves them as typed.
+    expect(await text('r2')).toBe('tags #[[deep learning]] (#Deep-Learning) #deep')
     expect(await text('r3')).toBe('plain deep learning stays')
     expect((await linkedReferences({ id: NN, title: 'Neural Nets' }, 'Neural Nets')).map((g) => g.pageId)).toEqual(['daily-2026-11-24'])
 
-    // A bare tag becomes #[[…]] when the new title has a space.
+    // A page named like a tag keeps its tag: renaming the page "ml" leaves #ml.
+    const stamped = (await db.blocks.get('r4'))!.updated_at
     expect(await renamePage('tag', 'Machine Learning')).toBe('')
-    expect(await text('r4')).toBe('#[[Machine Learning]] rocks')
+    expect(await db.blocks.get('r4')).toMatchObject({ text: '#ml rocks', updated_at: stamped })
     await undo()
-    expect(await text('r4')).toBe('#ml rocks')
 
     await undo()
     expect(await db.pages.get(DL)).toMatchObject({ title: 'Deep Learning', live: 1 })
@@ -347,7 +348,7 @@ describe('allPages', () => {
       ],
       [
         ['a', DL, 'one [[Neural Nets]]'],
-        ['b', DL, 'two #[[neural nets]] [[Deep Learning]]'],
+        ['b', DL, 'two #[[neural nets]] [[Deep Learning]] #[[Neural Nets]]'],
         ['gone', DL, 'gone [[Neural Nets]]', true],
         ['r', 'daily-2026-11-24', '[[Deep Learning]] and [[neural nets]] and [[Neural Nets]]'],
       ],
@@ -356,7 +357,8 @@ describe('allPages', () => {
     const by = new Map(pages.map((p) => [p.title, p]))
     expect([...by.keys()].sort()).toEqual(['Deep Learning', 'Neural Nets'])
     expect(by.get('Deep Learning')).toMatchObject({ blocks: 2, refs: 1 }) // its own block does not count
-    expect(by.get('Neural Nets')).toMatchObject({ blocks: 0, refs: 3 })
+    // A tag is no reference (M39): block b counts nowhere.
+    expect(by.get('Neural Nets')).toMatchObject({ blocks: 0, refs: 2 })
     const b = (await db.blocks.get('b'))!
     await applyLocal([{ kind: 'block', id: 'a', set: { text: 'edited' } }])
     const edited = (await allPages()).find((p) => p.id === DL)!.edited

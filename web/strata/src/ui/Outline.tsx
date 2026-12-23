@@ -142,6 +142,7 @@ function placeholder(id: string, scope: Scope): BlockRow {
     server_seq: 0,
     live: 1,
     refs: [],
+    tags: [],
   }
 }
 

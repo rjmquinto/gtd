@@ -197,17 +197,17 @@ func ParseLinks(text string) []Token {
 }
 
 // linkRewriter returns the rewrite Build applies to every block's text. A
-// link or tag is resolved to a live page as the client's pageForTitle does:
-// the live page at PageIDFor(title), else the oldest live page (pages are in
+// [[link]] is resolved to a live page as the client's pageForTitle does: the
+// live page at PageIDFor(title), else the oldest live page (pages are in
 // (created_at, id) order) whose title has the same key. When that page's
 // exported name — its path without ".md" — is not what the link says, the
-// link is rewritten so SilverBullet opens the file:
-//   - [[old]] → [[Name|old]] (the text shown stays the same);
-//   - #[[old]] and #old → #[[Name]] (a tag carries no alias).
+// link is rewritten to [[Name|old]] so SilverBullet opens the file and the
+// text shown stays the same.
 //
-// A link to a page with the same name, or to no live page, is left as typed.
-// The export's names become the titles on import (M36), which must not undo
-// this.
+// A tag (#tag, #[[Multi word]]) is no link to a page (M39): it is exported
+// exactly as typed, which SilverBullet reads as its own tag. A link to a page
+// with the same name, or to no live page, is left as typed too. The export's
+// names become the titles on import (M36), which must not undo this.
 func linkRewriter(live []store.Page, names map[string]string) func(string) string {
 	byID := map[string]bool{}
 	byKey := map[string]string{} // title key → oldest live page id
@@ -232,25 +232,18 @@ func linkRewriter(live []store.Page, names map[string]string) func(string) strin
 		var b strings.Builder
 		at := 0
 		for _, t := range toks {
+			if t.Kind != TokLink {
+				continue
+			}
 			name, ok := resolve(t.Title)
 			if !ok {
 				continue
 			}
-			var shown, repl string
-			switch {
-			case t.Kind == TokLink:
-				shown = t.Raw[2 : len(t.Raw)-2]
-				repl = "[[" + name + "|" + shown + "]]"
-			case strings.HasPrefix(t.Raw, "#[["):
-				shown = t.Raw[3 : len(t.Raw)-2]
-				repl = "#[[" + name + "]]"
-			default:
-				shown = t.Raw[1:]
-				repl = "#[[" + name + "]]"
-			}
+			shown := t.Raw[2 : len(t.Raw)-2]
 			if shown == name {
 				continue
 			}
+			repl := "[[" + name + "|" + shown + "]]"
 			b.WriteString(text[at:t.Start])
 			b.WriteString(repl)
 			at = t.End

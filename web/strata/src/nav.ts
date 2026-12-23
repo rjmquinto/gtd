@@ -4,13 +4,14 @@
 // serve the shell for /b/<id>, /p/<title>, /pages and /search, so a deep link works cold and offline.
 
 import { useEffect, useState } from 'react'
+import { titleKey } from './domain/links'
 
 export type Route =
   | { kind: 'daily' }
   | { kind: 'block'; id: string }
   | { kind: 'page'; title: string }
   | { kind: 'pages' }
-  | { kind: 'search'; q: string }
+  | { kind: 'search'; q: string; tags: string[] }
 
 const EVENT = 'strata:navigate'
 
@@ -25,7 +26,10 @@ export function readRoute(path: string = window.location.pathname, search: strin
   }
   if (/^\/pages\/?$/.test(path)) return { kind: 'pages' }
   // URLSearchParams never throws on a malformed escape; it keeps the text.
-  if (/^\/search\/?$/.test(path)) return { kind: 'search', q: new URLSearchParams(search).get('q') ?? '' }
+  if (/^\/search\/?$/.test(path)) {
+    const params = new URLSearchParams(search)
+    return { kind: 'search', q: params.get('q') ?? '', tags: searchTags(params.getAll('tag')) }
+  }
   return { kind: 'daily' }
 }
 
@@ -52,11 +56,22 @@ export function pagesPath(): string {
   return '/pages'
 }
 
-// searchPath: the search screen (M34), the query in ?q= so Back and a reload
-// keep it. A lone surrogate (half of a pasted emoji) would make
-// encodeURIComponent throw a URIError, so it becomes U+FFFD first.
-export function searchPath(q: string): string {
-  return q === '' ? '/search' : `/search?q=${encodeURIComponent(wellFormed(q))}`
+// searchPath: the search screen (M34), the query in ?q= and each picked tag
+// key (M39) in a repeated ?tag= (so a key with "," or "/" stays whole), so
+// Back and a reload keep them. A lone surrogate (half of a pasted emoji)
+// would make encodeURIComponent throw a URIError, so it becomes U+FFFD first.
+export function searchPath(q: string, tags: string[] = []): string {
+  const parts = [
+    ...(q === '' ? [] : [`q=${encodeURIComponent(wellFormed(q))}`]),
+    ...searchTags(tags).map((t) => `tag=${encodeURIComponent(wellFormed(t))}`),
+  ]
+  return parts.length === 0 ? '/search' : `/search?${parts.join('&')}`
+}
+
+// searchTags: tag keys as the URL carries them — keyed (titleKey: case and
+// spacing ignored), empty ones dropped, once each, in order.
+function searchTags(tags: string[]): string[] {
+  return [...new Set(tags.map(titleKey).filter((t) => t !== ''))]
 }
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g

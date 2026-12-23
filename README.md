@@ -55,13 +55,16 @@ energy fields.
 - **Outliner.** Every line is a block: Enter splits, Tab / Shift-Tab indent and
   outdent, a bullet zooms into a block, an arrow collapses it, and undo / redo
   work across edits. A toolbar covers the same moves on a phone.
-- **Links and tags.** `[[Page]]`, `#tag` and `#[[a tag]]` all link to pages,
-  with autocomplete. Titles match case- and spacing-insensitively.
+- **Links and tags.** `[[Page]]` links to a page; `#tag` and `#[[a tag]]` are
+  tags, not pages: they group blocks, and a tap on one filters Search by it.
+  Both autocomplete, and both match case- and spacing-insensitively.
 - **Backlinks.** Every page lists its linked references and unlinked mentions;
   one tap links a mention.
 - **Pages.** Rename a page (every link to it is rewritten), delete it, or browse
   them all on All pages with filtering and sorting.
-- **Search.** Full-text search across every block, offline.
+- **Search.** Full-text search across every block, offline, with tag chips
+  (`#inbox` first, then the most used) that narrow it to blocks carrying
+  every picked tag.
 - **Export.** "Export" on All pages downloads every page as Markdown files in a
   zip (`/` in a title becomes a folder), readable by SilverBullet and similar
   tools. Also `stratad export`.
@@ -71,7 +74,7 @@ energy fields.
   It's a dry run unless given `--apply`.
 - **GTD hand-off.** References filed in gtd arrive as pages named
   `YYYY-MM-DD <title>`, tagged `#inbox`, normally within a minute; the `#inbox`
-  page lists everything waiting to be filed. The two apps share only a drop
+  chip in Search lists everything waiting to be filed. The two apps share only a drop
   folder on the `handoff` volume, with no network link between them.
 - **Same login.** Strata signs in with the gtd account; each sign-in shows up
   (and can be revoked) in gtd's device list.

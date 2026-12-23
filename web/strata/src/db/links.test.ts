@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { waitFor } from '@testing-library/react'
 import Dexie from 'dexie'
-import { __setSchemaStaleForTests, db, derive, healRefs, schemaStaleStore, schemaVersionOf, StrataDB, type BlockRow } from './schema'
+import { __setSchemaStaleForTests, db, derive, healDerived, schemaStaleStore, schemaVersionOf, StrataDB, toWireRow, type BlockRow } from './schema'
 import { applyPage } from './applyRemote'
 import { applyLocal, linkMentionsInBlock, saveBlock, setBlockText, undo, writeFirstBlock } from './mutate'
 import { linkedReferences, linkTitles, pageForTitle, unlinkedMentions } from './queries'
@@ -26,7 +26,8 @@ describe('pages from links', () => {
     const titles = await linkTitles()
     expect(titles).toContain('Deep Learning')
     expect(titles).not.toContain('deep learning')
-    expect(titles).toContain('Transformers')
+    // A tag is no page (M39): autocomplete for [[ never offers it.
+    expect(titles).not.toContain('Transformers')
     expect(titles).toContain('Attention')
     expect(titles).toContain('2026-11-24')
   })
@@ -54,26 +55,36 @@ describe('pages from links', () => {
   })
 })
 
-describe('the refs index', () => {
-  it('a local write sets refs and an edit updates them', async () => {
+describe('the refs and tags indexes', () => {
+  it('a local write sets refs and tags and an edit updates them', async () => {
     const b = await writeFirstBlock('2026-11-24', 'see [[Deep Learning]] #Errand')
-    expect((await db.blocks.get(b))!.refs).toEqual(['deep learning', 'errand'])
-    await setBlockText(b, 'see [[Attention]]')
+    expect((await db.blocks.get(b))!.refs).toEqual(['deep learning'])
+    expect((await db.blocks.get(b))!.tags).toEqual(['errand'])
+    expect(await db.blocks.where('tags').equals('errand').primaryKeys()).toEqual([b])
+    await setBlockText(b, 'see [[Attention]] #[[Next  Week]]')
     expect((await db.blocks.get(b))!.refs).toEqual(['attention'])
+    expect((await db.blocks.get(b))!.tags).toEqual(['next week'])
     expect(await db.blocks.where('refs').equals('attention').primaryKeys()).toEqual([b])
-    expect(await db.blocks.where('refs').equals('errand').count()).toBe(0)
+    expect(await db.blocks.where('tags').equals('errand').count()).toBe(0)
   })
 
-  it('a pulled block gets refs', async () => {
+  it('a pushed row carries neither refs nor tags', async () => {
+    const b = await writeFirstBlock('2026-11-24', 'see [[A]] #b')
+    const wire = toWireRow((await db.blocks.get(b))!) as unknown as Record<string, unknown>
+    expect('refs' in wire || 'tags' in wire || 'live' in wire).toBe(false)
+  })
+
+  it('a pulled block gets refs and tags', async () => {
     const ua = '019B76DAA800-0000-00000000000000BB'
     await applyPage(
       [{ kind: 'block', row: { id: 'r1', page_id: 'daily-2026-11-24', parent_id: null, sort_key: 'V', text: 'x #Papers', collapsed: 0, created_at: ua, updated_at: ua, deleted_at: null, server_seq: 3 } }],
       3,
     )
-    expect((await db.blocks.get('r1'))!.refs).toEqual(['papers'])
+    expect((await db.blocks.get('r1'))!.refs).toEqual([])
+    expect((await db.blocks.get('r1'))!.tags).toEqual(['papers'])
   })
 
-  it('opening a version 1 database fills refs for every block', async () => {
+  it('opening a version 1 database fills refs and tags for every block', async () => {
     const name = 'strata-upgrade-test'
     const old = new Dexie(name)
     old.version(1).stores({
@@ -92,34 +103,69 @@ describe('the refs index', () => {
     const next = new StrataDB(name)
     try {
       expect((await next.blocks.get('b1'))!.refs).toEqual(['deep learning'])
-      expect((await next.blocks.get('b2'))!.refs).toEqual(['errand'])
+      expect((await next.blocks.get('b2'))!.refs).toEqual([])
+      expect((await next.blocks.get('b2'))!.tags).toEqual(['errand'])
       expect((await next.blocks.get('b3'))!.refs).toEqual([])
       expect(await next.blocks.where('refs').equals('deep learning').primaryKeys()).toEqual(['b1'])
+      expect(await next.blocks.where('tags').equals('errand').primaryKeys()).toEqual(['b2'])
     } finally {
       next.close()
       await Dexie.delete(name)
     }
   })
 
-  it('after every open, a background job heals refs a pre-M32 tab left missing or stale', async () => {
+  it('opening a version 2 database shrinks refs to links and fills tags', async () => {
+    const name = 'strata-upgrade-v2-test'
+    const old = new Dexie(name)
+    old.version(2).stores({
+      pages: 'id, live, [live+title]',
+      blocks: 'id, live, page_id, parent_id, [live+page_id], *refs',
+      outbox: '++seq, kind, id, [kind+id]',
+      meta: 'key',
+    })
+    const row = { page_id: 'p', parent_id: null, sort_key: 'V', collapsed: 0, created_at: 'a', updated_at: 'a', server_seq: 0, deleted_at: null, live: 1 }
+    // M32 counted a tag as a link.
+    await old.table('blocks').bulkPut([
+      { ...row, id: 'b1', text: '#inbox read [[Deep Learning]]', refs: ['inbox', 'deep learning'] },
+      { ...row, id: 'b2', text: '#[[Next Week]] #inbox', refs: ['next week', 'inbox'] },
+    ])
+    old.close()
+    const next = new StrataDB(name)
+    try {
+      expect(await next.blocks.get('b1')).toMatchObject({ refs: ['deep learning'], tags: ['inbox'] })
+      expect(await next.blocks.get('b2')).toMatchObject({ refs: [], tags: ['next week', 'inbox'] })
+      expect(await next.blocks.where('refs').equals('inbox').count()).toBe(0)
+      expect((await next.blocks.where('tags').equals('inbox').primaryKeys()).sort()).toEqual(['b1', 'b2'])
+      expect(await next.outbox.count()).toBe(0)
+    } finally {
+      next.close()
+      await Dexie.delete(name)
+    }
+  })
+
+  it('after every open, a background job heals refs and tags an older tab left missing or stale', async () => {
     const name = 'strata-heal-test'
     const first = new StrataDB(name)
     const row = { page_id: 'p', parent_id: null, sort_key: 'V', collapsed: 0, created_at: 'a', updated_at: 'a', server_seq: 0, deleted_at: null, live: 1 }
-    // What v1 code writes after the upgrade: a pull without refs, an edit
-    // that kept the old ones. Written raw, past derive().
+    // What older code writes after the upgrade: a pull without refs or tags,
+    // an edit that kept the old ones, and M32's refs holding a tag. Written
+    // raw, past derive().
     await first.blocks.bulkPut([
-      { ...row, id: 'b1', text: 'see [[Deep Learning]]' } as unknown as BlockRow,
-      { ...row, id: 'b2', text: 'now [[Attention]]', refs: ['deep learning'] } as BlockRow,
-      { ...row, id: 'b3', text: 'fine [[X]]', refs: ['x'] } as BlockRow,
+      { ...row, id: 'b1', text: 'see [[Deep Learning]] #todo' } as unknown as BlockRow,
+      { ...row, id: 'b2', text: 'now [[Attention]]', refs: ['deep learning'], tags: [] } as BlockRow,
+      { ...row, id: 'b3', text: 'fine [[X]]', refs: ['x'], tags: [] } as BlockRow,
+      { ...row, id: 'b4', text: '#inbox [[Y]]', refs: ['inbox', 'y'] } as unknown as BlockRow,
     ])
     first.close()
     const next = new StrataDB(name)
     try {
       await waitFor(async () => expect((await next.blocks.get('b1'))!.refs).toEqual(['deep learning']))
       await waitFor(async () => expect((await next.blocks.get('b2'))!.refs).toEqual(['attention']))
+      expect((await next.blocks.get('b1'))!.tags).toEqual(['todo'])
+      expect((await next.blocks.get('b4'))!).toMatchObject({ refs: ['y'], tags: ['inbox'] })
       expect((await next.blocks.get('b2'))!.updated_at).toBe('a')
       expect(await next.outbox.count()).toBe(0)
-      expect(await healRefs(next)).toBe(0)
+      expect(await healDerived(next)).toBe(0)
     } finally {
       next.close()
       await Dexie.delete(name)
@@ -129,9 +175,9 @@ describe('the refs index', () => {
   it('no heal when another tab has upgraded the database past this code', async () => {
     const name = 'strata-heal-newer-test'
     const newer = new Dexie(name)
-    newer.version(3).stores({
+    newer.version(4).stores({
       pages: 'id, live, [live+title]',
-      blocks: 'id, live, page_id, parent_id, [live+page_id], *refs',
+      blocks: 'id, live, page_id, parent_id, [live+page_id], *refs, *tags',
       outbox: '++seq, kind, id, [kind+id]',
       meta: 'key',
     })
@@ -140,7 +186,7 @@ describe('the refs index', () => {
     const next = new StrataDB(name)
     try {
       expect((await next.blocks.get('b'))!.refs).toEqual(['derived differently'])
-      expect(next.backendDB().version).toBe(30)
+      expect(next.backendDB().version).toBe(40)
       await new Promise((r) => setTimeout(r, 50))
       expect((await next.blocks.get('b'))!.refs).toEqual(['derived differently'])
     } finally {
@@ -168,7 +214,7 @@ describe('the refs index', () => {
   })
 
   it('a heal skips a row whose text changed after the scan', async () => {
-    await db.blocks.put({ id: 'b', page_id: 'p', parent_id: null, sort_key: 'V', collapsed: 0, created_at: 'a', updated_at: 'a', server_seq: 0, deleted_at: null, live: 1, text: 'old [[A]]', refs: [] })
+    await db.blocks.put({ id: 'b', page_id: 'p', parent_id: null, sort_key: 'V', collapsed: 0, created_at: 'a', updated_at: 'a', server_seq: 0, deleted_at: null, live: 1, text: 'old [[A]]', refs: [], tags: [] })
     const real = db.blocks.toArray.bind(db.blocks)
     const toArray = vi.spyOn(db.blocks, 'toArray').mockImplementationOnce((async () => {
       const rows = await real()
@@ -176,7 +222,7 @@ describe('the refs index', () => {
       return rows
     }) as never)
     try {
-      expect(await healRefs(db)).toBe(0)
+      expect(await healDerived(db)).toBe(0)
       expect((await db.blocks.get('b'))!.refs).toEqual(['b'])
     } finally {
       toArray.mockRestore()
@@ -186,7 +232,7 @@ describe('the refs index', () => {
   it('an upgrade from another tab flags this one stale, and its database reopens', async () => {
     await db.blocks.count()
     const newer = new Dexie(db.name)
-    newer.version(3).stores({ blocks: 'id, live, page_id, parent_id, [live+page_id], *refs' })
+    newer.version(4).stores({ blocks: 'id, live, page_id, parent_id, [live+page_id], *refs, *tags' })
     try {
       await newer.open()
       expect(schemaStaleStore.get()).toBe(true)
@@ -330,15 +376,15 @@ describe('schema versions', () => {
   it('a schema patch from another tab is no upgrade notice', async () => {
     await db.blocks.count()
     const patched = new Dexie(db.name)
-    patched.version(2.1).stores({
+    patched.version(3.1).stores({
       pages: 'id, live, [live+title]',
-      blocks: 'id, live, page_id, parent_id, [live+page_id], *refs',
+      blocks: 'id, live, page_id, parent_id, [live+page_id], *refs, *tags',
       outbox: '++seq, kind, id, [kind+id]',
       meta: 'key',
     })
     try {
       await patched.open()
-      expect(patched.backendDB().version).toBe(21)
+      expect(patched.backendDB().version).toBe(31)
       expect(schemaStaleStore.get()).toBe(false)
     } finally {
       patched.close()
@@ -346,21 +392,21 @@ describe('schema versions', () => {
     }
   })
 
-  it('the refs heal still runs on a schema-patched database', async () => {
+  it('the index heal still runs on a schema-patched database', async () => {
     const name = 'strata-heal-patch-test'
     const patched = new Dexie(name)
-    patched.version(2.1).stores({
+    patched.version(3.1).stores({
       pages: 'id, live, [live+title]',
-      blocks: 'id, live, page_id, parent_id, [live+page_id], *refs',
+      blocks: 'id, live, page_id, parent_id, [live+page_id], *refs, *tags',
       outbox: '++seq, kind, id, [kind+id]',
       meta: 'key',
     })
-    await patched.table('blocks').put({ id: 'b', text: 'see [[A]]', refs: [], live: 1 } as Partial<BlockRow>)
+    await patched.table('blocks').put({ id: 'b', text: 'see [[A]]', refs: [], tags: [], live: 1 } as Partial<BlockRow>)
     patched.close()
     const next = new StrataDB(name)
     try {
       await waitFor(async () => expect((await next.blocks.get('b'))!.refs).toEqual(['a']))
-      expect(next.backendDB().version).toBe(21)
+      expect(next.backendDB().version).toBe(31)
     } finally {
       next.close()
       await Dexie.delete(name)
