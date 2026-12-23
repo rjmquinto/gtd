@@ -98,6 +98,28 @@ every row they touch comes from `../store`.
   **no `recurrence_mode` field**: the mode is the `rrule` string's first token
   (`FREQ=` / `AFTER=`), and a separate field would duplicate it with no rule for
   resolving a disagreement.
+- Item rows on both DTO sets also carry M38's pin marker: **`pin_at`** (a
+  `*string`, the HLC of the item's last pin or unpin, **always an explicit
+  key, `null` when unset**) and **`pinned`** (a bool, which it was).
+  **REST takes only `pinned`**: `POST /api/items` and `PATCH` accept
+  `pinned` (a bool; anything else is **400**) and the store stamps
+  `pin_at` from the server clock (the row's `updated_at` HLC). A client
+  `pin_at` is **rejected with 422** on create and patch, because a fast
+  client clock would win the register merge (greater `pin_at` wins, see
+  ../store) for minutes; an explicit `null` is ignored, since it is what an
+  unpinned DTO renders. A server stamp is newer than every stored marker,
+  so a REST pin or unpin always takes effect, and a later device marker
+  beats it. Sync keeps the client HLC: a pair that is not (null, false) or
+  (canonical HLC, either) is a per-row `invalid` (`store.ValidatePin`), and
+  so is a `pin_at` more than the HLC max drift ahead of the server clock
+  while `updated_at` is in range (a row ahead as a whole is `clock_drift`).
+  The server enforces no "one pin" or Next-membership rule; the client
+  does, at read time. `pin_test.go` covers the sync round trip (pin, then
+  a later unpin), the register merge (a winning row with an older or
+  missing marker keeps the stored one; a stale row's newer marker lands),
+  the malformed-pair and ahead-of-clock rejections, the REST server stamp,
+  and a REST pin beating an earlier device marker and losing to a later
+  device unpin.
 - **`occurrence_minutes` is the only numeric scheduling field, and it has
   `sort_key`'s failure mode.** An *out-of-range* integer decodes fine and is a
   **422** on REST / a per-row `invalid` on sync. A **non-integer** (`"90"`,
@@ -608,8 +630,9 @@ table, and without it Lighthouse flags the manifest.
   fields (`delegated_to`, `sort_key`, `source_item_id`), the five scheduling
   fields (`defer_date`, `rrule`, `series_id`, `occurrence_date` and
   `occurrence_minutes` — all but `series_id` clearable by explicit null) with
-  post-patch validation, soft delete, and context linking. Start: `items.go`.
-  Files: `render.go`.
+  post-patch validation, (M38) the `pin_at` / `pinned` marker (post-patch
+  pair validated), soft delete, and context linking. Start: `items.go`.
+  Files: `render.go`, `pin_test.go`.
 - **Project REST API** — project CRUD plus the child-items listing and
   `source_item_id` provenance. Since M20, `note`, the description, is on the
   DTO and the sync row and is accepted on POST and PATCH. Absent means

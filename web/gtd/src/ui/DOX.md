@@ -33,7 +33,8 @@ no doc of its own** — they add no contract this doc does not already state:
   `applyTemplate.ts` (`templateTasks`, `mergeNote`) that the new-project
   form's picker uses.
 - `dates/` — the defer date field, the four-mode When control
-  (`WhenFields.tsx`: no date / a one-off / two repeat modes), the badge set,
+  (`WhenFields.tsx`: no date / a one-off / two repeat modes) and M38's
+  `NumberField.tsx` (its four repeat-number inputs), the badge set,
   the inline editor those two are mounted in outside clarify, the
   TypeScript-only `describeRule` wording, the `useToday` render trigger, and
   M12's two pure modules: `deferChoice.ts` (the defer picker rule) and
@@ -555,6 +556,9 @@ Both working lists render one fixed row, built from the class strings in
   `spawnedIds`**, which reduces to "write `priorStatus` back at a fresh HLC".
   Zero lines of `mutate.ts`, no new `UndoEntry` shape, and `useUndo`'s import
   set is unchanged, so `useUndoImportsOnlyMutate` still holds.
+  M38 added one optional field to that shape, `wasPinned`, and one optional
+  `repinId` to the delete variant, so an undo re-pins a row that was the Next
+  pin; the import set is still React plus `../db/mutate`.
 - `UndoBar` takes a string and two callbacks. Giving it any knowledge of Dexie,
   `mutate` or the item shape breaks the entry-chunk rule below.
 
@@ -1182,6 +1186,20 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   - **Engage's list keys are not mounted** while it shows — it replaces the
     Engage screen — so `j`/`k`/`Enter`/`a`/`1`–`9` cannot act on a list the
     user cannot see.
+- **Pin to top (M38) — Engage's Next list only.** The row menu's first entry
+  on Next is **Pin to top** on an unpinned row and **Unpin** on the pinned
+  one; no other tab offers either. Both are awaited in a `try`/`catch`; a
+  failure (the row left Next under the open menu) shows a `role="alert"` in
+  the menu, and success closes it. The pinned row is first (the read path
+  puts it there) and shows a 📌 at the start of its title line, an `img`
+  named "Pinned", inside the Edit button so the row's three-control line is
+  unchanged. Which row is pinned comes from `pinnedNextId()`, never a row's
+  own pin marker, so an outranked marker never shows. Leaving Next by a
+  menu verb or the checkbox unpins the row, and the UndoBar's Undo re-pins
+  it (`UndoEntry.wasPinned`, read from the same `pinnedId`); project
+  detail's complete and delete do the same (`pinnedNextId()` before the
+  write, `repinId` on a delete). A pinned deferred row
+  keeps its grey title. Pinned by `engage/EngagePin.test.tsx`.
 - **Make it a project (`engage/TaskToProjectScreen.tsx`, M21) — Engage.** The
   row menu's last entry, **Make it a project…**, on every tab and every row
   (a task already in a project too; projects don't nest, so the old project
@@ -1341,6 +1359,21 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     (`completionModeSeedsItsAnchorToTodayNotTodayPlusN`). `Next due` reading
     *today* is correct, and it is what lets a chore created from Next arrive
     **un-greyed** (`notYet` is strict).
+  - **The four repeat numbers are one `NumberField` (M38)** — Interval
+    (1–366), Day of month (1–31), Day of year (1–31) and After (1–366). It
+    keeps a local draft string, so the user can clear the field and type a new
+    number; it stays `type="number"` (spinner, numeric keyboard), blocks
+    `e E + - . ,` at keydown and ignores any change that is not all digits (a
+    paste). A whole number in range is reported **at once**, so Save works
+    before the field loses focus. **On blur a blank, zero or out-of-range
+    draft reverts to the value it had when it gained focus, and reports that
+    value again (undoing any prefix committed while typing), with no message** — the user asked
+    for no warning, so there is no `role="alert"` here. Nothing clamps any
+    more: typing 400 into a 1..366 field reverts to the old value, not to the
+    bound and not to the committed prefix 40. A
+    new value from outside replaces the draft unless the draft is a half-typed
+    form of the same number. Pinned by `dates/NumberField.test.tsx` and
+    `whenFieldsIntervalAcceptsAReplacedNumber`.
   - **`WhenFields` re-reports its value on mount** (a `useEffect` over its
     derived result), so a caller must compare against the value it *seeded*,
     never treat "`onChange` fired" as "the user changed it". `InlineDateEditor`
@@ -1817,7 +1850,7 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
     `theFilterBarIssuesZeroFetches`;
   - **the row menu** (`engage/EngageRowMenu.test.tsx`):
     `engageRowHasOneMenuControlAndNoEditOrDatesWords`, the three
-    entries-by-status cases, `onlyOnePanelIsOpenListWideOnEngage`,
+    entries-by-status cases (Next's list leads with M38's *Pin to top*), `onlyOnePanelIsOpenListWideOnEngage`,
     `everyMenuEntryIsAFullWidthTouchTarget`,
     `datesAndEditOpenFromTheMenuAndReturnToIt`,
     `theMenuClosesWhenItsRowLeavesTheList`,
@@ -2017,6 +2050,13 @@ the `?` overlay is reached through **More → Keyboard shortcuts** (the same laz
   `../routes.ts` (`engageItem`, `engageItemPath`), `../nav.ts`
   (`useLeaveGuard`), `../db/mutate.ts` (`saveItem`), `../db/queries.ts`
   (`liveItem`, `liveProject`), `keys.ts`.
+- **Pin a Next task (M38)** — *Pin to top* / *Unpin* in Next's row menu and
+  the 📌 marker on the pinned row. Start: `engage/ActionList.tsx`. Files:
+  `../db/mutate.ts` (`pinItem`, `unpinItem`), `../db/queries.ts`
+  (`pinnedNextId`, `engageList`).
+- **Editable repeat numbers (M38)** — the When control's four number inputs,
+  clearable while typing and reverting silently on blur. Start:
+  `dates/NumberField.tsx`. Files: `dates/WhenFields.tsx`.
 - **Make a task a project (M21)** — the Engage row menu's *Make it a
   project…* opens Clarify's Project step for that task at
   `/engage/project/<id>`: the M20 form seeded from the title and note, Create

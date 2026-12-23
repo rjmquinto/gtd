@@ -50,9 +50,16 @@ type Item struct {
 	// NULL means no end. Meaningless without OccurrenceDate and inert in that
 	// state (M17, U8).
 	OccurrenceMinutes *int
-	CompletedAt       *string
-	CreatedAt         string
-	UpdatedAt         string
-	DeletedAt         *string
-	ServerSeq         int64
+	// PinAt and Pinned (M38) are the item's Next-pin marker: PinAt is the HLC
+	// of its last pin or unpin (nil if never pinned) and Pinned says which.
+	// The client's rule: the item with the greatest PinAt is the pin if it is
+	// Pinned and in Next. The server stores both verbatim; ../store checks the
+	// shape, because this package may not import internal/platform/hlc.
+	PinAt       *string
+	Pinned      bool
+	CompletedAt *string
+	CreatedAt   string
+	UpdatedAt   string
+	DeletedAt   *string
+	ServerSeq   int64
 }

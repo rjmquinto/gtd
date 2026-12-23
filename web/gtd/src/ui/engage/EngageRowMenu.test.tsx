@@ -61,6 +61,7 @@ describe('EngageRowMenu — M2-M4 the entries by status', () => {
     const menu = await openMenu('X')
     const buttons = menu.getAllByRole('button')
     expect(buttons.map((b) => b.textContent)).toEqual([
+      'Pin to top', // M38
       'Waiting for…',
       'Someday',
       'Make it a project…', // M21

@@ -24,6 +24,10 @@ export interface WireItem {
   // M17: the occurrence's length in whole minutes, 1..1439; null means no
   // end. Always an explicit key, never absent.
   occurrence_minutes: number | null
+  // M38: the pin marker — the HLC of the task's last pin or unpin (null if
+  // never) and which it was. Always explicit keys, never absent.
+  pin_at: string | null
+  pinned: boolean
   created_at: string
   updated_at: string
   deleted_at: string | null

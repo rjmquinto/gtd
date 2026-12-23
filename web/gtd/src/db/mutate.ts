@@ -37,7 +37,7 @@ import {
   truncateRunes,
 } from '../domain/validate'
 import { checkTemplate, checkTemplateActions, type TemplateActionText } from '../domain/template'
-import { localToday, openInstancesOfSeries } from './queries'
+import { effectivePinId, engageTabOf, localToday, openInstancesOfSeries } from './queries'
 import { ensureClock } from './meta'
 import {
   db,
@@ -79,6 +79,15 @@ interface LocalOp {
   // site, no new HLC stamp, no new outbox call, so the source-scan counts hold.
   restore?: boolean
   complete?: boolean
+  // pin / unpin (M38) stamp the row's pin marker with this op's own HLC, as
+  // complete does completed_at: pin_at = the HLC, pinned = true / false. Only
+  // pinItem, unpinItem, the undos and applyLocal's pin sweep set them.
+  pin?: boolean
+  unpin?: boolean
+  // repin (M38) is an undo's pin: it stamps a pin marker only when the
+  // newest marker at write time is not a pin, so an undo never takes the
+  // pin away from a task the user pinned since.
+  repin?: boolean
 }
 
 const ALL_TABLES = () => [
@@ -145,6 +154,13 @@ function assertStorable(kind: Kind, set: Record<string, unknown> | undefined): v
       )
     }
   }
+  // pin_at / pinned (M38): never set by value. The marker is stamped only by
+  // an op's pin / unpin flag with writeOp's own HLC, so pin_at is always a
+  // canonical HLC and pinned is never true without one — the pair the
+  // server's ValidatePin requires.
+  if ('pin_at' in set || 'pinned' in set) {
+    throw new Error(`assertStorable: ${kind} pin marker is stamped only by the op's pin / unpin flag`)
+  }
 }
 
 // writeOp applies one op — mirror row + one outbox entry — and returns the HLC
@@ -167,6 +183,11 @@ async function writeOp(clock: Clock, op: LocalOp): Promise<string> {
   if (op.tombstone) row.deleted_at = hlc
   if (op.restore) row.deleted_at = null
   if (op.complete) row.completed_at = hlc
+  const pin = op.pin === true || (op.repin === true && !(await db.items.orderBy('pin_at').last())?.pinned)
+  if (pin || op.unpin) {
+    ;(row as ItemRow).pin_at = hlc
+    ;(row as ItemRow).pinned = pin
+  }
   row.live = row.deleted_at ? 0 : 1
   await table.put(row as MirrorRow)
   await upsertOutboxEntry(op.kind, op.id, hlc)
@@ -181,12 +202,104 @@ export async function applyLocal(ops: LocalOp[]): Promise<void> {
   const clock = await ensureClock()
   await db.transaction('rw', ALL_TABLES(), async () => {
     let lastHlc = ''
+    const pinBefore = await pinBeforeBatch(ops)
     for (const op of ops) {
       lastHlc = await writeOp(clock, op)
     }
+    // M38's pin sweep, in the same transaction. It writes ONLY a row this
+    // batch already wrote: sync is whole-row LWW, so rewriting a row the
+    // user did not touch could overwrite another device's offline edit.
+    lastHlc = (await sweepPin(clock, ops, pinBefore)) ?? lastHlc
     await db.meta.put({ key: 'hlc', value: lastHlc })
   })
   scheduleSync()
+}
+
+// --- M38: the Next pin --------------------------------------------------
+//
+// Every item row carries a pin MARKER: pin_at, the HLC of its last pin or
+// unpin (null if never), and pinned, which of the two it was. The pin is the
+// row with the GREATEST pin_at in the whole mirror, if that row is pinned and
+// in Next (queries.effectivePinId); otherwise nothing is pinned. A newer
+// marker anywhere outranks every older one, so no write ever has to clear an
+// old row: pinning B leaves A's old marker in place and A never shows again,
+// and an unpin is a newer marker that beats every older pin.
+//
+// A pin that leaves Next by any edit — completed, deleted, moved to Someday
+// or Waiting, given a date, or its project's leadership taken by a sibling —
+// is unpinned: the sweep stamps an unpin marker onto a row the batch already
+// writes, so the pin can never come back on its own. Undo re-pins explicitly.
+
+// PinBefore — the newest marker's row before the batch, when that marker is
+// a pin: its id and whether it was in Next (so the effective pin).
+interface PinBefore {
+  id: string
+  inNext: boolean
+}
+
+// pinBeforeBatch — the newest pin marker before this batch, or null when the
+// batch writes no item row or the newest marker is not a pin (one index
+// read).
+async function pinBeforeBatch(ops: LocalOp[]): Promise<PinBefore | null> {
+  if (!ops.some((op) => op.kind === 'item')) return null
+  const top = await db.items.orderBy('pin_at').last()
+  if (!top || !top.pinned) return null
+  return { id: top.id, inNext: (await engageTabOf(top)) === 'next' }
+}
+
+// sweepPin — after the batch's ops, the newest marker is checked. When it is
+// a pin and this batch did not pin it, an unpin marker is stamped if either
+//   - it was the effective pin before and is no longer in Next (an edit took
+//     it out), or
+//   - it was hidden before (outside Next — moved out by a REST call or a
+//     pulled edit this sweep never saw, including a pulled edit to a
+//     sibling that took its project's lead) and this batch put it back in
+//     Next, whether by writing that row or another (completing the sibling
+//     that led): leaving Next unpinned it, so it must not return.
+// A row this batch pinned (an undo's repin) that did not land in Next is
+// unpinned too. The unpin marker goes onto a row this batch wrote: the
+// pinned row itself when the batch wrote it, otherwise the batch's first
+// item row (a sibling promoted over a project leader, or completed so the
+// pinned row leads again). A hidden pin that stays hidden after the batch is
+// left alone. Returns the HLC it stamped,
+// or null.
+async function sweepPin(
+  clock: Clock,
+  ops: LocalOp[],
+  before: PinBefore | null,
+): Promise<string | null> {
+  const itemOps = ops.filter((op) => op.kind === 'item')
+  if (itemOps.length === 0) return null
+  const top = await db.items.orderBy('pin_at').last()
+  if (!top || !top.pinned) return null
+  const wroteTop = itemOps.some((op) => op.id === top.id)
+  const inNext = (await engageTabOf(top)) === 'next'
+  const pinnedHere = itemOps.some((op) => (op.pin || op.repin) && op.id === top.id)
+  const sameTop = before !== null && before.id === top.id
+  const leftNext = !inNext && (pinnedHere || (sameTop && before.inNext))
+  const cameBack = inNext && !pinnedHere && sameTop && !before.inNext
+  if (!leftNext && !cameBack) return null
+  const target = wroteTop ? top.id : itemOps[0].id
+  return writeOp(clock, { kind: 'item', id: target, unpin: true })
+}
+
+// pinItem (M38) pins a task to the top of Engage's Next list. It throws unless
+// the task is in Next right now, and writes ONLY this row: its fresh marker is
+// the newest, so every older pin loses at read time without being rewritten.
+export async function pinItem(id: string): Promise<void> {
+  const row = await db.items.get(id)
+  if (!row || (await engageTabOf(row)) !== 'next') {
+    throw new Error('Only a task in Next can be pinned.')
+  }
+  await applyLocal([{ kind: 'item', id, pin: true }])
+}
+
+// unpinItem (M38) is the user's Unpin. It writes ONLY this row, with an
+// unpin marker: being the newest, it beats every older pin, so no older
+// stamp can surface. A row that is not the pin writes nothing.
+export async function unpinItem(id: string): Promise<void> {
+  if ((await effectivePinId()) !== id) return
+  await applyLocal([{ kind: 'item', id, unpin: true }])
 }
 
 // mutate is the general entry point used by tests and callers that already hold
@@ -301,8 +414,19 @@ async function itemDeleteRefs(id: string): Promise<SpawnedRef[]> {
 // own fresh HLC. It restores exactly the rows deleteItem tombstoned (the refs it
 // returned) and nothing else — never "every link on the item", which would
 // resurrect a link the user had removed separately, before the delete.
-export async function undoDelete(refs: SpawnedRef[]): Promise<void> {
-  await applyLocal(refs.map((r) => ({ kind: r.kind, id: r.id, restore: true })))
+//
+// repinId (M38): the deleted item when it was the pin. Its restore op also
+// re-pins it with a fresh marker, since the delete stamped an unpin — unless
+// a pin was made since (repin).
+export async function undoDelete(refs: SpawnedRef[], repinId?: string | null): Promise<void> {
+  await applyLocal(
+    refs.map((r) => ({
+      kind: r.kind,
+      id: r.id,
+      restore: true,
+      ...(repinId && r.kind === 'item' && r.id === repinId ? { repin: true } : {}),
+    })),
+  )
 }
 
 // ===========================================================================
@@ -709,7 +833,10 @@ export async function undoComplete(entry: UndoEntry): Promise<void> {
   if (src && src.status === 'done' && entry.priorStatus !== 'next_action') {
     ops.push(statusOp(entry.sourceId, 'next_action'))
   }
-  ops.push(statusOp(entry.sourceId, entry.priorStatus))
+  // M38: leaving Next stamped an unpin marker, so a row that was the pin is
+  // re-pinned with a fresh one on the op that brings it back — unless a pin
+  // was made since (repin checks the newest marker at write time).
+  ops.push({ ...statusOp(entry.sourceId, entry.priorStatus), ...(entry.wasPinned ? { repin: true } : {}) })
   await applyLocal(ops)
 }
 
@@ -952,6 +1079,9 @@ export interface UndoEntry {
   // Undo expires once they are handed off (src/db/handoff.ts). [] for every
   // other decision.
   referenceIds: string[]
+  // M38: the source row was the Next pin when the action was taken, so the
+  // undo re-pins it. Absent means false.
+  wasPinned?: boolean
 }
 
 // undoClarify is a NEW forward transaction, never a rollback: tombstone every

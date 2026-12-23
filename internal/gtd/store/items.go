@@ -59,9 +59,17 @@ type ItemPatch struct {
 	// can enter must be one it can leave.
 	OccurrenceMinutes      *int
 	ClearOccurrenceMinutes bool
+
+	// Pinned (M38) sets the Next-pin marker: pinned = *Pinned and pin_at =
+	// this Update's own HLC (the one it stamps updated_at with), so a REST
+	// pin or unpin is always newer than every stored marker. There is no
+	// way to set pin_at by value here; only sync carries a client HLC. The
+	// server never enforces one pin or Next membership; the client resolves
+	// both at read time.
+	Pinned *bool
 }
 
-const itemCols = `id, title, note, status, project_id, delegated_to, sort_key, source_item_id, defer_date, rrule, series_id, occurrence_date, occurrence_minutes, completed_at, created_at, updated_at, deleted_at, server_seq`
+const itemCols = `id, title, note, status, project_id, delegated_to, sort_key, source_item_id, defer_date, rrule, series_id, occurrence_date, occurrence_minutes, pin_at, pinned, completed_at, created_at, updated_at, deleted_at, server_seq`
 
 // Create inserts a new item. If in.Id is empty a fresh UUIDv7 is generated.
 // created_at/updated_at are stamped and a new server_seq is assigned.
@@ -74,6 +82,12 @@ func (s *ItemStore) Create(ctx context.Context, in domain.Item) (domain.Item, er
 	}
 	now := s.db.clock.Now().String()
 	in.CreatedAt, in.UpdatedAt = now, now
+	// M38: a created item's pin marker is server-stamped — pin_at = now when
+	// pinned, else none. A caller-supplied PinAt is never stored.
+	in.PinAt = nil
+	if in.Pinned {
+		in.PinAt = &now
+	}
 	in.DeletedAt = nil
 	if in.Status == domain.StatusDone {
 		in.CompletedAt = &now
@@ -88,10 +102,10 @@ func (s *ItemStore) Create(ctx context.Context, in domain.Item) (domain.Item, er
 		}
 		in.ServerSeq = seq
 		_, err = tx.ExecContext(ctx,
-			`INSERT INTO items (`+itemCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO items (`+itemCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			in.Id, in.Title, in.Note, string(in.Status), in.ProjectID,
 			in.DelegatedTo, in.SortKey, in.SourceItemID,
-			in.DeferDate, in.Rrule, in.SeriesID, in.OccurrenceDate, in.OccurrenceMinutes,
+			in.DeferDate, in.Rrule, in.SeriesID, in.OccurrenceDate, in.OccurrenceMinutes, in.PinAt, in.Pinned,
 			in.CompletedAt, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
 		return err
 	})
@@ -203,6 +217,13 @@ func (s *ItemStore) Update(ctx context.Context, id string, patch ItemPatch) (dom
 			cur.OccurrenceMinutes = &v
 		}
 		now := s.db.clock.Now().String()
+		// M38: a pin or unpin is stamped with this Update's HLC, read in this
+		// transaction from the server clock: newer than every stored marker
+		// (the clock has folded in every synced HLC), so it wins the merge.
+		if patch.Pinned != nil {
+			cur.PinAt = &now
+			cur.Pinned = *patch.Pinned
+		}
 		switch {
 		case cur.Status == domain.StatusDone && cur.CompletedAt == nil:
 			cur.CompletedAt = &now
@@ -216,10 +237,10 @@ func (s *ItemStore) Update(ctx context.Context, id string, patch ItemPatch) (dom
 		cur.ServerSeq = seq
 		cur.UpdatedAt = now
 		_, err = tx.ExecContext(ctx,
-			`UPDATE items SET title = ?, note = ?, status = ?, project_id = ?, delegated_to = ?, sort_key = ?, source_item_id = ?, defer_date = ?, rrule = ?, series_id = ?, occurrence_date = ?, occurrence_minutes = ?, completed_at = ?, updated_at = ?, server_seq = ? WHERE id = ?`,
+			`UPDATE items SET title = ?, note = ?, status = ?, project_id = ?, delegated_to = ?, sort_key = ?, source_item_id = ?, defer_date = ?, rrule = ?, series_id = ?, occurrence_date = ?, occurrence_minutes = ?, pin_at = ?, pinned = ?, completed_at = ?, updated_at = ?, server_seq = ? WHERE id = ?`,
 			cur.Title, cur.Note, string(cur.Status), cur.ProjectID,
 			cur.DelegatedTo, cur.SortKey, cur.SourceItemID,
-			cur.DeferDate, cur.Rrule, cur.SeriesID, cur.OccurrenceDate, cur.OccurrenceMinutes,
+			cur.DeferDate, cur.Rrule, cur.SeriesID, cur.OccurrenceDate, cur.OccurrenceMinutes, cur.PinAt, cur.Pinned,
 			cur.CompletedAt, cur.UpdatedAt, cur.ServerSeq, id)
 		if err != nil {
 			return err
@@ -307,12 +328,13 @@ func scanItem(r rowScanner) (domain.Item, error) {
 		seriesID          sql.NullString
 		occurrenceDate    sql.NullString
 		occurrenceMinutes sql.NullInt64
+		pinAt             sql.NullString
 		completedAt       sql.NullString
 		deletedAt         sql.NullString
 	)
 	err := r.Scan(&it.Id, &it.Title, &it.Note, &status, &projectID,
 		&it.DelegatedTo, &it.SortKey, &sourceItemID,
-		&deferDate, &rrule, &seriesID, &occurrenceDate, &occurrenceMinutes,
+		&deferDate, &rrule, &seriesID, &occurrenceDate, &occurrenceMinutes, &pinAt, &it.Pinned,
 		&completedAt, &it.CreatedAt, &it.UpdatedAt, &deletedAt, &it.ServerSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Item{}, fmt.Errorf("%w: item", domain.ErrNotFound)
@@ -342,6 +364,9 @@ func scanItem(r rowScanner) (domain.Item, error) {
 	if occurrenceMinutes.Valid {
 		v := int(occurrenceMinutes.Int64)
 		it.OccurrenceMinutes = &v
+	}
+	if pinAt.Valid {
+		it.PinAt = &pinAt.String
 	}
 	if completedAt.Valid {
 		it.CompletedAt = &completedAt.String

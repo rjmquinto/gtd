@@ -239,6 +239,38 @@ export class GtdDB extends Dexie {
       meta: 'key',
       project_templates: 'id, live',
     })
+    // Version 8 (M38): items gain the pin marker — `pin_at`, the HLC of the
+    // row's last pin or unpin (null if never), and `pinned`, which it was.
+    // pin_at gets an index because the read path and applyLocal's pin sweep
+    // read the row with the newest marker (orderBy('pin_at').last()), and
+    // IndexedDB does not index null, so the index holds ONLY stamped rows.
+    // Every v7 key is carried forward. The upgrade backfills the two keys to
+    // null / false on every items row and touches nothing else: same
+    // prohibitions as v2-v6 — it MUST NOT touch updated_at / created_at /
+    // deleted_at / live / server_seq, MUST NOT add/remove/modify any outbox
+    // entry, MUST NOT call ensureClock / writeOp / anything in mutate.ts,
+    // and MUST NOT touch projects.
+    this.version(8)
+      .stores({
+        items:
+          'id, live, status, [live+status], project_id, [live+project_id], [live+status+project_id], series_id, pin_at',
+        projects: 'id, live, status, [live+status]',
+        contexts: 'id, live, name',
+        item_contexts:
+          'id, live, item_id, context_id, [item_id+context_id], [live+item_id], [live+context_id]',
+        outbox: '++seq, kind, id, [kind+id]',
+        meta: 'key',
+        project_templates: 'id, live',
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table('items')
+          .toCollection()
+          .modify((r: Record<string, unknown>) => {
+            if (r.pin_at === undefined) r.pin_at = null
+            if (r.pinned === undefined) r.pinned = false
+          })
+      })
   }
 }
 
@@ -286,6 +318,29 @@ export function toMirrorRow(row: WireRow): MirrorRow {
   return { ...row, live: row.deleted_at ? 0 : 1 } as MirrorRow
 }
 
+// pinMarkerNewer (M38) — whether pin marker a outranks b. The marker is a
+// register merged on its own, apart from the row's last-writer-wins: the
+// greater pin_at wins, and null (or a missing key) is the lowest. The
+// server's store.PinMarkerNewer is the same rule.
+export function pinMarkerNewer(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  return a != null && (b == null || a > b)
+}
+
+// withNewerPin (M38) — `row` with the pin marker of `other` when other's is
+// newer, and with the marker keys always present. Only items carry one.
+export function withNewerPin(kind: Kind, row: MirrorRow, other: MirrorRow | undefined): MirrorRow {
+  if (kind !== 'item') return row
+  const r = row as ItemRow
+  const o = other as ItemRow | undefined
+  if (o && pinMarkerNewer(o.pin_at, r.pin_at)) {
+    return { ...r, pin_at: o.pin_at, pinned: o.pinned === true }
+  }
+  return { ...r, pin_at: r.pin_at ?? null, pinned: r.pinned === true }
+}
+
 // toWireRow strips the client-only `live` flag before a row goes on the wire.
 export function toWireRow(row: MirrorRow): WireRow {
   const wire = { ...row } as Record<string, unknown>
@@ -319,6 +374,8 @@ export function emptyRow(kind: Kind, id: string): MirrorRow {
         series_id: null,
         occurrence_date: null,
         occurrence_minutes: null,
+        pin_at: null,
+        pinned: false,
       }
     case 'project':
       return { ...common, title: '', outcome: '', note: '', status: 'active', source_item_id: null, completed_at: null }

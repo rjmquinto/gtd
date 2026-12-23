@@ -29,6 +29,27 @@ and the merge-apply). This is the only package that issues SQL.
   the rune count of the prefix **before the first `U+0000`** — and
   `storableText(field, v, max)` is the storage-shape gate built on it. See
   "Required text is bounded as stored" under Sync engine.
+- `pinned.go` (M38) — `ValidatePin(pinAt *string, pinned bool)`: the pin
+  marker is (nil, false), or a `pin_at` string `hlc.ParseHLC` accepts and
+  whose `String()` is the same bytes with `pinned` either way. It
+  lives here, not in `../domain`, because that package may not import
+  `internal/platform/hlc`. `validateChange` calls it; a failure wraps
+  `domain.ErrValidation`. `PinMarkerNewer(a, b)` is the marker's merge
+  rule: the greater `pin_at` wins, nil lowest. `foldPinAt` rejects a
+  synced `pin_at` more than the clock's max drift ahead of the server's
+  wall clock (it is `clock.Update(pin_at)`), since such a marker would
+  outrank every later pin or unpin: a per-row `invalid` in `one`, checked
+  **after** the `updated_at` drift check so a fast device clock (`pin_at`
+  == `updated_at`) is still `clock_drift` and the client shows its clock
+  warning. An accepted `pin_at` is folded into the clock like `updated_at`.
+- **REST never sets `pin_at` by value.** `ItemStore.Create` stores
+  `pin_at` = its own `now` HLC when `Pinned`, else nil, ignoring any
+  caller `PinAt`; `ItemStore.Update` with `ItemPatch.Pinned` stamps
+  `pin_at` = that Update's `now` (the HLC it stamps `updated_at` with),
+  inside its transaction. The server clock has folded in every synced
+  `updated_at` and `pin_at`, so a REST pin or unpin is always newer than
+  every stored marker and wins the merge; no forward-only check is needed.
+  Only sync carries a client HLC.
 - `templates.go` (M23) — `projectTemplateCols` and `scanProjectTemplate`, the
   column list and scanner the feed and `Apply` share. There is **no
   `TemplateStore`**: templates have no REST CRUD and are written only through
@@ -40,7 +61,8 @@ and the merge-apply). This is the only package that issues SQL.
   the `ItemFilter` / `ProjectFilter` and `ItemPatch` / `ProjectPatch` /
   `ContextPatch` argument structs. `ItemPatch` carries the five scheduling
   columns plus **four** clear flags — `ClearDeferDate`, `ClearRRule`,
-  `ClearOccurrenceDate`, `ClearOccurrenceMinutes`. Each clear flag exists for the
+  `ClearOccurrenceDate`, `ClearOccurrenceMinutes` — and M38's `Pinned`
+  (pin or unpin, server-stamped). Each clear flag exists for the
   same reason: the state is settable, and a state the UI can enter must be one it
   can leave. There is deliberately **no `ClearSeriesID`**: clearing a rule or an
   anchor leaves series membership as provenance, and `ValidateItemDates`
@@ -217,6 +239,27 @@ and the merge-apply). This is the only package that issues SQL.
     INTEGER or NULL. That is why `domain.Item.OccurrenceMinutes` is `*int` and
     never a float: a fractional value can never reach storage, because the JSON
     decode fails first — see the blast-radius note under "Sync engine".
+- **`00010_pin_marker.sql` (M38) adds two columns to `items` — `pin_at TEXT`
+  (nullable, no default) and `pinned INTEGER NOT NULL DEFAULT 0` — and drops
+  both back**, in `00006`'s style: **no index, no CHECK, no data change**, so
+  no row's `server_seq` or `updated_at` moves and no device re-pulls. The
+  pair is the item's pin marker: `pin_at` is the HLC of its last pin or
+  unpin, `pinned` which it was, both stored verbatim; `ValidatePin` is the
+  only gate. **The server enforces neither "one pin" nor "only in Next"**:
+  two devices may each push a pin offline, and the client resolves both
+  rules at read time (the newest marker wins), so a server-side rule would
+  only add a rejection that could wedge a row. `pin_at, pinned` sit after
+  `occurrence_minutes` in `itemCols` and in all six hand-written places.
+- **The pin marker merges as a register, apart from the row's LWW.** In
+  `upsert`: a winning item row never lowers the stored marker (a stale copy
+  from a device that edited offline before it saw an unpin, a device that
+  never saw the pin, or an older client that sends no pin keys, which
+  decode as nil) — `applyItem` gets the stored marker instead. A **stale**
+  or **duplicate** row whose marker is newer still lands it:
+  `adoptPinMarker` writes just `pin_at`, `pinned` and a fresh `server_seq`
+  onto the stored row (its `updated_at` stays), and the rejection carries
+  the merged row back. The applied echo and the feed always carry the
+  merged row. The client applies the same rule on pull.
 - **Every migration shifts every single-`goose.Down` test by one step.**
   `goose.Down` reverts exactly one migration, so a test that Downs once to reach
   schema *N* silently starts testing *N+1* the moment a new migration lands —
@@ -473,7 +516,9 @@ real constraint failure does).
   over-long `delegated_to`, a non-finite `sort_key`, a malformed date, a
   bare-date `occurrence_date`, a non-canonical or **mixed** rule, a rule with
   no anchor, or an **out-of-range `occurrence_minutes`** is a per-row `invalid`
-  here (`TestApplyRejectsAnOutOfRangeOccurrenceMinutes`). A malformed date or
+  here (`TestApplyRejectsAnOutOfRangeOccurrenceMinutes`), and so is a
+  pin marker that is not (nil, false) or (canonical HLC, either)
+  (`ValidatePin`, M38). A malformed date or
   rule is a **normal
   per-row `invalid`, never a batch 400** — both are JSON strings and always
   decode, unlike the non-finite `sort_key` case.
@@ -648,6 +693,15 @@ real constraint failure does).
 - `project_note_test.go` covers migration `00007` (Up backfills `''` with the
   sync columns and the counter unchanged, and Down keeps every row), the
   store's round trip, and `Apply` carrying, defaulting and bounding `note`.
+- `pin_test.go` covers migration `00010` (`pin_at` nullable TEXT with no
+  default, `pinned` INTEGER NOT NULL DEFAULT 0, no CHECK, no index change,
+  rows and counter untouched, Down-then-Up stable), `Create` / `Update`
+  server-stamping the marker (`TestItemStoreServerStampsThePinMarker`),
+  `Apply` storing a pin and an unpin marker, and a
+  malformed pair as a per-row `invalid` (`TestPinMarkerRejectsMalformed`).
+  The register merge is covered end to end in `../api/pin_test.go`
+  (`TestAWinningRowNeverLowersThePinMarker`,
+  `TestAStaleRowStillLandsANewerPinMarker`).
 - `occurrence_minutes_test.go` covers migration `00006` and the fifth column. It
   must keep asserting: Up adds exactly that column as nullable **INTEGER** with
   no default, `projects` gains nothing, and **no column named
@@ -780,10 +834,12 @@ real constraint failure does).
   columns (`delegated_to`, `sort_key`, `source_item_id`), the five scheduling
   columns (`defer_date`, `rrule`, `series_id`, `occurrence_date` and
   `occurrence_minutes` — the occurrence's length, not an end datetime) with their
-  four clear flags, and the soft-delete cascade onto context links. Start:
+  four clear flags, (M38) the `pin_at` / `pinned` pin marker with its clear
+  flag and shape check, and the soft-delete cascade onto context links. Start:
   `items.go`. Files: `migrations/00004_dates.sql`,
   `migrations/00005_retire_due_date.sql`,
-  `migrations/00006_occurrence_minutes.sql`.
+  `migrations/00006_occurrence_minutes.sql`, `pinned.go`,
+  `migrations/00010_pin_marker.sql`.
 - **`due_date` retirement** — the one data-changing migration: carries every
   due date into `occurrence_date` at `T00:00`, gives each migrated row a fresh
   `server_seq` from a block above the counter while leaving its `updated_at`

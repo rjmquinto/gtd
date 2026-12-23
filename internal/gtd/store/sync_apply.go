@@ -91,6 +91,18 @@ func (ap *applier) one(ctx context.Context, c Change) error {
 		return err
 	}
 
+	// M38: a pin marker ahead of the server clock would outrank every later
+	// pin or unpin until the clock caught up; it is that row's invalid. It
+	// runs AFTER the updated_at drift check, so a device whose clock is fast
+	// (pin_at == updated_at) still gets clock_drift and its clock warning.
+	// An accepted pin_at is folded into the clock, so a REST pin stamped
+	// later is always newer.
+	if c.Kind == KindItem {
+		if err := foldPinAt(ap.db.clock, c.Item.PinAt); err != nil {
+			return ap.rejectWithStored(ctx, c, "invalid", "pin_at is ahead of the server clock")
+		}
+	}
+
 	// checkParents deliberately does NOT validate source_item_id OR series_id:
 	// both are soft grouping keys, not foreign keys, and a missing one must
 	// never reject an otherwise-valid completion row with missing_parent.
@@ -114,10 +126,25 @@ func (ap *applier) upsert(ctx context.Context, c Change) error {
 	if found {
 		switch cmp := strings.Compare(c.UpdatedAt(), stored.UpdatedAt()); {
 		case cmp < 0:
+			// M38: the pin marker merges on its own even when the row
+			// loses, so a pin or unpin pushed behind a newer edit survives.
+			if c.Kind == KindItem && PinMarkerNewer(c.Item.PinAt, stored.Item.PinAt) {
+				if err := ap.adoptPinMarker(ctx, stored.Item, *c.Item); err != nil {
+					return err
+				}
+			}
 			s := stored
 			ap.reject(c.Kind, c.ID(), "stale", "", &s)
 			return nil
 		case cmp == 0:
+			// M38: a duplicate's newer pin marker lands too — a client
+			// that adopted a pulled row but kept its own newer marker
+			// re-pushes at the adopted row's updated_at.
+			if c.Kind == KindItem && PinMarkerNewer(c.Item.PinAt, stored.Item.PinAt) {
+				if err := ap.adoptPinMarker(ctx, stored.Item, *c.Item); err != nil {
+					return err
+				}
+			}
 			s := stored
 			ap.reject(c.Kind, c.ID(), "duplicate", "", &s)
 			return nil
@@ -126,7 +153,14 @@ func (ap *applier) upsert(ctx context.Context, c Change) error {
 
 	switch c.Kind {
 	case KindItem:
-		return ap.applyItem(ctx, *c.Item, found)
+		in := *c.Item
+		// M38: a winning row never lowers the stored pin marker — a stale
+		// copy, a device that never saw the pin, or an older client that
+		// sends no pin keys (nil) keeps the newer stored marker.
+		if found && PinMarkerNewer(stored.Item.PinAt, in.PinAt) {
+			in.PinAt, in.Pinned = stored.Item.PinAt, stored.Item.Pinned
+		}
+		return ap.applyItem(ctx, in, found)
 	case KindProject:
 		return ap.applyProject(ctx, *c.Project, found)
 	case KindContext:
@@ -161,17 +195,17 @@ func (ap *applier) applyItem(ctx context.Context, in domain.Item, update bool) e
 	in.ServerSeq = seq
 	if update {
 		_, err = ap.tx.ExecContext(ctx,
-			`UPDATE items SET title=?, note=?, status=?, project_id=?, delegated_to=?, sort_key=?, source_item_id=?, defer_date=?, rrule=?, series_id=?, occurrence_date=?, occurrence_minutes=?, completed_at=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
+			`UPDATE items SET title=?, note=?, status=?, project_id=?, delegated_to=?, sort_key=?, source_item_id=?, defer_date=?, rrule=?, series_id=?, occurrence_date=?, occurrence_minutes=?, pin_at=?, pinned=?, completed_at=?, created_at=?, updated_at=?, deleted_at=?, server_seq=? WHERE id=?`,
 			in.Title, in.Note, string(in.Status), in.ProjectID,
 			in.DelegatedTo, in.SortKey, in.SourceItemID,
-			in.DeferDate, in.Rrule, in.SeriesID, in.OccurrenceDate, in.OccurrenceMinutes,
+			in.DeferDate, in.Rrule, in.SeriesID, in.OccurrenceDate, in.OccurrenceMinutes, in.PinAt, in.Pinned,
 			in.CompletedAt, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq, in.Id)
 	} else {
 		_, err = ap.tx.ExecContext(ctx,
-			`INSERT INTO items (`+itemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			`INSERT INTO items (`+itemCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			in.Id, in.Title, in.Note, string(in.Status), in.ProjectID,
 			in.DelegatedTo, in.SortKey, in.SourceItemID,
-			in.DeferDate, in.Rrule, in.SeriesID, in.OccurrenceDate, in.OccurrenceMinutes,
+			in.DeferDate, in.Rrule, in.SeriesID, in.OccurrenceDate, in.OccurrenceMinutes, in.PinAt, in.Pinned,
 			in.CompletedAt, in.CreatedAt, in.UpdatedAt, in.DeletedAt, in.ServerSeq)
 	}
 	if err != nil {
@@ -179,6 +213,24 @@ func (ap *applier) applyItem(ctx context.Context, in domain.Item, update bool) e
 	}
 	item := in
 	ap.markAppliedChange(Change{Kind: KindItem, Item: &item})
+	return nil
+}
+
+// adoptPinMarker writes a losing row's newer pin marker onto the stored row
+// (M38) with a fresh server_seq, so every device pulls it. The stored row's
+// updated_at and every other column stay as they were; stored is updated in
+// place, so the stale rejection carries the merged row back to the pusher.
+func (ap *applier) adoptPinMarker(ctx context.Context, stored *domain.Item, in domain.Item) error {
+	seq, err := nextSeq(ctx, ap.tx)
+	if err != nil {
+		return err
+	}
+	if _, err := ap.tx.ExecContext(ctx,
+		`UPDATE items SET pin_at = ?, pinned = ?, server_seq = ? WHERE id = ?`,
+		in.PinAt, in.Pinned, seq, stored.Id); err != nil {
+		return err
+	}
+	stored.PinAt, stored.Pinned, stored.ServerSeq = in.PinAt, in.Pinned, seq
 	return nil
 }
 
@@ -656,6 +708,9 @@ func validateChange(c Change) string {
 		// DisallowUnknownFields) and never reaches this call.
 		if err := domain.ValidateItemDates(c.Item.DeferDate,
 			c.Item.Rrule, c.Item.SeriesID, c.Item.OccurrenceDate, c.Item.OccurrenceMinutes); err != nil {
+			return err.Error()
+		}
+		if err := ValidatePin(c.Item.PinAt, c.Item.Pinned); err != nil {
 			return err.Error()
 		}
 		if !c.Item.Status.Valid() {

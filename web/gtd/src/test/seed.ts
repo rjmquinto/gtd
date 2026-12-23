@@ -32,6 +32,8 @@ export async function seedItem(
     series_id: null,
     occurrence_date: null,
     occurrence_minutes: null,
+    pin_at: null,
+    pinned: false,
     created_at: ts(seq),
     updated_at: ts(seq),
     deleted_at: null,

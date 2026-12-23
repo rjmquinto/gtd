@@ -46,6 +46,8 @@ export function wireItem(over: Partial<WireItem> = {}): WireItem {
     series_id: null,
     occurrence_date: null,
     occurrence_minutes: null,
+    pin_at: null,
+    pinned: false,
     created_at: ua,
     updated_at: ua,
     deleted_at: null,

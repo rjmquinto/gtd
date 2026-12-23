@@ -624,11 +624,16 @@ describe('GlobalKeys — screen verbs still fire', () => {
     const before = await snapshot(withSearch)
     fireKey(tokenToKey(keys))
     await settle()
-    const after = await snapshot(withSearch)
-    expect(
-      after.some((v, i) => v !== before[i]),
-      `${where} key "${keys}" produced no observable effect`,
-    ).toBe(true)
+    // Wait for the effect rather than sampling once: a key's write goes
+    // through applyLocal, whose transaction can finish after one settle()
+    // on a loaded runner. Still fails if nothing ever changes.
+    await waitFor(async () => {
+      const after = await snapshot(withSearch)
+      expect(
+        after.some((v, i) => v !== before[i]),
+        `${where} key "${keys}" produced no observable effect`,
+      ).toBe(true)
+    })
   }
 
   const clarifyPrereq: Record<string, string[]> = {

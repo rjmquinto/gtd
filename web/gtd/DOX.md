@@ -789,6 +789,73 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   - Unchanged: `updateItemText` (Clarify's live fields),
     `clarifyToNextAction`'s inline links, and Clarify's delegate branch.
 
+- **The pin (M38): `pinItem(id)`, `unpinItem(id)` and the pin sweep.**
+  At most one task shows pinned at the top of Next, and only while it is in
+  Next. **Every item carries a pin marker: `pin_at`, the HLC of its last pin
+  or unpin (null if never), and `pinned`, which it was. The pin is the item
+  with the greatest `pin_at` in the whole mirror** (any status, tombstones
+  too), if its marker is a pin and its tab is `'next'`
+  (`queries.pinnedOf` / `effectivePinId`); otherwise nothing is pinned. A
+  newer marker outranks every older one, so nothing ever has to clear an
+  old row. The design rule behind it: **never rewrite a row the user did
+  not act on.** Sync is whole-row LWW, so rewriting an untouched row could
+  overwrite another device's offline edit to it.
+  - `pinItem` throws unless `engageTabOf(row)` is `'next'` (the membership
+    rule `engageList` uses, project leadership included), then writes **only
+    that row**, with the `pin` op flag (`writeOp` sets `pin_at` to the op's
+    own HLC and `pinned` to true, as `complete` stamps `completed_at`).
+  - `unpinItem` writes **only that row**, with the `unpin` flag (`pin_at` =
+    the op's HLC, `pinned` false). Being the newest marker, it beats every
+    older pin, so no older pin can surface. A row that is not the pin writes
+    nothing.
+  - **`assertStorable` forbids `pin_at` and `pinned` in an op's `set`**; the
+    marker comes from the `pin` / `unpin` flags alone, so `pin_at` is always
+    a canonical HLC and `pinned` is never true without one, the pair the
+    server's `ValidatePin` requires.
+  - **The sweep (`pinBeforeBatch` + `sweepPin`) runs inside `applyLocal`'s
+    transaction and writes only a row the batch already wrote.** Before the
+    ops it reads the newest marker and, when it is a pin, whether its row
+    was in Next (one index read when nothing is pinned; skipped when the
+    batch writes no item). After the ops it reads the newest marker again.
+    It stamps an **unpin marker** when that marker is a pin the batch did
+    not pin and either (a) it was the effective pin before and its row is
+    no longer in Next (an edit took it out), or (b) its row was outside
+    Next before — moved out by a REST call or a pulled edit the sweep never
+    saw, including a pulled edit to a sibling that took the lead — and the
+    batch put it back in Next, by writing that row or another (completing
+    the sibling that led). A row the batch
+    re-pinned (an undo) that did not land in Next is unpinned too. The
+    marker goes onto the pinned row if the batch wrote it, otherwise onto
+    the batch's first item row. That covers completion,
+    delete, Someday, Waiting, a one-off/schedule date, and a sibling
+    promoted or reordered above a pinned project leader: the leader is not
+    rewritten, the sibling carries the unpin marker, and the leader stays
+    unpinned when it leads again. A remote pin outside Next that the batch
+    does not bring back into Next is left alone.
+  - **So a pin that leaves Next never comes back on its own**, whether the
+    row returns by hand, by clearing its date or by regaining leadership,
+    and a pin the user replaced long ago never resurfaces. A minted
+    recurring instance never inherits a marker, because `mintOps` lists its
+    fields. A chore's date keeps the task in Next and keeps the pin.
+  - **Undo re-pins explicitly, but never steals a pin.** `UndoEntry.wasPinned`
+    (set by the screen from `pinnedNextId()` before the write) makes
+    `undoComplete` put the `repin` flag on the op that restores the row's
+    status; `undoDelete(refs, repinId)` puts it on that item's `restore` op.
+    `writeOp` honours `repin` only when the newest marker at write time is
+    not a pin, so a task the user pinned since keeps the pin; an unpin
+    since does not block the re-pin. Both are one `applyLocal` group, and
+    the sweep unpins again if the row did not land back in Next. Engage's `ActionList` (complete, Someday, Make it a next
+    action, Waiting for) and `ProjectDetail` (complete, delete) pass it;
+    ItemList and Clarify handle inbox rows, which are never pinned.
+  - Remote applies are not swept (`applyRemote` never writes the outbox);
+    the read rule covers them, and rule (b) above catches a pin a remote
+    edit hid when a local edit brings it back.
+  - **The marker merges as a register on every remote path**, the
+    server's rule mirrored (`pinMarkerNewer` / `withNewerPin` in
+    `schema.ts`): a pulled or reconciled row never lowers the local
+    `pin_at`, and a newer remote marker lands on a strictly-newer local
+    row. See "Remote applies: one path only".
+
 ### Recurrence: the mint lives inside `setItemStatus`
 - **The mint is part of the completion, not a separate call.** Every completion
   site — the Engage row, the project row, clarify's do-now, `ItemList` — routes
@@ -948,8 +1015,10 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   `duplicateSeriesIds`, `projectActions`, `leadingNextActionId`,
   `projectSummaries`, `contextsForItems`, `liveContexts`, M11's
   `pendingItemIds`, M13's `untaggedCount`, `referenceHandoffs` (Clarify's
-  hand-off Undo: each item's liveness, status and outbox entry), and M23's `liveTemplates` (by name,
-  ties by id) and `liveTemplate(id)` (the row while live, else `null`). There is no overdue or due-today
+  hand-off Undo: each item's liveness, status and outbox entry), M23's `liveTemplates` (by name,
+  ties by id) and `liveTemplate(id)` (the row while live, else `null`), and
+  M38's `pinnedNextId` and `engageTabOf` (the latter read by `mutate.ts`'s
+  pin write path, inside its transaction). There is no overdue or due-today
   predicate and no overdue count (`queriesExportsNoOverduePredicate`), and
   **M12's `showFromDay` / `isUpcoming` are gone** — M14 rescoped that
   computation into `nextStartDay` / `notYet`, which membership never calls
@@ -1048,6 +1117,17 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   - `scheduled` and `next` both load the full live `next_action` set (one read,
     one leader computation), so a `waiting_for` row cannot reach Scheduled even
     if step 3 were wrong; `waiting` and `someday` keep `(created_at, id)`.
+- **The pin goes first on Next (M38).** `engageList` finds the pin
+  **before** context narrowing: the item with the greatest `pin_at` in the
+  mirror (`pinnedOf`, the last row of the `pin_at` index), kept only if its
+  marker is a pin and its `engageTab` is `'next'`. After the filter and the sort it is moved
+  first, ahead of the not-yet rank (a deferred pin is first and still
+  greyed), and even when the chips would have hidden it. A newer marker
+  (an unpin, or a pin outside Next) hides every older pin, and two pins set offline on two
+  devices resolve to the later one everywhere with no repair write.
+  `pinnedNextId()` returns the same row's id for the 📌 marker and the menu.
+  `untaggedCount` passes `{ pin: false }`, so a tagged pin is never counted
+  as untagged; no other count changes. `engageTab` itself is untouched.
 - **"Untagged" is a third filter dimension, OR-combined with the contexts
   (M13).** `EngageFilters.untagged` selects the rows of the chosen tab with
   **no live link to a live context**; with context ids also set, the two are
@@ -1113,6 +1193,16 @@ devices disagree about ordering, legality, *when the next occurrence falls*, or
   same way, so a post-snapshot deletion is pushed back, not resurrected. Equal
   or older local rows: remote wins, no enqueue, exactly as always. Without opts
   the code path is byte-unchanged.
+- **The M38 pin marker is merged, not adopted (`withNewerPin`).** An item's
+  `pin_at` / `pinned` follow a register rule apart from LWW: the greater
+  `pin_at` wins, and null or a missing key is the lowest. An adopted
+  remote row keeps a newer local marker; a skipped (strictly older) remote
+  row still writes its newer marker onto the local row, leaving
+  `updated_at` and the outbox alone. When an adopted row loses to a newer
+  local marker that still has an outbox entry, the entry is **kept**,
+  re-pointed at the adopted row's `updated_at`, so the marker still
+  pushes (the server merges a duplicate's newer marker). `compareAndClear`
+  in `loop.ts` applies the same guard. Pinned by `applyRemote.test.ts`.
 - **The mirror keeps tombstones.** Nothing is ever `.delete()`d from a mirror
   table; the UI filters the indexed `live` flag (1 = live, 0 = tombstoned), which
   is client-only and stripped before a row goes on the wire.
@@ -1246,10 +1336,11 @@ un-tombstoning load-bearing, so an exempted tombstone would store a row a later
   after `cursor = 0` but before the final page resumes in re-enqueue mode. The
   server side is unchanged — see `internal/gtd/api/DOX.md`.
 
-### Dexie schema (version 7)
+### Dexie schema (version 8)
 ```
 items:         'id, live, status, [live+status], project_id,
-                [live+project_id], [live+status+project_id], series_id'
+                [live+project_id], [live+status+project_id], series_id,
+                pin_at'             (pin_at: v8, M38)
 projects:      'id, live, status, [live+status]'
 contexts:      'id, live, name'
 item_contexts: 'id, live, item_id, context_id, [item_id+context_id],
@@ -1301,6 +1392,20 @@ read whole (`liveTemplates` sorts in JS). Every `ALL_TABLES` /
 `allTables` list (in `mutate.ts`, `applyRemote.ts` and `loop.ts`) includes
 the table, or a write to it would throw outside the transaction's scope.
 
+**Version 8 (M38) adds a `pin_at` index to items and backfills the pin
+marker to `pin_at: null, pinned: false`.** The other six tables' keys are
+carried forward byte-identical (`v8CarriesV7ForwardAndAddsOnlyThePinAtIndex`
+reads the source). The upgrade sets the two keys on every `items` row and
+touches nothing else, under v5's prohibitions
+(`v8UpgradeBackfillsThePinMarkerWithoutTouchingOutbox`). Unlike
+`occurrence_minutes`, `pin_at` **is** indexed, because the write path and
+the read rule both need the newest marker (`orderBy('pin_at').last()`), and
+**IndexedDB does not index `null`, so the index holds only stamped rows**,
+never a scan of all items. `pinned` is not indexed: only the newest row's
+value is ever read. `emptyRow('item')`, `src/test/seed.ts` and
+`src/test/helpers.ts` carry `pin_at: null, pinned: false`; a row pulled from
+a pre-M38 server lacks the keys, so readers treat `undefined` as unpinned.
+
 Mirror rows are the wire row plus `live`. Any schema change needs a new
 `db.version(n)` with an upgrade function — never edit an earlier version in
 place, or existing installs fail to open. Removing a key from a version
@@ -1332,7 +1437,8 @@ project" case must be queried as `[live+status]` plus a JS
 backfills `delegated_to: ''`, `sort_key: 0`, `source_item_id: null` on items and
 `source_item_id: null` on projects; v3 backfills the five M5 date keys to `null`
 on items; v4 deletes `due_date` from items; v5 backfills
-`occurrence_minutes: null` on items; v6 backfills `note: ''` on projects. v3,
+`occurrence_minutes: null` on items; v6 backfills `note: ''` on projects; v8
+backfills `pin_at: null, pinned: false` on items. v3,
 v4 and v5 **touch `projects` not at all**, and v6 touches nothing else. All
 five MUST NOT touch `updated_at`, `created_at`, `deleted_at`, `live`
 or `server_seq`, MUST NOT add or modify any `outbox` entry, and MUST NOT call
@@ -2371,7 +2477,7 @@ file/image sharing, the Badging API.
   24-hour with no seconds (`hhmm`), so the line fits a phone width. Start:
   `src/version.ts`. Files: `src/ui/SyncStatus.tsx`, `src/ui/clock.ts`,
   `src/version.test.tsx`.
-- **Local mirror and the single write path** — the Dexie schema (v7), the `live`
+- **Local mirror and the single write path** — the Dexie schema (v8), the `live`
   flag, and the one transaction (`writeOp`) that writes a row plus its outbox
   reference, entered from `applyLocal` and `captureShared`; plus the M4 entry
   points (clarify verbs, decomposition, undo, promote/move, project and context
@@ -2386,7 +2492,8 @@ file/image sharing, the Badging API.
   the same private helpers `setWhen` and `editItem` use) and M20's
   `createProject(ProjectDraft, {sourceItemId})` (a project plus an ordered
   action list in one transaction, each action through `taskOps`, which is
-  `addTask`'s own validation extracted).
+  `addTask`'s own validation extracted) and M38's `pinItem` / `unpinItem`
+  plus the pin sweep inside `applyLocal`.
   Start: `src/db/mutate.ts`. Files: `src/db/schema.ts`, `src/db/meta.ts`.
 - **Recurrence mint** — completing a repeating item spawns its next instance in
   the **same transaction** as the completion: roll forward (calendar) or
