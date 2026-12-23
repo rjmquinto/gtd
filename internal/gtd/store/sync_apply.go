@@ -95,8 +95,10 @@ func (ap *applier) one(ctx context.Context, c Change) error {
 	// pin or unpin until the clock caught up; it is that row's invalid. It
 	// runs AFTER the updated_at drift check, so a device whose clock is fast
 	// (pin_at == updated_at) still gets clock_drift and its clock warning.
+	// An accepted pin_at is folded into the clock, so a REST pin stamped
+	// later is always newer.
 	if c.Kind == KindItem {
-		if err := checkPinAhead(ap.db.clock, c.Item.PinAt); err != nil {
+		if err := foldPinAt(ap.db.clock, c.Item.PinAt); err != nil {
 			return ap.rejectWithStored(ctx, c, "invalid", "pin_at is ahead of the server clock")
 		}
 	}

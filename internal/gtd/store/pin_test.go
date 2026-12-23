@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"strings"
 	"testing"
 
@@ -112,52 +111,47 @@ func TestMigration00010AddsThePinMarker(t *testing.T) {
 	}
 }
 
-// Create, Update and the clear flag round-trip the marker; a missed scanItem
-// binding would silently drop it. pinned is stored as INTEGER 0/1.
-func TestItemStoreRoundTripsThePinMarker(t *testing.T) {
+// Create and Update stamp the marker from the server clock (M38): pin_at is
+// the row's own updated_at HLC, a caller-supplied PinAt is never stored, an
+// unrelated patch keeps the marker, and pinned is stored as INTEGER 0/1.
+func TestItemStoreServerStampsThePinMarker(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)
 	items := NewItemStore(db)
-	p1, p2 := cHLC(syncBaseMS(), 0), cHLC(syncBaseMS()+5, 1)
+	bogus := cHLC(syncBaseMS(), 0)
 	renamed, no := "renamed", false
 
-	created, err := items.Create(ctx, domain.Item{Title: "pin me", Status: domain.StatusNextAction, PinAt: &p1, Pinned: true})
+	created, err := items.Create(ctx, domain.Item{Title: "pin me", Status: domain.StatusNextAction, PinAt: &bogus, Pinned: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := items.Get(ctx, created.Id)
-	if err != nil {
-		t.Fatal(err)
+	if !eqStr(created.PinAt, created.UpdatedAt) || !created.Pinned {
+		t.Fatalf("created marker = %v/%v, want %s/true", created.PinAt, created.Pinned, created.UpdatedAt)
 	}
-	if !eqStr(got.PinAt, p1) || !got.Pinned {
-		t.Fatalf("after Create+Get = %v/%v, want %s/true", got.PinAt, got.Pinned, p1)
+	got, _ := items.Get(ctx, created.Id)
+	if !eqStr(got.PinAt, created.UpdatedAt) || !got.Pinned {
+		t.Fatalf("after Get = %v/%v", got.PinAt, got.Pinned)
 	}
 	if n := rawCount(t, db, `SELECT COUNT(*) FROM items WHERE pinned = 1 AND typeof(pinned) = 'integer'`); n != 1 {
 		t.Fatalf("pinned stored as INTEGER 1 on %d rows, want 1", n)
 	}
-	if _, err := items.Update(ctx, created.Id, ItemPatch{PinAt: &p2, Pinned: &no}); err != nil {
+	plain, _ := items.Create(ctx, domain.Item{Title: "plain", PinAt: &bogus})
+	if plain.PinAt != nil || plain.Pinned {
+		t.Fatalf("an unpinned create stored a marker: %v/%v", plain.PinAt, plain.Pinned)
+	}
+
+	unpinned, err := items.Update(ctx, created.Id, ItemPatch{Pinned: &no})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ = items.Get(ctx, created.Id); !eqStr(got.PinAt, p2) || got.Pinned {
-		t.Fatalf("after Update = %v/%v, want %s/false", got.PinAt, got.Pinned, p2)
+	if !eqStr(unpinned.PinAt, unpinned.UpdatedAt) || unpinned.Pinned || *unpinned.PinAt <= *created.PinAt {
+		t.Fatalf("after unpin = %v/%v (updated %s)", unpinned.PinAt, unpinned.Pinned, unpinned.UpdatedAt)
 	}
 	if _, err := items.Update(ctx, created.Id, ItemPatch{Title: &renamed}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ = items.Get(ctx, created.Id); !eqStr(got.PinAt, p2) {
-		t.Fatalf("an unrelated patch changed PinAt to %v", got.PinAt)
-	}
-	// The marker only moves forward, checked against the row Update reads
-	// in its own transaction: a clear, an older pin_at, or flipping pinned
-	// alone is a validation error and changes nothing.
-	yes := true
-	for _, bad := range []ItemPatch{{ClearPinAt: true, PinAt: &p1}, {PinAt: &p1}, {Pinned: &yes}} {
-		if _, err := items.Update(ctx, created.Id, bad); !errors.Is(err, domain.ErrValidation) {
-			t.Fatalf("Update(%+v) err = %v, want ErrValidation", bad, err)
-		}
-	}
-	if got, _ = items.Get(ctx, created.Id); !eqStr(got.PinAt, p2) || got.Pinned {
-		t.Fatalf("a rejected patch changed the marker to %v/%v", got.PinAt, got.Pinned)
+	if got, _ = items.Get(ctx, created.Id); !eqStr(got.PinAt, *unpinned.PinAt) || got.Pinned {
+		t.Fatalf("an unrelated patch changed the marker to %v/%v", got.PinAt, got.Pinned)
 	}
 }
 

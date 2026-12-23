@@ -96,11 +96,14 @@ func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
 		writeDomainError(w, err)
 		return
 	}
-	pinned := req.Pinned != nil && *req.Pinned
-	if err := store.ValidatePin(req.PinAt, pinned); err != nil {
-		writeDomainError(w, err)
+	// M38: REST never takes a client pin_at (a fast client clock would win
+	// the register merge for minutes). Send pinned; the store stamps pin_at
+	// from the server clock.
+	if req.PinAt != nil {
+		writeError(w, http.StatusUnprocessableEntity, errPinAtIsServerStamped)
 		return
 	}
+	pinned := req.Pinned != nil && *req.Pinned
 	if req.ProjectID != nil {
 		if _, err := s.projects.Get(r.Context(), *req.ProjectID); err != nil {
 			if errors.Is(err, domain.ErrNotFound) {
@@ -125,7 +128,6 @@ func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
 		SeriesID:          req.SeriesID,
 		OccurrenceDate:    req.OccurrenceDate,
 		OccurrenceMinutes: req.OccurrenceMinutes,
-		PinAt:             req.PinAt,
 		Pinned:            pinned,
 	})
 	if errors.Is(err, domain.ErrValidation) {
@@ -322,22 +324,13 @@ func (s *server) patchItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// M38: the pin marker. pin_at is an HLC string or null; pinned is a
-	// boolean. The post-patch pair is validated; the server checks shape only,
-	// and one pin and Next membership are the client's read-time rules.
-	_, pinAtSent := raw["pin_at"]
-	_, pinnedSent := raw["pinned"]
-	if rm, ok := raw["pin_at"]; ok {
-		if string(rm) == "null" {
-			patch.ClearPinAt = true
-		} else {
-			var v string
-			if err := json.Unmarshal(rm, &v); err != nil {
-				writeError(w, http.StatusBadRequest, "pin_at must be a string or null")
-				return
-			}
-			patch.PinAt = &v
-		}
+	// M38: the pin marker. REST sends only pinned (true or false); the store
+	// stamps pin_at from the server clock in its transaction, so a REST pin or
+	// unpin is always newer than every stored marker. A non-null pin_at is
+	// 422; null is accepted and ignored (it is what an unpinned DTO renders).
+	if rm, ok := raw["pin_at"]; ok && string(rm) != "null" {
+		writeError(w, http.StatusUnprocessableEntity, errPinAtIsServerStamped)
+		return
 	}
 	if rm, ok := raw["pinned"]; ok {
 		var v bool
@@ -346,17 +339,6 @@ func (s *server) patchItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		patch.Pinned = &v
-	}
-	if pinAtSent || pinnedSent {
-		pinAt := effectivePtr(cur.PinAt, patch.PinAt, patch.ClearPinAt)
-		pinned := cur.Pinned
-		if patch.Pinned != nil {
-			pinned = *patch.Pinned
-		}
-		if err := store.ValidatePin(pinAt, pinned); err != nil {
-			writeDomainError(w, err)
-			return
-		}
 	}
 	if datePatchTouched(raw) {
 		defer1 := effectivePtr(cur.DeferDate, patch.DeferDate, patch.ClearDeferDate)
@@ -468,3 +450,6 @@ func (s *server) unlinkContext(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// errPinAtIsServerStamped is the 422 for a client-sent pin_at on REST (M38).
+const errPinAtIsServerStamped = "pin_at is stamped by the server: send pinned (true or false)"

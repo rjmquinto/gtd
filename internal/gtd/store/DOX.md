@@ -33,19 +33,23 @@ and the merge-apply). This is the only package that issues SQL.
   marker is (nil, false), or a `pin_at` string `hlc.ParseHLC` accepts and
   whose `String()` is the same bytes with `pinned` either way. It
   lives here, not in `../domain`, because that package may not import
-  `internal/platform/hlc`. `validateChange` and `../api`'s item create and
-  patch call it; a failure wraps `domain.ErrValidation`. `PinMarkerNewer(a,
-  b)` is the marker's merge rule: the greater `pin_at` wins, nil lowest.
-  `checkPinAhead` rejects a `pin_at` more than the clock's max drift ahead
-  of the server's wall clock (`hlc.Clock.CheckAhead`), since such a marker
-  would outrank every later pin or unpin: a per-row `invalid` in `one`,
-  checked **after** the `updated_at` drift check so a fast device clock
-  (`pin_at` == `updated_at`) is still `clock_drift` and the client shows
-  its clock warning; and `ErrValidation` from `ItemStore.Create` /
-  `Update`. **`ItemStore.Update` enforces forward-only inside its own
-  transaction**: a patch that changes the marker must carry a strictly
-  newer `pin_at` than the row it just read, so a sync push landing between
-  the caller's read and the write cannot be overwritten by an older one.
+  `internal/platform/hlc`. `validateChange` calls it; a failure wraps
+  `domain.ErrValidation`. `PinMarkerNewer(a, b)` is the marker's merge
+  rule: the greater `pin_at` wins, nil lowest. `foldPinAt` rejects a
+  synced `pin_at` more than the clock's max drift ahead of the server's
+  wall clock (it is `clock.Update(pin_at)`), since such a marker would
+  outrank every later pin or unpin: a per-row `invalid` in `one`, checked
+  **after** the `updated_at` drift check so a fast device clock (`pin_at`
+  == `updated_at`) is still `clock_drift` and the client shows its clock
+  warning. An accepted `pin_at` is folded into the clock like `updated_at`.
+- **REST never sets `pin_at` by value.** `ItemStore.Create` stores
+  `pin_at` = its own `now` HLC when `Pinned`, else nil, ignoring any
+  caller `PinAt`; `ItemStore.Update` with `ItemPatch.Pinned` stamps
+  `pin_at` = that Update's `now` (the HLC it stamps `updated_at` with),
+  inside its transaction. The server clock has folded in every synced
+  `updated_at` and `pin_at`, so a REST pin or unpin is always newer than
+  every stored marker and wins the merge; no forward-only check is needed.
+  Only sync carries a client HLC.
 - `templates.go` (M23) — `projectTemplateCols` and `scanProjectTemplate`, the
   column list and scanner the feed and `Apply` share. There is **no
   `TemplateStore`**: templates have no REST CRUD and are written only through
@@ -57,9 +61,8 @@ and the merge-apply). This is the only package that issues SQL.
   the `ItemFilter` / `ProjectFilter` and `ItemPatch` / `ProjectPatch` /
   `ContextPatch` argument structs. `ItemPatch` carries the five scheduling
   columns plus **four** clear flags — `ClearDeferDate`, `ClearRRule`,
-  `ClearOccurrenceDate`, `ClearOccurrenceMinutes` — and M38's `PinAt` /
-  `ClearPinAt` / `Pinned` (the caller validates the post-patch pair). Each
-  clear flag exists for the
+  `ClearOccurrenceDate`, `ClearOccurrenceMinutes` — and M38's `Pinned`
+  (pin or unpin, server-stamped). Each clear flag exists for the
   same reason: the state is settable, and a state the UI can enter must be one it
   can leave. There is deliberately **no `ClearSeriesID`**: clearing a rule or an
   anchor leaves series membership as provenance, and `ValidateItemDates`
@@ -692,8 +695,9 @@ real constraint failure does).
   store's round trip, and `Apply` carrying, defaulting and bounding `note`.
 - `pin_test.go` covers migration `00010` (`pin_at` nullable TEXT with no
   default, `pinned` INTEGER NOT NULL DEFAULT 0, no CHECK, no index change,
-  rows and counter untouched, Down-then-Up stable), the `Create` / `Update` /
-  `ClearPinAt` round trip, `Apply` storing a pin and an unpin marker, and a
+  rows and counter untouched, Down-then-Up stable), `Create` / `Update`
+  server-stamping the marker (`TestItemStoreServerStampsThePinMarker`),
+  `Apply` storing a pin and an unpin marker, and a
   malformed pair as a per-row `invalid` (`TestPinMarkerRejectsMalformed`).
   The register merge is covered end to end in `../api/pin_test.go`
   (`TestAWinningRowNeverLowersThePinMarker`,

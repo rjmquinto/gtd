@@ -86,20 +86,20 @@ func TestSyncRejectsAMalformedPinMarker(t *testing.T) {
 	}
 }
 
-// REST: POST accepts and renders the marker; a malformed pair is 422; PATCH
-// sets it, an unrelated PATCH keeps it, a null pin_at with pinned is 422, a
-// wrong type is 400, and null pin_at with pinned false clears it.
-func TestRESTAcceptsAndRendersThePinMarker(t *testing.T) {
+// REST (M38): the client sends only pinned; the server stamps pin_at from its
+// own clock (the row's updated_at HLC). A client pin_at is 422 on create and
+// patch (null is ignored), a wrong-typed pinned is 400, and an unrelated
+// PATCH keeps the marker.
+func TestRESTServerStampsThePinMarker(t *testing.T) {
 	a := newAPI(t)
-	pin := clientHLC(-time.Second, 0)
-	dto := createItem(t, a, map[string]any{"title": "p", "status": "next_action", "pin_at": pin, "pinned": true})
-	if dto["pin_at"] != pin || dto["pinned"] != true {
-		t.Fatalf("created marker = %v/%v", dto["pin_at"], dto["pinned"])
+	dto := createItem(t, a, map[string]any{"title": "p", "status": "next_action", "pinned": true})
+	if dto["pin_at"] != dto["updated_at"] || dto["pinned"] != true {
+		t.Fatalf("created marker = %v/%v, want %v/true", dto["pin_at"], dto["pinned"], dto["updated_at"])
 	}
+	assert422(t, a, map[string]any{"title": "bad", "pin_at": clientHLC(-time.Second, 0), "pinned": true})
 	assert422(t, a, map[string]any{"title": "bad", "pin_at": "nope"})
-	assert422(t, a, map[string]any{"title": "bad", "pinned": true})
 
-	plain := createItem(t, a, map[string]any{"title": "plain"})
+	plain := createItem(t, a, map[string]any{"title": "plain", "pin_at": nil})
 	if v, ok := plain["pin_at"]; !ok || v != nil || plain["pinned"] != false {
 		t.Fatalf("unpinned DTO marker = %v/%v (present=%v)", v, plain["pinned"], ok)
 	}
@@ -116,25 +116,49 @@ func TestRESTAcceptsAndRendersThePinMarker(t *testing.T) {
 		}
 		return out
 	}
-	assert422Patch(t, a, id, map[string]any{"pinned": true})
-	if out := patch(map[string]any{"pin_at": pin, "pinned": true}, http.StatusOK); out["pin_at"] != pin || out["pinned"] != true {
-		t.Fatalf("patched marker = %v/%v", out["pin_at"], out["pinned"])
+	pinned := patch(map[string]any{"pinned": true}, http.StatusOK)
+	if pinned["pin_at"] != pinned["updated_at"] || pinned["pinned"] != true {
+		t.Fatalf("patched marker = %v/%v", pinned["pin_at"], pinned["pinned"])
 	}
-	if out := patch(map[string]any{"title": "renamed"}, http.StatusOK); out["pin_at"] != pin || out["pinned"] != true {
+	if out := patch(map[string]any{"title": "renamed"}, http.StatusOK); out["pin_at"] != pinned["pin_at"] || out["pinned"] != true {
 		t.Fatalf("unrelated patch changed the marker to %v/%v", out["pin_at"], out["pinned"])
 	}
-	assert422Patch(t, a, id, map[string]any{"pin_at": "nope"})
-	assert422Patch(t, a, id, map[string]any{"pin_at": nil})
-	patch(map[string]any{"pin_at": 5}, http.StatusBadRequest)
+	assert422Patch(t, a, id, map[string]any{"pin_at": clientHLC(-time.Second, 0)})
+	assert422Patch(t, a, id, map[string]any{"pin_at": "nope", "pinned": false})
 	patch(map[string]any{"pinned": "yes"}, http.StatusBadRequest)
-	// The marker only moves forward: a clear, an older pin_at, or a flipped
-	// pinned at the same pin_at is 422; a newer unpin marker is accepted.
-	assert422Patch(t, a, id, map[string]any{"pin_at": nil, "pinned": false})
-	assert422Patch(t, a, id, map[string]any{"pin_at": clientHLC(-time.Minute, 0), "pinned": false})
-	assert422Patch(t, a, id, map[string]any{"pinned": false})
-	unpin := clientHLC(-time.Millisecond, 0)
-	if out := patch(map[string]any{"pin_at": unpin, "pinned": false}, http.StatusOK); out["pin_at"] != unpin || out["pinned"] != false {
-		t.Fatalf("unpin = %v/%v", out["pin_at"], out["pinned"])
+	patch(map[string]any{"pin_at": nil, "title": "again"}, http.StatusOK) // null is ignored
+	unpinned := patch(map[string]any{"pinned": false}, http.StatusOK)
+	if unpinned["pinned"] != false || unpinned["pin_at"].(string) <= pinned["pin_at"].(string) {
+		t.Fatalf("unpin = %v/%v, want a newer server stamp", unpinned["pin_at"], unpinned["pinned"])
+	}
+}
+
+// A REST pin's server stamp beats an earlier device marker — even one a
+// fast device put ahead of the server's wall clock, since an accepted
+// pin_at is folded into the server clock — and a later device unpin wins
+// over the REST pin.
+func TestARESTPinBeatsEarlierDeviceMarkersAndALaterDeviceUnpinWins(t *testing.T) {
+	a := newAPI(t)
+	ahead := clientHLC(5*time.Minute, 0) // a fast device, within drift
+	now := clientHLC(-time.Second, 0)
+	postSync(t, a, envelope{Kind: "item", Row: pinRow("A", now, ahead, false)})
+
+	rec := a.auth(t, http.MethodPatch, "/api/items/A", map[string]any{"pinned": true})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("REST pin: %d %s", rec.Code, rec.Body)
+	}
+	var dto map[string]any
+	mustDecode(t, rec, &dto)
+	if dto["pinned"] != true || dto["pin_at"].(string) <= ahead {
+		t.Fatalf("REST pin = %v/%v, want a stamp newer than %s", dto["pin_at"], dto["pinned"], ahead)
+	}
+
+	// A device unpins later, with an HLC after the server's stamp.
+	later := clientHLC(6*time.Minute, 0)
+	postSync(t, a, envelope{Kind: "item", Row: pinRow("A", later, later, false)})
+	got := syncItemRowByID(t, a, "A")
+	if got["pin_at"] != later || got["pinned"] != false {
+		t.Fatalf("after the device unpin = %v/%v, want %s/false", got["pin_at"], got["pinned"], later)
 	}
 }
 
@@ -215,8 +239,10 @@ func TestAStaleRowStillLandsANewerPinMarker(t *testing.T) {
 }
 
 // A pin_at further ahead of the server clock than the HLC max drift (10
-// minutes) would outrank every later pin or unpin: it is a sync invalid
-// (even with an ordinary updated_at) and a 422 on REST create and patch.
+// minutes) would outrank every later pin or unpin: it is a sync invalid when
+// updated_at is in range, and clock_drift when the whole row is ahead (a fast
+// pinning device stamps pin_at == updated_at), so the client shows its clock
+// warning.
 func TestAPinAtAheadOfTheServerClockIsRejected(t *testing.T) {
 	a := newAPI(t)
 	now := clientHLC(-time.Second, 0)
@@ -226,12 +252,6 @@ func TestAPinAtAheadOfTheServerClockIsRejected(t *testing.T) {
 	if len(rejected) != 1 || rejected[0].(map[string]any)["reason"] != "invalid" {
 		t.Fatalf("rejected = %v, want one invalid", out)
 	}
-	assert422(t, a, map[string]any{"title": "f", "pin_at": future, "pinned": true})
-	id := createItem(t, a, map[string]any{"title": "plain"})["id"].(string)
-	assert422Patch(t, a, id, map[string]any{"pin_at": future, "pinned": true})
-	// A pinning device whose clock is fast stamps pin_at == updated_at, both
-	// beyond the drift: that row is clock_drift (so the client shows its
-	// clock warning), never invalid.
 	out = postSync(t, a, envelope{Kind: "item", Row: pinRow("G", future, future, true)})
 	rejected = out["rejected"].([]any)
 	if len(rejected) != 1 || rejected[0].(map[string]any)["reason"] != "clock_drift" {
@@ -239,8 +259,8 @@ func TestAPinAtAheadOfTheServerClockIsRejected(t *testing.T) {
 	}
 	// Within the drift window is fine.
 	soon := clientHLC(time.Minute, 0)
-	rec := a.auth(t, http.MethodPatch, "/api/items/"+id, map[string]any{"pin_at": soon, "pinned": true})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("a pin_at one minute ahead: %d %s", rec.Code, rec.Body)
+	out = postSync(t, a, envelope{Kind: "item", Row: pinRow("H", now, soon, true)})
+	if n := len(out["applied"].([]any)); n != 1 {
+		t.Fatalf("a pin_at one minute ahead: %v", out)
 	}
 }

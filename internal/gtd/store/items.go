@@ -60,13 +60,13 @@ type ItemPatch struct {
 	OccurrenceMinutes      *int
 	ClearOccurrenceMinutes bool
 
-	// PinAt / Pinned (M38) set the Next-pin marker; ClearPinAt sets pin_at to
-	// NULL and wins over PinAt. The caller validates the post-patch pair. The
+	// Pinned (M38) sets the Next-pin marker: pinned = *Pinned and pin_at =
+	// this Update's own HLC (the one it stamps updated_at with), so a REST
+	// pin or unpin is always newer than every stored marker. There is no
+	// way to set pin_at by value here; only sync carries a client HLC. The
 	// server never enforces one pin or Next membership; the client resolves
 	// both at read time.
-	PinAt      *string
-	ClearPinAt bool
-	Pinned     *bool
+	Pinned *bool
 }
 
 const itemCols = `id, title, note, status, project_id, delegated_to, sort_key, source_item_id, defer_date, rrule, series_id, occurrence_date, occurrence_minutes, pin_at, pinned, completed_at, created_at, updated_at, deleted_at, server_seq`
@@ -80,11 +80,14 @@ func (s *ItemStore) Create(ctx context.Context, in domain.Item) (domain.Item, er
 	if in.Status == "" {
 		in.Status = domain.StatusInbox
 	}
-	if err := checkPinAhead(s.db.clock, in.PinAt); err != nil {
-		return domain.Item{}, err
-	}
 	now := s.db.clock.Now().String()
 	in.CreatedAt, in.UpdatedAt = now, now
+	// M38: a created item's pin marker is server-stamped — pin_at = now when
+	// pinned, else none. A caller-supplied PinAt is never stored.
+	in.PinAt = nil
+	if in.Pinned {
+		in.PinAt = &now
+	}
 	in.DeletedAt = nil
 	if in.Status == domain.StatusDone {
 		in.CompletedAt = &now
@@ -213,31 +216,14 @@ func (s *ItemStore) Update(ctx context.Context, id string, patch ItemPatch) (dom
 			v := *patch.OccurrenceMinutes
 			cur.OccurrenceMinutes = &v
 		}
-		prevPinAt, prevPinned := cur.PinAt, cur.Pinned
-		switch {
-		case patch.ClearPinAt:
-			cur.PinAt = nil
-		case patch.PinAt != nil:
-			v := *patch.PinAt
-			cur.PinAt = &v
-		}
+		now := s.db.clock.Now().String()
+		// M38: a pin or unpin is stamped with this Update's HLC, read in this
+		// transaction from the server clock: newer than every stored marker
+		// (the clock has folded in every synced HLC), so it wins the merge.
 		if patch.Pinned != nil {
+			cur.PinAt = &now
 			cur.Pinned = *patch.Pinned
 		}
-		// M38: the marker only moves forward — unchanged, or a strictly
-		// newer pin_at than the row read in THIS transaction (a sync push
-		// may have landed since the caller looked), and not ahead of the
-		// server clock. Sync merges it as a register, so anything else
-		// would be undone by the next device holding the newer marker.
-		if !eqPinAt(cur.PinAt, prevPinAt) || cur.Pinned != prevPinned {
-			if !PinMarkerNewer(cur.PinAt, prevPinAt) {
-				return fmt.Errorf("%w: pin_at may only move forward: send a newer HLC", domain.ErrValidation)
-			}
-			if err := checkPinAhead(s.db.clock, cur.PinAt); err != nil {
-				return err
-			}
-		}
-		now := s.db.clock.Now().String()
 		switch {
 		case cur.Status == domain.StatusDone && cur.CompletedAt == nil:
 			cur.CompletedAt = &now
