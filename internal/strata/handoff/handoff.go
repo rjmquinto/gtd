@@ -6,8 +6,9 @@
 // internal/gtd/notes. stratad claims each file (renames it into the
 // private .claimed/ folder, so gtdd can never replace what it reads), writes
 // it as one page titled "YYYY-MM-DD <title>" whose first block is
-// "#inbox · captured …", and moves it into done/ (or failed/, when it
-// cannot be imported). There
+// "#inbox · captured …", appends a "[[YYYY-MM-DD <title>]]" block to the
+// capture day's journal in the same transaction (M40), and moves it into
+// done/ (or failed/, when it cannot be imported). There
 // is no network link and no credential between the apps. internal/strata/
 // DOX.md ("The GTD hand-off") is the full contract.
 package handoff
@@ -32,6 +33,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"gitea.internal.joshquinto.com/josh/gtd/internal/platform/ids"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/export"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/importsb"
 	"gitea.internal.joshquinto.com/josh/gtd/internal/strata/store"
@@ -389,6 +391,9 @@ func (im *Importer) importFile(ctx context.Context, name string) (bool, error) {
 		if _, err := importsb.WritePage(tx, im.db, pages, page); err != nil {
 			return err
 		}
+		if err := im.linkFromDaily(tx, pages, ref.captured, title); err != nil {
+			return err
+		}
 		return tx.SetMeta(key, page.ID)
 	})
 	if errors.Is(err, errUnimportable) || errors.Is(err, importsb.ErrRejected) {
@@ -412,6 +417,90 @@ func (im *Importer) importFile(ctx context.Context, name string) (bool, error) {
 		im.log.Info("hand-off: imported", "file", name, "title", title, "blocks", blocks, "moved_to", DoneDir+"/"+moved)
 	}
 	return true, nil
+}
+
+// dailyFloor is the key an empty day's placeholder block is minted with
+// on the client (web/strata/src/ui/Outline.tsx placeholder, between(null,
+// null)). The daily link is keyed above it, so a block someone types on an
+// empty day while a pass runs still sorts before the link, never tied.
+const dailyFloor = "V"
+
+// linkFromDaily appends the block "[[title]]" as the last top-level block
+// of day's journal (M40), in the import's transaction, so a crash or a
+// retry never adds it twice. pages is the store's page list from before
+// the reference page was written (its id is never a daily one, base). The
+// daily page is written when missing (titled with the date, as the client
+// stores a page with its first block) and revived when tombstoned (its
+// created_at kept, the live blocks at its id kept: they are that day's
+// journal); a live one is not touched. The key is KeyAfter of the day's
+// largest top-level key, at least dailyFloor. A top-level block that is
+// already exactly "[[title]]" (a file re-imported after its page was
+// deleted) gets no second one. A capture date that is not an ISO date
+// (never, after parseFile) or a key past store.MaxSortKeyLen skips the
+// link with a log line; neither fails the import. The clock is already past
+// every stored HLC (importsb.WritePage).
+func (im *Importer) linkFromDaily(tx *store.Tx, pages []store.Page, day, title string) error {
+	if !export.IsISODate(day) {
+		im.log.Warn("hand-off: no daily link, the capture date is not a date", "captured", day, "title", title)
+		return nil
+	}
+	id := export.PageIDFor(day)
+	text := "[[" + title + "]]"
+	clock := im.db.Clock()
+	var cs []store.Change
+	var prev *store.Page
+	for i := range pages {
+		if pages[i].ID == id {
+			prev = &pages[i]
+			break
+		}
+	}
+	if prev == nil || prev.DeletedAt != nil {
+		now := clock.Now().String()
+		created := now
+		if prev != nil {
+			created = prev.CreatedAt
+		}
+		cs = append(cs, store.Change{Kind: store.KindPage, Page: &store.Page{ID: id, Title: day, CreatedAt: created, UpdatedAt: now}})
+	}
+	bs, err := tx.LiveBlocks(id)
+	if err != nil {
+		return err
+	}
+	last, linked := dailyFloor, false
+	for _, b := range bs {
+		if b.ParentID != nil {
+			continue
+		}
+		if b.Text == text {
+			linked = true
+		}
+		if b.SortKey > last {
+			last = b.SortKey
+		}
+	}
+	switch key := importsb.KeyAfter(last); {
+	case linked:
+	case len(key) > store.MaxSortKeyLen:
+		im.log.Warn("hand-off: no daily link, the day has no room after its last block", "day", day, "title", title)
+	default:
+		at := clock.Now().String()
+		cs = append(cs, store.Change{Kind: store.KindBlock, Block: &store.Block{
+			ID: ids.NewID(), PageID: id, SortKey: key, Text: text, CreatedAt: at, UpdatedAt: at,
+		}})
+	}
+	if len(cs) == 0 {
+		return nil
+	}
+	res, err := tx.Apply(cs)
+	if err != nil {
+		return err
+	}
+	if len(res.Rejected) > 0 {
+		rj := res.Rejected[0]
+		return fmt.Errorf("%w: daily link: %s %s: %s %s", importsb.ErrRejected, rj.Kind, rj.ID, rj.Reason, rj.Detail)
+	}
+	return nil
 }
 
 // storeError is a failed store transaction: a whole-pass error.
