@@ -229,6 +229,14 @@ func TestAPinAtAheadOfTheServerClockIsRejected(t *testing.T) {
 	assert422(t, a, map[string]any{"title": "f", "pin_at": future, "pinned": true})
 	id := createItem(t, a, map[string]any{"title": "plain"})["id"].(string)
 	assert422Patch(t, a, id, map[string]any{"pin_at": future, "pinned": true})
+	// A pinning device whose clock is fast stamps pin_at == updated_at, both
+	// beyond the drift: that row is clock_drift (so the client shows its
+	// clock warning), never invalid.
+	out = postSync(t, a, envelope{Kind: "item", Row: pinRow("G", future, future, true)})
+	rejected = out["rejected"].([]any)
+	if len(rejected) != 1 || rejected[0].(map[string]any)["reason"] != "clock_drift" {
+		t.Fatalf("rejected = %v, want one clock_drift", out)
+	}
 	// Within the drift window is fine.
 	soon := clientHLC(time.Minute, 0)
 	rec := a.auth(t, http.MethodPatch, "/api/items/"+id, map[string]any{"pin_at": soon, "pinned": true})

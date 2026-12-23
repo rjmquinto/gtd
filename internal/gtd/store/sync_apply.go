@@ -83,19 +83,22 @@ func (ap *applier) one(ctx context.Context, c Change) error {
 	if detail := validateChange(c); detail != "" {
 		return ap.rejectWithStored(ctx, c, "invalid", detail)
 	}
-	// M38: a pin marker ahead of the server clock would outrank every later
-	// pin or unpin until the clock caught up; it is that row's invalid.
-	if c.Kind == KindItem {
-		if err := checkPinAhead(ap.db.clock, c.Item.PinAt); err != nil {
-			return ap.rejectWithStored(ctx, c, "invalid", "pin_at is ahead of the server clock")
-		}
-	}
 
 	if _, err := ap.db.clock.Update(remoteHLC); err != nil {
 		if errors.Is(err, hlc.ErrClockDrift) {
 			return ap.rejectWithStored(ctx, c, "clock_drift", "remote HLC is too far ahead of the server clock")
 		}
 		return err
+	}
+
+	// M38: a pin marker ahead of the server clock would outrank every later
+	// pin or unpin until the clock caught up; it is that row's invalid. It
+	// runs AFTER the updated_at drift check, so a device whose clock is fast
+	// (pin_at == updated_at) still gets clock_drift and its clock warning.
+	if c.Kind == KindItem {
+		if err := checkPinAhead(ap.db.clock, c.Item.PinAt); err != nil {
+			return ap.rejectWithStored(ctx, c, "invalid", "pin_at is ahead of the server clock")
+		}
 	}
 
 	// checkParents deliberately does NOT validate source_item_id OR series_id:
