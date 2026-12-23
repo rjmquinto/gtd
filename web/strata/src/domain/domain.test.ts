@@ -75,6 +75,17 @@ describe('sortKey', () => {
       expect(between(null, keys[0]) < keys[0]).toBe(true)
     }
   })
+
+  it('appendMatchesTheGoKeyAfterFixture', () => {
+    // The M40 hand-off appends a block after a day's last one with Go's
+    // importsb.KeyAfter; TestKeyAfterMatchesTheClientFixture asserts the
+    // same pairs there, so the two appends cannot drift.
+    const fx = JSON.parse(readFileSync('../../internal/strata/importsb/testdata/keyafter_fixture.json', 'utf8')) as {
+      after: [string, string][]
+    }
+    expect(fx.after.length).toBeGreaterThan(9)
+    for (const [a, want] of fx.after) expect({ a, key: between(a, null) }).toEqual({ a, key: want })
+  })
 })
 
 describe('validate', () => {
