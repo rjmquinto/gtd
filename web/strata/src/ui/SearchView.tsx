@@ -101,12 +101,18 @@ export function SearchView({ q, tags }: { q: string; tags: string[] }) {
   // A selection is no caret: it opens no list.
   const caretOf = (el: HTMLInputElement | null) => (el && el.selectionStart === el.selectionEnd ? el.selectionStart : null)
   const trackCaret = () => setCaret(caretOf(box.current))
-  useLayoutEffect(() => {
-    const at = pendingCaret.current
-    if (at === null || !box.current) return
-    pendingCaret.current = null
+  // placeCaret: only in a focused box — on WebKit, setSelectionRange on an
+  // unfocused input can focus it and raise the keyboard over the results.
+  const placeCaret = (at: number) => {
+    if (!box.current || document.activeElement !== box.current) return
     box.current.setSelectionRange(at, at)
     setCaret(at)
+  }
+  useLayoutEffect(() => {
+    const at = pendingCaret.current
+    if (at === null) return
+    pendingCaret.current = null
+    placeCaret(at)
   }, [value])
 
   // setQuery: put a new query in the box and the URL's ?q= at once (a pick
@@ -118,7 +124,7 @@ export function SearchView({ q, tags }: { q: string; tags: string[] }) {
     setDebounced(v)
     // An unchanged value runs no layout effect: place the caret now, or a
     // pending one would move it at the next keystroke.
-    if (same) box.current?.setSelectionRange(at, at)
+    if (same) placeCaret(at)
     else pendingCaret.current = at
   }
 

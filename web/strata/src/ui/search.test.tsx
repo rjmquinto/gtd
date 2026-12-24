@@ -767,4 +767,51 @@ describe('finding a tag from the box (M41)', () => {
       expect(screen.queryByText(/No tags match/)).toBeNull()
     })
   })
+
+  describe('review round 2', () => {
+    it('hashToken: a caret before a # or #[[ opens no token', () => {
+      for (const c of [0, 1, 2]) expect(hashToken('#[[Big Project]] notes', c)).toBeNull()
+      expect(hashToken('#[[', 2)).toBeNull()
+      expect(hashToken('#er', 0)).toBeNull()
+      expect(hashToken('x #er', 2)).toBeNull()
+      expect(hashToken('#[[a]] #[[b', 7)).toBeNull()
+      expect(hashToken('#[[a]] #[[b', 8)).toBeNull()
+      expect(hashToken('x #[[b', 2)).toBeNull()
+      expect(hashToken('x #[[b', 3)).toBeNull()
+      expect(hashToken('x #[[b', 5)).toEqual({ start: 2, end: 6, name: '' })
+    })
+
+    it('Home in "#[[Big Project]] notes" opens no list', async () => {
+      await open('/search', seed)
+      const input = (await box()) as HTMLInputElement
+      fireEvent.change(input, { target: { value: '#[[Big Project]] notes' } })
+      await screen.findByRole('group', { name: 'Filter by tag' })
+      input.setSelectionRange(0, 0)
+      fireEvent.select(input)
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(screen.queryByRole('listbox')).toBeNull()
+      expect(input).toHaveValue('#[[Big Project]] notes')
+      expect(here()).not.toContain('tag=')
+    })
+
+    it('a Tags-section tap leaves an unfocused box unfocused, its selection untouched', async () => {
+      await open('/search', seed)
+      const input = (await box()) as HTMLInputElement
+      await userEvent.type(input, 'errand')
+      const section = await tagsSection()
+      act(() => input.blur())
+      // On the element: user-event wraps it there. On WebKit a call here
+      // could focus the box and raise the keyboard.
+      const spy = vi.spyOn(input, 'setSelectionRange')
+      try {
+        fireEvent.click(within(section).getByRole('button'))
+        await waitFor(() => expect(here()).toBe('/search?tag=errands'))
+        expect(input).toHaveValue('')
+        expect(input).not.toHaveFocus()
+        expect(spy).not.toHaveBeenCalled()
+      } finally {
+        spy.mockRestore()
+      }
+    })
+  })
 })

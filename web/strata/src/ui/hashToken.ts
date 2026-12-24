@@ -15,8 +15,9 @@ export interface HashToken {
 export function hashToken(text: string, caret: number): HashToken | null {
   const ends = (at: number) => at >= text.length || /\s/.test(text[at])
   const opens = (at: number) => at === 0 || /\s/.test(text[at - 1])
-  // #[[…: the last one before the caret, with no ]] between.
-  const b = text.lastIndexOf('#[[', caret - 3)
+  // #[[…: the last one wholly before the caret, with no ]] between. (A
+  // negative fromIndex would clamp to 0 and find one after the caret.)
+  const b = caret < 3 ? -1 : text.lastIndexOf('#[[', caret - 3)
   if (b >= 0 && opens(b)) {
     const inner = text.slice(b + 3, caret)
     const close = inner.indexOf(']]')
