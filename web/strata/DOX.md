@@ -364,6 +364,43 @@ HLC's normative definition (`../../internal/platform/hlc`).
     Pages section and no "New page" while a tag is picked.
   - Empty: "No blocks tagged #a and #b" (with "match "words"" for words) and
     "Clear tags".
+- **Finding a tag (M41, `/search`):** `matchTags(counts, q, picked, mode)`
+  (`db/queries.ts`, pure) over `tagCounts`' list, picked tags left out,
+  folded as search (`fold`, `compile`); at most `MAX_TAG_MATCHES` (8), with
+  the total; ties keep `orderTags`' order.
+  - The box is a `combobox`. The `#` token is the one the caret ends
+    (`hashToken`, `ui/hashToken.ts`): `#wor` at the text's start or after
+    whitespace, or `#[[Big Pr`. With the caret inside a `#[[`, the token
+    runs to its closing `]]` (a pick cuts the whole tag), or with none to
+    the end of the caret's word; the name is the text before the caret.
+    The caret is read on change, select, keyup, click and focus; a
+    selection (start ≠ end) is no caret and opens no list, nor does a caret
+    before a `#` or inside the `#[[` itself. A `#word` after the `#[[`
+    (a `#` after whitespace) is its own token and wins, so an abandoned
+    `#[[a b` never swallows a later `#er`. Its name
+    (`'name'` mode): an exact name, then a prefix, then a substring; a bare
+    `#` lists every tag, a zero-use `#inbox` included.
+  - The list (`TagList`, `listbox` "Tags", 44 px options with `#name` and
+    the count) opens while the box has focus and the caret ends a token.
+    ↑/↓ move the highlight, Enter picks it (the first when none), a tap
+    picks (mousedown keeps focus): the key joins `picked` through `setTags`
+    (the URL replaced at once), the token and one space beside it leave the
+    box, and the caret stays where the token was (set only while the box
+    has focus: on WebKit `setSelectionRange` could focus it and raise the
+    keyboard, so a Tags-section tap never does). Escape (not the browser's
+    clear) shuts it while the caret stays in that token, typing included
+    (an abandoned `#[[x milk` stops showing "No tags match"); leaving the
+    token or starting another lifts that. A blur shuts it. No
+    match: "No tags match #xyz", no "New tag" row. Mid-IME-composition every
+    key is left alone (`isComposing`, or `keyCode` 229: WebKit's committing
+    Enter). With no list open ↓ still focuses the first result.
+    An unpicked `#word` still searches text.
+  - The Tags section (`'words'` mode: every term starts a word of the name;
+    an exact name, then one the match starts, then the rest) sits above
+    Pages while the query has terms and a tag matches, rows marked with
+    `Highlighted`, "and N more" past 8. A tap adds the chip and clears the
+    words (kept, they would narrow the tagged blocks). "Nothing matches"
+    needs no tag match either.
 - **Search leftovers (M35):** `searchPath` makes the query well-formed
   first (`wellFormed`: a lone surrogate → U+FFFD; `encodeURIComponent`
   throws on one). `SearchView` flushes the box (and the picked tags, M39) into the URL before any
@@ -435,11 +472,13 @@ HLC's normative definition (`../../internal/platform/hlc`).
   (`Group`), `src/ui/BlockView.tsx` (marks), `src/ui/Header.tsx`,
   `src/ui/App.tsx` (keys), `src/nav.ts` (`searchPath`, `wellFormed`,
   `openSearch`, `onBeforeNavigate`, `plainClick`).
-- **Tags and the tag filter (M39)** — tags as their own thing, the `tags`
-  index, tag links, tag autocomplete and the chips in `/search`. Start:
+- **Tags and the tag filter (M39, M41)** — tags as their own thing, the `tags`
+  index, tag links, tag autocomplete, the chips in `/search`, and finding a
+  tag there by `#` or by words (M41: `TagList`, the Tags section,
+  `src/ui/hashToken.ts`, `matchTags`). Start:
   `src/ui/SearchView.tsx` (`TagChips`). Files: `src/domain/links.ts`
   (`tagKeys`), `src/db/schema.ts` (`tags`, `derive`, `healDerived`),
-  `src/db/queries.ts` (`tagCounts`, `withTextTags`, `search`),
+  `src/db/queries.ts` (`tagCounts`, `withTextTags`, `matchTags`, `search`),
   `src/ui/BlockView.tsx`, `src/ui/suggest.ts`, `src/ui/LinkSuggest.tsx`,
   `src/ui/References.tsx` (`childMarks`), `src/nav.ts` (`searchPath`,
   `readRoute`).

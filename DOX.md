@@ -302,7 +302,7 @@ prompt, no cold start. Full design rationale and milestones:
   dependency.
 
 ### Status
-M0–M39 complete — **v1 was reached at M6; M7–M39 are increments on top of
+M0–M41 complete — **v1 was reached at M6; M7–M41 are increments on top of
 it**. M0 (skeleton), M1 (domain + CRUD), M2 (sync engine), M3 (instant
 capture), M4 (clarify & engage), M5 (dates & recurrence), M6 (polish), M7
 (action kinds inside a project), M8 (safe completion and undo), M9
@@ -357,7 +357,9 @@ its space has been imported. M39 then made Strata's tags their own thing
 (derived from block text, no longer pages) with a tag filter in Search,
 `#inbox` first — client-only but for the export, which now leaves tags as
 typed. M40 links each new hand-off from its capture day's journal: one
-`[[YYYY-MM-DD <title>]]` block appended in the import's transaction. The server has
+`[[YYYY-MM-DD <title>]]` block appended in the import's transaction. M41
+finds a tag from Search's box: `#wor` lists matching tags to add as a
+chip, and plain words list the tags they match — client-only. The server has
 the full GTD data model — items, projects, contexts, item/context links — behind
 a REST API and a real auth perimeter (argon2id, per-device revocable tokens,
 per-user and per-IP login rate limiting). Sync is end to end: a hybrid logical

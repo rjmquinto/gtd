@@ -6,7 +6,7 @@ import { DAILY_PREFIX } from '../domain/validate'
 import { linkedTitles, mentionMatcher, normalizeTitle, pageIdFor, parseLinks, tagKeys, titleKey } from '../domain/links'
 import { buildTree, type TreeNode } from '../domain/tree'
 import { friendlyDay } from '../domain/dates'
-import { compile, parseQuery, type Term } from '../domain/search'
+import { compile, fold, parseQuery, type Term } from '../domain/search'
 
 // pageBlocks: a page's live blocks (unordered; buildTree orders them).
 export function pageBlocks(pageId: string): Promise<BlockRow[]> {
@@ -445,4 +445,59 @@ export function withTextTags(counts: TagCount[], text: string): TagCount[] {
     else out.set(key, { key, name: t.title, count: 1 })
   }
   return orderTags([...out.values()])
+}
+
+// --- finding a tag (M41) ------------------------------------------------
+
+// MAX_TAG_MATCHES: how many tags the search box's # list and the Tags
+// section show.
+export const MAX_TAG_MATCHES = 8
+
+export interface TagMatch extends TagCount {
+  marks: [number, number][] // in name, for a highlight
+}
+
+export interface TagMatches {
+  tags: TagMatch[] // at most MAX_TAG_MATCHES
+  total: number // every match
+}
+
+// matchTags (M41): the tags (orderTags order, as tagCounts gives them) a
+// query finds, picked ones left out; case and accents ignored, as search.
+// - 'name' mode: q is one partial name, typed after # (or #[[) in the box.
+//   An exact name first, then names starting with it, then names holding
+//   it; empty, every tag. A zero-use #inbox is included: it is a chip.
+// - 'words' mode: q is the box's query; every term must start a word of
+//   the name, as in search. An exact name, then one the match starts, then
+//   the rest.
+// Ties keep the order given.
+export function matchTags(tags: TagCount[], q: string, picked: string[], mode: 'name' | 'words'): TagMatches {
+  const ranked: { t: TagMatch; rank: number }[] = []
+  if (mode === 'name') {
+    const want = fold(q).folded.replace(/\s+/g, ' ').trim()
+    for (const t of tags) {
+      if (picked.includes(t.key)) continue
+      const f = fold(t.name)
+      const name = f.folded
+      const at = name.indexOf(want)
+      if (at < 0) continue
+      const marks: [number, number][] = want === '' ? [] : [[f.map[at], f.ends[at + want.length - 1]]]
+      ranked.push({ t: { ...t, marks }, rank: name === want ? 0 : at === 0 ? 1 : 2 })
+    }
+  } else {
+    const terms = parseQuery(q)
+    if (terms.length === 0) return { tags: [], total: 0 }
+    const m = compile(terms)
+    const whole = terms.map((x) => x.text).join(' ')
+    for (const t of tags) {
+      if (picked.includes(t.key)) continue
+      const marks = m.match(t.name)
+      if (marks === null) continue
+      const rank = fold(t.name).folded.replace(/\s+/g, ' ') === whole ? 0 : marks[0][0] === 0 ? 1 : 2
+      ranked.push({ t: { ...t, marks }, rank })
+    }
+  }
+  // Array.prototype.sort is stable: ties keep orderTags' order.
+  ranked.sort((a, b) => a.rank - b.rank)
+  return { tags: ranked.slice(0, MAX_TAG_MATCHES).map((r) => r.t), total: ranked.length }
 }

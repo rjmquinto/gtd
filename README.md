@@ -65,7 +65,8 @@ energy fields.
   them all on All pages with filtering and sorting.
 - **Search.** Full-text search across every block, offline, with tag chips
   (`#inbox` first, then the most used) that narrow it to blocks carrying
-  every picked tag.
+  every picked tag. Type `#` and part of a tag's name to find any tag and add
+  it as a chip; plain words also list the tags they match.
 - **Export.** "Export" on All pages downloads every page as Markdown files in a
   zip (`/` in a title becomes a folder), readable by SilverBullet and similar
   tools. Also `stratad export`.

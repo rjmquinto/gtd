@@ -11,6 +11,7 @@ import { db } from '../db/schema'
 import { BlockView } from './BlockView'
 import { applyPage } from '../db/applyRemote'
 import { readRoute, searchPath } from '../nav'
+import { hashToken } from './hashToken'
 
 const DL = pageIdFor('Deep Learning')
 const DAY = 'daily-2026-11-24'
@@ -31,7 +32,7 @@ async function open(path: string, blocks: [string, string, string][] = []) {
   render(<App />)
 }
 
-const box = () => screen.findByRole('searchbox', { name: 'Search notes' })
+const box = () => screen.findByRole('combobox', { name: 'Search notes' })
 const blocksSection = () => screen.findByRole('region', { name: 'Blocks' })
 const here = () => window.location.pathname + window.location.search
 
@@ -536,5 +537,329 @@ describe('the tag filter (M39)', () => {
     await userEvent.click(screen.getByRole('button', { name: 'More tags (3)' }))
     await waitFor(async () => expect(await chipNames()).toHaveLength(16))
     expect((await chipNames()).slice(-1)).toEqual(['Fewer tags'])
+  })
+})
+
+describe('finding a tag from the box (M41)', () => {
+  const list = () => screen.findByRole('listbox', { name: 'Tags' })
+  const optionNames = async () => within(await list()).getAllByRole('option').map((o) => o.textContent)
+  const chips = () => screen.findByRole('group', { name: 'Filter by tag' })
+  const tagsSection = () => screen.findByRole('region', { name: 'Tags' })
+  const seed: [string, string, string][] = [
+    ['a', DAY, '#errands milk'],
+    ['b', DAY, '#errands #work bread'],
+    ['c', DL, '#work #[[Big Project]] plan'],
+    ['d', DL, '#hero'],
+  ]
+
+  it('hashToken finds the # token the caret ends', () => {
+    expect(hashToken('milk #er', 8)).toEqual({ start: 5, end: 8, name: 'er' })
+    expect(hashToken('#', 1)).toEqual({ start: 0, end: 1, name: '' })
+    expect(hashToken('milk #er bread', 8)).toEqual({ start: 5, end: 8, name: 'er' })
+    // The caret inside a word, or no # at the word's start: none.
+    expect(hashToken('#errands', 3)).toBeNull()
+    expect(hashToken('a#er', 4)).toBeNull()
+    expect(hashToken('milk', 4)).toBeNull()
+    // #[[ for names with spaces; a ]] right after the caret is part of it.
+    expect(hashToken('x #[[Big Pr', 11)).toEqual({ start: 2, end: 11, name: 'Big Pr' })
+    expect(hashToken('#[[Big Pr]] y', 9)).toEqual({ start: 0, end: 11, name: 'Big Pr' })
+    expect(hashToken('#[[Big Pr]]', 11)).toEqual({ start: 0, end: 11, name: 'Big Pr' })
+    expect(hashToken('#[[', 3)).toEqual({ start: 0, end: 3, name: '' })
+    expect(hashToken('#[', 2)).toEqual({ start: 0, end: 2, name: '' })
+    // A closed #[[…]] with the caret past a later word is not it.
+    expect(hashToken('#[[a]] b', 8)).toBeNull()
+  })
+
+  it('#er lists #errands; ↓ then Enter makes it a chip, cuts #er, keeps the other words', async () => {
+    await open('/search', seed)
+    const input = (await box()) as HTMLInputElement
+    await userEvent.type(input, 'milk #er')
+    // Prefix before substring: #errands, then #hero.
+    await waitFor(async () => expect(await optionNames()).toEqual(['#errands2', '#hero1']))
+    expect(input).toHaveAttribute('aria-expanded', 'true')
+    const before = window.history.length
+    await userEvent.keyboard('{ArrowDown}')
+    const first = within(await list()).getAllByRole('option')[0]
+    expect(first).toHaveAttribute('aria-selected', 'true')
+    expect(input).toHaveAttribute('aria-activedescendant', first.id)
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(here()).toBe('/search?q=milk%20&tag=errands'))
+    expect(input).toHaveValue('milk ')
+    expect(input.selectionStart).toBe(5)
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(within(await chips()).getByRole('button', { pressed: true })).toHaveTextContent('#errands')
+    // A pick replaces the history entry: Back still leaves search in one step.
+    expect(window.history.length).toBe(before)
+    await waitFor(async () => expect([...(await blocksSection()).querySelectorAll('[data-ref-id]')].map((x) => x.getAttribute('data-ref-id'))).toEqual(['a']))
+  })
+
+  it('a tap on a row picks it; the token goes with one space', async () => {
+    await open('/search', seed)
+    const input = (await box()) as HTMLInputElement
+    await userEvent.type(input, '#wo milk')
+    // The caret ends "milk": no list. Back to the token's end.
+    expect(screen.queryByRole('listbox')).toBeNull()
+    input.setSelectionRange(3, 3)
+    fireEvent.select(input)
+    await userEvent.click(within(await list()).getByRole('option', { name: /#work/ }))
+    await waitFor(() => expect(here()).toBe('/search?q=milk&tag=work'))
+    expect(input).toHaveValue('milk')
+    expect(input).toHaveFocus()
+  })
+
+  it('exact, then prefix, then substring; a multi-word tag through #[[', async () => {
+    await open('/search', [...seed, ['e', DAY, '#er #superhero']])
+    await userEvent.type(await box(), '#er')
+    await waitFor(async () => expect(await optionNames()).toEqual(['#er1', '#errands2', '#hero1', '#superhero1']))
+    fireEvent.change(await box(), { target: { value: '#[[big p' } })
+    await waitFor(async () => expect(await optionNames()).toEqual(['#Big Project1']))
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(here()).toBe('/search?tag=big%20project'))
+    expect(await box()).toHaveValue('')
+  })
+
+  it('Escape closes the list and keeps the text; typing opens it again', async () => {
+    await open('/search', seed)
+    const input = await box()
+    await userEvent.type(input, '#er')
+    await list()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(input).toHaveValue('#er')
+    expect(input).toHaveAttribute('aria-expanded', 'false')
+    // It stays shut while the caret is in that token, typing included…
+    await userEvent.type(input, 'r')
+    expect(input).toHaveValue('#err')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    // …and a new token opens it again.
+    await userEvent.type(input, ' #er')
+    expect(await optionNames()).toEqual(['#errands2', '#hero1'])
+    expect(within(await list()).getByRole('option', { name: '#errands (2)' })).toBeInTheDocument()
+  })
+
+  it('no match says so, with no "New tag" row', async () => {
+    await open('/search', seed)
+    await userEvent.type(await box(), '#xyz')
+    expect(await screen.findByText('No tags match #xyz')).toBeInTheDocument()
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(screen.queryByText(/New tag/)).toBeNull()
+  })
+
+  it('a bare # lists the top tags: #inbox, then the most used; picked ones left out', async () => {
+    await open('/search?tag=work', seed)
+    await userEvent.type(await box(), '#')
+    await waitFor(async () => expect(await optionNames()).toEqual(['#inbox0', '#errands2', '#Big Project1', '#hero1']))
+  })
+
+  it('keys mid-IME-composition are left alone; ↓ with no list still moves into the results', async () => {
+    await open('/search', seed)
+    const input = await box()
+    await userEvent.type(input, '#er')
+    await list()
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true })
+    for (const o of within(await list()).getAllByRole('option')) expect(o).toHaveAttribute('aria-selected', 'false')
+    expect(here()).not.toContain('tag=')
+    // No # token: ↓ goes to the first result, as before.
+    fireEvent.change(input, { target: { value: 'milk' } })
+    await blocksSection()
+    expect(screen.queryByRole('listbox')).toBeNull()
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(document.activeElement).not.toBe(input)
+    expect(document.activeElement?.closest('main')).toBeTruthy()
+  })
+
+  it('a blur closes the list', async () => {
+    await open('/search', seed)
+    const input = await box()
+    await userEvent.type(input, '#er')
+    await list()
+    act(() => input.blur())
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
+  it('plain words list the tags they match in a Tags section; a tap adds the chip and clears the box', async () => {
+    await open('/search', seed)
+    await userEvent.type(await box(), 'errand')
+    const section = await tagsSection()
+    expect(within(section).getByRole('button')).toHaveTextContent('#errands 2')
+    expect(within(section).getByRole('button')).toHaveAccessibleName('#errands (2)')
+    expect(section.querySelector('mark')).toHaveTextContent('errand')
+    // Above Pages and Blocks.
+    const pages = screen.getByRole('region', { name: 'Pages' })
+    expect(section.compareDocumentPosition(pages) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const before = window.history.length
+    await userEvent.click(within(section).getByRole('button', { name: /#errands/ }))
+    await waitFor(() => expect(here()).toBe('/search?tag=errands'))
+    expect(await box()).toHaveValue('')
+    expect(window.history.length).toBe(before)
+    expect(within(await chips()).getByRole('button', { pressed: true })).toHaveTextContent('#errands')
+  })
+
+  it('picked tags are not listed, and no section when no tag matches', async () => {
+    await open('/search?q=work&tag=work', seed)
+    await blocksSection()
+    expect(screen.queryByRole('region', { name: 'Tags' })).toBeNull()
+    fireEvent.change(await box(), { target: { value: 'bread' } })
+    await waitFor(() => expect(here()).toBe('/search?q=bread&tag=work'))
+    await blocksSection()
+    expect(screen.queryByRole('region', { name: 'Tags' })).toBeNull()
+  })
+
+  it('"Nothing matches" is not shown when only a tag matches', async () => {
+    // #inbox is offered even with no block carrying it, so "inbox" matches
+    // that tag and nothing else.
+    await open('/search', [['a', DAY, 'unrelated']])
+    await userEvent.type(await box(), 'inbox')
+    expect(within(await tagsSection()).getByRole('button')).toHaveAccessibleName('#inbox (0)')
+    expect(screen.queryByText(/Nothing matches/)).toBeNull()
+    fireEvent.change(await box(), { target: { value: 'zzz' } })
+    expect(await screen.findByText('Nothing matches “zzz”.')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Tags' })).toBeNull()
+  })
+
+  describe('review round 1', () => {
+    it('hashToken: the caret inside a #[[…]] takes the whole tag; inside an open one, the word', () => {
+      expect(hashToken('#[[Big Project]] milk', 6)).toEqual({ start: 0, end: 16, name: 'Big' })
+      expect(hashToken('#[[Big Pro milk', 9)).toEqual({ start: 0, end: 10, name: 'Big Pr' })
+      expect(hashToken('#[[Big Project]]x', 6)).toBeNull()
+    })
+
+    it('a pick with the caret inside a closed #[[…]] cuts the whole tag', async () => {
+      await open('/search', seed)
+      const input = (await box()) as HTMLInputElement
+      fireEvent.change(input, { target: { value: '#[[Big Project]] milk' } })
+      input.setSelectionRange(6, 6)
+      fireEvent.select(input)
+      await userEvent.click(within(await list()).getByRole('option', { name: /Big Project/ }))
+      await waitFor(() => expect(here()).toBe('/search?q=milk&tag=big%20project'))
+      expect(input).toHaveValue('milk')
+    })
+
+    it('the Enter that commits an IME composition (keyCode 229, WebKit) picks nothing', async () => {
+      await open('/search', seed)
+      const input = await box()
+      await userEvent.type(input, '#er')
+      await list()
+      fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+      fireEvent.keyDown(input, { key: 'ArrowDown', keyCode: 229 })
+      expect(input).toHaveValue('#er')
+      expect(here()).not.toContain('tag=')
+      for (const o of within(await list()).getAllByRole('option')) expect(o).toHaveAttribute('aria-selected', 'false')
+    })
+
+    it('a Tags pick that leaves the box as it was does not move the caret later', async () => {
+      await open('/search', seed)
+      const input = (await box()) as HTMLInputElement
+      await userEvent.type(input, 'errand')
+      const section = await tagsSection()
+      // Cleared within the debounce: the section still shows; tap it.
+      await userEvent.clear(input)
+      fireEvent.click(within(section).getByRole('button'))
+      await waitFor(() => expect(here()).toBe('/search?tag=errands'))
+      await userEvent.type(input, 'ab')
+      expect(input).toHaveValue('ab')
+    })
+
+    it('a selection, not a caret, opens no list', async () => {
+      await open('/search', seed)
+      const input = (await box()) as HTMLInputElement
+      await userEvent.type(input, '#errands milk')
+      input.setSelectionRange(8, 13)
+      fireEvent.select(input)
+      await screen.findByRole('group', { name: 'Filter by tag' })
+      expect(screen.queryByRole('listbox')).toBeNull()
+      expect(screen.queryByText(/No tags match/)).toBeNull()
+    })
+  })
+
+  describe('review round 2', () => {
+    it('hashToken: a caret before a # or #[[ opens no token', () => {
+      for (const c of [0, 1, 2]) expect(hashToken('#[[Big Project]] notes', c)).toBeNull()
+      expect(hashToken('#[[', 2)).toBeNull()
+      expect(hashToken('#er', 0)).toBeNull()
+      expect(hashToken('x #er', 2)).toBeNull()
+      expect(hashToken('#[[a]] #[[b', 7)).toBeNull()
+      expect(hashToken('#[[a]] #[[b', 8)).toBeNull()
+      expect(hashToken('x #[[b', 2)).toBeNull()
+      expect(hashToken('x #[[b', 3)).toBeNull()
+      expect(hashToken('x #[[b', 5)).toEqual({ start: 2, end: 6, name: '' })
+    })
+
+    it('Home in "#[[Big Project]] notes" opens no list', async () => {
+      await open('/search', seed)
+      const input = (await box()) as HTMLInputElement
+      fireEvent.change(input, { target: { value: '#[[Big Project]] notes' } })
+      await screen.findByRole('group', { name: 'Filter by tag' })
+      input.setSelectionRange(0, 0)
+      fireEvent.select(input)
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(screen.queryByRole('listbox')).toBeNull()
+      expect(input).toHaveValue('#[[Big Project]] notes')
+      expect(here()).not.toContain('tag=')
+    })
+
+    it('a Tags-section tap leaves an unfocused box unfocused, its selection untouched', async () => {
+      await open('/search', seed)
+      const input = (await box()) as HTMLInputElement
+      await userEvent.type(input, 'errand')
+      const section = await tagsSection()
+      act(() => input.blur())
+      // On the element: user-event wraps it there. On WebKit a call here
+      // could focus the box and raise the keyboard.
+      const spy = vi.spyOn(input, 'setSelectionRange')
+      try {
+        fireEvent.click(within(section).getByRole('button'))
+        await waitFor(() => expect(here()).toBe('/search?tag=errands'))
+        expect(input).toHaveValue('')
+        expect(input).not.toHaveFocus()
+        expect(spy).not.toHaveBeenCalled()
+      } finally {
+        spy.mockRestore()
+      }
+    })
+  })
+
+  describe('review round 3', () => {
+    it('hashToken: a later #word wins over an unclosed #[[ before it', () => {
+      expect(hashToken('#[[a b #er', 10)).toEqual({ start: 7, end: 10, name: 'er' })
+      expect(hashToken('#[[a #b]]', 9)).toBeNull()
+      // With no later #, an abandoned #[[ is still an open name.
+      expect(hashToken('#[[x milk eggs', 14)).toEqual({ start: 0, end: 14, name: 'x milk eggs' })
+    })
+
+    it('"#[[a b #er" offers #errands, and a pick cuts only #er', async () => {
+      await open('/search', seed)
+      const input = (await box()) as HTMLInputElement
+      fireEvent.change(input, { target: { value: '#[[a b #er' } })
+      input.setSelectionRange(10, 10)
+      fireEvent.select(input)
+      expect(await optionNames()).toEqual(['#errands2', '#hero1'])
+      await userEvent.keyboard('{Enter}')
+      await waitFor(() => expect(here()).toBe('/search?q=%23%5B%5Ba%20b%20&tag=errands'))
+      expect(input).toHaveValue('#[[a b ')
+    })
+
+    it('an abandoned #[[: Escape shuts "No tags match" while the caret stays in it; leaving reopens nothing until a new token', async () => {
+      await open('/search', seed)
+      const input = (await box()) as HTMLInputElement
+      fireEvent.change(input, { target: { value: '#[[x milk' } })
+      input.setSelectionRange(9, 9)
+      fireEvent.select(input)
+      expect(await screen.findByText('No tags match #x milk')).toBeInTheDocument()
+      fireEvent.keyDown(input, { key: 'Escape' })
+      expect(screen.queryByText(/No tags match/)).toBeNull()
+      expect(input).toHaveValue('#[[x milk')
+      // More words, same token: still shut.
+      fireEvent.change(input, { target: { value: '#[[x milk eggs' } })
+      input.setSelectionRange(14, 14)
+      fireEvent.select(input)
+      expect(screen.queryByText(/No tags match/)).toBeNull()
+      // A new # token opens the list again.
+      fireEvent.change(input, { target: { value: '#[[x milk eggs #er' } })
+      input.setSelectionRange(18, 18)
+      fireEvent.select(input)
+      expect(await optionNames()).toEqual(['#errands2', '#hero1'])
+    })
   })
 })
