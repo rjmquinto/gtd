@@ -375,7 +375,9 @@ HLC's normative definition (`../../internal/platform/hlc`).
     the end of the caret's word; the name is the text before the caret.
     The caret is read on change, select, keyup, click and focus; a
     selection (start ≠ end) is no caret and opens no list, nor does a caret
-    before a `#` or inside the `#[[` itself. Its name
+    before a `#` or inside the `#[[` itself. A `#word` after the `#[[`
+    (a `#` after whitespace) is its own token and wins, so an abandoned
+    `#[[a b` never swallows a later `#er`. Its name
     (`'name'` mode): an exact name, then a prefix, then a substring; a bare
     `#` lists every tag, a zero-use `#inbox` included.
   - The list (`TagList`, `listbox` "Tags", 44 px options with `#name` and
@@ -386,7 +388,9 @@ HLC's normative definition (`../../internal/platform/hlc`).
     box, and the caret stays where the token was (set only while the box
     has focus: on WebKit `setSelectionRange` could focus it and raise the
     keyboard, so a Tags-section tap never does). Escape (not the browser's
-    clear) shuts it until the box or caret changes; a blur shuts it. No
+    clear) shuts it while the caret stays in that token, typing included
+    (an abandoned `#[[x milk` stops showing "No tags match"); leaving the
+    token or starting another lifts that. A blur shuts it. No
     match: "No tags match #xyz", no "New tag" row. Mid-IME-composition every
     key is left alone (`isComposing`, or `keyCode` 229: WebKit's committing
     Enter). With no list open ↓ still focuses the first result.

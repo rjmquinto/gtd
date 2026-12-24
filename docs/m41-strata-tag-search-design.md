@@ -28,14 +28,17 @@ Client-only (`web/strata`): no server, wire or schema change.
   a name with spaces. Inside a `#[[` it runs to the closing `]]`, or to the
   end of the caret's word when there is none, so a pick cuts the whole tag.
   A selection is no caret and opens no list, nor does a caret before a `#`
-  or inside the `#[[` itself.
+  or inside the `#[[` itself. A later `#word` (a `#` after whitespace) is
+  its own token and wins over an unclosed `#[[` before it.
 - **The list** under the box, which becomes a `combobox`: ↑/↓ move, Enter
   picks the highlighted (or first) tag, a tap picks. A pick adds the key
   through `setTags` (the URL replaced at once, so Back still leaves search
   in one step), cuts the token and one space beside it, and leaves the caret
   where the token was. The caret is only set in a focused box: on WebKit
-  `setSelectionRange` could focus it and raise the keyboard. Escape closes it without clearing the box; a blur
-  closes it. "No tags match #xyz", with no "New tag" row: a filter on a tag
+  `setSelectionRange` could focus it and raise the keyboard. Escape closes
+  it without clearing the box, for as long as the caret stays in that token
+  (so an abandoned `#[[x milk` stops showing "No tags match"); leaving the
+  token or starting another reopens it. A blur closes it. "No tags match #xyz", with no "New tag" row: a filter on a tag
   nothing carries finds nothing. IME keys are left alone, WebKit's
   committing Enter (`keyCode` 229) included. An unpicked
   `#word` still searches text.
