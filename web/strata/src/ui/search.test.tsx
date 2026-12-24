@@ -31,7 +31,7 @@ async function open(path: string, blocks: [string, string, string][] = []) {
   render(<App />)
 }
 
-const box = () => screen.findByRole('searchbox', { name: 'Search notes' })
+const box = () => screen.findByRole('combobox', { name: 'Search notes' })
 const blocksSection = () => screen.findByRole('region', { name: 'Blocks' })
 const here = () => window.location.pathname + window.location.search
 

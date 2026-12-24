@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { MAX_RESULTS, search, tagCounts, type PageHit, type SearchResult, type TagCount } from '../db/queries'
+import { matchTags, MAX_RESULTS, search, tagCounts, type PageHit, type SearchResult, type TagCount, type TagMatch } from '../db/queries'
 import { friendlyDay, parseFriendlyDay } from '../domain/dates'
 import { bracketSafe, validTitle } from '../domain/links'
 import { MAX_TERMS, parseQuery, queryTerms } from '../domain/search'
 import { isISODate } from '../domain/validate'
 import { cameFromHistory, FOCUS_SEARCH, navigate, onBeforeNavigate, readRoute, pagePath, plainClick, searchPath } from '../nav'
 import { Group } from './References'
+import { hashToken, type HashToken } from './hashToken'
 
 const DEBOUNCE_MS = 150
 
@@ -18,7 +19,9 @@ const DEBOUNCE_MS = 150
 // above the results narrows them to blocks carrying every picked tag. The
 // query and the picked tags live in the URL; typing and picking replace the
 // history entry, so Back leaves search in one step and returns to it, with
-// the query and the tags, from a result.
+// the query and the tags, from a result. A tag is also found by typing
+// (M41): "#wor" in the box lists matching tags under it, and plain words
+// list the tags they match in a Tags section; either pick adds a chip.
 export function SearchView({ q, tags }: { q: string; tags: string[] }) {
   const [value, setValue] = useState(q)
   const [debounced, setDebounced] = useState(q)
@@ -87,6 +90,51 @@ export function SearchView({ q, tags }: { q: string; tags: string[] }) {
     },
     [write],
   )
+  // The caret, for the # token it ends (M41).
+  const [caret, setCaret] = useState<number | null>(null)
+  const [focused, setFocused] = useState(false)
+  // closedAt: the box's value and caret when Escape closed the # list; it
+  // stays shut until either changes.
+  const [closedAt, setClosedAt] = useState<string | null>(null)
+  const [active, setActive] = useState(-1)
+  const pendingCaret = useRef<number | null>(null)
+  const trackCaret = () => setCaret(box.current?.selectionStart ?? null)
+  useLayoutEffect(() => {
+    const at = pendingCaret.current
+    if (at === null || !box.current) return
+    pendingCaret.current = null
+    box.current.setSelectionRange(at, at)
+    setCaret(at)
+  }, [value])
+
+  // setQuery: put a new query in the box and the URL's ?q= at once (a pick
+  // edits the box), with the caret at `at`.
+  const setQuery = (v: string, at: number) => {
+    valueRef.current = v
+    setValue(v)
+    setDebounced(v)
+    pendingCaret.current = at
+  }
+
+  // pickToken: the # list's pick — the tag becomes a chip and its token
+  // leaves the box (with one of the spaces around it).
+  const pickToken = (tok: HashToken, key: string) => {
+    const v = valueRef.current
+    const before = v.slice(0, tok.start)
+    let after = v.slice(tok.end)
+    if ((before === '' || /\s$/.test(before)) && /^\s/.test(after)) after = after.slice(1)
+    setQuery(before + after, tok.start)
+    setActive(-1)
+    setTags([...pickedRef.current, key])
+  }
+
+  // pickWords: the Tags section's pick — the words found the tag, so they
+  // go; kept, they would narrow the tagged blocks.
+  const pickWords = (key: string) => {
+    setQuery('', 0)
+    setTags([...pickedRef.current, key])
+  }
+
   useEffect(() => {
     const off = onBeforeNavigate(flush)
     window.addEventListener('pagehide', flush)
@@ -111,39 +159,95 @@ export function SearchView({ q, tags }: { q: string; tags: string[] }) {
   // The scan reads every block, so it runs only for a query with terms or
   // picked tags.
   const pickedKey = picked.join('\n')
-  const active = parseQuery(debounced).length > 0 || picked.length > 0
+  const searching = parseQuery(debounced).length > 0 || picked.length > 0
   // The words past MAX_TERMS are ignored: say so rather than drop them silently.
   const capped = queryTerms(debounced).length > MAX_TERMS
   const result = useLiveQuery(
-    () => (active ? search(debounced, picked) : Promise.resolve(null)),
-    [debounced, active, pickedKey],
+    () => (searching ? search(debounced, picked) : Promise.resolve(null)),
+    [debounced, searching, pickedKey],
   )
   // The tags to offer: one scan of live blocks, only while this screen is open.
   const counts = useLiveQuery(tagCounts, [])
 
+  // The # list: open while the box has focus and the caret ends a # token,
+  // unless Escape shut it there.
+  const tok = focused && caret !== null && closedAt !== `${caret}\n${value}` ? hashToken(value, caret) : null
+  const found = tok && counts ? matchTags(counts, tok.name, picked, 'name') : null
+  const options = found?.tags ?? []
+  const listOpen = found !== null && options.length > 0
+  const hi = Math.min(active, options.length - 1)
+  // A new token (or none) starts with nothing highlighted.
+  const tokKey = tok ? `${tok.start}\n${tok.name}` : ''
+  useEffect(() => setActive(-1), [tokKey])
+
   return (
     <main className="space-y-4">
-      <input
-        ref={box}
-        type="search"
-        value={value}
-        onChange={(e) => {
-          const v = e.target.value
-          setValue(v)
-        }}
-        onKeyDown={(e) => {
-          // While an IME is composing, ↓ picks among its candidates.
-          if (e.key !== 'ArrowDown' || e.nativeEvent.isComposing) return
-          const first = results.current?.querySelector<HTMLElement>('a[href], button')
-          if (!first) return
-          e.preventDefault()
-          first.focus()
-        }}
-        placeholder="Search pages and notes"
-        aria-label="Search notes"
-        autoComplete="off"
-        className="min-h-[2.75rem] w-full rounded border border-gray-300 px-3"
-      />
+      <div className="relative">
+        <input
+          ref={box}
+          type="search"
+          role="combobox"
+          aria-expanded={listOpen}
+          aria-controls={listOpen ? TAG_LIST : undefined}
+          aria-autocomplete="list"
+          aria-activedescendant={listOpen && hi >= 0 ? `${TAG_LIST}-${hi}` : undefined}
+          value={value}
+          onChange={(e) => {
+            const v = e.target.value
+            setValue(v)
+            setCaret(e.target.selectionStart)
+          }}
+          onSelect={trackCaret}
+          onKeyUp={trackCaret}
+          onClick={trackCaret}
+          onFocus={() => {
+            setFocused(true)
+            trackCaret()
+          }}
+          onBlur={() => setFocused(false)}
+          onKeyDown={(e) => {
+            // While an IME is composing, its keys are its own: ↓ picks among
+            // its candidates, Enter commits one.
+            if (e.nativeEvent.isComposing) return
+            if (tok && found) {
+              if (e.key === 'Escape') {
+                // Not the browser's: Escape in a search box would clear it.
+                e.preventDefault()
+                setClosedAt(`${caret}\n${value}`)
+                return
+              }
+              if (listOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+                e.preventDefault()
+                const n = options.length
+                setActive(e.key === 'ArrowDown' ? (hi + 1) % n : hi <= 0 ? n - 1 : hi - 1)
+                return
+              }
+              if (listOpen && e.key === 'Enter') {
+                e.preventDefault()
+                pickToken(tok, options[Math.max(hi, 0)].key)
+                return
+              }
+            }
+            if (e.key !== 'ArrowDown') return
+            const first = results.current?.querySelector<HTMLElement>('a[href], button')
+            if (!first) return
+            e.preventDefault()
+            first.focus()
+          }}
+          placeholder="Search pages and notes"
+          aria-label="Search notes"
+          autoComplete="off"
+          className="min-h-[2.75rem] w-full rounded border border-gray-300 px-3"
+        />
+        {tok && found && (
+          <TagList
+            token={tok}
+            options={options}
+            highlighted={hi}
+            onPick={(key) => pickToken(tok, key)}
+          />
+        )}
+      </div>
       {capped && <p className="text-sm text-gray-500">Only the first {MAX_TERMS} words are searched.</p>}
       {counts && <TagChips counts={counts} picked={picked} onChange={setTags} />}
       <div
@@ -153,12 +257,12 @@ export function SearchView({ q, tags }: { q: string; tags: string[] }) {
         // ?q=, so Back returns to what was typed, not an older query.
         onClickCapture={flush}
       >
-        {!active ? (
+        {!searching ? (
           <p className="text-sm text-gray-500">Type to search pages and notes</p>
         ) : result && result.q === debounced && result.tags.join('\n') === pickedKey ? (
           // Until the new query's scan is done, show nothing rather than the
           // last query's results (a stale "Nothing matches" or "New page").
-          <Results result={result} names={counts ?? []} onClearTags={() => setTags([])} />
+          <Results result={result} names={counts ?? []} onClearTags={() => setTags([])} onPickTag={pickWords} />
         ) : null}
       </div>
     </main>
@@ -166,6 +270,42 @@ export function SearchView({ q, tags }: { q: string; tags: string[] }) {
 }
 
 const MAX_CHIPS = 12
+const TAG_LIST = 'search-tag-list'
+
+// TagList (M41): the tags a # token in the box finds, under it. A row is a
+// 44 px option; a tap picks it (mousedown keeps the box's focus). No match
+// says so; there is no "New tag" row — a filter on a tag nothing carries
+// finds nothing.
+function TagList({ token, options, highlighted, onPick }: { token: HashToken; options: TagMatch[]; highlighted: number; onPick: (key: string) => void }) {
+  const box = 'absolute left-0 right-0 top-full z-10 mt-1 rounded border border-gray-300 bg-white shadow'
+  if (options.length === 0) {
+    return (
+      <p role="status" className={`${box} px-3 py-2 text-sm text-gray-500`}>
+        No tags match #{token.name}
+      </p>
+    )
+  }
+  return (
+    <ul id={TAG_LIST} role="listbox" aria-label="Tags" className={`${box} py-1`}>
+      {options.map((t, i) => (
+        <li
+          key={t.key}
+          id={`${TAG_LIST}-${i}`}
+          role="option"
+          aria-selected={i === highlighted}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => onPick(t.key)}
+          className={`flex min-h-[2.75rem] cursor-pointer items-center justify-between px-3 text-sm ${i === highlighted ? 'bg-sky-50' : 'hover:bg-gray-50'}`}
+        >
+          <span className="text-sky-700">
+            #<Highlighted text={t.name} marks={t.marks} />
+          </span>
+          <span className="text-xs text-gray-500">{t.count}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
 
 // tagLabel: a picked key's name as typed (the tag list's), else the key.
 const tagLabel = (key: string, names: TagCount[]) => `#${names.find((t) => t.key === key)?.name ?? key}`
@@ -212,8 +352,20 @@ function TagChips({ counts, picked, onChange }: { counts: TagCount[]; picked: st
   )
 }
 
-function Results({ result, names, onClearTags }: { result: SearchResult; names: TagCount[]; onClearTags: () => void }) {
+function Results({
+  result,
+  names,
+  onClearTags,
+  onPickTag,
+}: {
+  result: SearchResult
+  names: TagCount[]
+  onClearTags: () => void
+  onPickTag: (key: string) => void
+}) {
   const { q, title } = result
+  // The tags the words name (M41), above Pages.
+  const tagHits = matchTags(names, q, result.tags, 'words')
   const tagged = result.tags.length > 0
   // Not a title with an inner quote (the query had a phrase in it), nor a
   // date — ISO or a daily heading's friendly name: that day is a daily note —
@@ -232,7 +384,7 @@ function Results({ result, names, onClearTags }: { result: SearchResult; names: 
   const words = q.trim()
   return (
     <>
-      {none && !tagged && <p className="text-sm text-gray-500">Nothing matches &ldquo;{words}&rdquo;.</p>}
+      {none && !tagged && tagHits.total === 0 && <p className="text-sm text-gray-500">Nothing matches &ldquo;{words}&rdquo;.</p>}
       {none && tagged && (
         <div className="space-y-2">
           <p className="text-sm text-gray-500">
@@ -243,6 +395,27 @@ function Results({ result, names, onClearTags }: { result: SearchResult; names: 
             Clear tags
           </button>
         </div>
+      )}
+      {tagHits.total > 0 && (
+        <section aria-label="Tags" className="space-y-2">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-gray-500">Tags</h2>
+          <ul className="flex flex-wrap gap-2">
+            {tagHits.tags.map((t) => (
+              <li key={t.key}>
+                <button
+                  type="button"
+                  onClick={() => onPickTag(t.key)}
+                  className="min-h-[2.75rem] rounded-full border border-gray-300 px-3 text-sm text-sky-700 hover:bg-gray-50"
+                >
+                  #<Highlighted text={t.name} marks={t.marks} /> <span className="text-xs text-gray-500">{t.count}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {tagHits.total > tagHits.tags.length && (
+            <p className="text-sm text-gray-500">and {tagHits.total - tagHits.tags.length} more</p>
+          )}
+        </section>
       )}
       {(result.pages.length > 0 || offerNew) && (
         <section aria-label="Pages" className="space-y-2">
