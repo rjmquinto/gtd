@@ -293,6 +293,7 @@ function TagList({ token, options, highlighted, onPick }: { token: HashToken; op
           id={`${TAG_LIST}-${i}`}
           role="option"
           aria-selected={i === highlighted}
+          aria-label={`#${t.name} (${t.count})`}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => onPick(t.key)}
           className={`flex min-h-[2.75rem] cursor-pointer items-center justify-between px-3 text-sm ${i === highlighted ? 'bg-sky-50' : 'hover:bg-gray-50'}`}
@@ -404,6 +405,7 @@ function Results({
               <li key={t.key}>
                 <button
                   type="button"
+                  aria-label={`#${t.name} (${t.count})`}
                   onClick={() => onPickTag(t.key)}
                   className="min-h-[2.75rem] rounded-full border border-gray-300 px-3 text-sm text-sky-700 hover:bg-gray-50"
                 >

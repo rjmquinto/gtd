@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { applyLocal, saveBlock, setBlockText } from './mutate'
-import { MAX_PAGE_RESULTS, MAX_RESULTS, search, tagCounts, withTextTags } from './queries'
+import { matchTags, MAX_PAGE_RESULTS, MAX_RESULTS, MAX_TAG_MATCHES, search, tagCounts, withTextTags, type TagCount } from './queries'
 import { db } from './schema'
 import { pageIdFor } from '../domain/links'
 
@@ -257,3 +257,62 @@ describe('saving typing (review round 4)', () => {
   })
 })
 
+
+describe('matchTags (M41)', () => {
+  // In orderTags order: #inbox, then by count.
+  const tags: TagCount[] = [
+    { key: 'inbox', name: 'inbox', count: 0 },
+    { key: 'superhero', name: 'superhero', count: 9 },
+    { key: 'errands', name: 'Errands', count: 5 },
+    { key: 'hero', name: 'hero', count: 3 },
+    { key: 'café', name: 'Café', count: 2 },
+    { key: 'her', name: 'her', count: 1 },
+    { key: 'big project', name: 'Big Project', count: 1 },
+    { key: 'project/x', name: 'project/x', count: 1 },
+  ]
+  const keys = (m: { tags: TagCount[] }) => m.tags.map((t) => t.key)
+
+  it('name mode: exact, then prefix, then substring, ties in the order given', () => {
+    expect(keys(matchTags(tags, 'her', [], 'name'))).toEqual(['her', 'hero', 'superhero'])
+    expect(keys(matchTags(tags, 'er', [], 'name'))).toEqual(['errands', 'superhero', 'hero', 'her'])
+  })
+
+  it('folds case and accents, both ways, and marks the match in the name', () => {
+    expect(keys(matchTags(tags, 'CAFE', [], 'name'))).toEqual(['café'])
+    expect(keys(matchTags(tags, 'errAnds', [], 'name'))).toEqual(['errands'])
+    const m = matchTags([{ key: 'café', name: 'Café', count: 1 }], 'fe', [], 'name')
+    expect(m.tags[0].marks).toEqual([[2, 4]])
+    expect(keys(matchTags([{ key: 'cafe', name: 'cafe', count: 1 }], 'café', [], 'name'))).toEqual(['cafe'])
+  })
+
+  it('an empty name lists every tag, #inbox first, picked ones left out', () => {
+    expect(keys(matchTags(tags, '', ['hero'], 'name'))).toEqual(['inbox', 'superhero', 'errands', 'café', 'her', 'big project', 'project/x'])
+    expect(keys(matchTags(tags, 'her', ['her'], 'name'))).toEqual(['hero', 'superhero'])
+  })
+
+  it('a multi-word name, as typed after #[[', () => {
+    expect(keys(matchTags(tags, 'big p', [], 'name'))).toEqual(['big project'])
+    expect(keys(matchTags(tags, 'Big  Project', [], 'name'))).toEqual(['big project'])
+  })
+
+  it('at most MAX_TAG_MATCHES, with the total', () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({ key: `t${i}`, name: `t${i}`, count: 1 }))
+    const m = matchTags(many, 't', [], 'name')
+    expect(m.tags).toHaveLength(MAX_TAG_MATCHES)
+    expect(m.total).toBe(12)
+    expect(keys(m)).toEqual(many.slice(0, 8).map((t) => t.key))
+  })
+
+  it('words mode: every word must start a word of the name', () => {
+    expect(keys(matchTags(tags, 'proj', [], 'words'))).toEqual(['project/x', 'big project'])
+    expect(keys(matchTags(tags, 'project big', [], 'words'))).toEqual(['big project'])
+    // "ero" starts no word of "hero" or "superhero".
+    expect(keys(matchTags(tags, 'ero', [], 'words'))).toEqual([])
+    expect(keys(matchTags(tags, 'x', [], 'words'))).toEqual(['project/x'])
+    // A #… term needs a # in the name: none has one.
+    expect(keys(matchTags(tags, '#hero', [], 'words'))).toEqual([])
+    expect(matchTags(tags, '  ', [], 'words')).toEqual({ tags: [], total: 0 })
+    expect(matchTags(tags, 'hero', [], 'words').tags[0].marks).toEqual([[0, 4]])
+    expect(keys(matchTags(tags, 'her', ['her'], 'words'))).toEqual(['hero'])
+  })
+})
