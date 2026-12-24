@@ -627,8 +627,13 @@ describe('finding a tag from the box (M41)', () => {
     expect(screen.queryByRole('listbox')).toBeNull()
     expect(input).toHaveValue('#er')
     expect(input).toHaveAttribute('aria-expanded', 'false')
+    // It stays shut while the caret is in that token, typing included…
     await userEvent.type(input, 'r')
-    expect(await optionNames()).toEqual(['#errands2'])
+    expect(input).toHaveValue('#err')
+    expect(screen.queryByRole('listbox')).toBeNull()
+    // …and a new token opens it again.
+    await userEvent.type(input, ' #er')
+    expect(await optionNames()).toEqual(['#errands2', '#hero1'])
     expect(within(await list()).getByRole('option', { name: '#errands (2)' })).toBeInTheDocument()
   })
 
@@ -812,6 +817,49 @@ describe('finding a tag from the box (M41)', () => {
       } finally {
         spy.mockRestore()
       }
+    })
+  })
+
+  describe('review round 3', () => {
+    it('hashToken: a later #word wins over an unclosed #[[ before it', () => {
+      expect(hashToken('#[[a b #er', 10)).toEqual({ start: 7, end: 10, name: 'er' })
+      expect(hashToken('#[[a #b]]', 9)).toBeNull()
+      // With no later #, an abandoned #[[ is still an open name.
+      expect(hashToken('#[[x milk eggs', 14)).toEqual({ start: 0, end: 14, name: 'x milk eggs' })
+    })
+
+    it('"#[[a b #er" offers #errands, and a pick cuts only #er', async () => {
+      await open('/search', seed)
+      const input = (await box()) as HTMLInputElement
+      fireEvent.change(input, { target: { value: '#[[a b #er' } })
+      input.setSelectionRange(10, 10)
+      fireEvent.select(input)
+      expect(await optionNames()).toEqual(['#errands2', '#hero1'])
+      await userEvent.keyboard('{Enter}')
+      await waitFor(() => expect(here()).toBe('/search?q=%23%5B%5Ba%20b%20&tag=errands'))
+      expect(input).toHaveValue('#[[a b ')
+    })
+
+    it('an abandoned #[[: Escape shuts "No tags match" while the caret stays in it; leaving reopens nothing until a new token', async () => {
+      await open('/search', seed)
+      const input = (await box()) as HTMLInputElement
+      fireEvent.change(input, { target: { value: '#[[x milk' } })
+      input.setSelectionRange(9, 9)
+      fireEvent.select(input)
+      expect(await screen.findByText('No tags match #x milk')).toBeInTheDocument()
+      fireEvent.keyDown(input, { key: 'Escape' })
+      expect(screen.queryByText(/No tags match/)).toBeNull()
+      expect(input).toHaveValue('#[[x milk')
+      // More words, same token: still shut.
+      fireEvent.change(input, { target: { value: '#[[x milk eggs' } })
+      input.setSelectionRange(14, 14)
+      fireEvent.select(input)
+      expect(screen.queryByText(/No tags match/)).toBeNull()
+      // A new # token opens the list again.
+      fireEvent.change(input, { target: { value: '#[[x milk eggs #er' } })
+      input.setSelectionRange(18, 18)
+      fireEvent.select(input)
+      expect(await optionNames()).toEqual(['#errands2', '#hero1'])
     })
   })
 })

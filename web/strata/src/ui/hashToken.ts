@@ -11,14 +11,17 @@ export interface HashToken {
 // inside a #[[, the token runs to its closing "]]" (so a pick cuts the whole
 // tag), or, with none, to the end of the word the caret is in; the name is
 // what comes before the caret. Null when the caret is inside a plain word or
-// no such token is there.
+// no such token is there. A #[[ with a later "#…" word before the caret
+// gives way to that word.
 export function hashToken(text: string, caret: number): HashToken | null {
   const ends = (at: number) => at >= text.length || /\s/.test(text[at])
   const opens = (at: number) => at === 0 || /\s/.test(text[at - 1])
   // #[[…: the last one wholly before the caret, with no ]] between. (A
   // negative fromIndex would clamp to 0 and find one after the caret.)
   const b = caret < 3 ? -1 : text.lastIndexOf('#[[', caret - 3)
-  if (b >= 0 && opens(b)) {
+  // A later #word (a # after whitespace) is a token of its own and wins: an
+  // abandoned "#[[a b" does not swallow the "#er" typed after it.
+  if (b >= 0 && opens(b) && !/\s#/.test(text.slice(b + 3, caret))) {
     const inner = text.slice(b + 3, caret)
     const close = inner.indexOf(']]')
     if (close < 0 && !inner.includes('[')) {
@@ -39,5 +42,7 @@ export function hashToken(text: string, caret: number): HashToken | null {
   if (!word.startsWith('#')) return null
   // "#[" is a #[[ being typed.
   if (word.startsWith('#[')) return /^#\[\[?$/.test(word) ? { start, end: caret, name: '' } : null
+  // A tag word holds no brackets: "#b]]" is the end of a #[[…]], no token.
+  if (word.includes(']')) return null
   return { start, end: caret, name: word.slice(1) }
 }

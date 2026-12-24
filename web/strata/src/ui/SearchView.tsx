@@ -93,9 +93,8 @@ export function SearchView({ q, tags }: { q: string; tags: string[] }) {
   // The caret, for the # token it ends (M41).
   const [caret, setCaret] = useState<number | null>(null)
   const [focused, setFocused] = useState(false)
-  // closedAt: the box's value and caret when Escape closed the # list; it
-  // stays shut until either changes.
-  const [closedAt, setClosedAt] = useState<string | null>(null)
+  // closedAt: where the token starts that Escape shut the # list on.
+  const [closedAt, setClosedAt] = useState<number | null>(null)
   const [active, setActive] = useState(-1)
   const pendingCaret = useRef<number | null>(null)
   // A selection is no caret: it opens no list.
@@ -183,7 +182,15 @@ export function SearchView({ q, tags }: { q: string; tags: string[] }) {
 
   // The # list: open while the box has focus and the caret ends a # token,
   // unless Escape shut it there.
-  const tok = focused && caret !== null && closedAt !== `${caret}\n${value}` ? hashToken(value, caret) : null
+  const raw = focused && caret !== null ? hashToken(value, caret) : null
+  const tok = raw && raw.start !== closedAt ? raw : null
+  // Escape's shut lasts while the caret stays in that token (typing
+  // included, so an abandoned #[[ stops showing "No tags match"); leaving it
+  // or starting another lifts it.
+  const rawStart = raw?.start ?? null
+  useEffect(() => {
+    if (closedAt !== null && rawStart !== closedAt) setClosedAt(null)
+  }, [rawStart, closedAt])
   const found = tok && counts ? matchTags(counts, tok.name, picked, 'name') : null
   const options = found?.tags ?? []
   const listOpen = found !== null && options.length > 0
@@ -226,7 +233,7 @@ export function SearchView({ q, tags }: { q: string; tags: string[] }) {
               if (e.key === 'Escape') {
                 // Not the browser's: Escape in a search box would clear it.
                 e.preventDefault()
-                setClosedAt(`${caret}\n${value}`)
+                setClosedAt(tok.start)
                 return
               }
               if (listOpen && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
