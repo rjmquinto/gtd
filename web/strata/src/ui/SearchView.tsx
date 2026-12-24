@@ -98,7 +98,9 @@ export function SearchView({ q, tags }: { q: string; tags: string[] }) {
   const [closedAt, setClosedAt] = useState<string | null>(null)
   const [active, setActive] = useState(-1)
   const pendingCaret = useRef<number | null>(null)
-  const trackCaret = () => setCaret(box.current?.selectionStart ?? null)
+  // A selection is no caret: it opens no list.
+  const caretOf = (el: HTMLInputElement | null) => (el && el.selectionStart === el.selectionEnd ? el.selectionStart : null)
+  const trackCaret = () => setCaret(caretOf(box.current))
   useLayoutEffect(() => {
     const at = pendingCaret.current
     if (at === null || !box.current) return
@@ -110,10 +112,14 @@ export function SearchView({ q, tags }: { q: string; tags: string[] }) {
   // setQuery: put a new query in the box and the URL's ?q= at once (a pick
   // edits the box), with the caret at `at`.
   const setQuery = (v: string, at: number) => {
+    const same = v === valueRef.current
     valueRef.current = v
     setValue(v)
     setDebounced(v)
-    pendingCaret.current = at
+    // An unchanged value runs no layout effect: place the caret now, or a
+    // pending one would move it at the next keystroke.
+    if (same) box.current?.setSelectionRange(at, at)
+    else pendingCaret.current = at
   }
 
   // pickToken: the # list's pick — the tag becomes a chip and its token
@@ -195,7 +201,7 @@ export function SearchView({ q, tags }: { q: string; tags: string[] }) {
           onChange={(e) => {
             const v = e.target.value
             setValue(v)
-            setCaret(e.target.selectionStart)
+            setCaret(caretOf(e.target))
           }}
           onSelect={trackCaret}
           onKeyUp={trackCaret}
@@ -207,8 +213,9 @@ export function SearchView({ q, tags }: { q: string; tags: string[] }) {
           onBlur={() => setFocused(false)}
           onKeyDown={(e) => {
             // While an IME is composing, its keys are its own: ↓ picks among
-            // its candidates, Enter commits one.
-            if (e.nativeEvent.isComposing) return
+            // its candidates, Enter commits one. WebKit sends the committing
+            // Enter with isComposing false but keyCode 229.
+            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
             if (tok && found) {
               if (e.key === 'Escape') {
                 // Not the browser's: Escape in a search box would clear it.

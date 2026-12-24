@@ -7,9 +7,11 @@ export interface HashToken {
 }
 
 // hashToken (M41): the # token the caret ends — "#wor", or "#[[Big Pr" for a
-// tag with spaces (a "]]" right after the caret is part of it) — starting
-// the text or after whitespace. Null when the caret is inside a word or no
-// such token ends there.
+// tag with spaces — starting the text or after whitespace. With the caret
+// inside a #[[, the token runs to its closing "]]" (so a pick cuts the whole
+// tag), or, with none, to the end of the word the caret is in; the name is
+// what comes before the caret. Null when the caret is inside a plain word or
+// no such token is there.
 export function hashToken(text: string, caret: number): HashToken | null {
   const ends = (at: number) => at >= text.length || /\s/.test(text[at])
   const opens = (at: number) => at === 0 || /\s/.test(text[at - 1])
@@ -19,8 +21,12 @@ export function hashToken(text: string, caret: number): HashToken | null {
     const inner = text.slice(b + 3, caret)
     const close = inner.indexOf(']]')
     if (close < 0 && !inner.includes('[')) {
-      const end = text.startsWith(']]', caret) ? caret + 2 : caret
-      if (ends(end)) return { start: b, end, name: inner }
+      const shut = text.indexOf(']]', caret)
+      const open = text.indexOf('[', caret)
+      if (shut >= 0 && (open < 0 || open >= shut)) return ends(shut + 2) ? { start: b, end: shut + 2, name: inner } : null
+      let end = caret
+      while (end < text.length && !/\s/.test(text[end])) end++
+      return { start: b, end, name: inner }
     } else if (close === inner.length - 2 && !inner.slice(0, close).includes('[') && ends(caret)) {
       return { start: b, end: caret, name: inner.slice(0, close) }
     }

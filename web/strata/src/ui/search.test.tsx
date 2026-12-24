@@ -712,4 +712,59 @@ describe('finding a tag from the box (M41)', () => {
     expect(await screen.findByText('Nothing matches “zzz”.')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Tags' })).toBeNull()
   })
+
+  describe('review round 1', () => {
+    it('hashToken: the caret inside a #[[…]] takes the whole tag; inside an open one, the word', () => {
+      expect(hashToken('#[[Big Project]] milk', 6)).toEqual({ start: 0, end: 16, name: 'Big' })
+      expect(hashToken('#[[Big Pro milk', 9)).toEqual({ start: 0, end: 10, name: 'Big Pr' })
+      expect(hashToken('#[[Big Project]]x', 6)).toBeNull()
+    })
+
+    it('a pick with the caret inside a closed #[[…]] cuts the whole tag', async () => {
+      await open('/search', seed)
+      const input = (await box()) as HTMLInputElement
+      fireEvent.change(input, { target: { value: '#[[Big Project]] milk' } })
+      input.setSelectionRange(6, 6)
+      fireEvent.select(input)
+      await userEvent.click(within(await list()).getByRole('option', { name: /Big Project/ }))
+      await waitFor(() => expect(here()).toBe('/search?q=milk&tag=big%20project'))
+      expect(input).toHaveValue('milk')
+    })
+
+    it('the Enter that commits an IME composition (keyCode 229, WebKit) picks nothing', async () => {
+      await open('/search', seed)
+      const input = await box()
+      await userEvent.type(input, '#er')
+      await list()
+      fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+      fireEvent.keyDown(input, { key: 'ArrowDown', keyCode: 229 })
+      expect(input).toHaveValue('#er')
+      expect(here()).not.toContain('tag=')
+      for (const o of within(await list()).getAllByRole('option')) expect(o).toHaveAttribute('aria-selected', 'false')
+    })
+
+    it('a Tags pick that leaves the box as it was does not move the caret later', async () => {
+      await open('/search', seed)
+      const input = (await box()) as HTMLInputElement
+      await userEvent.type(input, 'errand')
+      const section = await tagsSection()
+      // Cleared within the debounce: the section still shows; tap it.
+      await userEvent.clear(input)
+      fireEvent.click(within(section).getByRole('button'))
+      await waitFor(() => expect(here()).toBe('/search?tag=errands'))
+      await userEvent.type(input, 'ab')
+      expect(input).toHaveValue('ab')
+    })
+
+    it('a selection, not a caret, opens no list', async () => {
+      await open('/search', seed)
+      const input = (await box()) as HTMLInputElement
+      await userEvent.type(input, '#errands milk')
+      input.setSelectionRange(8, 13)
+      fireEvent.select(input)
+      await screen.findByRole('group', { name: 'Filter by tag' })
+      expect(screen.queryByRole('listbox')).toBeNull()
+      expect(screen.queryByText(/No tags match/)).toBeNull()
+    })
+  })
 })
