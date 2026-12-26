@@ -180,6 +180,125 @@ describe('the page menu', () => {
   })
 })
 
+describe('M42: a rename saves on blur', () => {
+  // jsdom's document.hasFocus() is false whenever no element has focus, even
+  // mid-blur; a real browser keeps it true for a click within the page.
+  const pageHasFocus = (yes: boolean) => vi.spyOn(document, 'hasFocus').mockReturnValue(yes)
+
+  const startRename = async () => {
+    await userEvent.click(await screen.findByRole('button', { name: 'Page actions' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    return screen.getByRole('textbox', { name: 'Page title' })
+  }
+
+  it('a click outside saves and replaces the history entry', async () => {
+    await open('/p/Deep%20Learning', [
+      ['a', DL, 'x'],
+      ['r', DAY, 'see [[Deep Learning]]'],
+    ])
+    pageHasFocus(true)
+    const before = window.history.length
+    const input = await startRename()
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Neural Nets')
+    await userEvent.click(document.body)
+    await waitFor(() => expect(window.location.pathname).toBe('/p/Neural%20Nets'))
+    expect(window.history.length).toBe(before)
+    expect(await screen.findByRole('heading', { name: 'Neural Nets' })).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Page title' })).toBeNull()
+    expect((await db.blocks.get('r'))!.text).toBe('see [[Neural Nets]]')
+  })
+
+  it('an unchanged title closes on blur with no write and no navigation', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'x']])
+    pageHasFocus(true)
+    const stamp = (await db.pages.get(DL))!.updated_at
+    const queued = await db.outbox.count()
+    const before = window.history.length
+    const input = await startRename()
+    await userEvent.type(input, '  ')
+    await userEvent.click(document.body)
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Page title' })).toBeNull())
+    expect(screen.getByRole('heading', { name: 'Deep Learning' })).toBeInTheDocument()
+    expect((await db.pages.get(DL))!.updated_at).toBe(stamp)
+    expect(await db.outbox.count()).toBe(queued)
+    expect(window.location.pathname).toBe('/p/Deep%20Learning')
+    expect(window.history.length).toBe(before)
+  })
+
+  it('Esc cancels even though a blur follows', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'x']])
+    pageHasFocus(true)
+    const input = await startRename()
+    await userEvent.type(input, ' two')
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('textbox', { name: 'Page title' })).toBeNull()
+    await userEvent.click(document.body)
+    expect((await db.pages.get(DL))!.title).toBe('Deep Learning')
+    expect(await db.pages.get(pageIdFor('Deep Learning two'))).toBeUndefined()
+    expect(window.location.pathname).toBe('/p/Deep%20Learning')
+  })
+
+  it('a refused title keeps the input with its error; fixing it and pressing Enter saves', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'x']])
+    pageHasFocus(true)
+    const input = await startRename()
+    await userEvent.clear(input)
+    await userEvent.type(input, 'attention')
+    await userEvent.click(document.body)
+    expect(await screen.findByRole('alert')).toHaveTextContent('A page called "attention" already exists.')
+    expect(screen.getByRole('textbox', { name: 'Page title' })).toHaveValue('attention')
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect((await db.pages.get(DL))!.title).toBe('Deep Learning')
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Attention Span{Enter}')
+    await waitFor(() => expect(window.location.pathname).toBe('/p/Attention%20Span'))
+    expect((await db.pages.get(pageIdFor('Attention Span')))!.live).toBe(1)
+  })
+
+  it('Enter saves exactly once, not again on the blur that follows', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'x']])
+    pageHasFocus(true)
+    const mutate = await import('../db/mutate')
+    const rename = vi.spyOn(mutate, 'renamePage')
+    const input = await startRename()
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Neural Nets{Enter}')
+    await waitFor(() => expect(window.location.pathname).toBe('/p/Neural%20Nets'))
+    await userEvent.click(document.body)
+    expect(rename).toHaveBeenCalledTimes(1)
+  })
+
+  it('a blur while the window has no focus does not save, and the input stays', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'x']])
+    const input = await startRename()
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Half typ')
+    pageHasFocus(false)
+    fireEvent.blur(input)
+    expect(screen.getByRole('textbox', { name: 'Page title' })).toHaveValue('Half typ')
+    expect((await db.pages.get(DL))!.title).toBe('Deep Learning')
+    // Back in the window: Enter still saves it.
+    pageHasFocus(true)
+    input.focus()
+    await userEvent.type(input, 'ed{Enter}')
+    await waitFor(() => expect(window.location.pathname).toBe('/p/Half%20typed'))
+  })
+
+  it('clicking a link mid-rename saves the rename and lands on the link\'s page', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'see [[Attention]]']])
+    pageHasFocus(true)
+    const input = await startRename()
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Neural Nets')
+    await userEvent.click(screen.getByRole('link', { name: 'Attention' }))
+    await waitFor(async () => expect((await db.pages.get(pageIdFor('Neural Nets')))?.live).toBe(1))
+    expect(await screen.findByRole('heading', { name: 'Attention' })).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/p/Attention')
+    expect((await db.blocks.get('a'))!.page_id).toBe(pageIdFor('Neural Nets'))
+  })
+})
+
 describe('M35 review', () => {
   it('a block on a deleted or never-written page is no reference in All pages', async () => {
     await applyLocal([

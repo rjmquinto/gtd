@@ -3,7 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { deletePage, renamePage } from '../db/mutate'
 import { pageBlocks } from '../db/queries'
 import { normalizeTitle } from '../domain/links'
-import { navigate, pagePath, pagesPath } from '../nav'
+import { navigate, pagePath, pagesPath, readRoute } from '../nav'
 
 type Page = { id: string; title: string }
 
@@ -113,26 +113,44 @@ export function PageMenu({ page, onRename }: { page: Page; onRename: () => void 
   )
 }
 
-// RenameTitle (M33): the heading as an input. Enter saves, Esc or a blur
-// cancels; a refusal shows inline and keeps the input. On success the page
-// opens at its new title, replacing the history entry, so Back does not land
-// on the old one.
+// RenameTitle (M33, M42): the heading as an input. Enter or a blur saves, Esc
+// cancels; a refusal shows inline and keeps the input (and what was typed). On
+// success the page opens at its new title, replacing the history entry, so
+// Back does not land on the old one — unless the user has already gone
+// elsewhere (a click on a link blurs the input first), where only the rename
+// is written. A blur from the window losing focus (a tab or app switch) does
+// not save: the input stays open for a later Enter, blur or Esc.
 export function RenameTitle({ page, onDone }: { page: Page; onDone: () => void }) {
   const [value, setValue] = useState(page.title)
   const [error, setError] = useState('')
   const busy = useRef(false)
+  // closed: Esc or a finished save closed it, so a blur that follows (the
+  // unmount, or focus moving) must not save.
+  const closed = useRef(false)
+
+  const close = () => {
+    closed.current = true
+    onDone()
+  }
 
   const save = async () => {
-    if (busy.current) return
+    if (busy.current || closed.current) return
+    if (normalizeTitle(value) === page.title) {
+      close()
+      return
+    }
     busy.current = true
+    const from = readRoute()
     const why = await renamePage(page.id, value).catch((err: Error) => err.message)
     busy.current = false
     if (why) {
       setError(why)
       return
     }
-    onDone()
-    navigate(pagePath(normalizeTitle(value)), { replace: true })
+    close()
+    const now = readRoute()
+    const stayed = from.kind === 'page' && now.kind === 'page' && now.title === from.title
+    if (stayed) navigate(pagePath(normalizeTitle(value)), { replace: true })
   }
 
   return (
@@ -153,11 +171,13 @@ export function RenameTitle({ page, onDone }: { page: Page; onDone: () => void }
             void save()
           } else if (e.key === 'Escape') {
             e.preventDefault()
-            onDone()
+            close()
           }
         }}
         onBlur={() => {
-          if (!busy.current) onDone()
+          // The window losing focus blurs the input too; that is no click away.
+          if (document.visibilityState === 'hidden' || !document.hasFocus()) return
+          void save()
         }}
         aria-invalid={error !== ''}
         className="w-full rounded border border-gray-300 px-2 text-2xl font-semibold"
