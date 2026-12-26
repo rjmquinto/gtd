@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeEach, vi } from 'vitest'
 import { resetDatabase } from '../db/schema'
 import { __resetClockForTests, initClock } from '../db/meta'
 import { __resetSyncStateForTests } from '../sync/loop'
+import { __resetRenamesForTests } from '../ui/renamed'
 
 // --- act() warning collector ----------------------------------------------
 //
@@ -47,6 +48,7 @@ export function __actWarningsForTests(): string[] {
 // ensureClock memo is cleared too, so a test can exercise the lazy-init path.
 beforeEach(async () => {
   __resetSyncStateForTests()
+  __resetRenamesForTests()
   __resetClockForTests()
   await resetDatabase()
   await initClock()

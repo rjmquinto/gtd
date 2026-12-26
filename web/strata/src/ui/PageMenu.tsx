@@ -4,6 +4,8 @@ import { deletePage, renamePage } from '../db/mutate'
 import { pageBlocks } from '../db/queries'
 import { normalizeTitle } from '../domain/links'
 import { navigate, pagePath, pagesPath, readRoute } from '../nav'
+import { useEditing } from './editing'
+import { noteRename } from './renamed'
 
 type Page = { id: string; title: string }
 
@@ -114,19 +116,28 @@ export function PageMenu({ page, onRename }: { page: Page; onRename: () => void 
 }
 
 // RenameTitle (M33, M42): the heading as an input. Enter or a blur saves, Esc
-// cancels; a refusal shows inline and keeps the input (and what was typed). On
-// success the page opens at its new title, replacing the history entry, so
-// Back does not land on the old one — unless the user has already gone
-// elsewhere (a click on a link blurs the input first), where only the rename
-// is written. A blur from the window losing focus (a tab or app switch) does
-// not save: the input stays open for a later Enter, blur or Esc.
+// cancels; a refusal shows inline and keeps the input (and what was typed).
+// On success the page opens at its new title, replacing the history entry —
+// unless the user has already gone elsewhere (a click on a link blurs the
+// input first): then only the rename is written, and the old title's entry
+// redirects to the new one (renamed.ts). A click into this page's outline
+// keeps editing that block: the new title remounts PageView, so the block is
+// asked to take focus again, caret where it was. A blur from the window
+// losing focus (a tab or app switch) does not save: the input stays open.
+// Unmounting with typing unsaved (Back in Firefox fires no blur) saves it
+// without navigating.
 export function RenameTitle({ page, onDone }: { page: Page; onDone: () => void }) {
   const [value, setValue] = useState(page.title)
   const [error, setError] = useState('')
+  const { requestFocus } = useEditing()
   const busy = useRef(false)
   // closed: Esc or a finished save closed it, so a blur that follows (the
   // unmount, or focus moving) must not save.
   const closed = useRef(false)
+  const valueRef = useRef(value)
+  valueRef.current = value
+  // The block a blur moved focus to (its view is focusable), if any.
+  const toBlock = useRef<string | null>(null)
 
   const close = () => {
     closed.current = true
@@ -135,7 +146,8 @@ export function RenameTitle({ page, onDone }: { page: Page; onDone: () => void }
 
   const save = async () => {
     if (busy.current || closed.current) return
-    if (normalizeTitle(value) === page.title) {
+    const title = normalizeTitle(value)
+    if (title === page.title) {
       close()
       return
     }
@@ -147,11 +159,37 @@ export function RenameTitle({ page, onDone }: { page: Page; onDone: () => void }
       setError(why)
       return
     }
+    noteRename(page.title, title)
     close()
     const now = readRoute()
     const stayed = from.kind === 'page' && now.kind === 'page' && now.title === from.title
-    if (stayed) navigate(pagePath(normalizeTitle(value)), { replace: true })
+    if (!stayed) return
+    // The block the user clicked into, as it is now: its editor if the click
+    // already opened it (caret kept), else the view the blur went to. Block
+    // ids survive a rename; only page_id changes.
+    const at = document.activeElement
+    const editor = at instanceof HTMLTextAreaElement && at.dataset.blockId ? at : null
+    const block = editor?.dataset.blockId ?? toBlock.current
+    navigate(pagePath(title), { replace: true })
+    if (block) requestFocus(block, editor ? editor.selectionStart : Infinity)
   }
+
+  // Leaving with no blur (an unmount while focused: Firefox's Back): save
+  // what was typed, without navigating.
+  useEffect(
+    () => () => {
+      if (closed.current || busy.current) return
+      const title = normalizeTitle(valueRef.current)
+      if (title === page.title) return
+      void renamePage(page.id, valueRef.current)
+        .then((why) => {
+          if (!why) noteRename(page.title, title)
+        })
+        .catch((err) => console.error('rename failed', err))
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
 
   return (
     <div className="flex-1 space-y-1">
@@ -174,9 +212,11 @@ export function RenameTitle({ page, onDone }: { page: Page; onDone: () => void }
             close()
           }
         }}
-        onBlur={() => {
+        onBlur={(e) => {
           // The window losing focus blurs the input too; that is no click away.
           if (document.visibilityState === 'hidden' || !document.hasFocus()) return
+          const to = e.relatedTarget instanceof HTMLElement ? e.relatedTarget.closest<HTMLElement>('[data-block-id]') : null
+          toBlock.current = to?.dataset.blockId ?? null
           void save()
         }}
         aria-invalid={error !== ''}
