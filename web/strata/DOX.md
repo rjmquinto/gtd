@@ -285,8 +285,19 @@ HLC's normative definition (`../../internal/platform/hlc`).
   does not save, so an app switch commits nothing. On success the page opens
   at its new title, replacing the history entry — only if the route is still
   the one the save started on: a click on a link blurs the input first, and
-  the user lands on the link's page with the rename written. Tests stub
-  `document.hasFocus`: jsdom reports false whenever no element has focus.
+  the user lands on the link's page with the rename written. A click into the
+  page's own outline keeps editing that block: the new title remounts
+  `PageView` (keyed by title; the page id changes too), so the save asks
+  `requestFocus` for the clicked block (its editor's caret, or the end).
+  Unmounting with unsaved typing and no blur (Firefox's Back) renames on the
+  way out, never navigating. Every rename is noted in `ui/renamed.ts`, an
+  in-memory map from old title key to new title: `PageView` replaces an old
+  title's entry with the new one when it is a virtual page with no blocks
+  and the new title is written (so Back after a rename never opens an empty
+  page; an undone rename or a block at the old id is left alone). A refusal
+  after leaving by a link is dropped: there is no app-wide notice to show
+  it in. Tests stub `document.hasFocus`: jsdom reports false whenever no
+  element has focus.
 - **Delete (M33, `deletePage`)** tombstones a written, non-daily page and its
   live blocks in one `applyLocal`; links to it stay text and open a virtual
   page. The UI asks inline first, never `window.confirm`, then replaces the
@@ -471,7 +482,7 @@ HLC's normative definition (`../../internal/platform/hlc`).
   `derive`), `src/domain/links.ts` (`refKeys`, `mentionMatcher`,
   `findMentions`, `linkMentions`), `src/db/mutate.ts` (`linkMentionsInBlock`).
 - **Rename, delete and All pages (M33, M42)** — the page menu and `/pages`.
-  Start: `src/ui/PageMenu.tsx`. Files: `src/ui/AllPages.tsx`,
+  Start: `src/ui/PageMenu.tsx`. Files: `src/ui/renamed.ts`, `src/ui/AllPages.tsx`,
   `src/ui/PageView.tsx`, `src/ui/Header.tsx`, `src/ui/App.tsx` (undo keys),
   `src/nav.ts`, `src/db/mutate.ts` (`renamePage`, `deletePage`),
   `src/db/queries.ts` (`allPages`, `pageList`), `src/domain/links.ts`

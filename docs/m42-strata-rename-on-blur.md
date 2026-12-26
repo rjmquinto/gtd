@@ -24,6 +24,26 @@ wire or schema change.
   is async. After a successful save the page navigates to its new title only
   if `readRoute()` still shows the page the save started on; otherwise only
   the rename is written and the user stays where they went.
+- A click into the page's own outline: the redirect to the new title
+  remounts `PageView` (keyed by title, and the page id changes with the
+  title, so no key survives a rename), which would drop the editor the user
+  just opened. Block ids survive a rename, so the save asks `requestFocus`
+  for that block after navigating: the focused editor's block and caret, or
+  the block view the blur went to (caret at the end). Re-keying `PageView`
+  was the riskier option: every flow that relies on a fresh view per title
+  would need re-checking.
+- Every successful rename is noted in `ui/renamed.ts` (in memory, old title
+  key → new title). `PageView` on a virtual page with no blocks whose title
+  is noted, and whose new title is a written page, replaces the history
+  entry with the new title. So Back after a rename saved by a link click (or
+  by leaving) opens the renamed page, not an empty one. An undone rename
+  makes the old page written again, and a block at the old id (a device
+  offline during the rename) gives it content: neither redirects.
+- Leaving with no blur (Firefox fires none when a focused element is
+  removed, e.g. on Back): the unmount saves the typed title unless `closed`
+  or `busy`, and never navigates.
+- A refusal after leaving by a link is dropped: Strata has no app-wide
+  notice or toast to show it in.
 - Undo is unchanged: `renamePage` is one `rename page` step.
 
 ## Tests (`src/ui/pages.test.tsx`, "M42: a rename saves on blur")
@@ -33,3 +53,8 @@ the input and error, then Enter saves the fixed one; Enter saves once; a blur
 with the window unfocused saves nothing; a link click mid-rename saves and
 lands on the link's page. jsdom's `document.hasFocus()` is false whenever no
 element has focus, so the tests stub it.
+
+Review round 1 added ("M42 review"): a click into a block mid-rename keeps
+editing it on the renamed page; Back after a link-click rename opens the
+renamed page; an undone rename, or an old title with blocks again, is not
+redirected; leaving with no blur saves without navigating.
