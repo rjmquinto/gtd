@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { pageBlocks, pageForTitle } from '../db/queries'
-import { navigate, pagePath } from '../nav'
+import { cameFromHistory, navigate, pagePath } from '../nav'
 import { renamedTo } from './renamed'
 import { friendlyDay } from '../domain/dates'
 import { DAILY_PREFIX } from '../domain/validate'
@@ -14,15 +14,16 @@ import { PageMenu, RenameTitle } from './PageMenu'
 // and becomes real on its first keystroke). A daily title is that day's note.
 // Below the outline: its linked references and unlinked mentions (M32).
 // A written, non-daily page has a page-actions menu: Rename and Delete (M33).
-// A title renamed this session that is now an empty virtual page opens the
-// new title instead, replacing the history entry (M42, renamed.ts).
+// Back or forward to a title renamed this session that is now an empty
+// virtual page opens the new title instead, replacing the history entry
+// (M42, renamed.ts).
 export function PageView({ title }: { title: string }) {
   const page = useLiveQuery(() => pageForTitle(title), [title])
   const [renaming, setRenaming] = useState(false)
   const isVirtual = page !== undefined && 'virtual' in page
   useEffect(() => {
     const to = renamedTo(title)
-    if (!isVirtual || to === undefined) return
+    if (!isVirtual || to === undefined || !cameFromHistory()) return
     let stop = false
     void (async () => {
       const [here, there] = await Promise.all([pageBlocks(page!.id), pageForTitle(to)])

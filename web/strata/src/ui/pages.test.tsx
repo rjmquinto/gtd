@@ -5,6 +5,7 @@ import { App } from './App'
 import { applyLocal } from '../db/mutate'
 import { db } from '../db/schema'
 import { signIn } from '../test/helpers'
+import { settleSaves } from './editing'
 import { dailyId, friendlyDay, localToday } from '../domain/dates'
 import { pageIdFor } from '../domain/links'
 
@@ -342,36 +343,109 @@ describe('M42 review', () => {
     expect(await screen.findByText('Attention')).toBeInTheDocument()
   })
 
-  it('an old title that has content again is not redirected', async () => {
-    await open('/p/Deep%20Learning', [['a', DL, 'x']])
-    pageHasFocus(true)
+  // Rename Deep Learning by typing and clicking the [[Attention]] link in its
+  // block: the save lands after the user left, so the rename is noted.
+  const renameByLink = async (to: string) => {
     const input = await startRename()
     await userEvent.clear(input)
-    await userEvent.type(input, 'Neural Nets{Enter}')
-    await waitFor(() => expect(window.location.pathname).toBe('/p/Neural%20Nets'))
+    await userEvent.type(input, to)
+    await userEvent.click(screen.getByRole('link', { name: 'Attention' }))
+    expect(await screen.findByRole('heading', { name: 'Attention' })).toBeInTheDocument()
+    await waitFor(async () => expect((await db.pages.get(pageIdFor(to)))?.live).toBe(1))
+  }
+
+  const back = (path: string) => {
+    window.history.pushState(null, '', path)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  }
+
+  it('an old title that has content again is not redirected', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'see [[Attention]]']])
+    pageHasFocus(true)
+    await renameByLink('Neural Nets')
     // Undo the rename: Deep Learning is a written page again.
     await userEvent.keyboard('{Control>}z{/Control}')
     await waitFor(async () => expect((await db.pages.get(DL))!.live).toBe(1))
-    window.history.pushState(null, '', '/p/Deep%20Learning')
-    window.dispatchEvent(new PopStateEvent('popstate'))
+    back('/p/Deep%20Learning')
     expect(await screen.findByRole('heading', { name: 'Deep Learning' })).toBeInTheDocument()
     await new Promise((r) => setTimeout(r, 100))
     expect(window.location.pathname).toBe('/p/Deep%20Learning')
   })
 
   it('an old title with blocks again (a device offline during the rename) is not redirected', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'see [[Attention]]']])
+    pageHasFocus(true)
+    await renameByLink('Neural Nets')
+    await applyLocal([{ kind: 'block', id: 'late', set: { page_id: DL, parent_id: null, sort_key: 'V', text: 'late note', collapsed: 0 } }])
+    back('/p/Deep%20Learning')
+    expect(await screen.findByText('late note')).toBeInTheDocument()
+    await new Promise((r) => setTimeout(r, 100))
+    expect(window.location.pathname).toBe('/p/Deep%20Learning')
+  })
+
+  it('after an Enter rename, "New page" from Search opens the old title, and typing creates it', async () => {
     await open('/p/Deep%20Learning', [['a', DL, 'x']])
     pageHasFocus(true)
     const input = await startRename()
     await userEvent.clear(input)
     await userEvent.type(input, 'Neural Nets{Enter}')
     await waitFor(() => expect(window.location.pathname).toBe('/p/Neural%20Nets'))
-    await applyLocal([{ kind: 'block', id: 'late', set: { page_id: DL, parent_id: null, sort_key: 'V', text: 'late note', collapsed: 0 } }])
-    window.history.pushState(null, '', '/p/Deep%20Learning')
-    window.dispatchEvent(new PopStateEvent('popstate'))
-    expect(await screen.findByText('late note')).toBeInTheDocument()
+    window.history.pushState(null, '', '/search?q=Deep%20Learning')
+    window.dispatchEvent(new Event('strata:navigate'))
+    await userEvent.click(await screen.findByRole('link', { name: /New page: Deep Learning/ }))
+    await waitFor(() => expect(window.location.pathname).toBe('/p/Deep%20Learning'))
+    await userEvent.type(await screen.findByLabelText(/^First note of Deep Learning/), 'fresh')
+    await waitFor(async () => expect((await db.pages.get(DL))?.live).toBe(1))
+    expect(window.location.pathname).toBe('/p/Deep%20Learning')
+  })
+
+  it('after a link-click rename, a [[old]] link opens the old title, not the new one', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'see [[Attention]]']])
+    pageHasFocus(true)
+    await renameByLink('Neural Nets')
+    await applyLocal([
+      { kind: 'block', id: 'n', set: { page_id: pageIdFor('Attention'), parent_id: null, sort_key: 'V', text: 'back to [[Deep Learning]]', collapsed: 0 } },
+    ])
+    await userEvent.click(await screen.findByRole('link', { name: 'Deep Learning' }))
+    await waitFor(() => expect(window.location.pathname).toBe('/p/Deep%20Learning'))
+    expect(await screen.findByLabelText(/^First note of Deep Learning/)).toBeInTheDocument()
     await new Promise((r) => setTimeout(r, 100))
     expect(window.location.pathname).toBe('/p/Deep%20Learning')
+  })
+
+  it('a blur on a mouse-down on a link waits for the click before writing, and the click follows the link', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'see [[Attention]]']])
+    pageHasFocus(true)
+    const input = await startRename()
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Neural Nets')
+    const link = screen.getByRole('link', { name: 'Attention' })
+    fireEvent.pointerDown(link)
+    fireEvent.mouseDown(link)
+    fireEvent.blur(input)
+    await new Promise((r) => setTimeout(r, 100))
+    // Still waiting for the click: nothing written, the link still there.
+    expect(await db.pages.get(pageIdFor('Neural Nets'))).toBeUndefined()
+    expect(window.location.pathname).toBe('/p/Deep%20Learning')
+    expect(link).toBeInTheDocument()
+    fireEvent.pointerUp(link)
+    fireEvent.mouseUp(link)
+    fireEvent.click(link)
+    await waitFor(() => expect(window.location.pathname).toBe('/p/Attention'))
+    expect(await screen.findByRole('heading', { name: 'Attention' })).toBeInTheDocument()
+    await waitFor(async () => expect((await db.pages.get(pageIdFor('Neural Nets')))?.live).toBe(1))
+    expect(window.location.pathname).toBe('/p/Attention')
+  })
+
+  it('a reload waits for a rename saved by a blur', async () => {
+    await open('/p/Deep%20Learning', [['a', DL, 'x']])
+    pageHasFocus(true)
+    const input = await startRename()
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Neural Nets')
+    fireEvent.blur(input)
+    await settleSaves()
+    expect((await db.pages.get(pageIdFor('Neural Nets')))?.live).toBe(1)
   })
 
   it('leaving with no blur (Firefox Back) saves the typed title without navigating', async () => {
@@ -387,8 +461,7 @@ describe('M42 review', () => {
     await waitFor(async () => expect((await db.pages.get(pageIdFor('Neural Nets')))?.live).toBe(1))
     expect(window.location.pathname).toBe('/pages')
     // Forward to the old title lands on the renamed page.
-    window.history.pushState(null, '', '/p/Deep%20Learning')
-    window.dispatchEvent(new PopStateEvent('popstate'))
+    back('/p/Deep%20Learning')
     await waitFor(() => expect(window.location.pathname).toBe('/p/Neural%20Nets'))
     expect(await screen.findByRole('heading', { name: 'Neural Nets' })).toBeInTheDocument()
   })

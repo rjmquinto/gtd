@@ -4,7 +4,7 @@ import { deletePage, renamePage } from '../db/mutate'
 import { pageBlocks } from '../db/queries'
 import { normalizeTitle } from '../domain/links'
 import { navigate, pagePath, pagesPath, readRoute } from '../nav'
-import { useEditing } from './editing'
+import { trackSave, useEditing } from './editing'
 import { noteRename } from './renamed'
 
 type Page = { id: string; title: string }
@@ -119,13 +119,16 @@ export function PageMenu({ page, onRename }: { page: Page; onRename: () => void 
 // cancels; a refusal shows inline and keeps the input (and what was typed).
 // On success the page opens at its new title, replacing the history entry —
 // unless the user has already gone elsewhere (a click on a link blurs the
-// input first): then only the rename is written, and the old title's entry
-// redirects to the new one (renamed.ts). A click into this page's outline
-// keeps editing that block: the new title remounts PageView, so the block is
-// asked to take focus again, caret where it was. A blur from the window
-// losing focus (a tab or app switch) does not save: the input stays open.
-// Unmounting with typing unsaved (Back in Firefox fires no blur) saves it
-// without navigating.
+// input first): then only the rename is written, and Back or forward to the
+// old title redirects to the new one (renamed.ts). A blur on a mouse-down
+// waits for the click to land before writing, so the write never pulls the
+// link or block out from under the pointer. A click into this page's
+// outline keeps editing that block: the new title remounts PageView, so the
+// block is asked to take focus again, caret where it was. A blur from the
+// window losing focus (a tab or app switch) does not save: the input stays
+// open. Unmounting with typing unsaved (Back in Firefox fires no blur) saves
+// it without navigating. Every write is tracked (trackSave), so a reload
+// waits for it.
 export function RenameTitle({ page, onDone }: { page: Page; onDone: () => void }) {
   const [value, setValue] = useState(page.title)
   const [error, setError] = useState('')
@@ -138,6 +141,37 @@ export function RenameTitle({ page, onDone }: { page: Page; onDone: () => void }
   valueRef.current = value
   // The block a blur moved focus to (its view is focusable), if any.
   const toBlock = useRef<string | null>(null)
+  // pressed: resolves once the pointer that is down is released and its
+  // click has run (the next macrotask after the pointer-up); null when no
+  // pointer is down.
+  const pressed = useRef<Promise<void> | null>(null)
+  useEffect(() => {
+    let release: (() => void) | null = null
+    const down = () => {
+      if (release) return
+      pressed.current = new Promise<void>((resolve) => {
+        const cap = setTimeout(() => release?.(), 3000) // a lost pointer-up
+        release = () => {
+          release = null
+          clearTimeout(cap)
+          setTimeout(() => {
+            pressed.current = null
+            resolve()
+          }, 0)
+        }
+      })
+    }
+    const up = () => release?.()
+    document.addEventListener('pointerdown', down, true)
+    document.addEventListener('pointerup', up, true)
+    document.addEventListener('pointercancel', up, true)
+    return () => {
+      document.removeEventListener('pointerdown', down, true)
+      document.removeEventListener('pointerup', up, true)
+      document.removeEventListener('pointercancel', up, true)
+      release?.()
+    }
+  }, [])
 
   const close = () => {
     closed.current = true
@@ -153,17 +187,27 @@ export function RenameTitle({ page, onDone }: { page: Page; onDone: () => void }
     }
     busy.current = true
     const from = readRoute()
-    const why = await renamePage(page.id, value).catch((err: Error) => err.message)
+    // A blur on a mouse-down: let the click land before writing. The write
+    // empties this page's outline (its blocks move to the new id), which
+    // would pull a link or block out from under the pointer.
+    const held = pressed.current
+    const write = (held ?? Promise.resolve()).then(() => renamePage(page.id, value)).catch((err: Error) => err.message)
+    trackSave(write)
+    const why = await write
     busy.current = false
     if (why) {
       setError(why)
       return
     }
-    noteRename(page.title, title)
     close()
     const now = readRoute()
     const stayed = from.kind === 'page' && now.kind === 'page' && now.title === from.title
-    if (!stayed) return
+    if (!stayed) {
+      // The user left before the save landed: their old entry still holds
+      // the old title, so Back there should open the new one.
+      noteRename(page.title, title)
+      return
+    }
     // The block the user clicked into, as it is now: its editor if the click
     // already opened it (caret kept), else the view the blur went to. Block
     // ids survive a rename; only page_id changes.
@@ -181,11 +225,13 @@ export function RenameTitle({ page, onDone }: { page: Page; onDone: () => void }
       if (closed.current || busy.current) return
       const title = normalizeTitle(valueRef.current)
       if (title === page.title) return
-      void renamePage(page.id, valueRef.current)
-        .then((why) => {
-          if (!why) noteRename(page.title, title)
-        })
-        .catch((err) => console.error('rename failed', err))
+      trackSave(
+        renamePage(page.id, valueRef.current)
+          .then((why) => {
+            if (!why) noteRename(page.title, title)
+          })
+          .catch((err) => console.error('rename failed', err)),
+      )
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
