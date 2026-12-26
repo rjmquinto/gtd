@@ -75,8 +75,9 @@ The server keeps last-writer-wins per row and has no title uniqueness.
   worker's `navigateFallback` already serve it cold; `WithRoutes` is unchanged.
 - **The page view** (`ui/PageView.tsx`, `ui/PageMenu.tsx`): a "⋯" button
   beside the heading of a written, non-daily page opens Rename and Delete.
-  - Rename turns the heading into an input: Enter saves, Esc or a blur
-    cancels, and a refusal shows inline (`role="alert"`). On success the page
+  - Rename turns the heading into an input: Enter saves, Esc cancels (and
+    since M42 a blur saves too; see `m42-strata-rename-on-blur.md`), and a
+    refusal shows inline (`role="alert"`). On success the page
     opens at its new title, replacing the history entry, so Back does not
     land on the old title.
   - Delete asks inline ("Delete "Title" and its N blocks?"), never with

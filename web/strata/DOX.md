@@ -277,6 +277,16 @@ HLC's normative definition (`../../internal/platform/hlc`).
   ownership, every rewritten text and that no new block links the old title,
   inside the transaction; a change refuses with "The page changed; try
   again."
+- **The rename input (M33, M42, `RenameTitle`):** Enter or a blur saves, Esc
+  cancels (a `closed` ref stops the blur that follows from saving); an
+  unchanged title closes with no write. A refusal shows inline
+  (`role="alert"`, `aria-invalid`) and keeps the input and its text. A blur
+  while the window has no focus (`document.hasFocus()` false, or hidden)
+  does not save, so an app switch commits nothing. On success the page opens
+  at its new title, replacing the history entry — only if the route is still
+  the one the save started on: a click on a link blurs the input first, and
+  the user lands on the link's page with the rename written. Tests stub
+  `document.hasFocus`: jsdom reports false whenever no element has focus.
 - **Delete (M33, `deletePage`)** tombstones a written, non-daily page and its
   live blocks in one `applyLocal`; links to it stay text and open a virtual
   page. The UI asks inline first, never `window.confirm`, then replaces the
@@ -460,7 +470,7 @@ HLC's normative definition (`../../internal/platform/hlc`).
   (`linkedReferences`, `unlinkedMentions`), `src/db/schema.ts` (`refs`,
   `derive`), `src/domain/links.ts` (`refKeys`, `mentionMatcher`,
   `findMentions`, `linkMentions`), `src/db/mutate.ts` (`linkMentionsInBlock`).
-- **Rename, delete and All pages (M33)** — the page menu and `/pages`.
+- **Rename, delete and All pages (M33, M42)** — the page menu and `/pages`.
   Start: `src/ui/PageMenu.tsx`. Files: `src/ui/AllPages.tsx`,
   `src/ui/PageView.tsx`, `src/ui/Header.tsx`, `src/ui/App.tsx` (undo keys),
   `src/nav.ts`, `src/db/mutate.ts` (`renamePage`, `deletePage`),
