@@ -295,7 +295,7 @@ describe('M42: a rename saves on blur', () => {
     await userEvent.type(input, 'Neural Nets')
     await userEvent.click(screen.getByRole('link', { name: 'Attention' }))
     await waitFor(async () => expect((await db.pages.get(pageIdFor('Neural Nets')))?.live).toBe(1))
-    expect(await screen.findByRole('heading', { name: 'Attention' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Attention' })).toBeInTheDocument()
     expect(window.location.pathname).toBe('/p/Attention')
     expect((await db.blocks.get('a'))!.page_id).toBe(pageIdFor('Neural Nets'))
   })
@@ -335,11 +335,11 @@ describe('M42 review', () => {
     await userEvent.clear(input)
     await userEvent.type(input, 'Neural Nets')
     await userEvent.click(screen.getByRole('link', { name: 'Attention' }))
-    expect(await screen.findByRole('heading', { name: 'Attention' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Attention' })).toBeInTheDocument()
     await waitFor(async () => expect((await db.pages.get(pageIdFor('Neural Nets')))?.live).toBe(1))
     window.history.back()
     await waitFor(() => expect(window.location.pathname).toBe('/p/Neural%20Nets'))
-    expect(await screen.findByRole('heading', { name: 'Neural Nets' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Neural Nets' })).toBeInTheDocument()
     expect(await screen.findByText('Attention')).toBeInTheDocument()
   })
 
@@ -350,7 +350,7 @@ describe('M42 review', () => {
     await userEvent.clear(input)
     await userEvent.type(input, to)
     await userEvent.click(screen.getByRole('link', { name: 'Attention' }))
-    expect(await screen.findByRole('heading', { name: 'Attention' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Attention' })).toBeInTheDocument()
     await waitFor(async () => expect((await db.pages.get(pageIdFor(to)))?.live).toBe(1))
   }
 
@@ -367,7 +367,7 @@ describe('M42 review', () => {
     await userEvent.keyboard('{Control>}z{/Control}')
     await waitFor(async () => expect((await db.pages.get(DL))!.live).toBe(1))
     back('/p/Deep%20Learning')
-    expect(await screen.findByRole('heading', { name: 'Deep Learning' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Deep Learning' })).toBeInTheDocument()
     await new Promise((r) => setTimeout(r, 100))
     expect(window.location.pathname).toBe('/p/Deep%20Learning')
   })
@@ -432,7 +432,7 @@ describe('M42 review', () => {
     fireEvent.mouseUp(link)
     fireEvent.click(link)
     await waitFor(() => expect(window.location.pathname).toBe('/p/Attention'))
-    expect(await screen.findByRole('heading', { name: 'Attention' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Attention' })).toBeInTheDocument()
     await waitFor(async () => expect((await db.pages.get(pageIdFor('Neural Nets')))?.live).toBe(1))
     expect(window.location.pathname).toBe('/p/Attention')
   })
@@ -463,7 +463,7 @@ describe('M42 review', () => {
     // Forward to the old title lands on the renamed page.
     back('/p/Deep%20Learning')
     await waitFor(() => expect(window.location.pathname).toBe('/p/Neural%20Nets'))
-    expect(await screen.findByRole('heading', { name: 'Neural Nets' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: 'Neural Nets' })).toBeInTheDocument()
   })
 })
 
