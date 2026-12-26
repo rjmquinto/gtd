@@ -289,14 +289,20 @@ HLC's normative definition (`../../internal/platform/hlc`).
   page's own outline keeps editing that block: the new title remounts
   `PageView` (keyed by title; the page id changes too), so the save asks
   `requestFocus` for the clicked block (its editor's caret, or the end).
-  Unmounting with unsaved typing and no blur (Firefox's Back) renames on the
-  way out, never navigating. Every rename is noted in `ui/renamed.ts`, an
-  in-memory map from old title key to new title: `PageView` replaces an old
-  title's entry with the new one when it is a virtual page with no blocks
-  and the new title is written (so Back after a rename never opens an empty
-  page; an undone rename or a block at the old id is left alone). A refusal
-  after leaving by a link is dropped: there is no app-wide notice to show
-  it in. Tests stub `document.hasFocus`: jsdom reports false whenever no
+  A blur on a pointer-down waits for the pointer-up and its click (the next
+  macrotask) before writing: the write empties the page's outline, which
+  would pull the link or block out from under the pointer. Unmounting with
+  unsaved typing and no blur (Firefox's Back) renames on the way out, never
+  navigating. Every rename write goes through `trackSave`, so the reload
+  notice waits for it. A rename that lands after the user left (the link
+  path, or the unmount save) is noted in `ui/renamed.ts`, an in-memory map
+  from old title key to new title (chains repointed, so A → B → C resolves
+  in one step). On Back or forward only (`cameFromHistory()`), `PageView`
+  replaces an old title's entry with the new one when it is a virtual page
+  with no blocks and the new title is written. A link or "New page" to the
+  old title opens it as usual, so it can still be written; an undone rename
+  or a block at the old id is left alone. A refusal after leaving by a link
+  is dropped: there is no app-wide notice to show it in. Tests stub `document.hasFocus`: jsdom reports false whenever no
   element has focus.
 - **Delete (M33, `deletePage`)** tombstones a written, non-daily page and its
   live blocks in one `applyLocal`; links to it stay text and open a virtual
